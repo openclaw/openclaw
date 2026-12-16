@@ -150,6 +150,7 @@ export function loadSkillRootRecords(
   params: {
     dir: string;
     source: string;
+    pluginId?: string;
     worktree?: boolean;
     config?: OpenClawConfig;
     rejectHardlinks?: boolean;
@@ -190,10 +191,15 @@ export function loadSkillRootRecords(
       rootDir: params.dir,
     });
   const allowedSymlinkTargetRealPaths = resolveAllowedSkillSymlinkTargetRealPaths(params.config);
+  const unlimitedDirectSkills =
+    params.mode !== "audit" &&
+    params.source === "openclaw-workshop" &&
+    params.pluginId === "skill-workshop";
   const discovered = discoverSkillCandidates({
     dir: params.dir,
     source: params.source,
     limits,
+    unlimitedDirectSkills,
     allowedSymlinkTargetRealPaths,
     terminal: params.terminal,
     acceptDirectChild: params.acceptDirectChild,
@@ -237,14 +243,20 @@ export function loadSkillRootRecords(
     }
   }
 
+  let budgetedSkillsLoaded = 0;
   for (const candidate of discovered.candidates) {
+    const directSkill =
+      unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
     if (
       params.mode !== "audit" &&
-      params.source !== "openclaw-workshop" &&
+      !directSkill &&
       !discovered.rootIsSkill &&
-      loadedSkills.length >= maxSkillsLoadedPerSource
+      budgetedSkillsLoaded >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
+        if (unlimitedDirectSkills) {
+          continue;
+        }
         break;
       }
       remaining.push(deferSkill(candidate.skillDir, (accept) => loadCandidate(candidate, accept)));
@@ -253,6 +265,9 @@ export function loadSkillRootRecords(
     const record = loadCandidate(candidate);
     if (record) {
       loadedSkills.push(record);
+      if (!directSkill) {
+        budgetedSkillsLoaded += 1;
+      }
     }
   }
   return loadedSkills;

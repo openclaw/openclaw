@@ -95,6 +95,8 @@ describe("Workshop discovery contract", () => {
             await writeSkill(root, `precedence-${winner}`, `tier-${tier}-winner-${winner}`);
           }
         }
+        await writeSkill(path.join(roots[2], "group"), "shared-procedure", "Grouped procedure");
+        await writeSkill(path.join(roots[2], "group"), "surplus-procedure", "Additional procedure");
         const options = {
           config,
           agentId: "main",
@@ -104,6 +106,14 @@ describe("Workshop discovery contract", () => {
         };
         const skills = loadWorkspaceSkills(workspace, options);
         const snapshot = await buildSkillSnapshot(workspace, options);
+        expect(skills.map((entry) => entry.skill.name)).toContain("shared-procedure");
+        expect(
+          skills.find((entry) => entry.skill.name === "shared-procedure")?.skill,
+        ).toMatchObject({
+          source: "openclaw-workshop",
+          filePath: path.join(roots[2], "group", "shared-procedure", "SKILL.md"),
+        });
+        expect(snapshot.prompt).toContain("Grouped procedure");
         for (const [winner, root] of roots.entries()) {
           expect(
             skills.find((entry) => entry.skill.name === `precedence-${winner}`)?.skill,
@@ -125,6 +135,19 @@ describe("Workshop discovery contract", () => {
           : location;
         expect(path.isAbsolute(resolvedLocation)).toBe(true);
         expect(resolvedLocation).toBe(path.join(roots[2], "precedence-2", "SKILL.md"));
+        const capped = loadWorkspaceSkills(workspace, {
+          ...options,
+          config: {
+            ...config,
+            skills: {
+              ...config.skills,
+              limits: { maxCandidatesPerRoot: 2, maxSkillsLoadedPerSource: 1 },
+            },
+          },
+        }).map((entry) => entry.skill.name);
+        expect(capped).toContain("shared-procedure");
+        expect(capped).toContain("precedence-2");
+        expect(capped).not.toContain("surplus-procedure");
       },
     );
   });

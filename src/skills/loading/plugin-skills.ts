@@ -113,19 +113,30 @@ export function capturePluginSkillContributions(params: {
 export function capturePluginAgentSkillsDirs(params: {
   config?: OpenClawConfig;
   metadataSnapshot: PluginMetadataSnapshot;
-}): string[] {
+}): { dirName: string; pluginId?: string }[] {
   const contributions = iteratePluginRootContributions({
     metadataSnapshot: params.metadataSnapshot,
     config: params.config ?? {},
     contribution: "agentSkillsDir",
   });
-  return [...new Set([...contributions].flatMap(({ roots }) => roots))];
+  const directories = new Map<string, { dirName: string; pluginId?: string }>();
+  for (const { record, roots } of contributions) {
+    for (const dirName of roots) {
+      const existing = directories.get(dirName);
+      if (!existing) {
+        directories.set(dirName, { dirName, pluginId: record.id });
+      } else if (existing.pluginId !== record.id) {
+        delete existing.pluginId;
+      }
+    }
+  }
+  return [...directories.values()];
 }
 
 export function resolvePluginAgentSkillsDirs(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
-}): string[] {
+}): ReturnType<typeof capturePluginAgentSkillsDirs> {
   const workspaceDir = (params.workspaceDir ?? "").trim();
   if (!workspaceDir || params.config?.plugins?.enabled === false) {
     return [];

@@ -17,6 +17,7 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 
 /** @typedef {import("./generate-model-profile-base.mjs").ProfileSource} ProfileSource */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
 // default or expose a new built-in profile.
@@ -28,12 +29,23 @@ const profileSources = /** @type {const} */ ([
     { provider: "azure-speech", task: "speech-synthesis" },
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
+  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
+  [
+    "OPENAI_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
   [
     "OPENAI_REALTIME_TRANSCRIPTION",
     "extensions/openai/model-profiles/realtime-transcription.yml",
@@ -56,9 +68,29 @@ const profileSources = /** @type {const} */ ([
     { provider: "elevenlabs", task: "speech-synthesis" },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
+  [
+    "XAI_SPEECH",
+    "extensions/xai/model-profiles/speech.yml",
+    { provider: "xai", task: "speech-synthesis" },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  [
+    "VYDRA_SPEECH",
+    "extensions/vydra/model-profiles/speech.yml",
+    { provider: "vydra", task: "speech-synthesis" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
+  [
+    "MICROSOFT_SPEECH",
+    "extensions/microsoft/model-profiles/speech.yml",
+    { provider: "microsoft", task: "speech-synthesis" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
+  [
+    "VOLCENGINE_SPEECH",
+    "extensions/volcengine/model-profiles/speech.yml",
+    { provider: "volcengine", task: "speech-synthesis" },
+  ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
     "DEEPINFRA_SPEECH",
@@ -71,8 +103,17 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
+  [
+    "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
+    "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
+  ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  [
+    "XIAOMI_SPEECH",
+    "extensions/xiaomi/model-profiles/speech.yml",
+    { provider: "xiaomi", task: "speech-synthesis" },
+  ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   [
     "INWORLD_SPEECH",
@@ -163,12 +204,17 @@ function projectAudioDefaults(association, behavior) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
- * @param {AudioDefaultsAssociation} association
+ * @param {AudioDefaultsAssociation | ChatFallbackAssociation} association
  */
-function resolveAudioDefaults(profile, prepared, association) {
-  const { provider, task } = association;
+function resolvePluginLeaf(profile, prepared, association) {
+  const { provider } = association;
+  const task = "task" in association ? association.task : "chat";
+  const kind = task === "chat" ? "profile fallback" : "audio profile";
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
-  const classes = task === "speech-synthesis" ? undefined : [association.classId];
+  const classes =
+    "task" in association && association.task === "speech-synthesis"
+      ? undefined
+      : [association.classId];
   const applicability = {
     providers: [provider],
     runtimes: ["embedded"],
@@ -176,7 +222,7 @@ function resolveAudioDefaults(profile, prepared, association) {
     ...(classes ? { classes } : {}),
   };
   if ((classes && !classes[0]?.trim()) || !isDeepStrictEqual(profile.appliesTo, applicability)) {
-    throw new Error(`Invalid audio profile applicability: ${profileId}`);
+    throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
   const resolved = resolveAgentProfileV2(
     prepared,
@@ -191,8 +237,41 @@ function resolveAudioDefaults(profile, prepared, association) {
     resolved.requiredOwners.length ||
     resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
   ) {
-    throw new Error(`Unsupported audio profile ancestry or owner: ${profileId}`);
+    throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
   }
+  return resolved;
+}
+
+/**
+ * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
+ * @param {ChatFallbackAssociation["fallback"]} fallback
+ */
+function chatFallback(resolved, fallback) {
+  const cache = fallback === "cacheRetention";
+  const defaults = resolved.common?.behavior?.chat?.defaults;
+  const field = cache ? "cache/retention" : "reasoning/level";
+  const value = cache ? defaults?.cache?.retention : defaults?.reasoning?.level;
+  const expected = cache ? { cache: { retention: value } } : { reasoning: { level: value } };
+  const origin = resolved.origins[`/behavior/chat/defaults/${field}`];
+  if (
+    (!cache && fallback !== "defaultThinkingLevel") ||
+    value === undefined ||
+    !isDeepStrictEqual(resolved.common, { behavior: { chat: { defaults: expected } } }) ||
+    origin?.profileId !== resolved.profileId ||
+    origin.inherited ||
+    origin.kind !== "profile"
+  ) {
+    throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
+  }
+  return { suffix: cache ? "CACHE_RETENTION" : "DEFAULT_THINKING_LEVEL", value };
+}
+
+/**
+ * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
+ * @param {AudioDefaultsAssociation} association
+ */
+function audioDefaults(resolved, association) {
+  const { profileId } = resolved;
   const { section, mode, defaults } = projectAudioDefaults(association, resolved.common?.behavior);
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
@@ -295,40 +374,51 @@ export async function generateModelProfileModules(sources = profileSources) {
   const manifestDefaults = [];
   for (const { exportStem, source, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
-    if (manifestDefault && "task" in manifestDefault) {
+    if (manifestDefault && !("model" in manifestDefault)) {
+      const audio = "task" in manifestDefault;
+      const kind = audio ? "audio profile" : "profile fallback";
       const match = /^extensions\/([^/]+)\/model-profiles\/([^/]+)\.yml$/.exec(source);
       if (!match) {
-        throw new Error(`Invalid plugin audio profile source: ${source}`);
+        throw new Error(`Invalid plugin ${kind} source: ${source}`);
       }
       const manifest = JSON.parse(
         readFileSync(new URL(`extensions/${match[1]}/openclaw.plugin.json`, root), "utf8"),
       );
       // A plugin can own speech without offering a chat provider, or vice versa.
-      const providers = manifest.contracts?.[audioContracts[manifestDefault.task]];
+      const providers = audio
+        ? manifest.contracts?.[audioContracts[manifestDefault.task]]
+        : manifest.providers;
       if (
         manifest.id !== match[1] ||
         !Array.isArray(providers) ||
         !providers.includes(manifestDefault.provider)
       ) {
-        throw new Error(`Invalid plugin audio profile owner: ${source}`);
+        throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
       const target = source.replace(/\.yml$/, ".generated.ts");
       if (outputs.has(target)) {
         throw new Error(`Duplicate model profile output ${target} from ${source}`);
       }
-      const defaults = resolveAudioDefaults(profile, prepared, manifestDefault);
+      const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
+      const { suffix, value } = audio
+        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
+        : chatFallback(resolved, manifestDefault.fallback);
       outputs.set(
         target,
         await formatDefaultTable(
           target,
           [
             header,
-            `export const ${exportStem}_DEFAULTS = ${JSON.stringify(defaults)} as const;`,
+            `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
             "",
           ].join("\n"),
         ),
       );
-      continue;
+      // Standalone calls need the same scalar as the prepared host profile.
+      // Only audio leaves are private to the plugin.
+      if (audio) {
+        continue;
+      }
     }
     const target = `${profileDir}/${name}.generated.ts`;
     if (outputs.has(target)) {
@@ -346,7 +436,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         "",
       ].join("\n"),
     );
-    if (!manifestDefault) {
+    if (!manifestDefault || !("model" in manifestDefault)) {
       continue;
     }
 
@@ -375,7 +465,10 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       if (
-        manifestDefaults.some((entry) => entry.pluginId === manifest.id && entry.model === model)
+        manifestDefaults.some(
+          (entry) =>
+            entry.pluginId === manifest.id && entry.provider === provider && entry.model === model,
+        )
       ) {
         throw new Error(
           `Duplicate manifest default for ${model} in ${manifestPath} from ${source}`,

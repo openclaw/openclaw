@@ -412,9 +412,10 @@ of the selected agent. Agents create and update these skills themselves; every
 change applies immediately and saves the previous version first. See
 [Skill Workshop](/tools/skill-workshop).
 
-Ordinary `skills list` and `skills info` include all valid live Workshop skills,
-without the candidate or load-count caps used for general filesystem roots.
-Per-file validation and eligibility requirements still apply.
+Ordinary `skills list` and `skills info` include all valid direct skills in Skill
+Workshop’s own, unshared folder without a count cutoff. Grouped skills and other
+plugins’ per-agent folders keep their existing discovery limits. Per-file
+validation and eligibility requirements still apply.
 
 ```bash
 openclaw skills workshop list

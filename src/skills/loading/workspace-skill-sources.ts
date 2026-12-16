@@ -91,7 +91,7 @@ export type WorkspaceSkillSourcePlanOptions = {
   pluginSkillsDir?: string;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   pluginSkillRoots?: ReturnType<typeof resolvePluginSkillRoots>;
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: ReturnType<typeof resolvePluginAgentSkillsDirs>;
 };
 
 export function resolveWorkspaceSkillSourcePlan(
@@ -155,11 +155,12 @@ export function resolveWorkspaceSkillSourcePlan(
       }
     }
     if (opts?.config && opts.agentId) {
-      for (const dirName of agentSkillsDirs) {
+      for (const { dirName, pluginId } of agentSkillsDirs) {
         roots.push({
           dir: resolveAgentSkillsRoot({ config: opts.config, agentId: opts.agentId, dirName }),
           source: "openclaw-workshop",
           tier: "workshop",
+          pluginId,
         });
       }
     }

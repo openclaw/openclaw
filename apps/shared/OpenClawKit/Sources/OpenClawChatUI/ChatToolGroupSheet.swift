@@ -480,7 +480,10 @@ private struct ChatToolStepDetail: View {
                         copyLabel: self.step.isCommand ? "Copy command" : "Copy input",
                         text: input)
                 }
-                if let output = self.step.output { self.block(title: "Output", copyLabel: "Copy output", text: output) }
+                if let output = self.step.output {
+                    self.block(title: "Output", copyLabel: "Copy output", text: output)
+                    if self.step.item.isCatalogTruncated { ChatCatalogCutoffLabel() }
+                }
                 if let launch = self.step.item.sessionLaunch, launch.phase == .succeeded, let key = launch.childKey {
                     Button { self.openChat(key) } label: { Text("Open chat").font(OpenClawChatTypography.body) }
                 }
