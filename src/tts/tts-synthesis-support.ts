@@ -176,10 +176,14 @@ export async function acquireTtsRequest(
           requested.add(canonical);
         }
       }
+      const resolvedProviders = [
+        ...providers,
+        ...[...lookups.values()].filter((provider) => provider !== undefined),
+      ];
       const providerRegistry: TtsProviderRegistry = {
         ...createSpeechProviderRegistry({
           getProvider: (providerId) => lookups.get(providerId),
-          listProviders: () => providers,
+          listProviders: () => resolvedProviders,
         }),
         runtimeConfig: cfg,
       };
