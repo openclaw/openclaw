@@ -216,7 +216,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_SPEECH",
     "extensions/minimax/model-profiles/speech.yml",
-    { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
+    {
+      provider: "minimax",
+      task: "speech-synthesis",
+      speed: [0.5, 2],
+      outputFormats: ["mp3", "wav"],
+    },
   ],
   ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
   [
