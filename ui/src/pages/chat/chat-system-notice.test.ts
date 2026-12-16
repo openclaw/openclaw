@@ -239,6 +239,9 @@ it("keeps repair instructions out of pending and saved chat while preserving quo
   };
   expect(render([], pending(message))).toEqual([]);
   expect(render([message], [])).toEqual([]);
+  const title = "“Inbox watch” requested a repair";
+  const notice = { role: "custom", customType: "cron-failure-repair", content: title, timestamp: 1 };
+  expect(render([notice], [])).toMatchObject([{ kind: "notice", failure: true, text: title }]);
   expect(render([{ ...baseMessage, content: message.content }], [])).toMatchObject([
     { kind: "group", role: "user" },
   ]);

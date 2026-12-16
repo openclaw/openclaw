@@ -115,6 +115,8 @@ function skippedFileNames(text: string) {
 export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
   const details = asRecord(raw.details);
   switch (raw.customType) {
+    case "cron-failure-repair":
+      return failure(text, t("chat.systemNotice.reviewAutomation"));
     case "session-snooze-failed":
       return details?.outcome === "failed" || text.startsWith("The requested snooze time")
         ? failure(t("chat.systemNotice.snooze"), t("chat.systemNotice.snoozeAgain"))

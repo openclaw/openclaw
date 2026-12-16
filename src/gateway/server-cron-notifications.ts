@@ -113,10 +113,13 @@ async function runGatewayCronFailureRepair(
       sessionKey: request.sessionKey,
       context,
     });
+    const name = normalizeOptionalString(job.name);
+    const label = name && name !== job.id ? `“${name}”` : "An automation";
     const receipt = enqueueSessionEventForHost(request.message, {
       agentId,
       sessionKey: request.sessionKey,
       source: "cron_failure_repair",
+      sourceSummary: `${label} requested a repair`,
       contextKey: `cron-failure-repair:${request.repairId}`,
       expectedTarget: target,
       suppressErrorDelivery: true,
