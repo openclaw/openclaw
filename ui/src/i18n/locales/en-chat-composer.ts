@@ -223,7 +223,8 @@ const catalog = {
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
       resume: "Resume",
-      clearPaused: "Clear",
+      resumePaused: "Resume paused",
+      clearPaused: "Clear paused",
       clearPausedQueue: "Clear paused messages",
       removeQueuedMessage: "Remove queued message",
       reorderQueuedMessage: "Reorder queued message with the arrow keys",
@@ -237,6 +238,8 @@ const catalog = {
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
+        somePausedByStop: "{count} paused",
+        paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
         sending: "Sending…",
