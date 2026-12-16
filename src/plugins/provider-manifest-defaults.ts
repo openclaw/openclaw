@@ -18,15 +18,21 @@ const manifestDefaults = Symbol("manifestDefaults");
 type DefaultOrigin = { [profileDefaultOrigin]?: ProfileDefaultSource };
 type DefaultsCarrier = { [manifestDefaults]?: PluginManifestModelDefaults };
 
-/** Whether the current compat object retains its admitted profile-default source. */
-export function hasProfileDefaultOrigin(
-  compat: { defaultThinkingLevel?: string } | null | undefined,
-): boolean {
+type ProfileCompat = { defaultThinkingLevel?: string } | null | undefined;
+
+function profileDefaultSource(compat: ProfileCompat) {
   // SAFETY: Read only the optional private symbol issued or restored by this module.
-  return Boolean((compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin]);
+  return (compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin];
 }
 
-/** Preserve only the winning scalar's origin, including when another source deletes it. */
+export function hasProfileDefaultOrigin(compat: ProfileCompat): boolean {
+  return Boolean(profileDefaultSource(compat));
+}
+
+export function isCatalogOnlyProfileDefault(compat: ProfileCompat): boolean {
+  return profileDefaultSource(compat)?.scope === "catalog";
+}
+
 export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
   target: T,
   source: ModelCatalogCompatConfig | undefined,
@@ -49,27 +55,51 @@ export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | un
   return (origin ? { ...values, [profileDefaultOrigin]: origin } : values) as T;
 }
 
-/** Prepare only generated associations for a bundled manifest's admitted catalog entry. */
 export function prepareProviderManifestModelDefaults(params: {
   pluginId: string;
   origin: string;
+  officialProviders?: readonly string[];
   providerCatalogEntry?: string;
   providerDiscoverySource?: string;
   modelCatalog?: ModelCatalog;
 }): { modelCatalog?: ModelCatalog; defaults?: PluginManifestModelDefaults } {
-  const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
-  const selected =
-    params.origin === "bundled" && params.providerDiscoverySource
-      ? associations.filter(
-          (entry) =>
-            entry.pluginId === params.pluginId &&
-            entry.providerCatalogEntry === params.providerCatalogEntry,
-        )
-      : [];
-  if (selected.length === 0 || !params.modelCatalog) {
-    return { modelCatalog: params.modelCatalog };
+  const { modelCatalog, providerCatalogEntry, providerDiscoverySource } = params;
+  const bundled = params.origin === "bundled";
+  if (
+    (!bundled &&
+      ((params.origin !== "global" && params.origin !== "config") ||
+        !params.officialProviders?.length)) ||
+    !modelCatalog?.providers ||
+    (providerCatalogEntry === undefined
+      ? providerDiscoverySource !== undefined
+      : !providerCatalogEntry || !providerDiscoverySource?.trim())
+  ) {
+    return { modelCatalog };
   }
-  const providers = { ...params.modelCatalog.providers };
+  const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  const selected = associations.filter((entry) => {
+    if (
+      entry.pluginId !== params.pluginId ||
+      (bundled || providerCatalogEntry === undefined
+        ? entry.providerCatalogEntry
+        : entry.packagedProviderCatalogEntry) !== providerCatalogEntry ||
+      (!bundled && !params.officialProviders?.includes(entry.provider))
+    ) {
+      return false;
+    }
+    const models = modelCatalog.providers?.[entry.provider]?.models;
+    if (bundled && providerCatalogEntry !== undefined) {
+      return models?.some((model) => model.id === entry.model);
+    }
+    const rows = models?.filter((model) => model.id === entry.model);
+    return (
+      rows?.length === 1 && rows[0]?.compat?.defaultThinkingLevel === entry.defaultThinkingLevel
+    );
+  });
+  if (selected.length === 0) {
+    return { modelCatalog };
+  }
+  const providers = { ...modelCatalog.providers };
   const defaults: Record<string, ProviderManifestModelDefaults> = {};
   for (const provider of new Set(selected.map((entry) => entry.provider))) {
     const catalog = providers[provider];
@@ -78,15 +108,14 @@ export function prepareProviderManifestModelDefaults(params: {
     }
     const models = selected
       .filter((entry) => entry.provider === provider)
-      .flatMap((entry) => {
-        if (!catalog.models.some((model) => model.id === entry.model)) {
-          return [];
-        }
+      .map((entry) => {
         const compat = Object.freeze({
           defaultThinkingLevel: entry.defaultThinkingLevel,
-          [profileDefaultOrigin]: Object.freeze({ ...entry }),
+          [profileDefaultOrigin]: Object.freeze(
+            bundled ? { ...entry } : { ...entry, scope: "catalog" as const },
+          ),
         });
-        return [Object.freeze({ id: entry.model, compat })];
+        return Object.freeze({ id: entry.model, compat });
       });
     defaults[provider] = Object.freeze({ models: Object.freeze(models) });
     providers[provider] = {
@@ -97,7 +126,6 @@ export function prepareProviderManifestModelDefaults(params: {
           return model;
         }
         const projected = projectModelProfileDefaultValue(model, owned.compat.defaultThinkingLevel);
-        // The projection owns both copies, so attaching provenance cannot mutate the manifest.
         Object.assign(projected.compat!, {
           [profileDefaultOrigin]: owned.compat[profileDefaultOrigin],
         });
@@ -106,7 +134,7 @@ export function prepareProviderManifestModelDefaults(params: {
     };
   }
   return {
-    modelCatalog: { ...params.modelCatalog, providers },
+    modelCatalog: { ...modelCatalog, providers },
     defaults: Object.freeze(defaults),
   };
 }
@@ -125,7 +153,6 @@ export function readProviderManifestModelDefaults(provider: {
   return (provider as DefaultsCarrier)[manifestDefaults]?.[normalizeProviderId(provider.id)];
 }
 
-/** Explicit profiles and effort declarations own their default, even when the scalar is unchanged. */
 export function mergeProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
   target: T,
   base: ModelCatalogCompatConfig | undefined,
@@ -139,7 +166,6 @@ export function mergeProfileDefaultOrigin<T extends ModelCatalogCompatConfig | u
   return copyProfileDefaultOrigin(target, overridesDefault ? override : base);
 }
 
-/** Normalization may rebuild compat; reattach only the exact, unambiguous input row's origin. */
 export function copyProfileDefaultOrigins<
   T extends { id: string; compat?: ModelCatalogCompatConfig },
 >(rows: T[], sources: readonly { id: string; compat?: ModelCatalogCompatConfig }[]): T[] {
@@ -153,15 +179,13 @@ export function copyProfileDefaultOrigins<
   });
 }
 
-/** Capture only issued origin objects; values and model identifiers never establish provenance. */
 export function captureProfileDefaultSources(
   targets: readonly (ModelCatalogCompatConfig | undefined)[],
 ): readonly ProfileDefaultSource[] {
   return Object.freeze([
     ...new Set(
       targets.flatMap((target) => {
-        // SAFETY: Read only the optional private symbol; absence produces no captured source.
-        const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+        const source = profileDefaultSource(target);
         return source ? [source] : [];
       }),
     ),
@@ -174,8 +198,7 @@ export function captureProfileDefaultBindings(
 ): readonly ProfileDefaultBinding[] {
   const indices = new Map(sources.map((source, index) => [source, index]));
   return [...new Set(targets)].flatMap((target) => {
-    // SAFETY: Read only the optional private symbol, then require its exact captured identity.
-    const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+    const source = profileDefaultSource(target);
     if (!source || !target) {
       return [];
     }
@@ -187,7 +210,6 @@ export function captureProfileDefaultBindings(
   });
 }
 
-/** Trusted worker envelopes preserve target references; only the captured table can restore origin. */
 export function restoreProfileDefaultBindings(
   sources: readonly ProfileDefaultSource[],
   bindings: readonly ProfileDefaultBinding[],
@@ -197,7 +219,6 @@ export function restoreProfileDefaultBindings(
     if (!Number.isInteger(sourceIndex) || !source) {
       throw new Error("Unknown profile default source in catalog worker result");
     }
-    // Metadata and configured rows can share a target already restored and frozen by metadata.
     // SAFETY: Only compare the optional private symbol with the validated captured table entry.
     if ((target as DefaultOrigin)[profileDefaultOrigin] !== source) {
       Object.assign(target, { [profileDefaultOrigin]: Object.freeze(source) });

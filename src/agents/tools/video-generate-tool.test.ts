@@ -44,6 +44,7 @@ import * as videoGenerateBackground from "./media-generate-background.js";
 import {
   defineMediaGenerationCancellationTests,
   defineMediaGenerationDuplicateTests,
+  defineMediaGenerationReferenceIdentityTests,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 import { createVideoGenerateStatusActionResult } from "./video-generate-tool.actions.js";
@@ -728,6 +729,28 @@ describe("createVideoGenerateTool", () => {
         progressSummary: "Generated 1 video",
       },
     ],
+  });
+
+  defineMediaGenerationReferenceIdentityTests({
+    kind: "video",
+    primary: "video-plugin/vid-v1",
+    references: ["image", "video", "audio"],
+    tasks: taskExecutorMocks,
+    createTool: createTaskTool,
+    requesterOrigin: { channel: "discord", to: "channel:1" },
+    setupProviders: () => {
+      mockVideoPluginProvider({
+        imageToVideo: { enabled: true, maxInputImages: 1 },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+        maxInputAudios: 1,
+      });
+      wakeCompletion();
+      return mockGeneratedVideo({
+        provider: "video-plugin",
+        model: "vid-v1",
+        videos: [{ url: "https://example.test/proof.mp4", mimeType: "video/mp4" }],
+      });
+    },
   });
 
   const duration = { requested: 5, applied: 6, supportedValues: [4, 6, 8] };

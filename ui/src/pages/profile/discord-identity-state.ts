@@ -126,7 +126,6 @@ export class DiscordIdentityState {
     const accountId = this.accountId;
     const nonce = crypto.randomUUID();
     const cookie = "openclaw-channel-link-" + nonce;
-    // Written before leaving this authenticated browser. The OAuth callback requires it.
     document.cookie =
       cookie +
       "=" +

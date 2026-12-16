@@ -1,18 +1,14 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/mention-inbox-reconnect-measure.ts
-// Real mentions.list handler, SQLite worker, profiles, sharing and projection; no WebSocket.
-// Compare --owner <saved mention-inbox.ts> and --targets <saved mention-inbox-targets.ts>.
-// --profile <absolute prefix> captures cold main/worker CPU; --allocation also samples heap.
-// Run five serial A/A/B cold processes; profiling/allocation runs are separate from timing.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { MentionStoreSource } from "../../src/gateway/mention-inbox-store.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import { GatewayBenchWorkerProfiler } from "../lib/gateway-bench-worker-profile.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -76,7 +72,6 @@ registerHooks({
       )
         ? ""
         : "  ";
-      // Strip types first, then instrument the named owner body at its closing indentation.
       const pattern = new RegExp(`(function ${name}\\([^]*?\\)\\s*\\{)([^]*?)(\\n${indent}\\})`);
       assert(pattern.test(text), `missing stage ${name}`);
       text = text.replace(
@@ -115,7 +110,6 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
   const catalog = await prepareUserProfileCatalog();
   const now = Date.now();
   const keys = Array.from({ length: 3000 }, (_, i) => `agent:main:reconnect-${i}`);
-  // Offline fixture construction, before the inbox acquires any session readers.
   runOpenClawAgentWriteTransaction(
     (database) => {
       keys.forEach((sessionKey, i) =>
@@ -303,9 +297,7 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
     let allocatedBytes: number | undefined;
     if (values.allocation) {
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-        node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-      allocatedBytes = bytes(profile.head);
+      allocatedBytes = sumSampledHeapBytes(profile.head);
     }
     console.log(
       JSON.stringify({

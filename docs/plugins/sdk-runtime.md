@@ -89,6 +89,19 @@ waiting, and `resolveAgentRunLifecycleTerminalFacts({ phase, data })` classifies
 success, failure, cancellation, and timeout. Match the event's session and run
 identity before updating plugin state. These helpers grant no execution authority.
 
+## Exec approval waits
+
+When a Gateway-host exec waits for approval inside the run, the `lifecycle`
+stream publishes `phase: "waiting-approval"` with `approvalId`, `toolCallId`,
+`command` and `host`, matching the command and host fields of the `approval`
+stream's `requested` event for handed-off approvals. Show that command rather
+than rebuilding it from earlier `tool` events. The matching
+`phase: "approval-resolved"` event carries only `approvalId` and `toolCallId`.
+With `payload: "metadata"`, strings longer than 256 characters, including long
+commands, are dropped. Gateway clients subscribed in narration mode receive the
+wait and the `approval` stream's `requested` event without `command`, just as
+they receive tool events without arguments.
+
 ## Reply session initialization conflicts
 
 Use `isReplySessionInitConflictError(error)` from

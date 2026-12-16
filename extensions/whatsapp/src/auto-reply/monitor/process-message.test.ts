@@ -14,6 +14,7 @@ const {
   inboundInfoMock,
   inboundDebugMock,
   dmRouteTargetMock,
+  senderIdentityMock,
 } = vi.hoisted(() => ({
   resolvePolicyMock: vi.fn(),
   isControlCommandMessageMock: vi.fn(() => false),
@@ -26,6 +27,10 @@ const {
   inboundInfoMock: vi.fn(),
   inboundDebugMock: vi.fn(),
   dmRouteTargetMock: vi.fn<() => string | null>(() => null),
+  senderIdentityMock: vi.fn((): { name: string; e164: string; lid?: string } => ({
+    name: "Alice",
+    e164: "+15550002222",
+  })),
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
@@ -77,7 +82,7 @@ vi.mock("../../identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../identity.js")>()),
   getPrimaryIdentityId: () => null,
   getSelfIdentity: () => ({ e164: "+15550001111" }),
-  getSenderIdentity: () => ({ name: "Alice", e164: "+15550002222" }),
+  getSenderIdentity: senderIdentityMock,
 }));
 
 vi.mock("../loggers.js", async (importOriginal) => ({
@@ -119,6 +124,8 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
 }));
 
 import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveWhatsAppGroupToolPolicy } from "../../group-policy.js";
 import { attachWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import { prepareWhatsAppInboundContext } from "./inbound-dispatch.js";
 import { blockedAdmission, createMonitorContext } from "./monitor.test-support.js";
@@ -200,6 +207,7 @@ describe("processMessage inbound context", () => {
     inboundInfoMock.mockClear();
     inboundDebugMock.mockClear();
     dmRouteTargetMock.mockReset().mockReturnValue(null);
+    senderIdentityMock.mockReset().mockReturnValue({ name: "Alice", e164: "+15550002222" });
     clearInternalHooks();
   });
 
@@ -313,6 +321,34 @@ describe("processMessage inbound context", () => {
     expect(inboundInfoMock).toHaveBeenCalledWith(
       expect.stringContaining(`${combinedBody.length} chars`),
     );
+  });
+
+  it("keeps a LID toolsBySender deny once the number behind the LID is known", async () => {
+    const lid = "777000111@lid";
+    senderIdentityMock.mockReturnValue({ name: "Alice", e164: "+15550002222", lid });
+    let context: MsgContext | undefined;
+    await callProcessMessage({
+      dispatchReplyFromConfig: async ({ ctx }) => {
+        context = ctx;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
+    });
+
+    expect(context?.SenderId).toBe("+15550002222");
+    expect(
+      resolveWhatsAppGroupToolPolicy({
+        cfg: {
+          channels: {
+            whatsapp: {
+              groups: { [GROUP_JID]: { toolsBySender: { [`id:${lid}`]: { deny: ["exec"] } } } },
+            },
+          },
+        },
+        groupId: GROUP_JID,
+        senderId: context?.SenderId,
+        senderAliases: context?.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
   });
 
   it("keeps only group messages received after the turn read its history", async () => {
@@ -501,7 +537,6 @@ describe("processMessage inbound context", () => {
     expect(runParams.raw).not.toHaveProperty("admission");
   });
 
-  // WhatsApp setup completes on this report, so group traffic and failed turns must not make it.
   it.each([
     { name: "a direct message the agent handled", group: false, fails: false, reported: 1 },
     { name: "a group message the agent handled", group: true, fails: false, reported: 0 },

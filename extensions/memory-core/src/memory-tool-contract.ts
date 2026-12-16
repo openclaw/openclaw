@@ -81,7 +81,6 @@ export function resolveMemoryToolContext(options: MemoryToolOptions) {
     config: cfg,
     agentId: options.agentId,
   });
-  // Tool schemas and guidance need source policy; provider validation belongs to execution.
   const settings = resolveMemorySearchIndexConfig(cfg, agentId);
   return settings
     ? {
@@ -120,7 +119,6 @@ export const MEMORY_SEARCH_TOOL_CONTRACT = {
       return args;
     }
     const normalized = { ...params };
-    // Precedence: maxResults > max_results > limit, even for invalid values validation must reject.
     for (const [alias, key] of aliases) {
       if (Object.hasOwn(normalized, alias) && !Object.hasOwn(normalized, key)) {
         normalized[key] = normalized[alias];
@@ -156,8 +154,6 @@ export function buildMemoryPromptSection({
     return [];
   }
 
-  // Recall triggers and disclosure limits stay eager: Code Mode may defer tool descriptions.
-  // Retrieval recipes live in those descriptions.
   const guidance = hasMemorySearch
     ? "Answer needs prior work, decisions, dates, people, preferences, or todos absent from this turn? Run memory_search; skip when supplied context or the task's files answer it."
     : "When an answer depends on prior work, decisions, dates, people, preferences, or todos not in this turn and points to a memory file, use memory_get. Skip it when supplied context fully answers.";
@@ -169,13 +165,31 @@ export function buildMemoryPromptSection({
   ];
 }
 
-/** Ask agents to tag repository-specific curated entries with the run's safe project key. */
-export function buildProjectMemoryWriteInstruction(projectKey: string | undefined): string[] {
-  // Keys become HTML comments in curated Markdown, so line breaks or angle brackets are unsafe.
-  return projectKey && !/[\r\n<>]/u.test(projectKey)
-    ? [
-        `For every repository-specific memory entry you write, add <!-- project: ${projectKey} --> on the same line. Do not project-scope user-level preferences, standing intents, or facts that are not specific to this repository.`,
-        "",
-      ]
-    : [];
+export function buildMemoryFileInstructions({
+  availableTools,
+  projectKey,
+}: Parameters<MemoryPromptSectionBuilder>[0]): string[] {
+  const lines: string[] = [];
+  const canWrite = ["write", "edit", "apply_patch"].some((name) => availableTools.has(name));
+  const canRead = ["read", "memory_search", "memory_get"].some((name) => availableTools.has(name));
+  if (canRead || canWrite) {
+    lines.push(
+      "## Memory files",
+      "Use MEMORY.md only in direct chats with your human, never in group or shared chats.",
+    );
+    if (canWrite) {
+      lines.push(
+        "When asked to remember something, write it to a memory file before confirming the save. Read a memory file before you edit it, and write concrete updates, never placeholders.",
+        "Use memory/YYYY-MM-DD.md for daily notes and preference history, USER.md for current preferences, and MEMORY.md for durable facts and decisions. Periodically fold stable notes into those files and remove stale entries.",
+      );
+    }
+    lines.push("");
+  }
+  if (projectKey && !/[\r\n<>]/u.test(projectKey)) {
+    lines.push(
+      `For every repository-specific memory entry you write, add <!-- project: ${projectKey} --> on the same line. Do not project-scope user-level preferences, standing intents, or facts that are not specific to this repository.`,
+      "",
+    );
+  }
+  return lines;
 }

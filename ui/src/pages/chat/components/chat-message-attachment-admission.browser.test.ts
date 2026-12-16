@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-fixtures.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
@@ -9,14 +10,7 @@ import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
-beforeAll(async () => {
-  if (browserMode) {
-    await import("../../../lib/chat/pasted-text-excerpt.ts");
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
+beforeAll(() => import("../../../lib/chat/pasted-text-excerpt.ts"));
 
 function admissionHarness(label: string, body?: string, withSidebar = false) {
   const metadata = createDeferred<Response>();
@@ -87,7 +81,7 @@ function admissionHarness(label: string, body?: string, withSidebar = false) {
 
 const available = (mediaTicket: string) => Response.json(mediaTicketPayload(mediaTicket, 300_000));
 
-describe.runIf(browserMode)("attachment keyboard admission", () => {
+describe("attachment keyboard admission", () => {
   it.each([true, false])("retains Tab focus through metadata, sidebar=%s", async (withSidebar) => {
     const harness = admissionHarness("keyboard.pdf", undefined, withSidebar);
     const { target, after, onOpenSidebar, metadata } = harness;

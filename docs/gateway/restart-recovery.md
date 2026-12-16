@@ -21,15 +21,26 @@ replay the old execution. For a captured interrupted turn, the shutdown marker
 retains its original requester's bounded authentication source. Startup revalidates
 that source and current session access before admitting the continuation; a shared
 session's owner or another participant cannot replace it. A revoked or unavailable
-source fails recovery rather than falling back to another person. Older markers
-without a captured source record a visible refusal and require a new message.
+source fails recovery rather than falling back to another person. If a subagent's
+restart marker omitted the source, the Gateway can use the requester recorded for
+that exact original child run. It checks the requester's current access before
+resuming. Runs without a recoverable source record a visible refusal and require
+a new message.
+
+If the Gateway stops while an agent is processing a subagent result, the agent
+can continue from the result already saved in its chat history.
+
+Once the Gateway commits to draining for a stop or restart, it stops starting or
+automatically restarting channels, before it begins closing resources. This does
+not change how running channels clean up or how accepted replies settle.
 
 During startup, the Gateway logs an outcome for each recovery candidate under
 `restart-resume`. The summary counts resumed, skipped, and parked sessions after
-the Gateway has processed their restart markers. A resumed outcome means the
-continuation input was accepted. A parked outcome identifies a surviving yield
-wake. Queued inputs from before the restart can still be replaying when the
-summary appears.
+the Gateway processes their restart markers and attempts to restore retained
+queued inputs. A resumed outcome means the continuation input was accepted. A
+parked outcome identifies a surviving yield wake. Skipped outcomes distinguish
+a completed run, a superseded marker, and an interrupted run outside the legacy
+recovery rules.
 
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
@@ -304,9 +315,10 @@ consumes each eligible persisted run identity once; retrying a retained interval
 cannot resume that same run again.
 
 Startup opens external input after recovery discovery installs each session's
-admission wait. Recovery admission continues in the background: a fresh turn for
-a recovering session waits until its resume input and retained FIFO inputs own
-their ordinary queue slots. Other sessions in the same agent can proceed.
+admission wait. A fresh turn for a recovering session moves that session ahead
+of background recovery. It waits until its resume input and retained FIFO inputs
+own their ordinary queue slots. Sessions without retained inputs can proceed
+while recovery runs.
 Incoming session events wait before reserving their FIFO position, so they cannot
 block the recovery input that must precede them. A shutdown marker still resumes
 the interrupted work when shutdown left the session marked as killed, even when
@@ -414,9 +426,17 @@ names and executable strings are bounded to 255 characters and JSON escaped. On 
 which supervisors count as a clean stop. A non-zero status, which can be a
 supervisor restart instruction, and Windows keep the report only. A recorded
 cleanup rejection with status `1` and no retained work uses `SIGUSR2` after one second,
-so supervisors observe failure; logs and any stability bundle preserve the reason. Pending persistence or
-retained resources still keep the hard deadline. A duplicate `SIGTERM` during shutdown is
-logged once and ignored. That signal exit is accepted, and the supervisor starts
+so supervisors observe failure; logs and any stability bundle preserve the reason. A cleanup
+step that overran its grace stops holding the process once it settles. Pending state
+persistence keeps the hard deadline and logs
+`state custody release is waiting for restart.close.persistence`; the Gateway waits for
+pending writes before it releases state custody or exits, with the request's hard deadline as
+the final fallback. Once state custody is released and no update handoff can
+still need this process, the native hard-exit watchdog is rearmed for 15 seconds, enough for
+the final drain. A planned restart first writes its boot outcome. Unsettled cleanup, a
+blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names the close
+steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
+ignored. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
 
 A previously recorded supervisor cleanup failure is reported as retained resources
@@ -774,6 +794,10 @@ handoff. Each parked session has one bounded startup log line with its agent,
 session key, and `yield-waiting` reason. The restart summary's `parked` count
 describes these retained waits, independently of conversation environment cleanup.
 
+When a child wakes the requester, that turn can finish while other children are
+still working. After a restart, those children can still wake the requester
+through their saved completion custody.
+
 A requester yielded for children that restart stopped keeps the ordinary root
 recovery path. Its single resume input reconciles the stopped children's work;
 it is not re-parked waiting for their old executions. A stopped child also needs
@@ -793,8 +817,8 @@ When the requester's access has ended (its saved grant or access record is gone,
 or its profile was deleted), startup settles that child's delivery once instead of
 retrying it at every restart. The run record keeps
 the result with the delivery marked discarded. The requesting chat, and no other,
-gets one notice: "I did not deliver a background task's result. The access of the
-person who started it has ended. Ask them or a Gateway admin to restore that access,
+gets one notice: "OpenClaw did not deliver a background task's result. The access of
+the person who started it has ended. Ask them or a Gateway admin to restore that access,
 then start the task again." Results whose latest recorded time (result capture,
 end, or delivery attempt; creation time only when nothing later exists) is more
 than 7 days old settle without a notice; the Gateway logs one count per recovery

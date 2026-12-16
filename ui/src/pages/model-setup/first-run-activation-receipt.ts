@@ -32,7 +32,6 @@ export function subscribeFirstRunActivationCleared(
   };
 }
 
-/** The agent is the selection of the surface that started the activation. */
 type ActivationContext = Pick<ApplicationContext, "gateway"> & {
   agentSelection: { state: { selectedId: string | null } };
 };
@@ -72,8 +71,6 @@ function activationOwner(
     if (!explicitAuth && !deviceToken) {
       return null;
     }
-    // The existing high-entropy device key keeps this auth-bound receipt from
-    // becoming a standalone, offline verifier for a Gateway token or password.
     const values = [
       receipt.gatewayUrl,
       receipt.agentId,
@@ -107,8 +104,6 @@ function activationOwner(
 
 function clearReceipt(storage: Storage, expected?: FirstRunActivationReceipt | null): void {
   try {
-    // Late cancellation may only remove its captured receipt, never validate
-    // a replacement against the cancelled operation's old authentication context.
     const previous = storage.getItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
     if (expected === undefined || (expected && previous === JSON.stringify(expected))) {
       storage.removeItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
@@ -118,9 +113,7 @@ function clearReceipt(storage: Storage, expected?: FirstRunActivationReceipt | n
         }
       }
     }
-  } catch {
-    // Disabled or quota-blocked browser storage must never block onboarding.
-  }
+  } catch {}
 }
 
 export function readFirstRunActivationReceipt(
@@ -133,8 +126,6 @@ export function readFirstRunActivationReceipt(
   }
   try {
     const raw = storage.getItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
-    // An in-flight owner may validate only its own stored receipt. A replacement
-    // belongs to another context and must not be validated or removed here.
     if (!raw || (expected && raw !== JSON.stringify(expected))) {
       return null;
     }
@@ -229,7 +220,6 @@ export function clearFirstRunActivationReceipt(expected?: FirstRunActivationRece
   }
 }
 
-/** A cheap kind check before an owner validates the record against its connection. */
 export function hasFirstRunActivationReceipt(kind: string): boolean {
   try {
     const raw = getSafeLocalStorage()?.getItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);

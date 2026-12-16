@@ -37,7 +37,6 @@ function isControlUiPublicSessionPath(pathname: string, basePath: string): boole
   );
 }
 
-/** One HTTP-server lifetime for public document work and protected app handoffs. */
 export function createControlUiSessionRoutes(options: {
   controlUiBasePath: string;
   controlUiRoot?: ControlUiRootState;
@@ -60,7 +59,6 @@ export function createControlUiSessionRoutes(options: {
       if (!pathname.startsWith(`${basePath}/chat/`) || pathname === `${basePath}/chat/`) {
         return false;
       }
-      // Catalog links address external provider threads, not persisted publications.
       const target = parseControlUiSessionPath(pathname, basePath);
       const query = new URL(rawUrl ?? pathname, "http://localhost").searchParams;
       return !(
@@ -91,8 +89,6 @@ export function createControlUiSessionRoutes(options: {
       const context = options.getGatewayRequestContext?.();
       const projection = getSessionRowProjection(context);
       const serveApp = async (path: string, isCurrent?: () => boolean) => {
-        // Select only the SPA document and preloads, never another HTTP handler.
-        // Authenticated handoffs additionally recheck their live authority.
         const originalUrl = req.url;
         req.url = path;
         try {
@@ -202,8 +198,6 @@ export function createControlUiSessionRoutes(options: {
         if (!secureIngress) {
           return unavailable(404);
         }
-        // A truthful HEAD would still need authorization, transcript I/O, projection, and
-        // rendering to compute the GET status and length. Refuse it instead of doing that work.
         if (req.method === "HEAD") {
           if (isCard) {
             return unavailable(404);

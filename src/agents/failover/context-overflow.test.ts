@@ -7,7 +7,6 @@ import {
 } from "./classify.js";
 import { isContextOverflowError } from "./context-overflow.js";
 
-// Groq states both numbers in the refusal, so the two shapes are separable by wording alone.
 const GROQ_OVERSIZED_REQUEST_413 =
   "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
   "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
@@ -18,9 +17,6 @@ const OMLX_PREFILL_MEMORY_MESSAGES = [
 ] as const;
 describe("isProviderRequestSizeCeilingError", () => {
   it("does not read an RPM pair when TPM is only mentioned elsewhere", () => {
-    // Groq states the throttled unit in the same clause as its figures. A message whose only
-    // stated pair is denominated in requests, with TPM named somewhere else, would otherwise
-    // compare a request count against a token budget and end a session waiting would clear.
     expect(
       isProviderRequestSizeCeilingError(
         "429 Rate limit reached for model `openai/gpt-oss-120b` in organization `org_x` on " +
@@ -31,7 +27,6 @@ describe("isProviderRequestSizeCeilingError", () => {
   });
 
   it("reads the token pair when a request count is stated first", () => {
-    // Both units appear with figures; only the token-denominated pair may decide the ceiling.
     expect(
       isProviderRequestSizeCeilingError(
         "429 Rate limit reached on requests per minute (RPM): Limit 30, Requested 1. " +

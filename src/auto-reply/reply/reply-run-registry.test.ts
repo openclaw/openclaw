@@ -273,13 +273,26 @@ it("keeps a reply alive while the saturated global lane waits past the stale thr
 
 it("runs completeThen callbacks after active state clears", () => {
   const operation = createTestReplyOperation({ sessionId: "session-complete" });
-  const afterClear = vi.fn(() => {
-    expect(controllerQueries.isSessionRunActiveForKey("agent:main:main")).toBe(false);
-    expect(controllerQueries.isSessionRunActive("session-complete")).toBe(false);
-  });
+  const afterClear = vi.fn(() => [
+    controllerQueries.isSessionRunActiveForKey(operation.key),
+    controllerQueries.isSessionRunActive(operation.sessionId),
+  ]);
   operation.completeThen(afterClear);
   expect(operation.result).toEqual({ kind: "completed" });
   expect(afterClear).toHaveBeenCalledTimes(1);
+  expect(afterClear).toHaveReturnedWith([false, false]);
+});
+
+it("isolates late after-clear failures even if the warning fails", () => {
+  const operation = createTestReplyOperation();
+  operation.complete();
+  using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {
+    throw new Error("unavailable sink");
+  });
+  runAfterReplyOperationClear(operation, () => {
+    throw new Error("late cleanup");
+  });
+  expect(warning).toHaveBeenCalledOnce();
 });
 
 it(
@@ -301,7 +314,6 @@ it(
       await vi.advanceTimersByTimeAsync(100);
       await expect(ownerWait).resolves.toBe(false);
       expect(settled).not.toHaveBeenCalled();
-      // Completion clears the slot, but delivery still delays queued follow-ups.
       operation.completeWithAfterClearBarrier(delivery.promise);
       expect(() =>
         createTestReplyOperation({ sessionId: "successor", turnKind: "queued_followup" }),
@@ -479,7 +491,6 @@ it.each([
         later.updateSessionId("rotated-session");
         later.complete();
       } else {
-        // Unbound metadata cannot manufacture a foreign physical session.
         expect(() => makeOperation(laterStore)).toThrow();
       }
       expect(afterClear).not.toHaveBeenCalled();
@@ -681,8 +692,6 @@ it(
 it("keeps run_stalled attribution and ownership when cancel re-enters abortByUser", () => {
   const operation = createTestReplyOperation();
   attachBackend(operation, {
-    // Mirrors the run loop's abort handler: backend cancellation propagates
-    // synchronously back into a user-shaped abort on the same operation.
     cancel: () => {
       operation.abortByUser();
     },

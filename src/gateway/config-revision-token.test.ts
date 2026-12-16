@@ -72,7 +72,6 @@ it("fails closed instead of replacing corrupt persisted key material", async () 
   await closeDatabase();
   await expect(loadProjector(options)).rejects.toThrow();
   await closeDatabase();
-  // Inspect preserved corrupt bytes without readmitting the database.
   const { DatabaseSync } = requireNodeSqlite();
   using inspection = new DatabaseSync(options.path, { readOnly: true });
   expect(

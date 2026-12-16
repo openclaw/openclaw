@@ -15,7 +15,6 @@ describe("sidebar route state", () => {
     expect(sidebar?.render(sidebar.data, sidebar.loaderPending, true)).toBe("Machine inventory");
     expect(renderSidebar).toHaveBeenCalledWith(data, false, true);
 
-    // A cold import keeps the current main page, so its contextual list stays too.
     state.pendingMatches = [
       { ...state.matches[0]!, routeId: "cron", status: "pending", module: undefined },
     ];

@@ -9,6 +9,7 @@ import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
 import { isFailoverError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
 import { getFailoverErrorCode } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
@@ -36,7 +37,6 @@ const formatLifecycleError = (error: unknown): string => {
       );
 };
 
-/** chat.send's capacity copy (rate limit, overload, billing) as the session's failure notice. */
 export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawConfig) {
   const message = formatErrorMessage(error);
   const summary = resolveReplyFailureSummary({
@@ -46,7 +46,7 @@ export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawCo
     attempts: isFailoverError(error) ? error.attempts : undefined,
     config,
   });
-  return summary ? { errorNotice: summary.text } : {};
+  return summary ? { errorNotice: appendFailoverErrorDetail(summary.text, error) } : {};
 }
 
 function resolveTerminalLogLevel(
@@ -69,7 +69,6 @@ export function createAgentCommandLifecycle(params: {
   state: AgentAttemptLifecycleState;
 }) {
   let lifecycleFinishingEmitted = false;
-  // The subagent registry matches terminal events to the attempt that published start.
   const startedAt = () => params.state.attemptStartedAt ?? params.startedAt;
   const resolveCompactionRecoveryError = (runResult: AgentAttemptResult) =>
     resolveCompactionRecoveryLifecycleError(runResult, params.state.lifecycleError);
@@ -156,7 +155,6 @@ export function createAgentCommandLifecycle(params: {
         ...(error && includeLifecycleErrorObservation && params.state.lifecycleErrorObservation
           ? { errorObservation: params.state.lifecycleErrorObservation }
           : {}),
-        // Finishing is an attempt fence, not the outer execution's final publication.
         ...(phase !== "finishing" ? { executionSettled: true } : {}),
         ...(terminalDelivery ? { terminalDelivery } : {}),
         ...(terminalReceipt ? { terminalReceipt } : {}),
@@ -169,7 +167,6 @@ export function createAgentCommandLifecycle(params: {
   };
 
   return {
-    /** The embedded runner publishes its own start; a CLI run gets it here, stamped like its end. */
     emitStart() {
       params.state.attemptStartedAt = params.startedAt;
       emitAgentEvent({

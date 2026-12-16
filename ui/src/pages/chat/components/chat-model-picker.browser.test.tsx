@@ -15,14 +15,17 @@ import {
   waitForModelMenu,
 } from "./chat-model-picker.test-support.tsx";
 import { ChatModelPicker } from "./chat-model-picker.tsx";
+import { ChatModelProviderRail } from "./chat-model-provider-rail.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
+import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
+
+vi.mock("./model-provider-order.ts", { spy: true });
 
 const container = document.createElement("div");
 const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;
 const option = (value: string) =>
   container.querySelector<HTMLButtonElement>(modelControlSelector("option", value))!;
 let dispose: (() => void) | undefined;
-// Keep cold Vite compilation outside interaction readiness checks on concurrent shards.
 beforeAll(() => import("./chat-model-picker-panel.tsx"));
 afterEach(() => {
   dispose?.();
@@ -67,7 +70,6 @@ function mountPicker(optionsReady = true) {
     { container },
   );
   flush();
-  // Chat and New Session transfer typing at document capture, before picker handlers.
   const redirectTyping = (event: KeyboardEvent) =>
     focusChatComposerFromKeydown(container, event, composer);
   document.addEventListener("keydown", redirectTyping, true);
@@ -83,7 +85,6 @@ function mountPicker(optionsReady = true) {
     flush();
     await new Promise(requestAnimationFrame);
     if (picker.open) {
-      // Settle the first lazy panel import before the fast DOM-only readiness check.
       await vi.dynamicImportSettled();
       await waitForModelMenu(picker);
       if (params.modelOptions.length) {
@@ -164,7 +165,6 @@ it("centers provider icons with their model labels in search results", async () 
   update();
   await open();
   await page.getByRole("combobox", { name: "Search models" }).fill("Example");
-  // Compare settled geometry, not two samples during the opening transform.
   const pickerSurface = picker.querySelector<HTMLElement>(".chat-picker-overlay")!;
   await Promise.all(pickerSurface.getAnimations().map((animation) => animation.finished));
   for (const value of ["openai/sol", "clawrouter/astra"]) {
@@ -175,7 +175,6 @@ it("centers provider icons with their model labels in search results", async () 
     try {
       expect(Math.abs(icon.y + icon.height / 2 - name.y - name.height / 2)).toBeLessThan(0.5);
     } catch (error) {
-      // Preserve the failing sample; collect extra layout state only after the assertion fails.
       const style = getComputedStyle(label);
       const surface = row.closest<HTMLElement>(".chat-picker-overlay")!;
       console.error(
@@ -217,7 +216,6 @@ it("leaves touch pointerdown uncancelled for native model-picker activation", ()
     pointerType: "touch",
   });
 
-  // Native tap activation needs browser proof; this guards its uncancelled first event.
   trigger.dispatchEvent(touch);
 
   expect(touch.defaultPrevented).toBe(false);
@@ -251,7 +249,6 @@ it("opens during activation and preserves filter focus and query across catalog 
   expect(search.value).toBe("beta");
   expect(composer.value).toBe("Keep this draft");
   expect(option("example/alpha")).toBeNull();
-  // Windowed results publish after the sheet's layout measurement.
   await waitForSolid(() => expect(option("example/beta")).toMatchObject({ hidden: false }));
   const beta = option("example/beta");
   expect(beta.checkVisibility()).toBe(true);
@@ -421,7 +418,6 @@ it("preserves composition ownership and ordinary model-search keyboard behavior"
       search.focus();
       const highlighted = search.getAttribute("aria-activedescendant");
       expect(Boolean(highlighted), label).toBe(Boolean(query));
-      // Exercise browser event ownership, not a native OS IME candidate window.
       const event = new KeyboardEvent("keydown", {
         key,
         isComposing: composition === "active",
@@ -540,7 +536,6 @@ it.each(["trigger", "Escape", "selection"])(
     await userEvent.click(selectedToggle);
     await userEvent.click(otherToggle);
     expectExpanded();
-    // Search reveals matching rows temporarily without changing group intent.
     await userEvent.click(search);
     await userEvent.keyboard("beta");
     expect(option("example/beta").hidden).toBe(false);
@@ -559,7 +554,6 @@ it.each(["trigger", "Escape", "selection"])(
     expect(search.value).toBe("");
     update();
     await toggle(() => userEvent.click(trigger));
-    // A provider tab without the selected model never survives closing.
     await vi.waitFor(() =>
       expect([
         providerToggle("example").ariaSelected,
@@ -580,7 +574,6 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
   await open();
   const rows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-chat-model-option]")];
   expect(rows()).toHaveLength(9);
-  // Shortcut rows are pinned before the viewport's remaining rows are measured.
   const more = await vi.waitFor(() => {
     const button = container.querySelector<HTMLButtonElement>("[data-chat-model-more-toggle]");
     expect(button?.checkVisibility()).toBe(true);
@@ -733,6 +726,91 @@ function preserveProviderOrder() {
   });
 }
 
+function renderProviderOrder(providers: string[]) {
+  const rail = mountSolid(() => (
+    <ChatModelProviderRail
+      providers={providers}
+      presentation={() => undefined}
+      targets={[]}
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  ));
+  flush();
+  return rail.getAllByRole("tab").map((tab) => tab.dataset.tabValue);
+}
+
+it.each([
+  { saved: [], expected: ["c", "b", "a", "b", "c"] },
+  { saved: ["missing", "b", "b"], expected: ["b", "b", "c", "a", "c"] },
+])("renders duplicate providers in order with saved order $saved", ({ saved, expected }) => {
+  preserveProviderOrder();
+  saveModelProviderOrder(saved);
+  expect(renderProviderOrder(["c", "b", "a", "b", "c"])).toEqual(expected);
+});
+
+it("bounds combined reads of saved and live provider IDs when rendering the rail", () => {
+  const live = Array.from({ length: 40 }, (_, index) => `provider-${index}`);
+  const saved = live.toReversed();
+  let reads = 0;
+  const counted = (ids: string[]) =>
+    new Proxy(ids, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) {
+          reads++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  const loadOrder = vi.mocked(loadModelProviderOrder);
+  loadOrder.mockReturnValueOnce(counted(saved));
+  onTestFinished(() => {
+    loadOrder.mockReset();
+  });
+  expect(renderProviderOrder(counted(live))).toEqual(saved);
+  expect(reads).toBeLessThanOrEqual(2 * (saved.length + live.length));
+});
+
+it("tracks live providers before and after a keyboard reorder without saving fixed tabs", async () => {
+  preserveProviderOrder();
+  saveModelProviderOrder([]);
+  document.body.append(container);
+  let update!: (ids: string[]) => void;
+  mountSolid(
+    () => {
+      const [providers, setProviders] = createSignal(["a", "b"]);
+      update = setProviders;
+      return (
+        <ChatModelProviderRail
+          providers={providers()}
+          favorites
+          presentation={() => undefined}
+          targets={[{ id: "team", label: "Team" }]}
+          active="b"
+          disabled={false}
+          onSelect={vi.fn()}
+        />
+      );
+    },
+    { container },
+  );
+  flush();
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const values = () => tabs().map((tab) => tab.dataset.tabValue);
+  expect(values()).toEqual(["$favorites", "a", "b", "target:team"]);
+  update(["b", "c"]);
+  flush();
+  expect(values()).toEqual(["$favorites", "b", "c", "target:team"]);
+  tabs()[1]!.focus();
+  await userEvent.keyboard("{Alt>}{ArrowDown}{/Alt}");
+  flush();
+  expect(values()).toEqual(["$favorites", "c", "b", "target:team"]);
+  expect(loadModelProviderOrder()).toEqual(["c", "b"]);
+  update(["d", "b", "a"]);
+  flush();
+  expect(values()).toEqual(["$favorites", "b", "d", "a", "target:team"]);
+});
+
 it("moves a provider to the destination of a native drag", async () => {
   await page.viewport(1280, 900);
   preserveProviderOrder();
@@ -761,10 +839,8 @@ it.each(["cancel", "drop"])(
     const destination = { ...point, clientY: point.clientY + 40 };
     dragged.dispatchEvent(new DragEvent("dragstart", { ...point, bubbles: true }));
     flush();
-    // Hit the painted destination, rather than dispatching to a preselected node.
     const target = () => document.elementFromPoint(destination.clientX, destination.clientY)!;
     target().dispatchEvent(new DragEvent("dragover", { ...destination, bubbles: true }));
-    // Native source drag events can carry zero coordinates.
     dragged.dispatchEvent(new DragEvent("drag", { bubbles: true }));
     flush();
     await vi.waitFor(() => {

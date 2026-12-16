@@ -64,7 +64,6 @@ it.for([
   }),
   emptyCase("cfg long control", 0, direct, runs),
   emptyCase("cfg inline strict", 1, [`-c=${config}`, pass]),
-  // Native parse errors before discovery remain infrastructure failures.
   emptyCase(
     "direct invalid scalar is not repaired",
     2,
@@ -92,16 +91,12 @@ it.for([
   const lifetime = createFixtureLifetime();
   onTestFinished(() => lifetime.cleanup());
   await lifetime.run(async () => {
-    // An unjoined child still owns its files: keep them outside the enclosing
-    // Vitest process's disposable namespace, just like withShimFixture.
     const parent = process.platform === "win32" ? tmpdir() : path.dirname(tmpdir());
     const root = fs.realpathSync(lifetime.createTempDir("oc-default-empty-", parent));
     const at = (file: string) => path.join(root, file);
     const cli = (file: string) => path.join(preparedCli.root, "scripts", file);
     const stdout = createBoundedChildOutput();
     const stderr = createBoundedChildOutput();
-    // Copy the real configs so their repoRoot is isolated; link their unchanged
-    // setup, runner and source dependencies from the source checkout.
     fs.mkdirSync(at("test/scripts"), { recursive: true });
     fs.symlinkSync(path.join(repoRoot, "test/helpers"), at("test/helpers"), "junction");
     for (const name of ["vitest", "tsconfig"]) {
@@ -170,7 +165,6 @@ it.for([
           },
         }),
       );
-    // Discovery must not inherit an enclosing checkout's ignored temp directory.
     expect(await runFixtureCommand("git", ["init", "--quiet"]), stderr.text()).toBe(0);
     const marker = at("executed");
     fs.writeFileSync(at(source), "export const value = 1;\n");

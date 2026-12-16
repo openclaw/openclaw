@@ -145,7 +145,6 @@ it("carries the ending run's notification facts with a chat terminal", ({ onTest
     replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" },
   });
 
-  // A finalizer publishing under the client id passes the runtime run's captured facts.
   const facts = { automation: true };
   broadcastChatFinal({
     terminalEntry: undefined,
@@ -155,7 +154,6 @@ it("carries the ending run's notification facts with a chat terminal", ({ onTest
   });
   expect(context.broadcast.mock.calls[1]?.[2]?.notificationRun).toBe(facts);
 
-  // Unregistered runs carry nothing.
   broadcastChatFinal({ terminalEntry: undefined, ...request, runId: "inject-1" });
   expect(context.broadcast.mock.calls[2]?.[2]).not.toHaveProperty("notificationRun");
 });

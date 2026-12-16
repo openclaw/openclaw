@@ -28,7 +28,10 @@ import {
 } from "./launchd-ancestry.test-support.js";
 import * as currentService from "./launchd-current-service.js";
 import * as launchdExec from "./launchd-exec.js";
-import { stageLaunchAgent } from "./launchd-install.js";
+import {
+  installLaunchAgent as installNativeLaunchAgent,
+  stageLaunchAgent,
+} from "./launchd-install.js";
 import {
   captureOutput,
   createDefaultLaunchdEnv,
@@ -38,9 +41,16 @@ import {
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
 import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
-import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import {
+  decodeLaunchdPlistMetadata,
+  LAUNCH_AGENT_ENV_WRAPPER_SHELL,
+  retargetLaunchAgentPlist,
+} from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
-import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
+import {
+  captureLaunchAgentInstallFiles,
+  resolveLaunchAgentPlistPath,
+} from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
 import {
   isLaunchAgentEnabled,
@@ -51,6 +61,7 @@ import {
   stopLaunchAgent,
   uninstallLaunchAgent,
 } from "./launchd.js";
+import { publishServiceFile } from "./service-stage.js";
 
 const ENV_FILE = "/Users/test/.openclaw/service-env/ai.openclaw.gateway.env";
 const WRAPPER = "/Users/test/.openclaw/service-env/ai.openclaw.gateway-env-wrapper.sh";
@@ -69,6 +80,25 @@ const { scheduleDetachedLaunchdRestartHandoff: handoff } = launchdRestartHandoff
 
 function install(overrides?: Parameters<typeof defaultLaunchAgentFixture>[1]) {
   return installLaunchAgent(defaultLaunchAgentFixture(ENV, overrides));
+}
+
+async function repairDirectGateway() {
+  const programArguments = PREVIOUS_ARGS.with(1, "/previous/openclaw-launcher.mjs");
+  const files = await captureLaunchAgentInstallFiles(ENV);
+  const original = expectDefined(files.originals.get(PLIST)?.snapshot, "saved LaunchAgent");
+  const args = { ...defaultLaunchAgentFixture(ENV), programArguments };
+  return installNativeLaunchAgent(args, {
+    files,
+    stage: async () => {
+      await publishServiceFile({
+        filePath: PLIST,
+        contents: await retargetLaunchAgentPlist(original.contents, programArguments),
+        mode: original.mode,
+        definitionTransaction: files.hooks,
+      });
+    },
+    commitPin: vi.fn(),
+  });
 }
 
 function control(overrides?: Parameters<typeof launchAgentControlFixture>[1]) {
@@ -405,7 +435,6 @@ describe("launchd install", () => {
   );
 
   it("fails closed when rollback cannot determine the replacement state", async () => {
-    // Membership and the prior snapshot see absence; rollback sees the error.
     state.printNotLoadedRemaining = 2;
     state.printError = "launchctl print permission denied";
     state.printFailuresRemaining = 1;
@@ -453,7 +482,6 @@ describe("launchd install", () => {
         bootstrapTransient: true,
         bootstrapLoadsServiceOnFailure: replacementLoads,
       });
-      // The booted-out PID outlives bootout and exits on its third liveness check, or never.
       let pidChecks = 0;
       isPidDefinitelyDead.mockImplementation(() => exits && ++pidChecks > 2);
       const checksAtHook: number[] = [];
@@ -485,6 +513,132 @@ describe("launchd install", () => {
       expect(handoff).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the direct service definition when launchd refuses to unload it for repair", async () => {
+    const previous = setGatewayPlist(PREVIOUS_ARGS);
+    state.bootoutError = "fixture bootout refusal";
+    state.bootoutCode = 78;
+    await expect(repairDirectGateway()).rejects.toThrow("fixture bootout refusal");
+
+    expect(state.files.get(PLIST)).toBe(previous);
+    expect(state.serviceRunning).toBe(true);
+  });
+
+  it.each(["starts", "times out"])(
+    "waits for a repaired RunAtLoad Gateway that %s",
+    async (outcome) => {
+      setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>RunAtLoad</key><true/>"], PREVIOUS_ARGS);
+      const previous = state.files.get(PLIST);
+      state.bootstrapStartsService = false;
+      const execute = launchdExec.execLaunchctl;
+      using launchctl = vi.spyOn(launchdExec, "execLaunchctl");
+      launchctl.mockImplementation(async (...args) => {
+        const result = await execute(...args);
+        if (args[0][0] === "print" && result.stdout.includes("runs = 0")) {
+          state.serviceRunning = outcome === "starts";
+          state.bootstrapStartsService = true;
+        }
+        return result;
+      });
+
+      if (outcome === "starts") {
+        await repairDirectGateway();
+        expect(state.files.get(PLIST)).toContain("openclaw-launcher.mjs");
+      } else {
+        const refused = () => expect(repairDirectGateway()).rejects.toThrow("did not start");
+        await runWithFakeTimers(refused);
+        expect(state.files.get(PLIST)).toBe(previous);
+      }
+      expect(state.serviceRunning).toBe(true);
+      expect(launchctlCommandNames()).not.toContain("kickstart");
+    },
+  );
+
+  it.each([true, false])("checks an inactive replacement (RunAtLoad=%s)", async (auto) => {
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      [`<key>RunAtLoad</key><${auto}/>`, "<key>KeepAlive</key><false/>"],
+      PREVIOUS_ARGS,
+    );
+    const previous = state.files.get(PLIST);
+    state.serviceRunning = false;
+    state.bootstrapStartsService = false;
+    const execute = launchdExec.execLaunchctl;
+    using launchctl = vi.spyOn(launchdExec, "execLaunchctl");
+    launchctl.mockImplementation(async (...args) => {
+      const result = await execute(...args);
+      const fields = auto
+        ? "properties = runatload\n\truns = 1\n\tlast exit status = 1"
+        : "properties = inferred program\n\truns = 0";
+      const stdout = result.stdout.replace(
+        "state = waiting\n\truns = 0",
+        `state = not running\n\t${fields}`,
+      );
+      return { ...result, stdout };
+    });
+    if (auto) {
+      await expect(repairDirectGateway()).rejects.toThrow("did not start");
+      expect(state.files.get(PLIST)).toBe(previous);
+    } else {
+      await repairDirectGateway();
+      expect(state.files.get(PLIST)).toContain("openclaw-launcher.mjs");
+      expect(state.serviceRunning).toBe(false);
+    }
+  });
+
+  it("resumes a manually started Gateway when its saved LaunchAgent omits RunAtLoad", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>KeepAlive</key><false/>"], PREVIOUS_ARGS);
+    state.bootstrapStartsService = false;
+    await repairDirectGateway();
+    expect(state.serviceRunning).toBe(true);
+  });
+
+  it.each(["unloaded", "waiting"])(
+    "starts a demand-only Gateway during launcher repair when %s",
+    async (prior) => {
+      setLegacyGatewayLaunchAgentPlist(
+        PLIST,
+        ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+        PREVIOUS_ARGS,
+      );
+      Object.assign(state, {
+        serviceLoaded: prior === "waiting",
+        serviceRunning: false,
+        bootstrapStartsService: false,
+      });
+      if (prior === "waiting") {
+        const previous = state.files.get(PLIST);
+        state.bootstrapError = "injected activation failure";
+        state.bootstrapTransient = true;
+        await expect(repairDirectGateway()).rejects.toThrow("injected activation failure");
+        expect(state.files.get(PLIST)).toBe(previous);
+        expect(state).toMatchObject({ serviceLoaded: true, serviceRunning: false });
+      }
+      await repairDirectGateway();
+      expect(state.serviceRunning).toBe(true);
+    },
+  );
+
+  it("requires a confirmed service match before staging a launcher repair", async () => {
+    setGatewayPlist(PREVIOUS_ARGS);
+    const files = await captureLaunchAgentInstallFiles(ENV);
+    launchctlSpawnSync.mockReturnValueOnce({
+      status: 1,
+      stdout: "",
+      stderr: "fixture inspection unavailable",
+    });
+    const stage = vi.fn(async () => {
+      throw new Error("fixture stopped before any write");
+    });
+    await expect(
+      installNativeLaunchAgent(defaultLaunchAgentFixture(ENV), {
+        files,
+        stage,
+        commitPin: vi.fn(),
+      }),
+    ).rejects.toThrow(/saved service/);
+    expect(stage).not.toHaveBeenCalled();
+  });
 
   it("keeps loaded reinstall deactivation failures fatal", async () => {
     setGatewayPlist();
@@ -826,7 +980,6 @@ describe("launchd install", () => {
       }
       state.bootstrapError = BOOTSTRAP_EXISTS;
       state.bootstrapCode = 5;
-      // Real timers expose an accidental teardown retry; this job is still registered.
       const activate = action === "start" ? startLaunchAgent : restartLaunchAgent;
       const result = activate(launchAgentControlFixture(env, { onMutation }));
       await expect(result).rejects.toThrow(
@@ -890,8 +1043,6 @@ describe("launchd install", () => {
       } else {
         await expect(result).rejects.toThrow(`launchctl bootstrap failed: ${detail}`);
       }
-      // Recovery can restore the job after interruption, but must not turn the
-      // failed restart into success by treating partial EIO output as a retry.
       expect(state.serviceLoaded).toBe(true);
       if (scenario === "teardown" || termination === "exit") {
         expect(onMutation).toHaveBeenCalledWith({ mode: "bootstrap" });
@@ -904,8 +1055,6 @@ describe("launchd install", () => {
   it("reports the LaunchAgent as unloaded when bootstrap teardown never clears", async () => {
     const env = createLaunchdEnvWithGatewayPort("18789");
     setLaunchAgentPlist(env, "ai.openclaw.gateway", ["node", "gateway.js"]);
-    // EIO that never clears must stay bounded instead of retrying forever, and
-    // the restore attempt fails with it, so the label really does stay absent.
     state.bootstrapError = "Bootstrap failed: 5: Input/output error";
     state.bootstrapCode = 5;
 
@@ -913,8 +1062,6 @@ describe("launchd install", () => {
       restartLaunchAgent(launchAgentControlFixture(env)),
     ).catch((caught: unknown) => caught);
 
-    // bootout already removed the job, so the operator has to learn both why the
-    // bootstrap failed and that nothing is left for KeepAlive to respawn.
     expect(state.serviceLoaded).toBe(false);
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;

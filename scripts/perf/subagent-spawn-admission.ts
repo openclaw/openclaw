@@ -1,8 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-spawn-admission.ts
- * Synthetic 20,000 durable rows plus 4,800 live rows (3,200 overlapping), 20 direct children.
- * Five serial A/A pairs followed by five serial A/B pairs. No production state or workspace IO.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";

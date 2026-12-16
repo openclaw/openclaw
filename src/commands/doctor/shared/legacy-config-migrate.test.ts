@@ -1,5 +1,3 @@
-// Legacy config migration tests cover generic doctor repair of old config layouts.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
@@ -633,7 +631,7 @@ describe("legacy sandbox config migrate", () => {
 
 it.each([
   {
-    name: "moves only legacy x_search auth",
+    name: "moves legacy x_search auth and preferences to their separate destinations",
     paths: {
       "tools.web.x_search": { apiKey: "xai-legacy-key", enabled: true, model: "grok-4-1-fast" },
     },
@@ -651,10 +649,12 @@ it.each([
   },
 ])("$name into plugin-owned config", ({ paths, xSearch, webSearch }) => {
   const res = migratePaths(paths);
-  expect((res.config?.tools?.web as Record<string, unknown> | undefined)?.x_search).toEqual(
-    xSearch,
-  );
-  expect(res.config?.plugins?.entries?.xai).toEqual({ enabled: true, config: { webSearch } });
+  expect(res.config?.tools?.web).not.toHaveProperty("x_search");
+  expect(res.config?.plugins?.entries?.xai).toEqual({
+    enabled: true,
+    config: { webSearch, xSearch },
+  });
+  expect(migrate(res.config)).toEqual({ config: null, changes: [] });
 });
 
 describe("legacy bundled provider discovery migrate", () => {

@@ -32,10 +32,12 @@ import {
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
-import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
+import {
+  SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+  type MintedScheduledExecution,
+} from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
-/** Owns one cron tool admission and its private message grant through settlement. */
 export function prepareCronRunAdmission(params: {
   admissionSource?: AdmittedRunContext["admissionSource"];
   assertSourceCurrent?: () => void;
@@ -56,17 +58,12 @@ export function prepareCronRunAdmission(params: {
   onAdmitted?: (context: AdmittedRunContext) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   resolveGatewayContext?: GatewayContextResolver;
-  /** Minted from the run's admitted occurrence; bound to the admitted run and released with it. */
   scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
   const { result } = params.scheduledExecution;
   if (result.status !== "ready") {
-    throw new Error(
-      result.status === "fail"
-        ? result.error
-        : "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
-    );
+    throw new Error(result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR);
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =
@@ -118,8 +115,6 @@ export function prepareCronRunAdmission(params: {
     deliveryAttemptFence?.standingGrantAuthority?.assertCurrent ??
       deliveryAttemptFence?.assertCurrent,
   ]);
-  // This opaque token remains unusable until this exact operational instance
-  // is admitted by the live occurrence. Scheduled runners redeem the same host grant.
   const messageActionTurnCapability = deliveryAttemptFence
     ? mintMessageActionTurnCapability({
         agentId: params.agentId,
@@ -154,7 +149,6 @@ export function prepareCronRunAdmission(params: {
               },
             }
           : {}),
-        expiresWithRun: true,
       })
     : undefined;
   inheritSessionMcpStoreOwner(params.storeAdmission, operationalRunInstance);
@@ -173,9 +167,7 @@ export function prepareCronRunAdmission(params: {
         }
       : undefined,
     messageActionTurnCapability,
-    /** The minted execution context once the run is admitted. */
     readScheduledExecution: () => params.scheduledExecution.current(),
-    /** The run's one sender bit, shared by every runtime candidate. */
     scheduledSender: resolveScheduledSenderBit(params.scheduledExecution.result),
     close,
     finish: async () => {

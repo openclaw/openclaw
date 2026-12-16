@@ -83,7 +83,6 @@ test.each(["mobile", "node"] as const)("trusted-proxy %s pairing", async (profil
         ...(profile === "node" ? { bootstrapProfile: "node" } : {}),
       });
     };
-    // Proxy identity alone and operator.pairing cannot mint the bootstrap credential.
     const denied = await mintSetup(["operator.pairing"]);
     expect(denied).toMatchObject({
       ok: false,
@@ -110,7 +109,6 @@ test.each(["mobile", "node"] as const)("trusted-proxy %s pairing", async (profil
       ...(profile === "mobile" ? { deviceFamily: "iPhone" } : {}),
       mode: "node" as const,
     };
-    // Machine routes preserve proxy attribution but assert no operator identity.
     const anonymousHeaders: Record<string, string> = { ...PROXY_HEADERS };
     delete anonymousHeaders["x-forwarded-user"];
     const nodeHeaders = profile === "node" ? anonymousHeaders : PROXY_HEADERS;
@@ -155,7 +153,6 @@ test.each(["mobile", "node"] as const)("trusted-proxy %s pairing", async (profil
     } else {
       expect((await getPairedDevice(phone.identity.deviceId))?.tokens?.operator).toBeUndefined();
       expect(await rpcReq(node, "config.get", {})).toMatchObject({ ok: false });
-      // Reconnect with the issued node token, without proxy identity or setup code.
       for (const role of ["node", "operator"] as const) {
         const { response: reconnected } = await connectDevice({
           deviceToken: String(handoff.deviceToken),
@@ -169,8 +166,6 @@ test.each(["mobile", "node"] as const)("trusted-proxy %s pairing", async (profil
     expect(Object.keys(loadDeviceBootstrapTokenRecords())).toEqual([]);
 
     for (const authenticatedProxy of [true, false]) {
-      // A paired phone may still authenticate through the proxy. Remove only
-      // its identity assertion to test the consumed bootstrap as the sole credential.
       const { response: reconnected } = await connectDevice(
         { bootstrapToken: payload.bootstrapToken },
         authenticatedProxy ? PROXY_HEADERS : anonymousHeaders,

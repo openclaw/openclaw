@@ -28,9 +28,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// gpt-5.6-luna has a Platform route and a ChatGPT route. Resolving the model first returns the
-// Platform route, which rejects a ChatGPT OAuth profile. The credential must pick the route.
-// A caller can supply the run attempt's store, which holds a profile the agent store lacks.
 it.each([
   {
     name: "ChatGPT OAuth from the agent store",
@@ -135,8 +132,6 @@ it.each([
         : {}),
     };
     if (scenario.tool) {
-      // Worker turns retain their config and prepared runtime in the Gateway-owned tool.
-      // Exercise that configured-model path without inventing a worker inference authority.
       const tool = createRequiredImageTool({
         config,
         agentDir,

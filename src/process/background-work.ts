@@ -7,17 +7,21 @@ import { CommandLane } from "./lanes.js";
 const BACKGROUND_WORK_GROUP = "background-work";
 const BACKGROUND_WORK_MAX_CONCURRENT = 3;
 
-/** Lazily register one background owner's serial lane, including after queue-state resets. */
-export function getBackgroundOwnerLane(owner: string): string {
+/**
+ * Returns the background lane for an owner. An owner runs one task at a time unless `concurrent`
+ * lets its tasks use the whole background budget (independent interactive requests).
+ */
+export function getBackgroundOwnerLane(owner: string, options: { concurrent?: true } = {}): string {
   const lane = `${CommandLane.Background}:${owner}`;
+  const maxConcurrent = options.concurrent ? BACKGROUND_WORK_MAX_CONCURRENT : 1;
   if (getLaneGroup(lane)) {
-    if ((getQueueState().lanes.get(lane)?.maxConcurrent ?? 1) !== 1) {
+    if ((getQueueState().lanes.get(lane)?.maxConcurrent ?? 1) !== maxConcurrent) {
       throw new Error(`Background owner ${owner} is already registered with different concurrency`);
     }
   } else {
     const group = getQueueState().laneGroups.get(BACKGROUND_WORK_GROUP);
     publishLaneConfiguration({
-      lanes: { [lane]: 1 },
+      lanes: { [lane]: maxConcurrent },
       groups: {
         [BACKGROUND_WORK_GROUP]: {
           budget: BACKGROUND_WORK_MAX_CONCURRENT,
@@ -45,8 +49,6 @@ export function getBackgroundWorkSnapshot(): CommandLaneSnapshot {
     generation: 0,
     blockedBy: null,
   };
-  // Rich lane snapshots each scan the whole group for capacity. Read existing
-  // member state directly so diagnostics stay linear without recreating lanes.
   for (const lane of group?.members ?? []) {
     const state = lanes.get(lane);
     if (!state) {

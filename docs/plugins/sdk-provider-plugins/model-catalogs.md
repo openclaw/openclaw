@@ -586,13 +586,41 @@ OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
 
-Both builders are called without arguments. Context-aware implementations use
-the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
-`ctx.manifestModelDefaults` contains deeply frozen model IDs and
-`compat.defaultThinkingLevel` values from host-admitted bundled profile
-associations. The provider must explicitly consume those defaults; the host
-does not replace custom output. No bundled association is enabled by this
-prerequisite.
+OpenClaw calls both builders without arguments. If your plugin uses the
+standard manifest builder, OpenClaw applies bundled profile defaults to
+exact model IDs in the static catalog and after live discovery. A custom
+builder or live `projectRows` function controls its own output.
+
+For a custom catalog, use `catalog.run(ctx)` and `catalog.staticRun(ctx)`.
+OpenClaw supplies `ctx.manifestModelDefaults` when it admits a bundled
+profile association. This read-only value contains model IDs and
+`compat.defaultThinkingLevel` values.
+
+Official plugins can pass `manifestModelDefaults` to
+`buildManifestModelProviderConfig` when building a static catalog. For a
+live catalog, first build `provider` from the models the account can use.
+The helper merges profile defaults last. To preserve an explicit account
+choice, start with the account's own compatibility data for that row and
+exclude its ID from the defaults. In this example the account chose a
+thinking level for `acme-large` only.
+
+```ts
+const accountChoices = new Set(["acme-large"]);
+const defaults = ctx.manifestModelDefaults;
+const eligible = defaults && {
+  models: defaults.models.filter((row) => !accountChoices.has(row.id)),
+};
+return applyProviderManifestModelDefaults(provider, eligible);
+```
+
+Track explicit choices from the account response. A catalog fallback
+alone does not count as a choice. The helper applies each remaining
+default only to an exact ID. It never adds a model or changes the
+original rows.
+
+Both helpers live in the private `openclaw/plugin-sdk/provider-catalog-shared`
+module. Set `compat.pluginApi` to require a host that provides the helper
+and options your plugin uses.
 
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from

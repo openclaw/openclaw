@@ -5,7 +5,6 @@ import {
 } from "../admitted-run-context.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/** Keep the logical model ceiling across CLI transport mapping and asynchronous preparation. */
 export function prepareCliRunModelAuthority(params: RunCliAgentParams): RunCliAgentParams {
   const operatorAuthority = readRunOperatorAuthority(params);
   const model = params.requesterModel;

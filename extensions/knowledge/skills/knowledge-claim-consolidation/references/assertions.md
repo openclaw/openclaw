@@ -12,8 +12,13 @@ sentence. The page stays the readable synthesis.
   `evidence`.
 - `knowledge_create_relationship`: `from`/`to` page IDs, a declared ontology
   label (check direction in the definition), title, body, attribution, evidence.
-- Both need a fresh `requestId`, `expectedVaultId` and
-  `expectedOntologyFingerprint`. Reuse existing evidence with verified locators.
+- Pass `expectedVaultId` and `expectedOntologyFingerprint` for both. Reuse
+  existing evidence with verified locators.
+- For a new claim, omit `requestId` and keep the ID from the receipt. Redelivery
+  of the same call in the same run reuses it. A new call can duplicate the claim.
+- For relationships or claims you may need to retry after losing the receipt,
+  supply a fresh lowercase UUID as `requestId` on the first call. Retry with
+  that ID and identical input.
 
 | Source meaning              | Representation                                                        |
 | --------------------------- | --------------------------------------------------------------------- |
@@ -82,7 +87,6 @@ lifecycle.
 
 ```json
 {
-  "requestId": "<new UUID>",
   "expectedVaultId": "<vault UUID>",
   "expectedOntologyFingerprint": "<fingerprint>",
   "title": "Send reliability report",

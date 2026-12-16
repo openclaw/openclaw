@@ -1,6 +1,5 @@
 import Foundation
 
-/// Stable failures never include the join secret, signature header or remote response text.
 public enum OpenClawIDNodeEnrollmentError: Error, Sendable, Equatable {
     case malformed, unsupportedVersion, invalidLink, discoveryOriginRequired
     case keychain(Int32), invalidIdentity, badSignature, rootMismatch, ownerReset, wrongClaw, wrongHost
@@ -8,14 +7,12 @@ public enum OpenClawIDNodeEnrollmentError: Error, Sendable, Equatable {
     case discoveryRejected(Int)
 }
 
-/// The actual node command/capability manifest frozen for an enrollment attempt.
 public struct OpenClawIDNodeEnrollmentDescription: Sendable, Equatable {
     public let displayName: String
     public let platform: String
     public let commands: [String]
     public let caps: [String]
 
-    /// Validates protocol limits without dropping or inventing advertised commands.
     public init(displayName: String, platform: String, commands: [String], caps: [String]) throws {
         try Self.validateText(displayName, maximum: 128)
         try Self.validateText(platform, maximum: 64)
@@ -49,19 +46,15 @@ public struct OpenClawIDNodeEnrollmentDescription: Sendable, Equatable {
     }
 }
 
-/// Fragment-only invite input. This is transient secret material, never Codable or logged.
 public struct OpenClawIDNodeEnrollmentLink: Sendable {
     public let clawID: String
     public let inviteID: String
     public let rootFingerprint: String
     public let hostname: String
     public let relayURL: URL
-    /// The Discovery API origin the creating Gateway stated in the optional `d` field.
     public let discoveryOrigin: URL?
     private var secret: Data
 
-    /// Erase the owned invite bytes once the signed redemption is prepared. Swift may retain COW copies;
-    /// callers must also discard their pasted link, and no zeroization of the caller's String is claimed.
     mutating func consumeSecret<T>(_ body: (Data) throws -> T) rethrows -> T {
         defer { secret.resetBytes(in: 0..<secret.count)
             secret.removeAll(keepingCapacity: false)
@@ -69,8 +62,6 @@ public struct OpenClawIDNodeEnrollmentLink: Sendable {
         return try body(self.secret)
     }
 
-    /// Strictly decodes the protocol's five required fields and optional `d`, rejecting duplicate and
-    /// unknown fields.
     public init(_ text: String) throws {
         guard text.utf16.count <= 2048, text.hasPrefix("openclaw-node://join#"),
               let url = URLComponents(string: text), url.scheme == "openclaw-node", url.host == "join",
@@ -104,7 +95,6 @@ public struct OpenClawIDNodeEnrollmentLink: Sendable {
         self.discoveryOrigin = try fields["d"].map { try Self.routingURL($0, originOnly: true) }
     }
 
-    /// Validates an explicit Discovery origin; no hostname/relay inference or deployment default exists.
     public static func discoveryOrigin(_ text: String) throws -> URL {
         guard !text.isEmpty else { throw OpenClawIDNodeEnrollmentError.discoveryOriginRequired }
         return try self.routingURL(text, originOnly: true)

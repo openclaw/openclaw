@@ -8,7 +8,6 @@ import type { GatewayAuthConfig } from "../../src/config/types.gateway.js";
 const viewerEmail = "proof-operator@example.invalid";
 const cookieName = "warm_reload_proof_session";
 
-/** First free proof port; a Gateway port also needs its lazily bound sandbox port. */
 export async function freeProofPort(excluded: number[] = [], gateway = false) {
   for (let port = 19600; port <= 19699; port++) {
     const ports = gateway ? [port, resolveSandboxHostPort(port)] : [port];
@@ -44,10 +43,6 @@ export async function freeProofPort(excluded: number[] = [], gateway = false) {
   throw new Error("No free loopback port in 19600–19699");
 }
 
-/**
- * Synthetic proxy session only; real Gateway admission still owns every protected response.
- * `publicPort` names the browser-visible origin when another owned loopback hop forwards here.
- */
 export async function startWarmReloadAdmission(options: {
   gatewayPort: number;
   port: number;

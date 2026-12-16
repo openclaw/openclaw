@@ -65,7 +65,6 @@ it("advances candidate revision when phone or Wear is public, with separate base
       plan.releaseNotesBaselines.find((baseline) => baseline.audience === audience),
     ).toMatchObject({ version: "2026.9.60", sourceRef: candidate.ref });
   }
-  // Recorded uploads remain a high-water mark when they disappear from Play's current inventory.
   expectPlan({ ...prepared, snapshot: input.snapshot }).toMatchObject({
     versionCode: 2026090454,
     buildNumber: 2,

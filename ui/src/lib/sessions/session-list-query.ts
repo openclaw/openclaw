@@ -21,6 +21,7 @@ import {
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
+  hasUnconfirmedChildLinks,
   hasSessionChangedAncestorCoverage,
   createExistingSessionMatcher,
   parseSessionChangedEvent,
@@ -51,17 +52,14 @@ function changesOwnerExecution(reason: string | null | undefined, phase: unknown
   );
 }
 
-/** Config and profile-targeted pin writes can move a window boundary without a row event. */
 export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   if (event.event !== "users.prefs.changed") {
     return isConversationConfigChange(event);
   }
-  // The Gateway targets the authenticated connection, including aliases of the canonical profile.
   const keys = asOptionalRecord(event.payload)?.keys;
   return Array.isArray(keys) && keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY);
 }
 
-/** Held members and certified query exclusions can replace a list read. */
 export function canApplySessionListSnapshot(
   result: SessionsListResult | null,
   payload: unknown,
@@ -71,6 +69,25 @@ export function canApplySessionListSnapshot(
   viewerProfileId?: string,
 ): boolean {
   const parsed = parseSessionChangedEvent(payload);
+  if (options.unreadAgentsOnly) {
+    if (!result?.unreadAgentIds || !parsed) {
+      return false;
+    }
+    const [info, event, row] = parsed;
+    const agentId = info.agentId ?? parseAgentSessionKey(info.key)?.agentId;
+    return Boolean(
+      agentId &&
+      event.catalogChanged !== true &&
+      event.phase !== "reset" &&
+      info.reason !== "delete" &&
+      Array.isArray(event.ancestorSessions) &&
+      event.ancestorSessions.length === 0 &&
+      !event.ancestorSessionRefs &&
+      typeof row.unread === "boolean" &&
+      result.unreadAgentIds.includes(normalizeAgentId(agentId)) ===
+        (row.unread && row.archived !== true && row.isDock !== true),
+    );
+  }
   const countsOnly = options.includeOwnerSessionCounts === true;
   if (
     !result ||
@@ -124,20 +141,15 @@ export function canApplySessionListSnapshot(
     ) {
       continue;
     }
-    // A worker or a readable ancestor is in scope. Another descriptor can already
-    // hold the new execution state while the count still reflects the old one.
     if (ownerExecutionChanged) {
       return false;
     }
-    // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
       result.sessions.find(
         createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
-      // A parent cannot belong to its own child query. Its own event must still
-      // certify unchanged children; ancestor copies accompany the child's facts.
       if (snapshot === payload) {
         const children = source.childSessions;
         if (
@@ -166,7 +178,6 @@ export function canApplySessionListSnapshot(
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
       existing?.parentSessionKey ?? source.parentSessionKey,
     ].filter((key): key is string => typeof key === "string" && Boolean(key));
-    // Missing certification means the bounded Gateway traversal was incomplete.
     if (
       (!complete &&
         (isSubagentSessionKey(info.key) ||
@@ -185,8 +196,6 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    // Owner totals cover the full roster, not just this sampled page.
-    // Without the prior row, exclusion cannot prove its contribution is unchanged.
     if (countsOnly && !existing) {
       return false;
     }
@@ -214,8 +223,6 @@ export function canApplySessionListSnapshot(
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))
     ) {
-      // An off-page child can leave a filtered view without changing any
-      // loaded row. A new exclusion alone cannot preserve its total or cursor.
       if (
         parent &&
         options.subagentView &&
@@ -233,8 +240,6 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    // A certified different parent cannot affect either child view. For this
-    // parent, only the Gateway can admit membership across a lifecycle change.
     if (options.subagentView) {
       return false;
     }
@@ -254,7 +259,6 @@ export function canApplySessionListSnapshot(
               excluded.owner?.actor.identity?.type === "profile" &&
               excluded.owner.actor.identity.id === viewerProfileId
             ) ||
-              // Owned ancestors below both bounded windows cannot enter either page.
               newerRows.filter(
                 (row) =>
                   row.owner?.actor.identity?.type === "profile" &&
@@ -265,8 +269,6 @@ export function canApplySessionListSnapshot(
         continue;
       }
     }
-    // A known nonowner can prove unchanged exclusion, but still needs every
-    // ownership/lineage check below: owner changes also invalidate picker facets.
     if (!existing && options.ownerId && complete) {
       const observed = observedRow?.(info.key, info.agentId);
       if (observed?.owner?.actor.id && observed.owner.actor.id !== options.ownerId.trim()) {
@@ -281,13 +283,14 @@ export function canApplySessionListSnapshot(
       !existing ||
       !next ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
+      hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||
       existing.kind !== next.kind ||
+      (sortBy === "activity" && next.createdVia === "cron") ||
       (options.excludeDock !== false && (existing.isDock === true || next.isDock === true)) ||
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
       existing.pinnedAt !== next.pinnedAt ||
-      // A row event cannot replace the Gateway wake deadline for the whole list.
       existing.snoozedUntil !== next.snoozedUntil ||
       JSON.stringify(existing.owner) !== JSON.stringify(next.owner) ||
       JSON.stringify(existing.createdActor) !== JSON.stringify(next.createdActor) ||
@@ -315,7 +318,6 @@ export function canApplySessionListSnapshot(
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
           existing.classification !== next.classification ||
-          // Stored labels prove stable system filtering; presented fallback names cannot.
           (!(existing.label?.trim() && next.label?.trim()) &&
             !(
               (existing.createdActor?.type === "human" ||
@@ -332,8 +334,6 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    // A member whose rank only improves cannot evict another member. Missing rows,
-    // pin/archive/owner changes and backwards clocks need authoritative admission.
     if (
       !info.isAncestorReference &&
       (info.updatedAt === null ||
@@ -344,7 +344,6 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    // Only a retained row crossing into the shared page can displace its boundary.
     if (
       !info.isAncestorReference &&
       crossesSharedSessionWindow(result, existing, next, windowSize)
@@ -383,7 +382,6 @@ export function sessionListAgentMatcher(agentId?: string | null) {
     !normalized || !queryAgentId?.trim() || normalizeAgentId(queryAgentId) === normalized;
 }
 
-/** Capture membership before event reconciliation can remove or move a known child. */
 export function sessionListEventMatcher(payload: unknown) {
   const matches = sessionChangedSnapshots(payload).map(sessionListSnapshotMatcher);
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean =>
@@ -406,8 +404,6 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.parentSessionKey,
     event?.parentSessionKey,
   ];
-  // A patch reports the current sidebar placement, without listing the fields that changed.
-  // Persistent workers can leave or rejoin their requester's running total when promoted or nested.
   const possibleWorkerPlacement =
     info?.reason === "patch" &&
     !isSubagentSessionKey(info.key) &&
@@ -422,7 +418,6 @@ function sessionListSnapshotMatcher(payload: unknown) {
       return true;
     }
     if (!matchesAgent(scope.agentId)) {
-      // A worker may contribute to a different agent's owner count through an unreported ancestor.
       return scope.includeOwnerSessionCounts === true && countWithoutAncestry;
     }
     if (!parent || !info) {
@@ -434,8 +429,6 @@ function sessionListSnapshotMatcher(payload: unknown) {
     ) {
       return true;
     }
-    // An incomplete window cannot rule out a former child beyond its loaded page,
-    // even when a move event names its new parent explicitly.
     return (
       !result ||
       result.hasMore === true ||
@@ -451,7 +444,6 @@ export type SessionRefreshAttempt = {
   outcome: SessionRefreshOutcome;
 };
 
-/** Return only outcomes whose accepted request reconciled this mutation's scope. */
 export function sessionMutationRefreshOutcome(
   attempt: SessionRefreshAttempt | null,
   agentId: string | null | undefined,
@@ -495,7 +487,6 @@ export function coalesceSessionRefresh(
   if (!current) {
     return next;
   }
-  // Explicit intent remains authoritative over automatic hydration and weaker queries.
   if (
     (next.intent !== "automatic" || current.intent === "automatic") &&
     (next.intent !== "reconcile" ||
@@ -516,7 +507,6 @@ export function coalesceSessionRefresh(
       false,
     )
   ) {
-    // Reconciliation may own a matching query's error without replacing selection.
     current.errorOwner = next.errorOwner;
   }
   current.completions.push(...next.completions);
@@ -550,7 +540,6 @@ type ManagedRead = {
   finishWindowRead: (error?: unknown) => void;
   completion: ReturnType<typeof createDeferredCore<void>>;
 };
-/** One admitted transport attempt, independent of either consumer's publication lifetime. */
 export type SessionListRead = {
   entry: ManagedSessionList;
   issuedAt: number;
@@ -571,23 +560,18 @@ export type ObservedSessionList = {
 };
 
 export type ManagedSessionList = ObservedSessionList & {
-  /** Managed refreshes retain their snapshot until a subscriber or warm lease retires it. */
   retainSnapshot: boolean;
-  /** A live primary window may be reused for selection until its next invalidation. */
   warmPrimary?: boolean;
   key: string;
   query: ReturnType<typeof normalizeManagedSessionListQuery>;
   retainedLimit: number;
-  /** Raw page identities, scoped to this window, for completeness despite hidden rows. */
   receivedKeys: Set<string>;
   startupRetryAttempt: number;
   deniedConnectionEpoch: number | null;
-  /** Invalidation retires remaining pages without cancelling the correlated RPC. */
   readGeneration: number;
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
-  /** Admitted reads may serve primary presentation and observed membership independently. */
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
 };
@@ -606,6 +590,7 @@ export function sessionListsNeedingEventRefresh(
       matches(entry.query, entry.snapshot.result) &&
       (entry.connectionEpoch !== connectionEpoch ||
         entry.snapshot.error !== null ||
+        (entry.scope.unreadAgentsOnly && entry.snapshot.loading) ||
         !canApplySessionListSnapshot(
           entry.snapshot.result,
           payload,
@@ -621,7 +606,6 @@ export function sessionListsNeedingEventRefresh(
   return invalidated;
 }
 
-/** Recheck overlapping row facts against the membership accepted by the read. */
 export function sessionListReadNeedsEventRefresh(
   previous: SessionsListResult | null,
   response: SessionsListResult | null,
@@ -661,6 +645,7 @@ export function sessionListReadNeedsEventRefresh(
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   if (
     options.backgroundOnly ||
+    options.unreadAgentsOnly ||
     options.includeDerivedTitles === false ||
     options.includeLastMessage === false
   ) {
@@ -696,7 +681,6 @@ export function isSameSessionListQuery(
 ): boolean {
   const { source: _previousSource, ...previousQuery } = buildSessionListParams(previous);
   const { source: _nextSource, ...nextQuery } = buildSessionListParams(next);
-  // Appending changes the page window without replacing its query owner.
   if (append) {
     previousQuery.limit = nextQuery.limit;
     previousQuery.ownerFirst = nextQuery.ownerFirst;
@@ -708,8 +692,6 @@ export function prepareSessionRefreshOptions(
   options: SessionRefreshOptions,
   snapshot: SessionGateway["snapshot"],
 ): SessionRefreshOptions {
-  // Every canonical roster replaces visible names, so omitted title enrichment
-  // must inherit the UI default in both the request and its query identity.
   const prepared = {
     ...options,
     rowMode: options.rowMode ?? "sidebar",
@@ -746,7 +728,6 @@ export function completeSessionRefreshWaiters(
 ): void {
   queued.completions.forEach(({ options, reconcile, complete }) => {
     const requested = prepareSessionRefreshOptions(options, snapshot);
-    // Public results match their own query; reconciliation also needs the accepted scope.
     complete(
       (reconcile ? reconciled : next).then((attempt) =>
         attempt
@@ -773,7 +754,6 @@ export function retainSessionPaginationWindow(
     ownerFirstPage && result && offset !== undefined
       ? offset + result.sessions.length
       : nextResult.sessions.length;
-  // Retain the shared pagination window, excluding owner rows merged ahead of it.
   return {
     ...options,
     limit: Math.max(options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit, retainedListLimit),

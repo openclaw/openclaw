@@ -1,4 +1,3 @@
-// Quote-aware XML tag head scan used by assistant-visible tool-call stripping.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 export interface ParsedToolCallTag {
@@ -13,7 +12,6 @@ export interface ParsedToolCallTag {
 export function createQuotedStringScanner(text: string, start: number): (end: number) => boolean {
   let quoteChar: "'" | '"' | null = null;
   let isEscaped = false;
-  // Candidate closing tags share one monotonic scan through their payload.
   let cursor = start;
   return (end) => {
     for (; cursor < end; cursor += 1) {
@@ -34,7 +32,6 @@ export function createQuotedStringScanner(text: string, start: number): (end: nu
   };
 }
 
-// Match only the tag head; quote-aware scanning owns the close boundary.
 const XML_TAG_HEAD_RE = /<\s*(?:(\/)\s*)?([A-Za-z_:][A-Za-z0-9_.:-]*)(?=$|[\s/>])/y;
 
 export function parseXmlTagAt(text: string, start: number): ParsedToolCallTag | null {

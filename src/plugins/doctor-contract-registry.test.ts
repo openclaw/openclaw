@@ -584,7 +584,6 @@ describe("doctor-contract-registry selection", () => {
         expected ? [{ path: rule.path.join("."), message: rule.message }] : [],
       );
       expect(mocks.createJiti).toHaveBeenCalledTimes(expected ? 1 : 0);
-      // Config migration declarations must not select new session-store owners.
       const pluginIds = doctor.collectRelevantDoctorPluginIds(raw);
       expect(pluginIds).toEqual([]);
       expect(

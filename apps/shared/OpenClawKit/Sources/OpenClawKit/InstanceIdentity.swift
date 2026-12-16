@@ -26,8 +26,6 @@ struct AppleMobileInstanceMetadata: Equatable, Sendable {
         let versionString = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
 
         if isIOSAppOnMac {
-            // Keep the iOS protocol family so the gateway applies the mobile
-            // command policy, while making the compatibility host explicit.
             return Self(
                 platformString: "iOS \(versionString)",
                 deviceFamily: "iOS",

@@ -410,7 +410,6 @@ it("probes a new server while holding state ownership for its launch", async () 
   const owned: boolean[] = [];
   setCreateSessionMcpRuntimeOverride((params) =>
     probeRuntime(params, "cli-probe-custody", async () => {
-      // Docker launches require this custody; a probe outside it fails before connecting.
       owned.push(captureGatewayStateOwner(resolveOpenClawStateSqlitePath()) !== undefined);
       return catalog({ docs: { serverName: "docs", launchSummary: "node", toolCount: 0 } });
     }),
@@ -794,7 +793,6 @@ it("reports omitted enabled servers while accepting omitted disabled servers", a
   expect(JSON.parse(lastLogLine())).toMatchObject({ servers: {}, diagnostics: [] });
   expect(lastErrorLine()).toBe(`MCP check did not connect to "incomplete" in ${configPath}.`);
   expect(process.exitCode).toBe(1);
-  // The next probe represents a new CLI invocation, not a continuation of its failed status.
   process.exitCode = invocationExitCode;
 
   await writeMcpServers({

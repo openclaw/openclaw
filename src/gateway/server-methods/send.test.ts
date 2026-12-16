@@ -738,6 +738,18 @@ describe("gateway send conversation ownership", () => {
     }
   });
 
+  it("rejects a disabled channel before resolving a default send target", async () => {
+    const context = makeContext(() => ({ channels: { slack: { enabled: false } } }));
+    const { respond } = await runSend({}, null, context);
+    expect(firstRespondCall(respond)[2]).toMatchObject({
+      code: ErrorCodes.INVALID_REQUEST,
+      message:
+        "Channel slack is disabled. Choose an enabled channel or ask the operator to enable this one.",
+    });
+    expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+  });
+
   it("includes optional poll delivery identifiers in the gateway payload", async () => {
     const result = {
       messageId: "poll-rich",
@@ -1351,8 +1363,6 @@ describe("gateway send conversation ownership", () => {
         expect(firstRespondCall(respond)[0]).toBe(true);
         const actionCall = lastDispatchChannelMessageActionCall();
         expect(actionCall?.requesterSenderId).toBe("allowed-id");
-        // The runner consumes signed aliases into media policy before provider dispatch;
-        // prove the resulting access below rather than forwarding private identity fields.
         expect(actionCall?.params).toMatchObject({ mediaUrl: workspaceFile });
         expect(actionCall?.params).not.toHaveProperty("buffer");
         const mediaAccess = actionCall?.mediaAccess;

@@ -21,6 +21,7 @@ import {
   type CliStartupExecutionMode,
   cliStartupMemoryMetric,
 } from "./lib/cli-startup-memory-contract.mts";
+import { collectFailedSamples } from "./lib/cli-startup-sample-contract.mts";
 import {
   formatMs,
   parseCliArgs,
@@ -223,7 +224,6 @@ function sampleFilesystem(
   config?: Record<string, unknown> | null,
   hook?: string,
 ): string {
-  // Only the SUT opens these paths. Its replies are never read as paths on the runner.
   const launch = transportedCommand(transport, [
     "--input-type=module",
     "-e",
@@ -447,8 +447,6 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number, label = 
   return parseIntegerOption(raw, fallback, label, 0);
 }
 
-// This runner is checked out from trusted main beside frozen candidates, whose
-// root dependencies need not include current workspace packages.
 function parseIntegerOption(
   raw: string | undefined,
   fallback: number,
@@ -709,8 +707,6 @@ function readSampleMemory(directory: string, entryPid: number | undefined): Samp
     }
     let current: RssObservation = entryObservation;
     const lineage = new Set<number>();
-    // Respawns preserve CLI argv and the preload. Follow the unique invocation
-    // chain, not exit order, RSS magnitude, or platform-specific ready flags.
     while (true) {
       if (lineage.has(current.pid)) {
         throw new Error("cyclic CLI process identity");
@@ -748,7 +744,6 @@ function readSampleMemory(directory: string, entryPid: number | undefined): Samp
 function memoryInvocationEntries(entry: string): string[] {
   const resolvedEntry = realpathSync(entry);
   const entries = [resolvedEntry];
-  // The wrapper's compile-cache handoff can enter dist directly.
   if (path.basename(resolvedEntry) === "openclaw.mjs") {
     for (const name of ["entry.js", "entry.mjs"]) {
       try {
@@ -1127,48 +1122,6 @@ function buildCaseDeltas(primary: SuiteResult, secondary: SuiteResult): CaseDelt
   return deltas;
 }
 
-export function collectFailedSamples(result: SuiteResult): string[] {
-  const failures: string[] = [];
-  for (const commandCase of result.cases) {
-    if (commandCase.samples.length === 0) {
-      failures.push(`${result.entry} ${commandCase.id}: no measured samples`);
-    }
-    for (const [sampleKind, samples] of [
-      ["warmup", commandCase.warmupSamples ?? []],
-      ["sample", commandCase.samples],
-    ] as const) {
-      for (const [sampleIndex, sample] of samples.entries()) {
-        const label = `${result.entry} ${commandCase.id} ${sampleKind} ${sampleIndex + 1}`;
-        const expectedExitCodes = new Set(commandCase.expectedExitCodes ?? [0]);
-        if (sample.timedOut === true) {
-          failures.push(`${label}: timed out`);
-        } else if (sample.signal !== null) {
-          failures.push(`${label}: exited via signal ${sample.signal}`);
-        } else if (!expectedExitCodes.has(sample.exitCode ?? -1)) {
-          failures.push(`${label}: exited with code ${String(sample.exitCode)}`);
-        } else if (sample.maxRssMb === null) {
-          failures.push(
-            `${label}: did not report max RSS${sample.memory?.error ? ` (${sample.memory.error})` : ""}`,
-          );
-        } else if (sample.exitCode !== 0) {
-          const output = `${sample.stdoutTail ?? ""}\n${sample.stderrTail ?? ""}`;
-          const missing = (commandCase.expectedNonzeroOutputIncludes ?? []).filter(
-            (snippet) => !output.includes(snippet),
-          );
-          if (missing.length > 0) {
-            failures.push(
-              `${label}: exited with expected code ${String(
-                sample.exitCode,
-              )} but output did not match expected clean-state markers (${missing.join(", ")})`,
-            );
-          }
-        }
-      }
-    }
-  }
-  return failures;
-}
-
 async function buildSuiteResult(params: {
   entry: string;
   executionMode: CliStartupExecutionMode;
@@ -1392,6 +1345,8 @@ async function main(): Promise<void> {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
+
+export { collectFailedSamples };
 
 export const testing = {
   buildConfigFixture,

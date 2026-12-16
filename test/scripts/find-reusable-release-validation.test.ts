@@ -1,5 +1,3 @@
-// Covers policy selection layered on the strict normalized release evidence
-// produced by release-ci-summary.mjs. Topology validation belongs there.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -9,8 +7,6 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 
 const SCRIPT_PATH = join(process.cwd(), "scripts/github/find-reusable-release-validation.sh");
-// Homebrew Bash 5.3 can deadlock in nested command substitutions under Node's
-// synchronous child runner on macOS; CI executes this script with system Bash.
 const BASH_PATH = process.platform === "darwin" ? "/bin/bash" : "bash";
 const tempDirs = createTempDirTracker();
 const sharedTempDirs = createTempDirTracker();
@@ -199,7 +195,6 @@ let sharedRepo: { clone: string; priorSha: string } | undefined;
 
 function getSharedRepo(): { clone: string; priorSha: string } {
   if (!sharedRepo) {
-    // The resolver only reads its target checkout, so policy cases can share one immutable clone.
     const { origin, priorSha } = createRepo({}, sharedTempDirs);
     sharedRepo = { clone: cloneHead(origin, sharedTempDirs), priorSha };
   }
