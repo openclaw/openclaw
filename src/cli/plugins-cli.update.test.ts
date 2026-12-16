@@ -1,4 +1,5 @@
 import path from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createPluginDeclaredSurface } from "../../test/helpers/plugin-declared-surface.js";
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
@@ -283,6 +284,34 @@ it("rejects ambiguous package paths for update all", async () => {
   await expect(update("--all")).rejects.toThrow("__exit__:1");
 
   expectNoCalls(updatePlugins, configWriteMock);
+});
+
+it("warns that hooks update --all selects both plugins and hook packs before previewing them", async () => {
+  const { registerHooksCli } = await import("./hooks-cli.js");
+  const program = new Command().enablePositionalOptions().exitOverride();
+  registerHooksCli(program);
+  const hooks = program.commands.find((command) => command.name() === "hooks");
+  const bulk = hooks?.commands.find((command) => command.name() === "update");
+  expect(bulk?.helpInformation().replace(/\s+/gu, " ")).toContain(
+    "--all Update all tracked plugins and hook packs",
+  );
+
+  const config = primeTrackedPluginUpdate("alpha", "@acme/alpha@1.0.0");
+  setHookInstallRecords({ "demo-hooks": { source: "npm", spec: "@acme/demo-hooks@1.0.0" } });
+  updateHooks.mockResolvedValue({ config, changed: false, outcomes: [] });
+
+  await program.parseAsync(["hooks", "update", "--all", "--dry-run"], { from: "user" });
+
+  expect(logs[0]).toContain("selects both tracked plugins and hook packs");
+  expect(expectSingleCallParams(updatePlugins)).toMatchObject({
+    dryRun: true,
+    pluginIds: ["alpha"],
+  });
+  expect(expectSingleCallParams(updateHooks)).toMatchObject({
+    dryRun: true,
+    hookIds: ["demo-hooks"],
+  });
+  expectNoCalls(configWriteMock, replaceConfigFileMock, writeInstallRecords, refreshRegistry);
 });
 
 it("updates a tracked hook pack selected by npm package name", async () => {
