@@ -4,7 +4,7 @@
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
 docs/auth-credential-semantics.md	65
 docs/automation/cron-jobs/delivery.md	66
-docs/automation/cron-jobs/managing-jobs.md	52
+docs/automation/cron-jobs/managing-jobs.md	51
 docs/automation/cron-jobs/payloads.md	81
 docs/automation/cron-jobs/schedules.md	61
 docs/channels/buzz.md	45
@@ -56,9 +56,9 @@ docs/cli/path.md	35
 docs/cli/plugins/install.md	43
 docs/cli/plugins/uninstall-and-update.md	42
 docs/cli/sessions.md	43
-docs/cli/skills.md	34
+docs/cli/skills.md	35
 docs/cli/status.md	33
-docs/cli/templates.md	60
+docs/cli/templates.md	61
 docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
@@ -103,7 +103,7 @@ docs/gateway/cloud-workers/warm-images.md	47
 docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
-docs/gateway/config-extensions.md	32
+docs/gateway/config-extensions.md	33
 docs/gateway/config-gateway.md	77
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
@@ -118,7 +118,7 @@ docs/gateway/local-models.md	44
 docs/gateway/logging.md	53
 docs/gateway/openshell.md	39
 docs/gateway/opentelemetry/model-calls-and-metrics.md	33
-docs/gateway/operator-scopes.md	130
+docs/gateway/operator-scopes.md	132
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
@@ -239,13 +239,10 @@ docs/reference/database-schemas/agent-schema-history.md	75
 docs/reference/database-schemas/integrity-and-recovery.md	173
 docs/reference/database-schemas/layout.md	94
 docs/reference/database-schemas/state-schema-history.md	73
-docs/reference/database-schemas/storage-changes.md	336
 docs/reference/database-schemas/versioning.md	101
-docs/reference/database-schemas/worker-access-inventory.md	235
-docs/reference/database-schemas/worker-access.md	713
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
-docs/reference/prompt-caching.md	135
+docs/reference/prompt-caching.md	137
 docs/reference/scripts/merge-recovery.md	38
 docs/reference/scripts/pr-preparation.md	45
 docs/reference/scripts/pr-tooling.md	83
@@ -272,7 +269,7 @@ docs/tools/progress-card.md	36
 docs/tools/show-widget.md	58
 docs/tools/skill-workshop.md	35
 docs/tools/skills.md	73
-docs/tools/slash-commands.md	66
+docs/tools/slash-commands.md	67
 docs/tools/subagents/announce.md	39
 docs/tools/subagents/operations.md	39
 docs/tools/subagents/tool-reference.md	76
@@ -293,6 +290,6 @@ docs/web/control-ui/settings.md	162
 docs/web/dashboard-architecture.md	59
 docs/web/dashboards.md	40
 docs/web/notifications.md	53
-docs/web/tui.md	35
+docs/web/tui.md	36
 docs/web/urls.md	65
 docs/web/webchat.md	47

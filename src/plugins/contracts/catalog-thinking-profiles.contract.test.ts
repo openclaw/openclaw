@@ -2,11 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { parseModelRef } from "../../agents/model-selection-normalize.js";
 import { resolveCatalogOwnedModelCompat } from "../../agents/model-thinking-compat.js";
 import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
+import { modelKey } from "../../shared/model-key.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
 import type { PluginManifest } from "../manifest-types.js";
+import { loadPluginManifest } from "../manifest.js";
+import { compileModelAllowlist } from "../model-allowlist.js";
 import { prepareProviderManifestModelDefaults } from "../provider-manifest-defaults.js";
 import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
@@ -150,6 +155,100 @@ it("resolves every row that owns its thinking profile to its recorded profile", 
     rows.map((row) => [`${row.provider}/${row.id}`, resolve(row, registry)]),
   );
   expect(actual).toEqual(EXPECTED);
+});
+
+it("separates Vercel prefix admission from exact profile selection", () => {
+  const id = "vercel-ai-gateway";
+  const loaded = loadPluginManifest(path.join(repoRoot, "extensions", id));
+  if (!loaded.ok) {
+    throw new Error(loaded.error);
+  }
+  const gateway = expectDefined(
+    resolveProviderContractProvidersForPluginIds([id]).find((p) => p.id === id),
+    id,
+  );
+  const registry = { providers: [{ provider: gateway }] };
+  const modelRegistry = {
+    getAll: () => [],
+    getAvailable: () => [],
+    find: () => undefined,
+    hasConfiguredAuth: () => false,
+  };
+  const dotted = "anthropic/claude-opus-4.6";
+  const leaf = "openclaw/vercel-claude-opus-4-6";
+  for (const [input, expected, profileId] of [
+    [dotted, dotted, leaf],
+    ["claude-opus-4.6", dotted, leaf],
+    ["opus-4.6", "anthropic/claude-opus-4-6", "openclaw/base"],
+    ["sonnet-4.6", "anthropic/claude-sonnet-4-6", "openclaw/base"],
+    ["sonnet", "anthropic/claude-sonnet-4-6", "openclaw/base"],
+    ["sonnet-5", "anthropic/claude-sonnet-5", "openclaw/base"],
+    ["openai/gpt-5.4", "openai/gpt-5.4", "openclaw/gpt-5"],
+  ] as const) {
+    const raw = `${id}/${input}`;
+    const ref = expectDefined(
+      parseModelRef(raw, id, {
+        manifestPlugins: [loaded.manifest],
+        allowPluginNormalization: false,
+      }),
+      raw,
+    );
+    expect(ref).toEqual({ provider: id, model: expected });
+    const allowed = compileModelAllowlist({
+      configured: true,
+      values: [raw],
+      formatKey: modelKey,
+    });
+    expect(allowed.models).toEqual(new Set([`${id}/${expected}`]));
+    const row = expectDefined(
+      gateway.resolveDynamicModel?.({
+        provider: id,
+        modelId: ref.model,
+        modelRegistry,
+      }),
+      raw,
+    );
+    expect(row).toMatchObject({
+      provider: id,
+      id: expected,
+      api: "anthropic-messages",
+    });
+    const prepare = (wireModelId: string) =>
+      prepareCandidateModelProfile({
+        provider: id,
+        modelId: ref.model,
+        wireModelId,
+        runtime: "openclaw",
+        modelParams: row.params,
+      });
+    const prepared = prepare(row.id);
+    expect(prepared.modelProfile.resolved.profileId).toBe(profileId);
+    const query = {
+      provider: id,
+      model: ref.model,
+      catalog: [row],
+      agentRuntime: "openclaw",
+      providerPolicySource: registry,
+    };
+    const before = resolveThinkingProfile(query);
+    const after = resolveThinkingProfile({
+      ...query,
+      preparedModelProfile: prepared,
+    });
+    expect(after).toEqual(
+      profileId === leaf ? { ...before, requestedDefaultLevel: "adaptive" } : before,
+    );
+    if (profileId === leaf) {
+      expect(before.defaultLevel).toBe("adaptive");
+      expect(before.requestedDefaultLevel).toBeUndefined();
+      expect(
+        resolveThinkingProfile({
+          ...query,
+          preparedModelProfile: prepare("different-wire-id"),
+        }),
+      ).toEqual(before);
+    }
+  }
 });
 
 it("preserves bundled Mistral choices when configuration lists the same wire efforts", () => {
