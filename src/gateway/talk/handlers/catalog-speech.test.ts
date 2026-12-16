@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { DEFAULT_OAUTH_REFRESH_MARGIN_MS } from "../../../agents/auth-profiles/credential-state.js";
 import * as authSnapshots from "../../../agents/auth-profiles/runtime-snapshots.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type {
@@ -313,9 +314,11 @@ it("serves the last catalog during one slow refresh and publishes its late succe
   expect(readiness).toHaveBeenCalledTimes(2);
 });
 
-it.each(["endpoint", "oauth-flow"])(
+it.each(["endpoint", "oauth-flow", "access-margin"])(
   "waits for fresh voice-note readiness after a provider %s change",
   async (change) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const deadline = Date.now() + 1000;
     const official = "https://api.openai.com/v1";
     const configFor = (baseUrl: string): OpenClawConfig => ({
       talk: { transcription: { provider: "media-understanding" } },
@@ -342,8 +345,8 @@ it.each(["endpoint", "oauth-flow"])(
             provider: "openai",
             authFlow,
             access: "fixture",
-            refresh: "fixture",
-            expires: Date.now() + 60000,
+            refresh: change === "access-margin" ? "" : "fixture",
+            expires: deadline + DEFAULT_OAUTH_REFRESH_MARGIN_MS,
           },
         },
       }));
@@ -352,7 +355,8 @@ it.each(["endpoint", "oauth-flow"])(
       .mockImplementation(async (config) => {
         const ready =
           config.models?.providers?.openai?.baseUrl === official &&
-          authFlow !== "chatgpt-token-sharing";
+          authFlow !== "chatgpt-token-sharing" &&
+          (change !== "access-margin" || Date.now() < deadline);
         return {
           cfg: config,
           agentId: "main",
@@ -370,6 +374,8 @@ it.each(["endpoint", "oauth-flow"])(
       speech.mockReturnValueOnce(pending.promise);
       if (change === "endpoint") {
         cfg = configFor("https://custom.example/v1");
+      } else if (change === "access-margin") {
+        vi.setSystemTime(deadline);
       } else {
         authFlow = "chatgpt-token-sharing";
         revision.mockReturnValue(1);

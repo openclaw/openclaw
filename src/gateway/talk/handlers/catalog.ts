@@ -13,6 +13,11 @@ import {
   tryResolveAmbientOwnerAgentId,
 } from "../../../agents/agent-scope-config.js";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope.js";
+import {
+  DEFAULT_OAUTH_REFRESH_MARGIN_MS,
+  hasUsableOAuthCredential,
+  hasRefreshableOAuthGrant,
+} from "../../../agents/auth-profiles/credential-state.js";
 import { resolveAuthProfileEligibility } from "../../../agents/auth-profiles/order.js";
 import {
   getRuntimeAuthProfileStoreSnapshotsRevision,
@@ -88,6 +93,7 @@ type TalkCatalogEntry = {
   ownerConfig: OpenClawConfig;
   owners: ReturnType<typeof dictationOwners>;
   snapshotConfig?: OpenClawConfig;
+  snapshotMetadata?: ReturnType<typeof getCurrentPluginMetadataSnapshot>;
   profileChange?: () => boolean;
   snapshot?: TalkCatalogSnapshot;
   siblings?: TalkCatalogSnapshot;
@@ -107,8 +113,10 @@ const CATALOG_REFRESH_DEADLINE_MS = 5_000;
 function dictationProviders(
   snapshot: TalkCatalogSnapshot,
   config: OpenClawConfig,
+  metadata: ReturnType<typeof getCurrentPluginMetadataSnapshot>,
   kind?: "streaming" | "media",
 ) {
+  const metadataSnapshot = metadata ?? { plugins: [] };
   const group = snapshot.transcription;
   const file = group.source === "media-understanding";
   const ids = new Set<string>();
@@ -116,7 +124,7 @@ function dictationProviders(
     ...(kind === "media" ? [] : file ? (group.streamingProviders ?? []) : group.providers),
     ...(kind === "streaming" ? [] : file ? group.providers : (group.mediaProviders ?? [])),
   ]) {
-    ids.add(resolveProviderIdForAuth(String(provider.id), { config }));
+    ids.add(resolveProviderIdForAuth(String(provider.id), { config, metadataSnapshot }));
     if ("aliases" in provider && Array.isArray(provider.aliases)) {
       for (const alias of provider.aliases) {
         ids.add(String(alias).toLowerCase());
@@ -124,7 +132,7 @@ function dictationProviders(
     }
   }
   return (id: string, storedCredential = false) =>
-    ids.has(resolveProviderIdForAuth(id, { config, storedCredential }));
+    ids.has(resolveProviderIdForAuth(id, { config, storedCredential, metadataSnapshot }));
 }
 
 function dictationOwners(config: OpenClawConfig, agentId: string) {
@@ -161,6 +169,7 @@ function watchDictationProfiles(
   snapshot: TalkCatalogSnapshot,
   baseline: ReturnType<typeof captureDictationProfiles>,
   config: OpenClawConfig,
+  metadata: ReturnType<typeof getCurrentPluginMetadataSnapshot>,
 ) {
   const group = snapshot.transcription;
   const file = group.source === "media-understanding";
@@ -178,7 +187,8 @@ function watchDictationProfiles(
     if (!source || !rows?.length) {
       return [];
     }
-    const relevant = dictationProviders(snapshot, config, kind);
+    const relevant = dictationProviders(snapshot, config, metadata, kind);
+    const metadataSnapshot = metadata ?? { plugins: [] };
     const { read } = source;
     const facts = (store: ReturnType<typeof read>, now: number) => {
       if (!store) {
@@ -195,6 +205,12 @@ function watchDictationProfiles(
                 : profile.type === "oauth"
                   ? profile.refreshExpiresAt
                   : undefined;
+            if (kind === "media" && profile.type === "oauth" && profile.expires !== undefined) {
+              const accessDeadline = profile.expires - DEFAULT_OAUTH_REFRESH_MARGIN_MS;
+              if (accessDeadline > now) {
+                expiresAt = Math.min(expiresAt, accessDeadline);
+              }
+            }
             if (deadline !== undefined && deadline > now) {
               expiresAt = Math.min(expiresAt, deadline);
             }
@@ -203,13 +219,21 @@ function watchDictationProfiles(
               profile.provider,
               profile.type,
               profile.type === "oauth" ? profile.authFlow : undefined,
+              kind === "media" && profile.type === "oauth"
+                ? [
+                    hasUsableOAuthCredential(profile, { now }),
+                    hasRefreshableOAuthGrant(profile, now),
+                  ]
+                : undefined,
               resolveAuthProfileEligibility({
                 cfg: config,
+                authAliasLookupParams: { metadataSnapshot },
                 now,
                 store,
                 provider: resolveProviderIdForAuth(profile.provider, {
                   config,
                   storedCredential: true,
+                  metadataSnapshot,
                 }),
                 profileId,
               }).eligible,
@@ -247,6 +271,12 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
   }
   const snapshot = entry.snapshot;
   const metadata = getCurrentPluginMetadataSnapshot({ config, allowSynchronousPolicyRead: false });
+  if (
+    (!metadata || !entry.snapshotMetadata) &&
+    !isDeepStrictEqual(previous.plugins?.load, config.plugins?.load)
+  ) {
+    return true;
+  }
   const registry = getPluginRegistryForContext();
   const pluginIds = new Set([
     ...(metadata?.owners.contracts.get("realtimeTranscriptionProviders") ?? []),
@@ -260,8 +290,9 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
   }
   const relevantPlugin = (id: string) => pluginIds.has(id);
   const settings = (cfg: OpenClawConfig) => {
-    const relevant = dictationProviders(snapshot, cfg);
-    const media = dictationProviders(snapshot, cfg, "media");
+    const prepared = cfg === previous ? entry.snapshotMetadata : metadata;
+    const relevant = dictationProviders(snapshot, cfg, prepared);
+    const media = dictationProviders(snapshot, cfg, prepared, "media");
     const allow = cfg.plugins?.allow;
     return [
       cfg.env,
@@ -442,6 +473,18 @@ function readTalkCatalog(
       }, CATALOG_REFRESH_DEADLINE_MS);
       deadline.unref();
       try {
+        const metadataRead =
+          metadataSnapshot ??
+          (config.plugins?.enabled === false
+            ? undefined
+            : admission.run(async () => {
+                const { resolvePluginMetadataSnapshotAsync } =
+                  await import("../../../plugins/plugin-metadata-snapshot.js");
+                return resolvePluginMetadataSnapshotAsync({ config });
+              }));
+        const pendingMetadata = Promise.resolve(metadataRead);
+        pendingMetadata.catch(() => undefined);
+        let preparedMetadata = metadataSnapshot;
         const baseline = captureDictationProfiles(owners);
         const dictationOnly = retained.voicePending
           ? (retained.siblings ?? retained.snapshot)
@@ -450,7 +493,7 @@ function readTalkCatalog(
           if (lifetime?.aborted || retained.superseded || entries.get(key) !== retained) {
             return;
           }
-          const changed = watchDictationProfiles(snapshot, baseline, config);
+          const changed = watchDictationProfiles(snapshot, baseline, config, preparedMetadata);
           if (changed?.()) {
             retained.superseded = true;
             retained.siblings ??= retained.snapshot;
@@ -466,6 +509,7 @@ function readTalkCatalog(
             retained.snapshot = next;
           }
           retained.snapshotConfig = config;
+          retained.snapshotMetadata = preparedMetadata;
           retained.siblings = undefined;
         };
         const build = () =>
@@ -474,7 +518,8 @@ function readTalkCatalog(
             params,
             measure,
             retained.snapshot !== undefined,
-            (transcription) => {
+            async (transcription) => {
+              preparedMetadata = await pendingMetadata;
               retained.transcriptionSettled = true;
               if (!retained.siblings || lifetime?.aborted || entries.get(key) !== retained) {
                 return;
@@ -576,7 +621,9 @@ async function buildTalkCatalog(
   params: TalkCatalogParams,
   measure: <T>(phase: string, run: () => Promise<T>) => Promise<T>,
   hasSnapshot: boolean,
-  onTranscription: (value?: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>>) => void,
+  onTranscription: (
+    value?: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>>,
+  ) => Promise<void>,
   warm: Omit<Awaited<ReturnType<typeof assembleVoiceCatalog>>, "transcription"> | undefined,
   hasWarmSiblings: boolean,
 ) {
@@ -607,7 +654,7 @@ async function buildTalkCatalog(
       current = { ...result, providers: markApiKeyRequired(store, result.providers) };
       return current;
     } finally {
-      onTranscription(current);
+      await onTranscription(current);
     }
   });
   if (warm) {
