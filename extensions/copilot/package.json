@@ -2,7 +2,6 @@
   "name": "@openclaw/copilot",
   "version": "2026.12.12",
   "description": "OpenClaw GitHub Copilot agent runtime plugin (registers a `github-copilot` AgentHarness backed by @github/copilot-sdk over JSON-RPC to the GitHub Copilot CLI)",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

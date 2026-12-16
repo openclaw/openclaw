@@ -2,7 +2,6 @@
   "name": "@openclaw/vercel-ai-gateway-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Vercel AI Gateway provider plugin",
-  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

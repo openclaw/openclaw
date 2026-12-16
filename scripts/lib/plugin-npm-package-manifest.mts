@@ -62,10 +62,6 @@ function writeJsonFile(filePath: string, value: unknown) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
-function resolvePackageDir(repoRoot: string, packageDir: string) {
-  return path.isAbsolute(packageDir) ? packageDir : path.resolve(repoRoot, packageDir);
-}
-
 function normalizePackPath(value: string) {
   return value.trim().replaceAll("\\", "/").replace(/^\.\//u, "");
 }
@@ -819,7 +815,7 @@ function installPackageLocalBundledDependencies(params: PluginPackageContext) {
 
 export function resolveAugmentedPluginNpmPackageJson(params: PluginPackageParams) {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
-  const packageDir = resolvePackageDir(repoRoot, params.packageDir);
+  const packageDir = path.resolve(repoRoot, params.packageDir);
   const packageJsonPath = path.join(packageDir, "package.json");
   if (!fs.existsSync(packageJsonPath)) {
     return {
@@ -1003,7 +999,7 @@ export function mergeGeneratedChannelConfigs(
 
 export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
-  const packageDir = resolvePackageDir(repoRoot, params.packageDir);
+  const packageDir = path.resolve(repoRoot, params.packageDir);
   const manifestPath = path.join(packageDir, "openclaw.plugin.json");
   if (!fs.existsSync(manifestPath)) {
     if (params.clawhubMetadataDir) {
@@ -1118,7 +1114,7 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
   callback: (context: ManifestOverlayContext) => T,
 ): T {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
-  const packageDir = resolvePackageDir(repoRoot, params.packageDir);
+  const packageDir = path.resolve(repoRoot, params.packageDir);
   const packageJsonPath = path.join(packageDir, "package.json");
   const packageJson =
     params.profile === "qa-gateway-fixture"
@@ -1130,57 +1126,17 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
   const patchedDependencies = packageJson
     ? collectWorkspacePatchedDependencies(repoRoot, packageDir, packageJson)
     : [];
+  const resolvedParams = { ...params, repoRoot, packageDir, patchedDependencies };
   const bundleDependencies = shouldBundleDependencies(
     params.bundleDependencies,
     packageJson,
     patchedDependencies,
   );
-  const pack = (packDir: string) => {
-    const added: string[] = [];
-    try {
-      if (packageJson && params.profile !== "qa-gateway-fixture") {
-        // npm always packs root license/licence files (including extensions), even with a files list.
-        if (
-          packageJson.license === "MIT" &&
-          !fs
-            .readdirSync(packDir, { withFileTypes: true })
-            .some((entry) => entry.isFile() && /^licen[cs]e(?:\..*[^~$])?$/iu.test(entry.name))
-        ) {
-          const licensePath = path.join(packDir, "LICENSE");
-          fs.copyFileSync(path.join(repoRoot, "LICENSE"), licensePath, fs.constants.COPYFILE_EXCL);
-          added.push(licensePath);
-        }
-        const artworkPath = path.join(packDir, "ARTWORK_NOTICES.md");
-        const extensionsRoot = path.join(repoRoot, "extensions");
-        if (path.dirname(packageDir) === extensionsRoot && !fs.existsSync(artworkPath)) {
-          const artwork = renderPluginNpmArtworkNotice(repoRoot, path.basename(packageDir));
-          if (artwork) {
-            const fd = fs.openSync(artworkPath, "wx");
-            added.push(artworkPath);
-            try {
-              fs.writeFileSync(fd, artwork);
-            } finally {
-              fs.closeSync(fd);
-            }
-          }
-        }
-      }
-      return withPluginNpmManifestOverlay(
-        { ...params, repoRoot, packageDir: packDir, patchedDependencies },
-        packageJson,
-        callback,
-      );
-    } finally {
-      for (const file of added) {
-        fs.rmSync(file, { force: true });
-      }
-    }
-  };
   if (
     !params.clawhubMetadataDir &&
     (!packageJson || !bundleDependencies || !hasPackageRuntimeDependencies(packageJson))
   ) {
-    return pack(packageDir);
+    return withPluginNpmManifestOverlay(resolvedParams, packageJson, callback);
   }
 
   const stagingRoot = fs.mkdtempSync(path.join(tmpdir(), "openclaw-plugin-npm-pack-"));
@@ -1190,19 +1146,19 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
       recursive: true,
       filter: (source) => path.basename(source) !== "node_modules",
     });
-    return pack(stagedPackageDir);
+    return withPluginNpmManifestOverlay(resolvedParams, packageJson, callback, stagedPackageDir);
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
 }
 
 function withPluginNpmManifestOverlay<T>(
-  params: PluginPackageParams,
+  params: PluginPackageParams & { repoRoot: string },
   sourcePackageJson: PluginPackageJson | undefined,
   callback: (context: ManifestOverlayContext) => T,
+  packageDir = params.packageDir,
 ): T {
-  const repoRoot = path.resolve(params.repoRoot ?? ".");
-  const packageDir = resolvePackageDir(repoRoot, params.packageDir);
+  const { repoRoot } = params;
   const resolvedManifest = resolveAugmentedPluginNpmManifest({
     repoRoot,
     packageDir,
@@ -1219,9 +1175,39 @@ function withPluginNpmManifestOverlay<T>(
 
   const packageJson = resolvedPackageJson.packageJson ?? sourcePackageJson;
   let packageJsonChanged = resolvedPackageJson.changed;
+  const firstParty =
+    params.profile !== "qa-gateway-fixture" &&
+    path.dirname(params.packageDir) === path.join(repoRoot, "extensions") &&
+    typeof packageJson?.name === "string" &&
+    packageJson.name.startsWith("@openclaw/") &&
+    packageJson.private !== true;
+  const artworkPath = path.join(packageDir, "ARTWORK_NOTICES.md");
+  const artwork =
+    firstParty && !fs.existsSync(artworkPath)
+      ? renderPluginNpmArtworkNotice(repoRoot, path.basename(params.packageDir))
+      : undefined;
+  let copyLicense = false;
+  if (firstParty) {
+    const rootManifest = path.join(repoRoot, "package.json");
+    if (
+      packageJson.license === undefined &&
+      fs.existsSync(rootManifest) &&
+      readJsonFile(rootManifest).license === "MIT"
+    ) {
+      packageJson.license = "MIT";
+      packageJsonChanged = true;
+    }
+    copyLicense =
+      packageJson.license === "MIT" &&
+      !fs
+        .readdirSync(packageDir, { withFileTypes: true })
+        .some((entry) => entry.isFile() && /^licen[cs]e(?:\..*[^~$])?$/iu.test(entry.name));
+  }
   if (params.profile !== "qa-gateway-fixture" && Array.isArray(packageJson?.files)) {
     for (const file of ["THIRD_PARTY_NOTICES.md", "licenses", "ARTWORK_NOTICES.md"]) {
-      if (!packageJson.files.includes(file) && fs.existsSync(path.join(packageDir, file))) {
+      const included =
+        (file === "ARTWORK_NOTICES.md" && artwork) || fs.existsSync(path.join(packageDir, file));
+      if (included && !packageJson.files.includes(file)) {
         packageJson.files.push(file);
         packageJsonChanged = true;
       }
@@ -1241,7 +1227,17 @@ function withPluginNpmManifestOverlay<T>(
   ]
     .filter(({ value }) => value)
     .map((overlay) => Object.assign(overlay, { original: fs.readFileSync(overlay.file, "utf8") }));
+  const added: string[] = [];
   try {
+    if (copyLicense) {
+      const licensePath = path.join(packageDir, "LICENSE");
+      fs.copyFileSync(path.join(repoRoot, "LICENSE"), licensePath, fs.constants.COPYFILE_EXCL);
+      added.push(licensePath);
+    }
+    if (artwork) {
+      fs.writeFileSync(artworkPath, artwork, { flag: "wx" });
+      added.push(artworkPath);
+    }
     for (const overlay of overlays) {
       console.error(overlay.message);
       writeJsonFile(overlay.file, overlay.value);
@@ -1262,6 +1258,9 @@ function withPluginNpmManifestOverlay<T>(
       packageJsonApplied: packageJsonChanged,
     });
   } finally {
+    for (const file of added) {
+      fs.rmSync(file, { force: true });
+    }
     for (const overlay of overlays) {
       fs.writeFileSync(overlay.file, overlay.original, "utf8");
     }

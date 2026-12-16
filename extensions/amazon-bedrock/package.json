@@ -2,7 +2,6 @@
   "name": "@openclaw/amazon-bedrock-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Amazon Bedrock provider plugin with model discovery, embeddings, and guardrail support.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

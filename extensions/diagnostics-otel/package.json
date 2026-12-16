@@ -2,7 +2,6 @@
   "name": "@openclaw/diagnostics-otel",
   "version": "2026.12.12",
   "description": "OpenClaw diagnostics OpenTelemetry exporter for metrics, traces, and logs.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

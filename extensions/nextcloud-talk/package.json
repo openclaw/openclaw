@@ -2,7 +2,6 @@
   "name": "@openclaw/nextcloud-talk",
   "version": "2026.12.12",
   "description": "OpenClaw Nextcloud Talk channel plugin for conversations.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

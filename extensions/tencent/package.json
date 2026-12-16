@@ -2,7 +2,6 @@
   "name": "@openclaw/tencent-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Tencent Cloud provider plugin (TokenHub + Token Plan)",
-  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

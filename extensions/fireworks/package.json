@@ -2,7 +2,6 @@
   "name": "@openclaw/fireworks-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Fireworks provider plugin",
-  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

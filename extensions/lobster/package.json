@@ -2,7 +2,6 @@
   "name": "@openclaw/lobster",
   "version": "2026.12.12",
   "description": "Lobster workflow tool plugin for typed pipelines and resumable approvals.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

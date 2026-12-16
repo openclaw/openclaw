@@ -2,7 +2,6 @@
   "name": "@openclaw/zai-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Z.AI provider plugin",
-  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

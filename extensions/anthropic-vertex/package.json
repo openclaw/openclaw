@@ -2,7 +2,6 @@
   "name": "@openclaw/anthropic-vertex-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Anthropic Vertex provider plugin for Claude models on Google Vertex AI.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

@@ -2,7 +2,6 @@
   "name": "@openclaw/subq",
   "version": "2026.12.12",
   "description": "OpenClaw SubQ Snap decision provider",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

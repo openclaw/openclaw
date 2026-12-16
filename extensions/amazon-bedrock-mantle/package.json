@@ -2,7 +2,6 @@
   "name": "@openclaw/amazon-bedrock-mantle-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Amazon Bedrock Mantle provider plugin for OpenAI-compatible model routing.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

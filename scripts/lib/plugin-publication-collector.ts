@@ -9,7 +9,6 @@ export type PluginPackageJson = {
   version?: string;
   type?: string;
   private?: boolean;
-  license?: string;
   dependencies?: Record<string, unknown>;
   optionalDependencies?: Record<string, unknown>;
   repository?:
@@ -72,7 +71,6 @@ export type PublishablePluginPackageFilters = {
   packageNames?: readonly string[];
   npmDistTag?: "extended-stable";
   rootVersion?: string;
-  requireLicense?: boolean;
 };
 
 type PublishablePluginPackageSource = Pick<
@@ -306,9 +304,6 @@ export function collectPublishablePluginPackagesFromCandidates(
     }
 
     const errors = collectPublishablePluginPackageErrors(candidate);
-    if (filters.requireLicense && !normalizeOptionalString(packageJson.license)) {
-      errors.push("package.json license must be a non-empty string for npm publication.");
-    }
     if (errors.length > 0) {
       validationErrors.push(...errors.map((error) => `${extensionId}: ${error}`));
       continue;

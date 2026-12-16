@@ -2,7 +2,6 @@
   "name": "@openclaw/venice-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Venice provider plugin",
-  "license": "MIT",
   "type": "module",
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

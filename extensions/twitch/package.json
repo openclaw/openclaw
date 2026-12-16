@@ -2,7 +2,6 @@
   "name": "@openclaw/twitch",
   "version": "2026.12.12",
   "description": "OpenClaw Twitch channel plugin for chat and moderation workflows.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

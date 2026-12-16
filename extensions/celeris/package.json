@@ -2,7 +2,6 @@
   "name": "@openclaw/celeris",
   "version": "2026.12.12",
   "description": "OpenClaw Celeris native Decision provider.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

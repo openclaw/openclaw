@@ -2,7 +2,6 @@
   "name": "@openclaw/whatsapp",
   "version": "2026.12.12",
   "description": "OpenClaw WhatsApp channel plugin for WhatsApp Web chats.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

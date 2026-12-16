@@ -2,7 +2,6 @@
   "name": "@openclaw/xiaomi-provider",
   "version": "2026.12.12",
   "description": "OpenClaw Xiaomi provider plugin.",
-  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 
 const extensionsUrl = "https://github.com/openclaw/openclaw/blob/main/extensions/";
-/** Render the package's own source row, leaving the license notices embedded in its SVGs intact. */
 export function renderPluginNpmArtworkNotice(
   repoRoot: string,
   pluginDir: string,
@@ -21,10 +20,8 @@ export function renderPluginNpmArtworkNotice(
   const source = cells?.[2]?.trim();
   const preparation = cells?.[3]?.trim();
   if (!source || !preparation) {
-    // Older candidates and private plugins need not have a recorded tile source.
     return undefined;
   }
-  // Ledger links are relative to extensions/, not the unpacked plugin directory.
   const provenance = `${source}. ${preparation}`
     .replace(/\]\[([^\]]+)\]/gu, (_, id: string) => {
       const definition = lines.find((line) => line.startsWith(`[${id}]: `));
