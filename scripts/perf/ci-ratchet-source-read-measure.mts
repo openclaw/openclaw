@@ -39,10 +39,14 @@ const wallMs = performance.now() - started;
 const digest = createHash("sha256");
 let bytes = 0;
 let identical = 0;
+let compared = 0;
 let changedBytes = 0;
 for (const [file, text] of sources) {
   const size = Buffer.byteLength(text);
   bytes += size;
+  if (captured.has(file)) {
+    compared++;
+  }
   if (captured.get(file) === text) {
     identical++;
   } else {
@@ -53,6 +57,9 @@ for (const [file, text] of sources) {
 if (values["all-changed"] && identical !== 0) {
   throw new Error(`Invalid all-changed sample: ${identical} sources still match the base`);
 }
+if (values["all-changed"] && compared === 0) {
+  throw new Error("Invalid all-changed sample: no captured sources overlap the base");
+}
 console.log(
   JSON.stringify({
     mode: values.full ? "full" : "reuse",
@@ -60,6 +67,7 @@ console.log(
     files: sources.size,
     bytes,
     identical,
+    compared,
     changedBytes,
     digest: digest.digest("hex"),
     wallMs,

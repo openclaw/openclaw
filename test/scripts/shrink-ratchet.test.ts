@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as ratchet from "../../scripts/lib/shrink-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -38,7 +39,7 @@ describe("shrink-ratchet", () => {
           process.execPath,
           [
             "--import",
-            path.resolve("scripts/tsx.mjs"),
+            pathToFileURL(path.resolve("scripts/tsx.mjs")).href,
             path.resolve("scripts/perf/ci-ratchet-source-read-measure.mts"),
             "--base",
             base,
@@ -55,6 +56,8 @@ describe("shrink-ratchet", () => {
       expect(JSON.parse(run(resolve("HEAD"), "--all-changed"))).toMatchObject({ identical: 0 });
       fs.writeFileSync(path.join(root, "src/value.ts"), "export const value = 1;");
       expect(() => run(resolve("HEAD"), "--all-changed")).toThrow(/still match the base/u);
+      fs.renameSync(path.join(root, "src/value.ts"), path.join(root, "src/renamed.ts"));
+      expect(() => run(resolve("HEAD"), "--all-changed")).toThrow(/no captured sources/u);
     },
   );
 
