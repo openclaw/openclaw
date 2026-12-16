@@ -247,6 +247,16 @@ describe("unrestricted host tool writes", () => {
     20000,
   );
 
+  it.runIf(process.platform !== "win32")(
+    "preserves a literal POSIX filename on first save",
+    async () => {
+      tempDir = tempDirs.make("openclaw-host-literal-");
+      const filePath = path.join(tempDir, "a:notes.txt");
+      await write(filePath, "notes");
+      expect(await fs.readFile(filePath, "utf8")).toBe("notes");
+    },
+  );
+
   it("writes empty content", async () => {
     const filePath = await createFile("replace me\n");
     await write(filePath, "");

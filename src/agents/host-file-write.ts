@@ -32,8 +32,9 @@ export async function createHostFileExclusive(
   assertBeforeMutation: () => void,
 ) {
   const parent = await fsRoot(path.dirname(filePath));
+  const name = path.basename(filePath);
   try {
-    await parent.create(path.basename(filePath), content, {
+    await parent.create(process.platform === "win32" ? name : `./${name}`, content, {
       atomic: true,
       durable: false,
       mkdir: false,
