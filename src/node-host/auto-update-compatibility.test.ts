@@ -558,7 +558,7 @@ describe("private node runtime installation", () => {
     );
     mocks.command.mockImplementation(async (argv: string[]) =>
       argv.at(-1) === "--version"
-        ? commandResult("12.0.0")
+        ? commandResult("12.1.0")
         : commandResult("", 1, "registry offline"),
     );
 
