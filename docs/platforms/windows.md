@@ -217,18 +217,19 @@ natively on Windows. These paths resolve to the corresponding Windows drive.
 
 **New workspace** works with a native Windows Gateway when Git for Windows is on
 `PATH`. Each empty workspace starts from a separate Git repository initialized
-without your global Git configuration. Other Git clients that access the same
+without your global Git configuration, which avoids Git for Windows'
+`'$GIT_DIR' too big` error for deeply nested source repositories. Other Git clients that access the same
 deeply nested repository may need `core.longpaths=true`, for example
 `git -C "<repository>" config core.longpaths true`.
 
 Agent exec prefers a native PowerShell 7 executable and falls back to Windows
-PowerShell 5.1. Microsoft Store app-execution aliases are skipped because they can
+PowerShell 5.1. Inaccessible Microsoft Store app-execution aliases are skipped because they can
 fail with `spawn EPERM` under the Gateway task. Install PowerShell 7 with the MSI
 or ZIP distribution if unattended exec commands need PowerShell 7 syntax such as `&&`.
 
 ### Gateway Scheduled Task
 
-The managed Gateway runs as a Scheduled Task named `OpenClaw Gateway`, with the
+The managed Gateway runs as a Scheduled Task named `OpenClaw Gateway` by default, with the
 current user's S4U principal, boot and logon triggers, normal priority, and a
 `cmd.exe` action that runs the readable `gateway.cmd` script. It can start before
 login without a stored password. S4U does not provide Windows network credentials
@@ -285,7 +286,8 @@ definition and skips the automatic restart. Check it with
 `openclaw gateway status --deep`, then restart the Gateway manually.
 
 If antivirus software interrupts a Gateway start, include its detection name and
-the output of `openclaw gateway status --json` in your report.
+the output of `openclaw gateway status --json` in your report. Gateway startup and
+update restart helpers do not compile C# at runtime or use `Invoke-Expression`.
 
 Install the Gateway service:
 
@@ -451,8 +453,8 @@ $shim = (Get-Command openclaw.ps1).Source
 & (Join-Path (Split-Path $shim) "openclaw.cmd") doctor --generate-gateway-token
 ```
 
-Doctor can pause the managed Gateway while you review repairs and restores it
-when it finishes. A new token disconnects clients that still use the previous
+Doctor can ask to pause the managed Gateway while you review repairs. If you
+accept, Doctor restores the previous service state when it finishes. A new token disconnects clients that still use the previous
 secret.
 
 ### The Gateway Scheduled Task is disabled
