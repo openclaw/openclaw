@@ -1,0 +1,56 @@
+name: Boat log error redaction proof
+on:
+  push:
+    branches: [ci/boat-runner-log-recovery-20261216]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  checks:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Prove artifact deletion regression then check the fix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          cp scripts/boat-release-runner.mjs "$scratch/fixed.mjs"
+          restore() {
+            cp "$scratch/fixed.mjs" scripts/boat-release-runner.mjs
+            rm -rf "$scratch"
+          }
+          trap restore EXIT
+          gh api 'repos/openclaw/openclaw/contents/scripts/boat-release-runner.mjs?ref=6618eca80a501d35a3525285ab1cbf357e324268' --jq .content | base64 --decode > "$scratch/base.mjs"
+          cp "$scratch/base.mjs" scripts/boat-release-runner.mjs
+          set +e
+          FORCE_COLOR=0 node scripts/run-vitest.mjs test/scripts/boat-release-runner.test.ts --maxWorkers=1 -t 'rejects a malformed job-log receipt before cleanup' > "$scratch/base.log" 2>&1
+          baseline_status=$?
+          set -e
+          cat "$scratch/base.log"
+          test "$baseline_status" != 0
+          grep -F 'leakmark' "$scratch/base.log"
+          restore
+          trap - EXIT
+          echo SAFE_LOG_ERRORS_BASELINE_CONFIRMED
+          node scripts/run-vitest.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts --maxWorkers=1
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.scripts.json --incremental --pretty false
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental --pretty false
+          pnpm exec oxfmt --check scripts/boat-release-runner.mjs test/scripts/boat-release-runner.test.ts docs/ci/runners.md
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/boat-release-runner.mjs test/scripts/boat-release-runner.test.ts
+          env -u GH_TOKEN -u GITHUB_TOKEN pnpm check:workflows
+          node scripts/docs-list.js >/dev/null
+          git diff --check
+          echo LOG_RECOVERY_CHECKS_PASSED

@@ -284,7 +284,7 @@ linuxRunnerTest("recovers signed job-log receipts after a full rerun deletes art
   expect(f.calls().filter((args) => args.at(-1)?.endsWith("/logs"))).toHaveLength(1);
 });
 
-linuxRunnerTest.each(["forged", "duplicate", "oversized"])(
+linuxRunnerTest.each(["forged", "duplicate", "oversized", "malformed"])(
   "rejects a %s job-log receipt before cleanup",
   (mode) => {
     const f = recoveryFixture();
@@ -295,9 +295,12 @@ linuxRunnerTest.each(["forged", "duplicate", "oversized"])(
         ? `${log}\n${log}`
         : mode === "oversized"
           ? `OPENCLAW_BOAT_RECEIPT_V1 vm ${"A".repeat(5500)}`
-          : `OPENCLAW_BOAT_RECEIPT_V1 vm ${Buffer.from(JSON.stringify({ receipt: {}, signature: "0".repeat(64) })).toString("base64")}`;
+          : mode === "malformed"
+            ? `OPENCLAW_BOAT_RECEIPT_V1 vm ${Buffer.from("leakmark private malformed JSON").toString("base64")}`
+            : `OPENCLAW_BOAT_RECEIPT_V1 vm ${Buffer.from(JSON.stringify({ receipt: {}, signature: "0".repeat(64) })).toString("base64")}`;
     const result = f.recover();
     expect(result.status).not.toBe(0);
+    expect(result.stderr).not.toContain("leakmark");
     expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(
       false,
     );

@@ -154,7 +154,10 @@ function receiptSignature(receipt) {
 }
 
 function authenticateReceipt(text, kind, previous) {
-  const envelope = JSON.parse(text);
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch {}
   if (
     !envelope ||
     Object.keys(envelope).toSorted().join(",") !== "receipt,signature" ||
