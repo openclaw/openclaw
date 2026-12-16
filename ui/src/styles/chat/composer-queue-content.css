@@ -58,16 +58,16 @@
   border-bottom: 1px solid var(--chat-queue-divider);
   font-size: 12px;
   line-height: 1.4;
-}
 
-.chat-queue__paused svg :is(rect, polygon) {
-  fill: currentColor;
-  stroke: none;
-}
+  & svg :is(rect, polygon) {
+    fill: currentColor;
+    stroke: none;
+  }
 
-.chat-queue__paused .chat-queue__leading svg {
-  width: 11px;
-  height: 11px;
+  & .chat-queue__leading svg {
+    width: 11px;
+    height: 11px;
+  }
 }
 
 .chat-queue__paused-copy {

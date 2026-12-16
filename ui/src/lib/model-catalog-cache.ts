@@ -19,7 +19,7 @@ type ModelCatalogInvalidationScope = ModelCatalogReadScope & {
   catalogChanged?: boolean;
   sessionModelRevision?: string;
 };
-export type ModelCatalogCacheUpdate = {
+type ModelCatalogCacheUpdate = {
   type: "published" | "invalidated";
   matches: (scope: ModelsListParams, key: string) => boolean;
 };

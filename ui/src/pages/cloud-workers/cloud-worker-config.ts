@@ -8,7 +8,7 @@ type CloudWorkerConfigPatch = { patch: Record<string, unknown>; replacePaths: st
 export type ConfiguredCloudWorkerProfile = ReturnType<typeof readCloudWorkerProfiles>[number];
 export type CloudWorkerProfileDraft = Omit<ConfiguredCloudWorkerProfile, "providerId">;
 
-export type CloudWorkerDraftError =
+type CloudWorkerDraftError =
   | "profileId"
   | "profileExists"
   | "profileMissing"
