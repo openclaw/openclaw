@@ -4,7 +4,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
-import { migrateProactiveChecks } from "./proactive-upgrade.kernel.js";
+import { migrateProactiveChecks } from "./proactive-upgrade.worker.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
 import { receiptFromRow, type CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
