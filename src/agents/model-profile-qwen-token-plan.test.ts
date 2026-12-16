@@ -295,16 +295,17 @@ describe("Qwen Token Plan route ownership", () => {
   );
 
   it.each([
-    ["qwen", "glm-5"],
-    ["zai", "glm-5"],
-    ["zai", "glm-5.1"],
-  ])("does not claim %s/%s", (owner, modelId) => {
+    ["qwen", "glm-5", "openclaw/base"],
+    ["zai", "glm-5", "openclaw/base"],
+    ["zai", "glm-5.1", "openclaw/zai-glm-binary"],
+    ["zai", "glm-4.7", "openclaw/base"],
+  ])("does not claim %s/%s", (owner, modelId, expected) => {
     const prepared = prepareCandidateModelProfile({
       provider: owner,
       modelId,
       wireModelId: modelId,
       runtime,
     });
-    expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/base");
+    expect(prepared.modelProfile.resolved.profileId).toBe(expected);
   });
 });

@@ -1,18 +1,20 @@
 {
   "setup": {
     "scripts/lib/openclaw-bun.json": "eaa07eca8de240abfc9167648b37d584b58aa265050aaed981c839d72c116d2b",
-    "src/infra/supervisor-markers.ts": "614ca1737fb60fd614477c5c85217aac7bef1976632c289ef57f9f1ca58e35a1",
-    "src/test-utils/bun-process.ts": "77220fb93b0d204b4d645065d699dd289d13e3b18deb54f9f942c7a801c790bb",
-    "src/test-utils/env.ts": "8a82b5ad82dedb0ff7cff14d28184eb4aba7aa33425aec8fcdbd9fdafd3e744e",
-    "test/helpers/postgres-pool-roots.ts": "6723730c0cf175b52b6606cce2601a6d93e31fcbc85191529f3c0278f996c58e",
-    "test/setup.env.ts": "13e9849cea7146fc6b4610e71f870b819a9c99d6119ab316d6d9adefe7fb7930",
-    "test/test-env.ts": "29d8b7abab7b04c3c4035892adbce70ef57a18620f0d809f596d419e52d7f20e",
-    "test/test-home-context.mts": "ab02ed0c3e96d2adbaae760779ae6d930e0d8325b125203c943cc647cafae329",
-    "test/test-home-policy.mts": "09d6a515889850eb8c6589c14f8b3d37c117370dd376809fea7cbae1b9a456ce",
-    "test/vitest/vitest.shared.config.ts": "b266ddb5777cc7d334e15dde2622e660b59a898b3eb396652fc10bf22f28a0b6",
+    "src/infra/supervisor-markers.ts": "c0ac176dd2c1f742043c34c0c52efbb7d022b7b22eaea09aa0f07f9f3fd0495c",
+    "src/test-utils/bun-process.ts": "7ae2202667fdcb16fb5280aad387201fcb0dc8fffeaa5c3632d3d2478f49b14c",
+    "src/test-utils/env.ts": "e9bf4bbcb2cdc1bf61310e77f4124d8587ee15f9e89256578173755a3784f97c",
+    "test/helpers/postgres-pool-roots.ts": "818a77781407d342c3bebd753bcb3379ade35edabb2e704e8b04a9e6527f36ea",
+    "test/setup.env.ts": "af8c36d168b0c1ba37c804de3347e16dc9219deabc5b2c985b5ee6243996563b",
+    "test/test-env.ts": "fb73ebdaaa4995441b049b48b1c9e830b80ad9d5cbaa31304f28f1b1b0c5c102",
+    "test/test-home-context.mts": "3bbf81b074da5622d7659d5079807f3d40b0d00715ee5cb25e8b3f65dc4f9ec7",
+    "test/test-home-policy.mts": "38332a0c75ca5045ce7ab8b7a03075c138e0aad0ddf7275fef1e134cb138f460",
+    "test/vitest/credential-env-name.ts": "86ceb309e7fb4835315aaf532bb75801b9f006a7b028b78ef050bb7f9ea70385",
+    "test/vitest/vitest.node-base.ts": "0cd496b7514fccdb5bcdcb9a04eb8a78551d7ca10c2d0fee6dad88e95e21fea2",
+    "test/vitest/vitest.shared.config.ts": "af6319d093970b3d862210a5c0b427e238d282c6258cd4a28d122091b4d1265e",
     "test/vitest/vitest.timeouts.ts": "82465558c77ce00d1e892a4ba06be6df5d4e449eecffb5383d1c45ce8ad7d073",
-    "test/vitest/vitest.unit-fast.config.ts": "f90c55af46345b8b9c0852484e5cb384d92ba44c21835f2559b477eac0ec59d2",
-    "tsconfig.json": "0d770fcfbf4fdbcd5258f5f19eddfc7326a0ddf67f86743a25da613687273786"
+    "test/vitest/vitest.unit-fast.config.ts": "e6603c190b5a8dcbfca9945d1782d88a34375a6901f5d55d207e3fecc12c85c3",
+    "tsconfig.json": "cc8276888a14d7c92c647f0d4ad8a922bd31fb0864bc50fda3240b4df6ff4c95"
   },
   "tests": {
     "packages/markdown-core/src/html-tags.test.ts": "340ef2c90def17a50577f9cecb4248f906b8762bffb44ca226160f1ffa14a678",
