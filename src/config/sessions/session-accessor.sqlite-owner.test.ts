@@ -262,6 +262,31 @@ describe("SQLite session owner assignment", () => {
       );
       const afterSame = await captureSessionRecipientAuthority(scope);
       expect(afterSame.epoch).toBe(afterChange.epoch);
+
+      // Item 6 Part 1: handover MUST rotate owner_lineage_id AND commit a 'handover' transition journal row!
+      const db = openOpenClawAgentDatabase({ agentId: "main", env: state.env })
+        .db as import("node:sqlite").DatabaseSync;
+      const nodeBeforeC = db
+        .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE session_key = ?`)
+        .get(scope.sessionKey) as { owner_lineage_id: string | null };
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: "owner-C" },
+        assignedBy: { type: "human", id: "owner-B" },
+        assignedAt: 1004,
+      });
+      const nodeAfterC = db
+        .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE session_key = ?`)
+        .get(scope.sessionKey) as { owner_lineage_id: string | null };
+      expect(nodeAfterC.owner_lineage_id).toBeTruthy();
+      expect(nodeAfterC.owner_lineage_id).not.toBe(nodeBeforeC.owner_lineage_id);
+
+      const journalRows = db
+        .prepare(
+          `SELECT kind, status FROM session_transition_journal WHERE session_key = ? AND kind = 'handover'`,
+        )
+        .all(scope.sessionKey) as Array<{ kind: string; status: string }>;
+      expect(journalRows.length).toBeGreaterThanOrEqual(2);
+      expect(journalRows.every((r) => r.status === "committed")).toBe(true);
     });
   });
 });

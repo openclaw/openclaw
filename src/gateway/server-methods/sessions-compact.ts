@@ -1,3 +1,12 @@
+import fs from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  abortSessionTransitionJournal,
+  beginSessionTransitionJournal,
+  commitSessionTransitionJournal,
+} from "../../state/continuation-lineage-adoption.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -353,6 +362,59 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             return;
           }
           const operationId = randomUUID();
+          const compactAgentId = target.agentId ?? requestedAgentId;
+          const compactAgentDbPath = resolveOpenClawAgentSqlitePath({
+            agentId: compactAgentId,
+            env: process.env,
+          });
+          const compactTransitionDb = fs.existsSync(compactAgentDbPath)
+            ? (openOpenClawAgentDatabase({
+                agentId: compactAgentId,
+                env: process.env,
+              }).db as DatabaseSync)
+            : undefined;
+          let transitionOpen = false;
+          if (compactTransitionDb) {
+            try {
+              beginSessionTransitionJournal(compactTransitionDb, {
+                intentId: operationId,
+                agentId: compactAgentId,
+                sessionKey: target.canonicalKey,
+                kind: "compaction",
+                predecessorSessionId: sessionId,
+                predecessorLifecycleRevision: lifecycleRevision ?? "v0",
+                predecessorRecipientEpoch: null,
+                now: Date.now(),
+              });
+              transitionOpen = true;
+            } catch {
+              transitionOpen = false;
+            }
+          }
+          const finishTransitionJournal = (
+            committed: boolean,
+            nextSessionId?: string,
+            nextLifecycleRevision?: string,
+          ) => {
+            if (!transitionOpen || !compactTransitionDb) {
+              return;
+            }
+            transitionOpen = false;
+            if (committed) {
+              commitSessionTransitionJournal(compactTransitionDb, {
+                intentId: operationId,
+                committedSessionId: nextSessionId ?? sessionId,
+                committedLifecycleRevision: nextLifecycleRevision ?? lifecycleRevision ?? "v0",
+                committedRecipientEpoch: null,
+                now: Date.now(),
+              });
+            } else {
+              abortSessionTransitionJournal(compactTransitionDb, {
+                intentId: operationId,
+                now: Date.now(),
+              });
+            }
+          };
           const emitCompacted = (compacted: boolean) =>
             emitSessionsChanged(context, {
               sessionKey: target.canonicalKey,
@@ -360,6 +422,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               reason: "compact",
               compacted,
             });
+          try {
           if (maxLines !== undefined) {
             const trimResult = await trimSessionTranscriptForManualCompact(transcriptScope, {
               maxLines,
@@ -607,6 +670,17 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           );
           if (result.ok) {
             emitCompacted(result.compacted);
+          }
+          finishTransitionJournal(
+            Boolean(result.ok && result.compacted),
+            expectedEntry.sessionId,
+            expectedEntry.lifecycleRevision,
+          );
+          } catch (compactErr) {
+            finishTransitionJournal(false);
+            throw compactErr;
+          } finally {
+            finishTransitionJournal(true);
           }
         },
       });
