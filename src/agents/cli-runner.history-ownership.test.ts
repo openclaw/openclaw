@@ -379,6 +379,15 @@ it.each([false, true])(
         snapshot("note", [note]),
         ...(separateToolSnapshot ? [snapshot("tool", [note, tool])] : []),
         snapshot("answer", [note, tool, answer]),
+        {
+          type: "stream_event",
+          event: {
+            type: "content_block_start",
+            index: 3,
+            content_block: { type: "tool_use", id: "after-answer", name: "Read", input: {} },
+          },
+        },
+        { type: "stream_event", event: { type: "content_block_stop", index: 3 } },
         { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
         snapshot("final", [{ type: "text", text: "Done." }], "child"),
         { type: "result", subtype: "success", result: "Done." },

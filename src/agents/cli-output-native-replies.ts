@@ -50,6 +50,13 @@ export function createClaudeNativeReplies(
           callbacks.onNativeReply?.(candidate.reply);
         }
       }
+      if (exceptExternalId !== undefined) {
+        for (const id of replies.keys()) {
+          if (id !== exceptExternalId) {
+            replies.delete(id);
+          }
+        }
+      }
     },
     acceptHeldAnswer(text: string) {
       const candidates = [...replies.values()];
