@@ -499,6 +499,12 @@ async function buildTalkCatalog(
     }
     return false;
   };
+  const onSiblingError = (error: unknown): false => {
+    if (onTranscription) {
+      throw error;
+    }
+    return onReadinessError(error);
+  };
   const realtimeAgentId = resolveTalkSessionAgentId(config, params.sessionKey);
   const pendingAuthStore = loadAuthProfileStoreForRuntimeAsync(
     resolveAgentDir(config, realtimeAgentId),
@@ -574,7 +580,7 @@ async function buildTalkCatalog(
               effectiveTts,
               provider,
               undefined,
-              onReadinessError,
+              onSiblingError,
             );
           }
           const entry: Record<string, unknown> = {
@@ -679,7 +685,7 @@ async function buildTalkCatalog(
                   providerConfig,
                   agentId: realtimeAgentId,
                   surface: realtimeSurface,
-                }).catch(onReadinessError))),
+                }).catch(onSiblingError))),
             modes: ["realtime"],
             brains: [
               resolveRealtimeVoiceProviderBrain(
@@ -794,11 +800,7 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
         resolvedParams.sessionKey && current !== config && !isDeepStrictEqual(current, config)
           ? undefined
           : readTalkCatalog(context, current, resolvedParams);
-      const catalog =
-        result?.snapshot ??
-        (result?.siblings
-          ? { ...result.siblings, transcription: { ready: false, providers: [] } }
-          : undefined);
+      const catalog = result?.snapshot;
       if (catalog) {
         respond(
           true,

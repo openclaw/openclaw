@@ -427,38 +427,72 @@ it("does not publish readiness that expired while speech discovery was blocked",
   }
 });
 
-it("serves fresh dictation with warm speech and realtime groups while speech is blocked", async () => {
+it.each([true, false])(
+  "serves fresh dictation with warm siblings during speech refresh (reject=%s)",
+  async (reject) => {
+    let cfg: OpenClawConfig = {
+      talk: { transcription: { provider: "first" }, realtime: { provider: "live" } },
+      plugins: { enabled: false },
+    };
+    const context = { getRuntimeConfig: () => cfg };
+    const read = () =>
+      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const pending = createDeferred<boolean>();
+    const speech = vi.fn(async () => true);
+    registry.providers = [speechProvider(speech)];
+    registry.realtime = [realtimeProvider(async () => true, "live")];
+    registry.transcription = ["first", "second"].map((id) =>
+      Object.assign(
+        providerFields(async () => true, id),
+        { createSession: unexpectedSession },
+      ),
+    );
+    const warm = await read();
+    expectCatalog(warm, "transcription", { activeProvider: "first" });
+    speech.mockReturnValueOnce(pending.promise);
+    cfg = { ...cfg, talk: { ...cfg.talk, transcription: { provider: "second" } } };
+    try {
+      const response = read();
+      await vi.advanceTimersByTimeAsync(0);
+      const result = await response;
+      expectCatalog(result, "transcription", { activeProvider: "second", ready: true });
+      expectCatalog(result, "speech", { providers: [{ configured: true }] });
+      expectCatalog(result, "realtime", { ready: true, activeProvider: "live" });
+    } finally {
+      if (reject) {
+        pending.reject(new Error("temporary failure"));
+      } else {
+        pending.resolve(false);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expectCatalog(await read(), "speech", { providers: [{ configured: reject }] });
+  },
+);
+
+it("reports warming rather than missing providers until changed dictation settles", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   let cfg: OpenClawConfig = {
-    talk: { transcription: { provider: "first" }, realtime: { provider: "live" } },
+    talk: { transcription: { provider: "first" } },
     plugins: { enabled: false },
   };
   const context = { getRuntimeConfig: () => cfg };
   const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
   const pending = createDeferred<boolean>();
-  const speech = vi.fn(async () => true);
-  registry.providers = [speechProvider(speech)];
-  registry.realtime = [realtimeProvider(async () => true, "live")];
-  registry.transcription = ["first", "second"].map((id) =>
-    Object.assign(
-      providerFields(async () => true, id),
-      { createSession: unexpectedSession },
-    ),
-  );
-  const warm = await read();
-  expectCatalog(warm, "transcription", { activeProvider: "first" });
-  speech.mockReturnValueOnce(pending.promise);
-  cfg = { ...cfg, talk: { ...cfg.talk, transcription: { provider: "second" } } };
-  try {
-    const response = read();
-    await vi.advanceTimersByTimeAsync(0);
-    const result = await response;
-    expectCatalog(result, "transcription", { activeProvider: "second", ready: true });
-    expectCatalog(result, "speech", { providers: [{ configured: true }] });
-    expectCatalog(result, "realtime", { ready: true, activeProvider: "live" });
-  } finally {
-    pending.resolve(false);
-    await vi.advanceTimersByTimeAsync(0);
-  }
+  const second = vi.fn(async () => true);
+  registry.transcription = [
+    { ...providerFields(async () => true, "first"), createSession: unexpectedSession },
+    { ...providerFields(second, "second"), createSession: unexpectedSession },
+  ];
+  expectCatalog(await read(), "transcription", { activeProvider: "first", ready: true });
+  second.mockReturnValueOnce(pending.promise);
+  cfg = { ...cfg, talk: { transcription: { provider: "second" } } };
+  const next = read();
+  await vi.advanceTimersByTimeAsync(5001);
+  expectWarming(await next);
+  pending.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expectCatalog(await read(), "transcription", { activeProvider: "second", ready: true });
 });
 
 it("keeps a single discovery slot through route changes and publishes only the latest route", async () => {
