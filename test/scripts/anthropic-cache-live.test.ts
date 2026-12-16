@@ -70,7 +70,10 @@ it("rejects a retained breakpoint on the 2026.11.34 transient carrier", async ()
     "--provider",
     "anthropic",
   ];
-  vi.doMock("../../package.json", () => ({ default: { version: "2026.11.34" } }));
+  vi.doMock(import("../../package.json"), async (importOriginal) => {
+    const actual = await importOriginal();
+    return { ...actual, default: { ...actual.default, version: "2026.11.34" } };
+  });
   try {
     // The current transport caches the carrier. It must not pass as the legacy transport.
     await expect(import("../../scripts/e2e/anthropic-cache-live.mts")).rejects.toThrow(
