@@ -1,7 +1,9 @@
 import { projectAutomationCreationCards } from "./chat-automation-creation-projection.ts";
-import * as notices from "./chat-notice-content.ts";
 import { buildCachedChatItems } from "./chat-thread.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
+
+await loadNoticeContent.preload();
 
 type ChatItemsProps = Parameters<typeof buildCachedChatItems>[0];
 export type CachedChatItemsProps = Omit<ChatItemsProps, "searchQuery"> & {
@@ -11,7 +13,6 @@ export type CachedChatItemsProps = Omit<ChatItemsProps, "searchQuery"> & {
 export function createProps(overrides: Partial<CachedChatItemsProps> = {}): ChatItemsProps {
   return {
     paneId: "pane-a",
-    readNotices: () => notices,
     sessionKey: "main",
     runId: null,
     messages: [],

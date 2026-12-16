@@ -29,7 +29,6 @@ import {
 } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import * as notices from "./chat-notice-content.ts";
 import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
 import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
@@ -44,6 +43,15 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
+
+async function prepareOlderHistory(messages: unknown[]) {
+  const [projector] = await Promise.all([
+    messages.some(hasAutomationActivity) ? loadAutomationProjection() : undefined,
+    loadNoticeContent.preload(),
+  ]);
+  return projector;
+}
 
 export type StagedOlderHistory = {
   controller: AbortController;
@@ -187,10 +195,7 @@ async function applyOlderHistoryPage({
     throw new Error("History returned the same older boundary. Reload the session to retry.");
   }
   const messages = Array.isArray(result.messages) ? result.messages : [];
-  const projector =
-    readerIntent && messages.some(hasAutomationActivity)
-      ? await loadAutomationProjection()
-      : undefined;
+  const projector = readerIntent ? await prepareOlderHistory(messages) : undefined;
   if (!isCurrent()) {
     return undefined;
   }
@@ -278,7 +283,6 @@ function hasVisibleOlderHistoryPage(
       sessionKey: state.sessionKey,
       messages,
       projectAutomations,
-      readNotices: () => notices,
       toolMessages: [],
       streamSegments: [],
       stream: null,
@@ -299,9 +303,7 @@ export async function catalogPageVisibility(
   messages: unknown[],
   isCurrent: () => boolean,
 ): Promise<boolean | undefined> {
-  const projector = messages.some(hasAutomationActivity)
-    ? await loadAutomationProjection()
-    : undefined;
+  const projector = await prepareOlderHistory(messages);
   return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
 }
 

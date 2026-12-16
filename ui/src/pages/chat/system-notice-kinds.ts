@@ -1,4 +1,4 @@
-import { lazyModule } from "solid-js";
+import { createMemo, lazyModule } from "solid-js";
 
 export type PendingInputStatus =
   | "queued"
@@ -8,10 +8,6 @@ export type PendingInputStatus =
 
 export const loadNoticeContent = lazyModule(() => import("./chat-notice-content.ts"));
 
-export function preparedNoticeContent() {
-  const content = loadNoticeContent.peek();
-  if (!content) {
-    throw new Error("Chat notice content has not loaded");
-  }
-  return content;
+export function readNoticeContent() {
+  return loadNoticeContent.peek() ?? createMemo(loadNoticeContent)();
 }

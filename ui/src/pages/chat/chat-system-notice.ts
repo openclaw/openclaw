@@ -25,7 +25,7 @@ import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
-import { preparedNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
+import { readNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
 registerChatMessageMetadataEnglish();
@@ -114,7 +114,6 @@ export function projectChatSystemNotice(
     retired?: NonNullable<Extract<ChatItem, { kind: "notice" }>["retiredPendingInput"]>;
   },
   showToolCalls = true,
-  readNotices = preparedNoticeContent,
 ): ChatItem[] {
   const raw = asRecord(item.message);
   const readMessage = () => normalized ?? safeNormalizeMessage(item.message);
@@ -259,7 +258,7 @@ export function projectChatSystemNotice(
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
   const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
   if (mirror && typeof noticeKey === "string" && noticeKey.startsWith("restart-sentinel-notice:")) {
-    const outcome = readNotices().restartNotice(extractTextCached(item.message) ?? "");
+    const outcome = readNoticeContent().restartNotice(extractTextCached(item.message) ?? "");
     return outcome ? notice(readMessage()?.timestamp ?? 0, outcome) : [];
   }
   const automationKey =
@@ -274,7 +273,7 @@ export function projectChatSystemNotice(
       text.endsWith("Check automation history, resolve the cause, then run it again.");
     if (mirror || missedRun || automationKey?.startsWith("cron-failure-alert:")) {
       return notice(readMessage()?.timestamp ?? 0, {
-        ...readNotices().automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
+        ...readNoticeContent().automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
         startsTurn: true,
       });
     }
@@ -312,7 +311,7 @@ export function projectChatSystemNotice(
     const custom = readMessage();
     const text = extractTextCached(item.message)?.trim();
     if (text && custom?.role === "custom") {
-      return notice(custom.timestamp, readNotices().customNotice(raw, text, noticeKey));
+      return notice(custom.timestamp, readNoticeContent().customNotice(raw, text, noticeKey));
     }
   }
   if (provenance?.kind !== "internal_system") {
@@ -330,7 +329,7 @@ export function projectChatSystemNotice(
     extractTextCached(item.message)
       ?.replace(/^\[System\] /u, "")
       .trim() ?? "";
-  const fields = readNotices().eventNotice(sourceTool, text, item.key);
+  const fields = readNoticeContent().eventNotice(sourceTool, text, item.key);
   if (sourceTool === "plugin" && !fields) {
     return notice(message.timestamp, {
       text: "",
