@@ -98,6 +98,15 @@ export async function createLiveAuthority(
       const pinned = leasePin();
       return pinned && signRegistrationLease(pinned, request, pinned.sign);
     },
+    matches(current: unknown) {
+      const delivery = leasePin() && trust()?.delivery;
+      return Boolean(
+        delivery &&
+        [delivery.accepted, delivery.pending?.target].some(
+          (head) => head && equal(current, { projection: head.checkpoint, route: head.route }),
+        ),
+      );
+    },
   });
   function leasePin() {
     const stored = trust();

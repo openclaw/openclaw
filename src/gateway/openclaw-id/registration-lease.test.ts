@@ -35,6 +35,7 @@ function harness(answers: Array<LeaseAnswer | Error>) {
       pin: () => pinned,
       sign: async (request) =>
         pinned ? JSON.stringify({ op: request.op, holder: request.holder }) : null,
+      matches: (current) => current === "head",
     },
     audience: "https://discovery.test",
     retryMs: 1_000,
@@ -55,7 +56,7 @@ describe("registration lease", () => {
 
   it("holds the registration only after a grant and renews before expiry", async () => {
     const { lease, requests, changes } = harness([
-      { status: "granted", holder, validForMs: 9_000 },
+      { status: "granted", holder, validForMs: 9_000, current: "head" },
       { status: "granted", holder, validForMs: 9_000 },
     ]);
     expect(lease.current(binding)).toBeNull();
@@ -75,13 +76,18 @@ describe("registration lease", () => {
   it("stops at the local deadline when Discovery is unreachable, then reacquires", async () => {
     const unreachable = new Error("network");
     const { lease, requests, changes } = harness([
-      { status: "granted", holder, validForMs: 6_000 },
+      { status: "granted", holder, validForMs: 6_000, current: "head" },
       unreachable,
       unreachable,
       unreachable,
       unreachable,
       { status: "refused" },
-      { status: "granted", holder: "1f8fad5b-d9cb-469f-a165-70867728950e", validForMs: 6_000 },
+      {
+        status: "granted",
+        holder: "1f8fad5b-d9cb-469f-a165-70867728950e",
+        validForMs: 6_000,
+        current: "head",
+      },
     ]);
     lease.start();
     await vi.advanceTimersByTimeAsync(0);
@@ -101,7 +107,7 @@ describe("registration lease", () => {
 
   it("drops the registration as soon as Discovery refuses a renewal", async () => {
     const { lease, changes } = harness([
-      { status: "granted", holder, validForMs: 30_000 },
+      { status: "granted", holder, validForMs: 30_000, current: "head" },
       { status: "refused" },
     ]);
     lease.start();
@@ -114,7 +120,7 @@ describe("registration lease", () => {
 
   it("waits for a pin, never matches another binding and drops on a binding change", async () => {
     const { lease, requests, setPin } = harness([
-      { status: "granted", holder, validForMs: 30_000 },
+      { status: "granted", holder, validForMs: 30_000, current: "head" },
     ]);
     setPin(null);
     lease.start();
@@ -131,7 +137,7 @@ describe("registration lease", () => {
 
   it("releases on stop and reports loss before release completes", async () => {
     const { lease, requests, changes } = harness([
-      { status: "granted", holder, validForMs: 30_000 },
+      { status: "granted", holder, validForMs: 30_000, current: "head" },
       { status: "released" },
     ]);
     lease.start();
@@ -141,6 +147,24 @@ describe("registration lease", () => {
     expect(changes).toHaveBeenCalledTimes(2);
     expect(requests.map((r) => r.op)).toEqual(["acquire", "release"]);
     expect(lease.status()).toEqual({ state: "stopped" });
+  });
+
+  it("releases a grant whose published state differs from this run's accepted state", async () => {
+    const { lease, requests, changes } = harness([
+      { status: "granted", holder, validForMs: 30_000, current: "newer" },
+      { status: "released" },
+      { status: "granted", holder, validForMs: 30_000, current: "newer" },
+      { status: "released" },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.current(binding)).toBeNull();
+    expect(lease.status()).toEqual({ state: "stale" });
+    expect(changes).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "release", "acquire", "release"]);
+    expect(lease.current(binding)).toBeNull();
+    await lease.stop();
   });
 
   it("does not treat a grant that arrives after its own deadline as held", async () => {
@@ -153,7 +177,7 @@ describe("registration lease", () => {
             release = resolve;
           }),
       },
-      signer: { pin: () => pin, sign: async () => "{}" },
+      signer: { pin: () => pin, sign: async () => "{}", matches: () => true },
       audience: "https://discovery.test",
       retryMs: 1_000,
       now: () => Date.now(),
@@ -161,7 +185,7 @@ describe("registration lease", () => {
     lease.start();
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(5_000);
-    release?.({ status: "granted", holder, validForMs: 4_000 });
+    release?.({ status: "granted", holder, validForMs: 4_000, current: "head" });
     await vi.advanceTimersByTimeAsync(0);
     expect(lease.current(binding)).toBeNull();
     await lease.stop();

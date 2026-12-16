@@ -9,9 +9,11 @@ export type LeaseSigner = {
   pin(): LeasePin | null;
   /** Signs one lease request under the pinned Gateway key, or null when the pin changed. */
   sign(request: RegistrationLeaseRequest): Promise<string | null>;
+  /** True only when Discovery's current published checkpoints are this run's accepted state. */
+  matches(current: unknown): boolean;
 };
 export type LeaseAnswer =
-  | { status: "granted"; holder: string; validForMs: number }
+  | { status: "granted"; holder: string; validForMs: number; current?: unknown }
   | { status: "refused" }
   | { status: "released" };
 export type LeaseTransport = {
@@ -19,7 +21,7 @@ export type LeaseTransport = {
   lease(clawId: string, statement: string, signal: AbortSignal): Promise<LeaseAnswer>;
 };
 export type RegistrationLeaseState =
-  | { state: "stopped" | "acquiring" }
+  | { state: "stopped" | "acquiring" | "stale" }
   | { state: "held"; holder: string; remainingMs: number };
 
 type Held = LeasePin & { holder: string; instance: symbol; deadline: number };
@@ -43,6 +45,7 @@ export function createRegistrationLease(params: {
   const run = Symbol("registration-lease-run");
   const listeners = new Set<() => void>();
   let held: Held | null = null;
+  let stale = false;
   let started = false;
   let lifecycle = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -132,9 +135,12 @@ export function createRegistrationLease(params: {
         return;
       }
       if (result?.answer.status === "granted" && validWindow(result.answer.validForMs)) {
-        const { holder, validForMs } = result.answer;
+        const { holder, validForMs, current } = result.answer;
         const deadline = result.sentAt + validForMs;
-        if (now() < deadline) {
+        stale = !params.signer.matches(current);
+        if (stale) {
+          await release(pin, holder, deadline);
+        } else if (now() < deadline) {
           hold(
             { ...pin, holder, instance: Symbol("registration"), deadline },
             result.sentAt,
@@ -186,6 +192,27 @@ export function createRegistrationLease(params: {
     }
   }
 
+  async function release(pin: LeasePin, holder: string, deadline: number) {
+    const abort = new AbortController();
+    const guard = setTimeout(() => abort.abort(), Math.max(0, deadline - now()));
+    try {
+      const challenge = await params.transport.challenge(pin.clawId, abort.signal);
+      const statement = await params.signer.sign({
+        op: "release",
+        audience: params.audience,
+        challenge,
+        holder,
+      });
+      if (statement !== null) {
+        await params.transport.lease(pin.clawId, statement, abort.signal);
+      }
+    } catch (error) {
+      params.onError?.(error);
+    } finally {
+      clearTimeout(guard);
+    }
+  }
+
   const registration: ExclusiveRegistration & {
     start(): void;
     stop(): Promise<void>;
@@ -232,24 +259,7 @@ export function createRegistrationLease(params: {
         notify();
         const pin = params.signer.pin();
         if (pin?.clawId === current.clawId && pin.bindingDigest === current.bindingDigest) {
-          const release = new AbortController();
-          const guard = setTimeout(() => release.abort(), Math.max(0, current.deadline - now()));
-          try {
-            const challenge = await params.transport.challenge(pin.clawId, release.signal);
-            const statement = await params.signer.sign({
-              op: "release",
-              audience: params.audience,
-              challenge,
-              holder: current.holder,
-            });
-            if (statement !== null) {
-              await params.transport.lease(pin.clawId, statement, release.signal);
-            }
-          } catch (error) {
-            params.onError?.(error);
-          } finally {
-            clearTimeout(guard);
-          }
+          await release(pin, current.holder, current.deadline);
         }
       }
     },
@@ -262,7 +272,7 @@ export function createRegistrationLease(params: {
       if (current) {
         return { state: "held", holder: current.holder, remainingMs: current.deadline - now() };
       }
-      return { state: started ? "acquiring" : "stopped" };
+      return { state: !started ? "stopped" : stale ? "stale" : "acquiring" };
     },
   };
   return registration;
@@ -323,7 +333,12 @@ export function createLeaseTransport(
       ) {
         throw new Error("Discovery returned an invalid lease grant");
       }
-      return { status: "granted", holder: body.holder, validForMs: body.validForMs };
+      return {
+        status: "granted",
+        holder: body.holder,
+        validForMs: body.validForMs,
+        current: "current" in body ? body.current : undefined,
+      };
     },
   };
 }
