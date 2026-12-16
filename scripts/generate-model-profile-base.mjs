@@ -139,6 +139,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/vydra/model-profiles/speech.yml",
     { provider: "vydra", task: "speech-synthesis" },
   ],
+  [
+    "MINIMAX_SPEECH",
+    "extensions/minimax/model-profiles/speech.yml",
+    { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
