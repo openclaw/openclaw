@@ -642,7 +642,11 @@ describe("google prompt cache", () => {
       };
       const wrapped = await prepareGooglePromptCacheStreamFn({ ...params, extraParams });
       await invoke(expectDefined(wrapped, "short cache wrapper"));
-      expect(JSON.parse(String(fetchInit(fetchMock).body))).toMatchObject({ ttl: "300s" });
+      const body = fetchInit(fetchMock).body;
+      if (typeof body !== "string") {
+        throw new Error("Expected a JSON cache request body");
+      }
+      expect(JSON.parse(body)).toMatchObject({ ttl: "300s" });
       expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/short");
       expect(sessionManager.getEntries()).toMatchObject([
         { data: { status: "ready", cacheRetention: "short" } },
