@@ -1,0 +1,89 @@
+// Diagnostic-only observation. No request, argv, environment or path values are emitted.
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { threadId } from 'node:worker_threads';
+import { tracingChannel } from 'node:diagnostics_channel';
+import { modes, operations, verbs, commands, subcommands } from './diagnostic-spec.mjs';
+
+const manifest = JSON.parse(fs.readFileSync('/diag/bundle-manifest.json', 'utf8'));
+const root = '/app/';
+const output = `/out/diag-${process.pid}-${threadId}.log`;
+const fd = fs.openSync(output, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW, 0o600);
+let count = 0;
+const procStat = fs.readFileSync('/proc/self/stat', 'utf8');
+const started = Number(procStat.slice(procStat.lastIndexOf(')') + 2).split(' ')[19]);
+if (!Number.isSafeInteger(started) || started <= 0) throw new Error('Diagnostic process identity unavailable');
+function row(...fields) {
+  if (count >= 2048) return;
+  if (++count === 2048) fields = [10];
+  const line = [Date.now(), process.pid, threadId, started, ...fields].map(x => Number.isSafeInteger(x) ? x : 0).join(',') + '\n';
+  fs.writeSync(fd, line);
+}
+const id = (list, value) => list.indexOf(value) + 1;
+globalThis[Symbol.for('openclaw.diagnostic.192547')] = {
+  event(phase, child, request, mode, operation, verb) {
+    row(phase, child || 0, request || 0, id(modes, mode), id(operations, operation), id(verbs, verb));
+  }
+};
+
+function project(args) {
+const positionals = [];
+for (let i = 0; i < args.length && positionals.length < 2; i++) {
+  const arg = args[i];
+  if (arg === '--') break;
+  if (['--dev', '--no-color'].includes(arg)) continue;
+  if (['--profile', '--log-level', '--container'].includes(arg)) { i++; continue; }
+  if (['--profile=', '--log-level=', '--container='].some(prefix => arg.startsWith(prefix))) continue;
+  if (arg.startsWith('-')) break;
+  positionals.push(arg);
+}
+const command = id(commands, positionals[0]);
+const subcommand = command ? id(subcommands, positionals[1]) : 0;
+const flags = ['--openclaw-sqlite-readonly-child', '--openclaw-sqlite-readonly-ready', '--allow-unconfigured', '--force', '--dev', '--json'].reduce((n, flag, i) => n | (args.includes(flag) ? (1 << i) : 0), 0);
+return [command, subcommand, flags];
+}
+// Read argv transiently, project to fixed enums, retain no raw values.
+row(1, ...project(process.argv.slice(2)), threadId === 0 ? 1 : 0);
+tracingChannel('child_process.spawn').start.subscribe(({process: child, options}) => {
+  const args = options.args || [];
+  let entry = 1;
+  let parseable = true;
+  for (; entry < args.length; entry++) {
+    const arg = args[entry];
+    if (['--import','--require','--loader','-r'].includes(arg)) { entry++; continue; }
+    if (arg.startsWith('--') && arg.includes('=')) continue;
+    if (arg.startsWith('-')) { parseable = false; break; }
+    break;
+  }
+  const script=args[entry];
+  const known=parseable && typeof script==='string' && (script.endsWith('/openclaw.mjs') || script.endsWith('/dist/entry.js'));
+  const numeric=project(known ? args.slice(entry+1) : []);
+  // The spawn callback closes over numbers only, never argv or environment values.
+  const flags=project(args)[2];
+  child.once('spawn',()=>row(11, child.pid || 0, ...numeric, flags));
+});
+process.once('exit', code => row(9, code));
+
+registerHooks({
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (!url.startsWith('file:') || loaded.source == null) return loaded;
+    const path = fileURLToPath(url);
+    if (!path.startsWith(root)) return loaded;
+    const relative = path.slice(root.length);
+    const entry = manifest.files[relative];
+    if (!entry) return loaded;
+    let source = typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString('utf8');
+    if (createHash('sha256').update(source).digest('hex') !== entry.sha256) { row(13,1); throw new Error('Diagnostic bundle hash mismatch'); }
+    let last=source.length+1;
+    for (const edit of entry.edits) {
+      if (!Number.isSafeInteger(edit.start)||!Number.isSafeInteger(edit.end)||edit.start<0||edit.end<edit.start||edit.end>last||source.slice(edit.start,edit.end)!==edit.before) { row(13,2); throw new Error('Diagnostic bundle span mismatch'); }
+      source=source.slice(0,edit.start)+edit.replacement+source.slice(edit.end);
+      last=edit.start;
+      row(2, edit.id);
+    }
+    return { ...loaded, source };
+  }
+});

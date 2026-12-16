@@ -21,6 +21,7 @@ on:
           - gateway-concurrency
           - gateway-memory-caps
           - gateway-cold-turn-calibration
+          - arm64-first-turn-attribution
       target_ref:
         description: OpenClaw ref to benchmark; defaults to the workflow ref
         required: false
@@ -105,7 +106,7 @@ env:
 jobs:
   resolve_target:
     name: Resolve target ref
-    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) }}
+    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && inputs.mode != 'arm64-first-turn-attribution')) }}
     runs-on: &linux_runner_ubuntu >-
       ${{ inputs.mode == 'gateway-cold-turn-calibration' && 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id,
       'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' &&
@@ -2290,7 +2291,7 @@ jobs:
       - node_cache_workload
       - vitest_pair
       - vitest_pair_guard
-    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && startsWith(inputs.dispatch_id, 'full-release-validation-') }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && inputs.mode != 'arm64-first-turn-attribution' && startsWith(inputs.dispatch_id, 'full-release-validation-') }}
     permissions:
       contents: read
       actions: read
@@ -2298,3 +2299,53 @@ jobs:
     with:
       role: productPerformance
       target_sha: ${{ needs.resolve_target.outputs.tested_sha }}
+
+  arm64_first_turn_attribution:
+    name: Offline beta.2 first-turn attribution
+    if: ${{ github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && inputs.mode == 'arm64-first-turn-attribution' && github.ref == 'refs/heads/bench/arm64-first-turn-attribution-20261216-gha' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    concurrency:
+      group: arm64-first-turn-attribution-20261216
+      cancel-in-progress: false
+    steps:
+      - name: Validate fixed diagnostic invocation
+        shell: bash
+        env:
+          TARGET_REF: ${{ inputs.target_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LIVE_PROVIDER: ${{ inputs.live_openai_candidate }}
+          PUBLISH_REPORTS: ${{ inputs.publish_reports }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ATTEMPT" == "1" ]]
+          [[ "$TARGET_REF" =~ ^[0-9a-f]{40}$ && "$TARGET_REF" == "$WORKFLOW_SHA" ]]
+          [[ "$LIVE_PROVIDER" == "false" && "$PUBLISH_REPORTS" == "false" ]]
+
+      - name: Checkout fixed diagnostic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/fixtures/arm64-first-turn
+
+      - name: Run one offline diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            python3 scripts/fixtures/arm64-first-turn/run.py "$RUNNER_TEMP/arm64-first-turn"
+
+      - name: Upload sanitized lifecycle evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-first-turn-attribution-${{ github.run_id }}
+          path: ${{ runner.temp }}/arm64-first-turn/lifecycle.json
+          if-no-files-found: error
+          retention-days: 3

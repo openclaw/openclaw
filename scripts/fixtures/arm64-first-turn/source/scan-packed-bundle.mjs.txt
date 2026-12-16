@@ -1,0 +1,72 @@
+// Exact-hash insertion spans from shipped minified owner functions; never executed as product code.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),acorn=require('acorn');
+const root=process.argv[2]||'/app';
+const files={};let senders=0,receivers=0;
+const parse=s=>acorn.parse(s,{ecmaVersion:'latest',sourceType:'module'});
+const name=n=>n?.name??n?.value??(n?.type==='TemplateLiteral'&&n.expressions.length===0?n.quasis[0].value.cooked:undefined);
+const prop=(n,k)=>n?.type==='MemberExpression'&&name(n.property)===k;
+const entries=n=>{const out=[];function walk(n,parents=[]){if(!n||typeof n!=='object')return;if(n.type)out.push({n,parents});for(const [k,v]of Object.entries(n)){if(k==='start'||k==='end')continue;if(Array.isArray(v))for(const x of v)walk(x,[n,...parents]);else if(v&&typeof v==='object')walk(v,[n,...parents]);}}walk(n);return out;};
+const one=(xs,label)=>{if(xs.length!==1)throw Error(`${label}: expected one, got ${xs.length}`);return xs[0];};
+const find=(tree,test,label)=>one(entries(tree).filter(({n})=>test(n)),label);
+const event=s=>`globalThis[Symbol.for("openclaw.diagnostic.192547")]?.event(${s})`;
+function visit(dir){for(const de of fs.readdirSync(dir,{withFileTypes:true})){
+ const filename=path.join(dir,de.name);if(de.isDirectory()){visit(filename);continue;}if(!filename.endsWith('.js'))continue;
+ const source=fs.readFileSync(filename,'utf8'),tree=parse(source),edits=[];
+ const text=n=>source.slice(n.start,n.end);
+ const insert=(offset,code,id)=>edits.push({start:offset,end:offset,before:'',replacement:code,id});
+ const wrap=(n,code,id)=>edits.push({start:n.start,end:n.end,before:text(n),replacement:`(${code},${text(n)})`,id});
+ const send=tree.body.filter(n=>n.type==='FunctionDeclaration'&&name(n.id)==='createSqliteReadOnlyWorkerSession');
+ if(send.length){const fn=one(send,'sender');senders++;
+  const rec=find(fn,n=>n.type==='CallExpression'&&name(n.callee)==='recordChildProcessSpawn','record spawn').n;
+  const child=text(rec.arguments[1]);
+  const run=find(fn,n=>n.type==='Property'&&name(n.key)==='run'&&n.method,'run method').n.value;
+  const opts=text(run.params[1]);
+  const seq=find(run,n=>n.type==='VariableDeclarator'&&n.init?.type==='UpdateExpression'&&n.init.operator==='++','sequence');
+  const id=text(seq.n.id),decl=seq.parents.find(n=>n.type==='VariableDeclaration');
+  const pending=find(run,n=>n.type==='AssignmentExpression'&&n.right?.type==='ObjectExpression'&&n.right.properties.some(p=>name(p.key)==='id'&&name(p.value)===id)&&n.right.properties.some(p=>name(p.key)==='mode'&&prop(p.value,'mode')),'pending').n;
+  const pend=text(pending.left);
+  const details=`${child}.pid,${id},${opts}.mode,${opts}.command?.type,${opts}.command?.input?.type`;
+  insert(decl.end,`;${event(`3,${details}`)};`,1);
+  const dispatch=find(run,n=>n.type==='CallExpression'&&name(n.callee)==='sendMessage'&&n.arguments[0]?.type==='Identifier','dispatch').n;
+  wrap(dispatch,event(`4,${details}`),2);
+  const complete=find(fn,n=>n.type==='CallExpression'&&prop(n.callee,'resolve')&&name(n.callee.object?.callee)==='releasePending','complete').n;
+  wrap(complete,event(`6,${child}.pid,${pend}.id,${pend}.mode`),3);
+  const rejected=find(fn,n=>n.type==='CallExpression'&&prop(n.callee,'reject')&&name(n.callee.object?.callee)==='releasePending','retained rejected terminal').n;
+  wrap(rejected,event(`12,${child}.pid,${pend}.id,${pend}.mode`),9);
+  const kill=find(fn,n=>n.type==='CallExpression'&&prop(n.callee,'kill')&&text(n.callee.object)===child,'retire').n;
+  wrap(kill,event(`7,${child}.pid,${pend}?.id,${pend}?.mode`),4);
+  const close=find(fn,n=>n.type==='CallExpression'&&name(n.callee)==='finishClose','close').n;
+  wrap(close,event(`8,${child}.pid,${pend}?.id,${pend}?.mode`),5);
+ }
+ const recv=tree.body.filter(n=>n.type==='FunctionDeclaration'&&name(n.id)==='runSession');
+ if(recv.length&&source.includes('Invalid SQLite read-only operation encoding')){const fn=one(recv,'receiver');receivers++;
+  const prep=find(fn,n=>n.type==='AwaitExpression'&&n.argument?.type==='CallExpression'&&prop(n.argument.callee,'prepare')&&prop(n.argument.arguments[0],'type'),'prepare');
+  const request=text(prep.n.argument.arguments[0].object);
+  const branch=one(prep.parents.filter(n=>n.type==='IfStatement'&&n.consequent?.type==='BlockStatement'&&n.consequent.body.some(b=>b.type==='VariableDeclaration'&&b.declarations.some(d=>prop(d.init,'id')))),'request branch');
+  const idDecl=find(branch.consequent.body[0],n=>n.type==='VariableDeclarator'&&prop(n.init,'id'),'request id').n;
+  const id=text(idDecl.id);
+  const mode=find(branch.consequent.body[0],n=>n.type==='VariableDeclarator'&&n.init?.type==='BinaryExpression'&&name(n.init.right)==='operation','operation mode').n;
+  const modeName=text(mode.id);
+  wrap(prep.n,event(`5,process.pid,${id},"operation",${request}.type,${request}.input?.type`),6);
+  const identity=find(branch,n=>n.type==='VariableDeclarator'&&n.id?.type==='ObjectPattern'&&n.id.properties.some(p=>name(p.key)==='expectedIdentity'),'identity');
+  const decl=identity.parents.find(n=>n.type==='VariableDeclaration');
+  insert(decl.end,`;if(!${modeName})${event(`5,process.pid,${id},"auth-profile-rows"`)};`,7);
+  const staging=find(fn,n=>n.type==='VariableDeclarator'&&n.init?.type==='CallExpression'&&name(n.init.callee)==='isSqliteSnapshotStagingMode','staging mode');
+  const stagingDecl=staging.parents.find(n=>n.type==='VariableDeclaration');
+  const stagingId=one(stagingDecl.declarations.filter(d=>prop(d.init,'id')),'staging request id');
+  insert(stagingDecl.end,`;${event(`5,process.pid,${text(stagingId.id)},${text(staging.n.init.arguments[0])}`)};`,8);
+ }
+ if(edits.length){
+  edits.sort((a,b)=>b.start-a.start);let patched=source,last=source.length+1;
+  for(const e of edits){if(e.end>last)throw Error('overlapping diagnostic edits');if(source.slice(e.start,e.end)!==e.before)throw Error('diagnostic span mismatch');patched=patched.slice(0,e.start)+e.replacement+patched.slice(e.end);last=e.start;}
+  parse(patched);
+  files[path.relative(root,filename)]={bytes:Buffer.byteLength(source),sha256:createHash('sha256').update(source).digest('hex'),edits};
+ }
+}}
+visit(path.join(root,'dist'));
+if(senders!==2||receivers!==1)throw Error(`owner count mismatch: ${senders} sender, ${receivers} receiver`);
+process.stdout.write(JSON.stringify({format:2,source:'c557498630d7e2c66dbe2816ee7d141c86ab0cfb',senders,receivers,files},null,2)+'\n');

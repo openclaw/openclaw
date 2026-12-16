@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "diagnosticOnly": true,
+  "acceptanceEvaluated": false,
+  "source": "https://github.com/openclaw/openclaw/tree/c557498630d7e2c66dbe2816ee7d141c86ab0cfb",
+  "image": "ghcr.io/openclaw/openclaw@sha256:9bf5b6894cbb208110b0eb7cdabe5eb0e9461b1b639e3e619a2abf31819cc722",
+  "imageConfig": "sha256:af1a2d785e241653bc24ff464264e13af956fe909266ea0905716ee81ea8db8a",
+  "node": "24.22.1",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "acorn": "8.19.0",
+    "ws": "8.23.0"
+  },
+  "controllerBundleSha256": "f6c2bba97274af872a8ec75bd47ac4bb15c71618f69bbf8fb61d79de8b87fd81",
+  "bundleManifestSha256": "eed3fd308b876b7778216a49c6648de4dc363b43c667c2313343df6db0c0a26d",
+  "fixtureManifestSha256": "53847384c71cd7943f5988cca105e16956ef8f365ee8b71139b4cd642815e071",
+  "helperSources": {
+    "packages/gateway-protocol/src/version.ts": "5f7d1d4be290bb6b54389f650e4b7611050917cf95c6b57e31cbe9dc5681c81f",
+    "scripts/lib/gateway-ws-client.ts": "4d4abe9d15ca03299946e7dee16fc8c654032de268274256c524ed46710e5e25",
+    "packages/gateway-client/src/websocket-data.ts": "5c429ff07cb6cb6ef92eb0cf15d32f6cac88c96071784adfafcf435e539a2e2f",
+    "packages/normalization-core/src/record-coerce.ts": "6435f91a87c98f761538473c9d0f452cbc53425d8f1876fca15b5ec444ebb78b"
+  },
+  "packedFiles": {
+    "dist/agents/plugin-model-catalog-read.worker.js": {
+      "bytes": 704267,
+      "sha256": "b14342aae8dfae859ba09fb1204bd4800d4408593e0601e19d3b1096251c62c7"
+    },
+    "dist/infra/sqlite-readonly-native-resource.js": {
+      "bytes": 97009,
+      "sha256": "47451ec80bf1dd27df0fbd6232c9ab3eece9f8b8299599804938b2aa5a395b2a"
+    },
+    "dist/infra/sqlite-readonly-location.worker.js": {
+      "bytes": 24944,
+      "sha256": "7b2ef4343c635eee27c46ac41df522857a352cbdddc010b20b540b0e27a4b5f6"
+    }
+  }
+}
