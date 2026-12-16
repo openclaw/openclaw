@@ -162,9 +162,12 @@ describe("registration lease", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(lease.current(binding)).toBeNull();
     expect(lease.status()).toEqual({ state: "stale" });
-    expect(changes).not.toHaveBeenCalled();
+    expect(changes).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "release"]);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(requests.map((r) => r.op)).toEqual(["acquire", "release", "acquire", "release"]);
+    expect(changes).toHaveBeenCalledTimes(1);
     expect(lease.current(binding)).toBeNull();
     await lease.stop();
   });

@@ -27,6 +27,7 @@ export type RegistrationLeaseState =
 type Held = LeasePin & { holder: string; instance: symbol; deadline: number };
 
 const MIN_RENEW_MS = 250;
+const STALE_RETRY_FACTOR = 10;
 
 /**
  * Holds this run's exclusive Discovery registration. Deadlines start when a request is sent and use
@@ -161,10 +162,17 @@ export function createRegistrationLease(params: {
       if (result?.answer.status === "granted" && validWindow(result.answer.validForMs)) {
         const { holder, validForMs, current } = result.answer;
         const deadline = result.sentAt + validForMs;
+        const wasStale = stale;
         stale = !params.signer.matches(current);
         if (stale) {
           await release(pin, holder, deadline);
-        } else if (now() < deadline) {
+          if (!wasStale) {
+            notify();
+          }
+          schedule(params.retryMs * STALE_RETRY_FACTOR, acquire);
+          return;
+        }
+        if (now() < deadline) {
           hold(
             { ...pin, holder, instance: Symbol("registration"), deadline },
             result.sentAt,
