@@ -324,6 +324,7 @@ If `tts.providers.openrouter.apiKey` is omitted, TTS falls back to
 
 OpenRouter can transcribe inbound voice/audio attachments through the shared
 `tools.media.audio` path, using its STT endpoint (`/audio/transcriptions`).
+Requests are JSON with base64 audio under `input_audio`, not multipart form uploads.
 
 ```json5
 {

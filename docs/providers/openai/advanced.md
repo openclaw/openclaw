@@ -233,7 +233,8 @@ OpenClaw fallback even with `agentRuntime.id: "codex"`. `fastMode` /
     }
     ```
 
-    Setting `"strict-agentic"` explicitly has no effect elsewhere.
+    Setting `"strict-agentic"` explicitly is a no-op: it is already the default
+    on supported models and inert on other provider/model pairs.
 
     With `strict-agentic` active, OpenClaw:
     - Makes `progress_card` available for substantial work unless `tools.updatePlan` disables it

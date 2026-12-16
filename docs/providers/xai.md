@@ -381,8 +381,8 @@ is set; the Grok 4.3 examples below are overrides.
     ```
 
     <Note>
-    Buffered synthesis uses `/v1/tts`; streaming uses `wss://api.x.ai/v1/tts`
-    and only the native `api.x.ai` host, so custom `baseUrl` values are rejected
+    Buffered synthesis uses `/v1/tts`, voice discovery uses `/v1/tts/voices`,
+    and streaming uses `wss://api.x.ai/v1/tts` and only the native `api.x.ai` host, so custom `baseUrl` values are rejected
     there. Voice-note targets use MP3. The stream applies an idle `timeoutMs`
     that resets on every audio chunk. Streaming TTS is separate from realtime
     voice. See xAI's [Streaming TTS API](https://docs.x.ai/developers/rest-api-reference/inference/voice).

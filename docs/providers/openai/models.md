@@ -68,8 +68,10 @@ GPT-5.4 and GPT-5.4 Mini are retired from the ChatGPT-account Codex route. Run
 per-agent selections, automation overrides, and unlocked session overrides) with
 `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`. The Platform API-key route is
 unaffected. Doctor keeps a reference and warns when the successor is outside the
-agent's model policy or unavailable on the account. Review the output, restart
-the Gateway, and re-enable any automation disabled after repeated failures.
+agent's model policy, or is retired or definitively unsupported on the account
+route; unknown availability and temporary cooldowns do not block migration.
+Review the output, restart the Gateway, and re-enable any automation disabled
+after repeated failures.
 
 ## Models your API key lists
 
@@ -78,9 +80,9 @@ With an OpenAI API key, the picker offers every chat model your account's
 your OpenClaw release. Uncatalogued models get text input, a 128k context
 window, and unknown cost. Embedding, image, video, audio, realtime, speech,
 transcription, moderation, legacy completions, live, cyber, experiment, and
-alpha IDs are hidden from the default picker but appear in
-`openclaw models list --provider openai --all` and still run when referenced (for
-example `gpt-5.6-cyber`). Models past their shutdown date and search models
+alpha IDs are hidden from the default picker, but
+`openclaw models list --provider openai` and `--all` list them, and they still
+run when referenced (for example `gpt-5.6-cyber`). Models past their shutdown date and search models
 (Chat Completions only) are not listed.
 
 GPT-3.5, GPT-4 (including GPT-4o and GPT-4.1), o1, o3, and o4 models are hidden
@@ -257,7 +259,7 @@ Responses endpoint. Configure the existing model settings:
 
 - **Async function calls:** Astra keeps reasoning while OpenClaw runs a direct
   function tool, and receives the result in the next request. Code-mode tools
-  and `sessions_yield` stay synchronous.
+  keep their existing execution flow, and `sessions_yield` stays synchronous.
 - **Mid-turn steering:** [Steering messages](/concepts/queue#queue-modes) reach
   Astra while it reasons over the session's cached WebSocket (`auto` or
   `websocket-cached`). With SSE, steering waits for the next runtime boundary.

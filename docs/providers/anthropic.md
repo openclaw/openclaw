@@ -507,7 +507,8 @@ archives Claude sessions. See
     For Fable 5.2, Opus 5.5, Opus 5, Opus 4.8, and newer Claude models, `/fast`
     uses Anthropic's native fast mode on direct API-key requests to
     `api.anthropic.com`. If Anthropic rejects the `speed` parameter for a model,
-    OpenClaw resends at standard speed and stops offering fast mode for it.
+    OpenClaw resends at standard speed and stops offering fast mode for it, including
+    after a restart. That one resent request is estimated at fast-mode prices.
 
     | Command | Maps to |
     | --- | --- |
