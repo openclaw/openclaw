@@ -19,7 +19,10 @@ extension OpenClawChatViewModel {
     func settleToolActivitiesAfterStop() {
         self.cliAssistantStream = nil
         self.runStartup = nil
-        self.turnToolCallsById = self.turnToolCallsById.mapValues { call in
+        let recorded = Set(self.messages.flatMap { message in
+            [message.toolCallId].compactMap(\.self) + message.content.compactMap(\.id)
+        })
+        self.turnToolCallsById = self.turnToolCallsById.filter { !recorded.contains($0.key) }.mapValues { call in
             var settled = call
             settled.isComplete = true
             return settled

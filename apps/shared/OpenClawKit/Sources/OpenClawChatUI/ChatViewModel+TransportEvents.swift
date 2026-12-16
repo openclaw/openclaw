@@ -1214,12 +1214,12 @@ extension OpenClawChatViewModel {
             self.clearStreamingActivity()
         }
         return Task {
-            let result = await self.refreshHistoryAfterRun(historyRequest: context)
+            _ = await self.refreshHistoryAfterRun(historyRequest: context)
             // A run started meanwhile owns the live text now.
             guard self.isCurrentSession(context.session), !self.hasBlockingRunActivity else { return }
             #if os(iOS)
-            // Without the history receipts, a stopped run's visible steps stay, settled, until a later read.
-            if !result.applied, self.messages.last?.isInterruptedReply == true {
+            // A stopped run's visible steps stay, settled, until history records their calls.
+            if self.messages.last?.isInterruptedReply == true {
                 self.settleToolActivitiesAfterStop()
                 return
             }

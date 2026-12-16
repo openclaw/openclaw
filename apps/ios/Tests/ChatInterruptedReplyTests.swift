@@ -596,6 +596,31 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertFalse(model.hasBlockingRunActivity)
     }
 
+    func testVisibleToolStepStaysUntilHistoryRecordsIt() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport(history: #"""
+        {"sessionKey":"main","messages":[{"role":"user","content":"Go","timestamp":1}]}
+        """#))
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        model.handleTransportEvent(.agent(.init(runId: "r", seq: 2, stream: "tool", ts: 2, data: [
+            "phase": .init("start"), "name": .init("read"), "toolCallId": .init("c1"),
+        ])))
+        let stopped = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"r","seq":3,"stream":"lifecycle","data":{"phase":"end","status":"cancelled","aborted":true,"startedAt":1}}
+        """#.utf8))
+        await model.handleTransportEvent(.agent(stopped))?.value
+        XCTAssertEqual(model.toolActivities.map(\.toolCallId), ["c1"])
+        XCTAssertEqual(model.toolActivities.map(\.isComplete), [true])
+        XCTAssertFalse(model.hasBlockingRunActivity)
+        let recorded = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"r","id":"h1"},
+          "content":[{"type":"toolCall","id":"c1","name":"read","arguments":{}}]}]
+        """#.utf8))
+        model.replaceMessages(model.messages + recorded)
+        model.settleToolActivitiesAfterStop()
+        XCTAssertTrue(model.toolActivities.isEmpty)
+    }
+
     private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {
         XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1, line: line)
         let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
