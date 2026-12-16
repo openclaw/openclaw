@@ -506,7 +506,8 @@ takes its transcript position once saved.
 While the agent is working, **Queue** sends your message to the agent for its
 next step. The current tool finishes first. If the agent is writing, it can
 finish its current response. A different queue policy set for the session or
-server can keep follow-ups separate.
+server can keep follow-ups separate. If a worker cannot wait for the current
+tool, the message stays queued until the reply ends.
 
 Choose **Steer** on a queued message or **Send now** below a waiting message
 to interrupt the current step. OpenClaw ends the wait when it can. Otherwise

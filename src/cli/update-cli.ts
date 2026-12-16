@@ -12,6 +12,7 @@ import { CliArgumentError, ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
+import { parseUpdateTimeoutMs } from "./parse-timeout.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { getProgramContext } from "./program/program-context.js";
 import { hasCliProcessScope } from "./runtime-cleanup-scope.js";
@@ -111,12 +112,10 @@ function registerPluginMaintenanceCommand(update: Command, boot = false) {
     .option("--accept-capabilities", "Accept widened plugin capabilities", false)
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
-      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
-        await Promise.all([
-          import("../update/plugins.js"),
-          import("../infra/update-channels.js"),
-          import("./update-cli/shared.js"),
-        ]);
+      const [{ maintainPlugins }, { normalizeUpdateChannel }] = await Promise.all([
+        import("../update/plugins.js"),
+        import("../infra/update-channels.js"),
+      ]);
       const channel = normalizeUpdateChannel(opts.channel);
       if (!channel) {
         throw new Error(`Unknown update channel: ${opts.channel}`);
@@ -282,7 +281,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .description("Check a staged release without changing configuration or state")
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { timeout?: string }, command: Command) => {
-      const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
       const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
       const controller = new AbortController();
       const expired = new Error("check-release-timeout");

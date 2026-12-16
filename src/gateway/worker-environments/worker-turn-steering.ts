@@ -109,6 +109,12 @@ export function createWorkerTurnSteering(params: {
       }
       return await existing.result.promise;
     }
+    if (options?.steeringTiming === "after-tool" && !sendTiming) {
+      throw new MessageInjectionTargetUnavailableError(
+        "This worker cannot wait for the current tool before delivering a message",
+        "injection_unsupported",
+      );
+    }
     if (options?.abortSignal?.aborted) {
       throw new MessageInjectionTargetUnavailableError(
         "queued steering message was cancelled before acceptance",
@@ -131,9 +137,7 @@ export function createWorkerTurnSteering(params: {
         runId: params.runId,
         steerIdentity,
         text,
-        ...(sendTiming && options?.steeringTiming
-          ? { steeringTiming: options.steeringTiming }
-          : {}),
+        ...(options?.steeringTiming ? { steeringTiming: options.steeringTiming } : {}),
         ...(context
           ? {
               runtimeContext: context.fragments ?? [
