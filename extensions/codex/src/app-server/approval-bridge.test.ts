@@ -109,12 +109,13 @@ function approve(
   requestParams: JsonObject,
   options: Omit<
     ApprovalRequest,
-    "threadId" | "turnId" | "requestParams" | "paramsForRun" | "method"
-  > & { method?: string } = {},
+    "threadId" | "turnId" | "requestParams" | "paramsForRun" | "method" | "defaultCwd"
+  > & { method?: string; defaultCwd?: string } = {},
 ) {
   return handleCodexAppServerApprovalRequest({
     method: "item/commandExecution/requestApproval",
     ...codexTestTurnIds(),
+    defaultCwd: "/workspace",
     ...options,
     paramsForRun: params,
     requestParams: { ...codexTestTurnIds(), itemId: "cmd", ...requestParams },
@@ -687,6 +688,17 @@ describe("Codex app-server approval bridge", () => {
     approvalEvent(params, { status: "pending", command: visible });
   });
 
+  it("names the command directory only when it differs from the turn directory", async () => {
+    mockApprovalDecision("plugin:approval-turn-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/workspace" });
+    mockApprovalDecision("plugin:approval-other-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing" });
+    expect(requestApproval.mock.calls.map(([request]) => request.description)).toEqual([
+      "Command: rm -rf build",
+      "CWD: /srv/billing\nCommand: rm -rf build",
+    ]);
+  });
+
   it("fails closed when no approval route is available", async () => {
     const onNativeToolFailureDisposition = vi.fn();
     requestApproval.mockResolvedValueOnce({
@@ -859,6 +871,7 @@ describe("Codex app-server approval bridge", () => {
         command: "pnpm test",
       },
       paramsForRun: params,
+      defaultCwd: "/workspace",
     });
     expect(result).toBeUndefined();
     expectNoHumanApproval();

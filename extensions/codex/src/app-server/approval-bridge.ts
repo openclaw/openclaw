@@ -44,6 +44,9 @@ const PERMISSION_DESCRIPTION_MAX_LENGTH = 700;
 const PERMISSION_SAMPLE_LIMIT = 2;
 const PERMISSION_VALUE_MAX_LENGTH = 48;
 const COMMAND_PREVIEW_WITH_DETAILS_MAX_LENGTH = 80;
+const COMMAND_CWD_MAX_LENGTH = 80;
+// A long cwd keeps its root and its leaf; together they tell directories apart.
+const COMMAND_CWD_END_LENGTH = 38;
 const APPROVAL_PREVIEW_SCAN_MAX_LENGTH = 4096;
 const APPROVAL_PREVIEW_OMITTED = "[preview truncated or unsafe content omitted]";
 const CONCRETE_TOOL_AUTO_APPROVAL_METHODS = new Set([
@@ -83,6 +86,8 @@ export async function handleCodexAppServerApprovalRequest(params: {
   paramsForRun: ApprovalRun;
   threadId: string;
   turnId: string;
+  /** The turn cwd Codex resolves a command's `workdir` against. */
+  defaultCwd: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
   signal?: AbortSignal;
@@ -115,6 +120,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
   const context = buildApprovalContext({
     method: params.method,
     requestParams,
+    defaultCwd: params.defaultCwd,
   });
   const emitEvent = (data: Omit<AgentApprovalEventData, "kind" | "title">) => {
     void params.paramsForRun.onAgentEvent?.({
@@ -406,7 +412,11 @@ function buildApprovalResponse(
   };
 }
 
-function buildApprovalContext(params: { method: string; requestParams: JsonObject | undefined }) {
+function buildApprovalContext(params: {
+  method: string;
+  requestParams: JsonObject | undefined;
+  defaultCwd: string;
+}) {
   const itemId =
     readString(params.requestParams, "itemId") ??
     readString(params.requestParams, "callId") ??
@@ -468,10 +478,25 @@ function buildApprovalContext(params: { method: string; requestParams: JsonObjec
           : reasonPreview.omitted
             ? `Reason: ${APPROVAL_PREVIEW_OMITTED}`
             : `Request method: ${params.method}`);
+  // Codex sends cwd on every non-network command approval. Name it when the command does not
+  // run in the turn's own directory, ahead of the command so the length cap keeps it.
+  const requestedCwd = kind === "exec" ? readString(params.requestParams, "cwd") : undefined;
+  const shownCwd =
+    requestedCwd && requestedCwd !== params.defaultCwd
+      ? formatApprovalDisplayPath(sanitizeCodexApprovalVisibleText(requestedCwd))
+      : undefined;
+  const cwdLines =
+    shownCwd === undefined
+      ? []
+      : shownCwd.length > COMMAND_CWD_MAX_LENGTH
+        ? [
+            `CWD: ${sliceUtf16Safe(shownCwd, 0, COMMAND_CWD_END_LENGTH)}...${sliceUtf16Safe(shownCwd, -COMMAND_CWD_END_LENGTH)}`,
+          ]
+        : [`CWD: ${shownCwd}`];
   const description =
     permissionLines.length > 0
       ? joinDescriptionLinesWithinLimit(permissionLines, PERMISSION_DESCRIPTION_MAX_LENGTH)
-      : [subject, ...commandDetailLines].join("\n");
+      : [...cwdLines, subject, ...commandDetailLines].join("\n");
   return {
     approvalKind,
     kind,
