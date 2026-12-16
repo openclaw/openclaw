@@ -69,6 +69,7 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
       "git",
       [
         "grep",
+        "--threads=1",
         "-l",
         "-z",
         "-F",

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { API } from "typescript/sync";
@@ -13,8 +13,16 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
 
 function git(cwd: string, args: string[]) {
   const gitArgs = ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args];
@@ -92,6 +100,7 @@ it("bounds native snapshot preparation across a full batch and overflow", () => 
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(main(root, ["--base", "HEAD"])).toBe(0);
+    expect(vi.mocked(spawnSync).mock.calls[0]?.[1]).toContain("--threads=1");
     const positive = Math.max(0, size - 1);
     expect(output.mock.calls).toEqual([
       [`test timeout race ratchet OK: ${positive} files, ${positive} grandfathered sites.`],
