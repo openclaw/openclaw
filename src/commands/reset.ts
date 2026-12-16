@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { cancel, confirm, isCancel } from "@clack/prompts";
 import { selectStyled } from "../../packages/terminal-core/src/prompt-select-styled.js";
 import {
@@ -129,6 +130,15 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
 
   if (scope === "config") {
     const configPath = resolveConfigPath();
+    const configStat = await fs.lstat(configPath).catch(() => undefined);
+    if (configStat?.isDirectory() || configStat?.isSymbolicLink()) {
+      const kind = configStat.isDirectory() ? "directory" : "symbolic link";
+      runtime.error(
+        `Refusing config-only reset: OPENCLAW_CONFIG_PATH resolves to a ${kind} (${configPath}) instead of a config file. Point it at the config file or use --scope full.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     if (!(await removePath(configPath, runtime, { dryRun, label: configPath })).ok) {
       runtime.error("Reset incomplete. Resolve the removal error above, then retry reset.");
       runtime.exit(1);
