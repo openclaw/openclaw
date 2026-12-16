@@ -13,6 +13,7 @@ export type ProfileSource = readonly [
         outputFormats?: readonly NonNullable<
           import("agentprofiles").AgentProfileV2Synthesis["outputFormat"]
         >[];
+        target?: "host";
       }
     | {
         provider: string;

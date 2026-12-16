@@ -45,6 +45,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
   ],
+  [
+    "GRADIUM_SPEECH",
+    "extensions/gradium/model-profiles/speech.yml",
+    { provider: "gradium", task: "speech-synthesis", target: "host" },
+  ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
     "OPENAI_REALTIME_CONVERSATION",
@@ -542,6 +547,14 @@ export async function generateModelProfileModules(sources = profileSources) {
   const manifestDefaults = [];
   for (const { exportStem, source, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
+    const hostTarget = `${profileDir}/${name}.generated.ts`;
+    const hostScalar = manifestDefault && "target" in manifestDefault;
+    if (
+      hostScalar &&
+      (manifestDefault.task !== "speech-synthesis" || manifestDefault.target !== "host")
+    ) {
+      throw new Error(`Invalid profile defaults target: ${source}`);
+    }
     if (manifestDefault && !("model" in manifestDefault)) {
       const audio = "task" in manifestDefault;
       const kind = audio ? "audio profile" : "profile fallback";
@@ -563,7 +576,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
-      const target = source.replace(/\.yml$/, ".generated.ts");
+      const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
       if (outputs.has(target)) {
         throw new Error(`Duplicate model profile output ${target} from ${source}`);
       }
@@ -582,18 +595,16 @@ export async function generateModelProfileModules(sources = profileSources) {
           ].join("\n"),
         ),
       );
-      // Standalone calls need the same scalar as the prepared host profile.
-      // Only audio leaves are private to the plugin.
+      // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
       if (audio) {
         continue;
       }
     }
-    const target = `${profileDir}/${name}.generated.ts`;
-    if (outputs.has(target)) {
-      throw new Error(`Duplicate model profile output ${target} from ${source}`);
+    if (outputs.has(hostTarget)) {
+      throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
     outputs.set(
-      target,
+      hostTarget,
       [
         header,
         'import type { AgentProfileV2Resource } from "agentprofiles";',
