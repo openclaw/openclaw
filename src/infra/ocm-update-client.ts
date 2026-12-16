@@ -265,9 +265,12 @@ export async function resolveOcmUpdateManager() {
       channels: { requested?: UpdateChannel; configured: UpdateChannel | null },
     ) {
       const channel = channels.requested ?? (kind === "package" ? channels.configured : null);
+      // OCM's channel selector only resolves stable and beta for package installs.
       if (
         channel &&
-        (kind !== "package" || channel === "dev" || !capability.selectors.includes("channel"))
+        (kind !== "package" ||
+          (channel !== "stable" && channel !== "beta") ||
+          !capability.selectors.includes("channel"))
       ) {
         return null;
       }

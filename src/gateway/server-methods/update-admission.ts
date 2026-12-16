@@ -98,12 +98,17 @@ export async function admitGatewayUpdateRequest(
     configured: normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
   });
   if (!run) {
+    const message =
+      "OCM cannot apply the selected update channel while preserving this installation type.";
+    if (!params.channel) {
+      throw new Error(message);
+    }
+    // An explicit switch needs a definitive no-run response to restore the saved channel.
     respond(true, {
       runId: null,
       ok: false,
       code: "ocm-channel-unsupported",
-      message:
-        "OCM cannot apply the selected update channel while preserving this installation type.",
+      message,
       result: { status: "skipped", reason: "ocm-channel-unsupported" },
     });
     return null;

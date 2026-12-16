@@ -161,6 +161,7 @@ it.each([
   { binding: "launcher", selectors: ["channel"], channel: "beta" },
   { binding: "runtime", selectors: ["version"], channel: "beta" },
   { binding: "runtime", selectors: ["channel"], channel: "dev" },
+  { binding: "runtime", selectors: ["channel"], channel: "extended-stable" },
 ])(
   "refuses an unsupported $channel selection for $binding before starting a job",
   async ({ binding, selectors, channel }) => {
@@ -179,6 +180,25 @@ it.each([
       });
       expect(exec.mock.calls.some(([, args]) => args[2] === "start")).toBe(false);
       expect(listUpdateRuns()).toEqual([]);
+    });
+  },
+);
+
+it.each([
+  { channel: "dev", selectors: ["channel"] },
+  { channel: "extended-stable", selectors: ["channel"] },
+  { channel: "stable", selectors: ["version"] },
+] as const)(
+  "explains a configured $channel refusal to callers without a channel",
+  async ({ channel, selectors }) => {
+    await withManager(async ({ capability }) => {
+      capability.selectors = selectors;
+      const respond = vi.fn();
+      await expect(invokeUpdateRun({}, respond, { update: { channel } })).rejects.toThrow(
+        "OCM cannot apply the selected update channel while preserving this installation type.",
+      );
+      expect(respond).not.toHaveBeenCalled();
+      expect(exec.mock.calls.some(([, args]) => args[2] === "start")).toBe(false);
     });
   },
 );

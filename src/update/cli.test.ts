@@ -167,9 +167,10 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
       }
       request.onHelloOk?.({
         features: {
-          capabilities: capabilities.shift()
-            ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY]
-            : [],
+          capabilities: [
+            GATEWAY_SERVER_CAPS.UPDATE_RUN_CHANNEL,
+            ...(capabilities.shift() ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY] : []),
+          ],
         },
       } as Parameters<NonNullable<CallGatewayOptions["onHelloOk"]>>[0]);
       await request.prepareDispatchCurrent?.();

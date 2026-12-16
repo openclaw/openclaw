@@ -230,18 +230,21 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
-  it("refuses a channel switch before dispatch to an older Gateway", async () => {
-    await fs.rm(path.join(context().root, ".git"), { recursive: true });
-    await withWireGateway({}, async (peer) => {
-      await expect(peer.update({ channel: "beta", storedChannel: "stable" })).rejects.toThrow(
-        "does not support",
-      );
-      expect(mutateConfigFileWithRetry).not.toHaveBeenCalled();
-      expect(peer.requests).toEqual([]);
-      expect(context().createRun).not.toHaveBeenCalled();
-      expect(context().prepared).toEqual([]);
-    });
-  });
+  it.each(["stable", "beta"] as const)(
+    "explains how to upgrade an older Gateway before dispatch (saved=%s)",
+    async (storedChannel) => {
+      await fs.rm(path.join(context().root, ".git"), { recursive: true });
+      await withWireGateway({}, async (peer) => {
+        await expect(peer.update({ channel: "beta", storedChannel })).rejects.toThrow(
+          /Run `openclaw update` without --channel.*compatible Gateway/,
+        );
+        expect(mutateConfigFileWithRetry).not.toHaveBeenCalled();
+        expect(peer.requests).toEqual([]);
+        expect(context().createRun).not.toHaveBeenCalled();
+        expect(context().prepared).toEqual([]);
+      });
+    },
+  );
 
   it.each([undefined, "stable"] as const)(
     "does not retry a dispatched update after losing its acknowledgement (channel=%s)",

@@ -618,6 +618,7 @@ async function requestGatewayUpdate(
     params.channel = opts.channel;
   }
   let supportsConsent = false;
+  let supportsChannel = false;
   try {
     const response = await callGatewayBeforeDeadline<{
       runId: string | null;
@@ -627,17 +628,22 @@ async function requestGatewayUpdate(
       ...connection,
       method: "update.run",
       params,
-      requiredCapabilities: opts.channel ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CHANNEL] : undefined,
       onHelloOk: (hello) => {
+        const { capabilities } = hello.features;
+        supportsChannel = capabilities?.includes(GATEWAY_SERVER_CAPS.UPDATE_RUN_CHANNEL) ?? false;
         supportsConsent =
-          hello.features.capabilities?.includes(GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY) ??
-          false;
+          capabilities?.includes(GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY) ?? false;
         if (supportsConsent) {
           params.checkout = checkout;
           params.acceptCapabilities = opts.acceptCapabilities;
         }
       },
       prepareDispatchCurrent: async () => {
+        if (opts.channel && !supportsChannel) {
+          throw new Error(
+            `The active Gateway does not support --channel. Run \`${formatCliCommand("openclaw update")}\` without --channel to update on the current channel. Retry the switch once a compatible Gateway is serving.`,
+          );
+        }
         await saveChannel?.();
         await releaseOpenClawStateDatabaseCustody();
       },
