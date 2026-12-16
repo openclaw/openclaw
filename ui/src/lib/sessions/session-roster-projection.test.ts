@@ -122,14 +122,14 @@ it("compares only rows whose observation changed when an event reaches overlappi
     let fresh = false;
     const { sessions, emitEvent, request, subscribe } = makeHarness((params) =>
       sessionsResult(
-        rows.map((row) => ({
-          ...row,
-          createdActor: { ...row.createdActor },
-          lastMessagePreview:
-            fresh && row === refreshed && asNullableRecord(params)?.search === query.search
-              ? "After"
-              : "Before",
-        })),
+        rows.map((row) =>
+          Object.assign(structuredClone(row), {
+            lastMessagePreview:
+              fresh && row === refreshed && asNullableRecord(params)?.search === query.search
+                ? "After"
+                : "Before",
+          }),
+        ),
         fresh ? 10 : 1,
       ),
     );
