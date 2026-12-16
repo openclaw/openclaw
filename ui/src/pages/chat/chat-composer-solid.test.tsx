@@ -10,6 +10,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { mountSolid as mountComponent } from "../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -296,6 +297,116 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     expect(state.chatMentions).toEqual(mentions);
   },
 );
+
+it.each([
+  { exit: "Cancel goal entry", pending: false },
+  { exit: "Save goal", pending: false },
+  { exit: "Cancel goal entry", pending: true },
+])(
+  "restores original attachment bytes without dropping new files after $exit (pending: $pending)",
+  async ({ exit, pending }) => {
+    let holdRead = pending;
+    if (pending) {
+      const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+        ?.value as FileReader["readAsDataURL"];
+      const spy = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+        this: FileReader,
+        file: Blob,
+      ) {
+        if (holdRead && file instanceof File && file.name === "original.txt") {
+          return;
+        }
+        read.call(this, file);
+      });
+      onTestFinished(() => spy.mockRestore());
+    }
+    const goal = createSessionGoalFixture("goal", "Verify the deployment");
+    const { owner, state, view, input } = mountOwnedComposer({
+      draft: "Review these notes",
+      currentSessionId: "session",
+      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onGoalAction: vi.fn(),
+      onGoalSubmit: vi.fn(async () => true),
+    });
+    const attachments = owner.attachmentInputProps(state);
+    view.update(attachments);
+    const expandPaste = async () => {
+      await waitForSolid(() => expect(view.query(".chat-attachment-text-action")).not.toBeNull());
+      view.query<HTMLButtonElement>(".chat-attachment-text-action")!.click();
+    };
+    appendChatAttachmentFiles(
+      [new File(["Original file bytes"], "original.txt", { type: "text/plain" })],
+      attachments,
+    );
+    await waitForSolid(() =>
+      expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(1),
+    );
+    const pasted = "Deployment notes to preserve. ".repeat(40);
+    view.textarea().dispatchEvent(createPasteEvent(pasted));
+    await waitForSolid(() => expect(state.chatAttachments).toHaveLength(pending ? 1 : 2));
+    const original = [
+      ...(pending ? ["data:text/plain;base64," + btoa("Original file bytes")] : []),
+      ...state.chatAttachments.map(getChatAttachmentDataUrl),
+    ];
+    await waitForSolid(() =>
+      expect(findComposerButton(view.container, "Edit goal").disabled).toBe(false),
+    );
+    findComposerButton(view.container, "Edit goal").click();
+    await waitForSolid(() => expect(view.goal()).not.toBeNull());
+    findComposerButton(view.container, "Remove original.txt").click();
+    await expandPaste();
+    await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
+    expect(view.textarea().value).toContain(pasted);
+    appendChatAttachmentFiles(
+      [new File(["New file bytes"], "added.txt", { type: "text/plain" })],
+      attachments,
+    );
+    await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
+    const added = getChatAttachmentDataUrl(state.chatAttachments[0]!);
+    holdRead = false;
+    findComposerButton(view.container, exit).click();
+    await waitForSolid(() => expect(view.goal()).toBeNull());
+    expect(view.textarea().value).toBe("Review these notes");
+    await waitForSolid(() =>
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([...original, added]),
+    );
+    input("Continue the review");
+    await expandPaste();
+    expect(state.chatMessage).toContain(pasted);
+  },
+);
+
+it("restores a read completed during goal editing after Save", async () => {
+  const goal = createSessionGoalFixture("goal", "Verify the deployment");
+  const { owner, state, view } = mountOwnedComposer({
+    draft: "Review these notes",
+    currentSessionId: "session",
+    selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+    onGoalAction: vi.fn(),
+    onGoalSubmit: vi.fn(async () => true),
+  });
+  const attachments = owner.attachmentInputProps(state);
+  view.update(attachments);
+  await waitForSolid(() =>
+    expect(findComposerButton(view.container, "Edit goal").disabled).toBe(false),
+  );
+  appendChatAttachmentFiles(
+    [new File(["Original pending file bytes"], "pending-original.txt", { type: "text/plain" })],
+    attachments,
+  );
+  expect(state.chatAttachments).toHaveLength(0);
+  findComposerButton(view.container, "Edit goal").click();
+  await waitForSolid(() => expect(view.goal()).not.toBeNull());
+  await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
+  const original = getChatAttachmentDataUrl(state.chatAttachments[0]!);
+  expect(original).toContain("data:text/plain;base64,");
+  findComposerButton(view.container, "Remove pending-original.txt").click();
+  await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
+  findComposerButton(view.container, "Save goal").click();
+  await waitForSolid(() => expect(view.goal()).toBeNull());
+  expect(view.textarea().value).toBe("Review these notes");
+  expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+});
 
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({

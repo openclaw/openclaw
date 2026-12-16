@@ -37,6 +37,7 @@ export type ChatAttachmentRead = {
   compress?: () => void;
   reservedBytes?: number;
   cancel?: () => void;
+  restore?: () => void;
   destination?: ChatAttachmentReadDestination;
 };
 
@@ -164,6 +165,7 @@ export class ChatAttachmentReadLifecycle {
     entry.preparation = undefined;
     entry.compress = undefined;
     entry.cancel = undefined;
+    entry.restore = undefined;
     this.notify();
   }
 
@@ -227,6 +229,28 @@ export class ChatAttachmentReadLifecycle {
     this.notify();
   }
 
+  restoreOrder(order: readonly string[]): void {
+    const positions = new Map(order.map((id, index) => [id, index]));
+    this.entries = this.entries.toSorted(
+      (a, b) =>
+        (positions.get(a.attachment.id) ?? order.length) -
+        (positions.get(b.attachment.id) ?? order.length),
+    );
+    this.notify();
+  }
+
+  restore(entry: ChatAttachmentRead): boolean {
+    if (this.entries.includes(entry) || entry.state === "ready") {
+      return false;
+    }
+    entry.state = "reading";
+    entry.errorMessage = undefined;
+    entry.progress = undefined;
+    this.entries.push(entry);
+    this.notify();
+    return true;
+  }
+
   abortReads(): void {
     const controller = this.controller;
     this.controller = new AbortController();
@@ -252,6 +276,11 @@ export function readChatAttachmentFile(
     reads.remove(entry);
     return;
   }
+  entry.restore = () => {
+    if (!signal.aborted && reads.restore(entry)) {
+      readChatAttachmentFile(file, entry, reads, props);
+    }
+  };
   const reader = new FileReader();
   let preparedFile = file;
   const preparation = new AbortController();

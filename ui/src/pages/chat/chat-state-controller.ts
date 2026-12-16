@@ -5,7 +5,11 @@ import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import {
+  releaseDisplacedChatAttachmentPayloads,
+  restoreChatAttachmentCheckpoint,
+  snapshotChatAttachments,
+} from "./attachment-payload-store.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -45,6 +49,11 @@ import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
 const goalEditRecalls = new WeakMap<
   ChatGoalDraftMode,
   Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
+>();
+
+const goalEditAttachmentReads = new WeakMap<
+  ChatGoalDraftMode,
+  { order: string[]; pending: Array<() => void> }
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -120,8 +129,24 @@ export function createChatState<TState extends ChatPageHost>(
       }
       const current = state.chatGoalDraftMode;
       if (mode?.action === "edit") {
+        if (current?.action === "edit") {
+          return;
+        }
         const recall = activeChatInputRecall(state);
-        const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
+        const reads = attachmentReadsValue.project(state.chatAttachments);
+        const order = reads.map(({ attachment }) => attachment.id);
+        const edit = {
+          ...mode,
+          previousDraft: {
+            ...(recall?.draft ?? mode.previousDraft),
+            chatAttachments: snapshotChatAttachments(state.chatAttachments),
+            chatAttachmentIds: order,
+          },
+        };
+        goalEditAttachmentReads.set(edit, {
+          order,
+          pending: reads.flatMap((read) => (read.restore ? [read.restore] : [])),
+        });
         if (recall) {
           goalEditRecalls.set(edit, {
             ...mode.previousDraft,
@@ -139,6 +164,18 @@ export function createChatState<TState extends ChatPageHost>(
           state.chatMessage = draft.chatMessage;
           state.chatMentions = draft.chatMentions;
           state.chatInputRecall = recall?.chatInputRecall;
+          if (current.previousDraft.chatAttachments) {
+            state.chatAttachments = restoreChatAttachmentCheckpoint(
+              state.chatAttachments,
+              current.previousDraft.chatAttachments,
+            );
+          }
+          const reads = goalEditAttachmentReads.get(current);
+          reads?.pending.forEach((restore) => restore());
+          attachmentReadsValue.project(state.chatAttachments);
+          attachmentReadsValue.restoreOrder(
+            reads?.order ?? state.chatAttachments.map(({ id }) => id),
+          );
         }
       }
       composerPersistence.schedule();
@@ -393,6 +430,19 @@ export function createChatState<TState extends ChatPageHost>(
           reads.updatePending(readSignal, delta);
         },
         onAttachmentsChange: (next: ChatPageHost["chatAttachments"]) => {
+          const mode = state.chatGoalDraftMode;
+          const order = mode && goalEditAttachmentReads.get(mode)?.order;
+          if (mode?.action === "edit" && order) {
+            const original = mode.previousDraft.chatAttachments ?? [];
+            const ids = new Set(original.map(({ id }) => id));
+            const completed = next.filter(({ id }) => order.includes(id) && !ids.has(id));
+            if (completed.length) {
+              mode.previousDraft.chatAttachments = [
+                ...original,
+                ...snapshotChatAttachments(completed),
+              ].toSorted((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+            }
+          }
           state.chatAttachments = next;
           attachmentChanged();
         },

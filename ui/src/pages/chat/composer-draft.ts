@@ -4,6 +4,7 @@ import type {
   ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import { storeGoalDraft } from "../../lib/chat/goal-draft.ts";
 
 export function normalizeChatComposerDraft(value: string): string {
   return value.trim().length === 0 ? "" : value;
@@ -18,7 +19,9 @@ export function chatAttachmentDraftSignature(
 ): string {
   return JSON.stringify([
     text,
-    goalMode ?? null,
+    goalMode?.action === "edit"
+      ? [storeGoalDraft(goalMode), goalMode.previousDraft.chatAttachments?.map(({ id }) => id)]
+      : (goalMode ?? null),
     mentions ?? [],
     replyTarget
       ? [

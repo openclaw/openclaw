@@ -3,7 +3,11 @@ import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import {
+  releaseChatAttachmentPayloads,
+  restoreChatAttachmentCheckpoint,
+  snapshotChatAttachments,
+} from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type {
   ComposerDictationRecoveryTarget,
@@ -645,6 +649,7 @@ export class ChatComposerPersistence {
         return {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
+          goalMode: state.chatGoalDraftMode ?? undefined,
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
             this.#forceDurableOwnerRestore = false;
@@ -695,8 +700,37 @@ export class ChatComposerPersistence {
           }
           state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;
+        } else if (
+          state.chatGoalDraftMode?.action === "edit" &&
+          (!draft.goalMode ||
+            (draft.goalMode.action === "edit" &&
+              state.chatGoalDraftMode.goalId === draft.goalMode.goalId &&
+              state.chatGoalDraftMode.sessionId === draft.goalMode.sessionId)) &&
+          state.chatGoalDraftMode.previousDraft.chatAttachments === undefined
+        ) {
+          state.chatGoalDraftMode = {
+            ...state.chatGoalDraftMode,
+            previousDraft: {
+              ...state.chatGoalDraftMode.previousDraft,
+              chatAttachments:
+                draft.goalMode?.action === "edit"
+                  ? draft.goalMode.previousDraft.chatAttachments
+                  : snapshotChatAttachments(draft.attachments),
+              chatAttachmentIds:
+                state.chatGoalDraftMode.previousDraft.chatAttachmentIds ??
+                draft.attachments.map(({ id }) => id),
+            },
+          };
         }
-        state.chatAttachments = draft.attachments;
+        state.chatAttachments =
+          newerCaption &&
+          state.chatGoalDraftMode?.action !== "edit" &&
+          draft.goalMode?.action === "edit"
+            ? restoreChatAttachmentCheckpoint(
+                draft.attachments,
+                draft.goalMode.previousDraft.chatAttachments ?? [],
+              )
+            : draft.attachments;
         releaseChatAttachmentPayloads(displaced);
         const latest = Math.max(this.#latestDraftRevision, draft.revision);
         const adoptedRevision = forceOwnerRestore ? nextDraftRevision(latest) : latest;

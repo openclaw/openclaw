@@ -129,6 +129,23 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     };
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
+  const checkpoint = record.goalAttachmentCheckpoint;
+  if (
+    checkpoint !== undefined &&
+    (record.goalMode?.action !== "edit" ||
+      !checkpoint ||
+      typeof checkpoint !== "object" ||
+      !Number.isSafeInteger(checkpoint.visible) ||
+      checkpoint.visible < 0 ||
+      checkpoint.visible > record.attachments.length ||
+      !Array.isArray(checkpoint.original) ||
+      !checkpoint.original.every(
+        (index) => Number.isSafeInteger(index) && index >= 0 && index < record.attachments!.length,
+      ) ||
+      new Set(checkpoint.original).size !== checkpoint.original.length)
+  ) {
+    record.goalAttachmentCheckpoint = undefined;
+  }
   record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;

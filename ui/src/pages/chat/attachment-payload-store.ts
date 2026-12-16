@@ -98,7 +98,7 @@ function blobFromDataUrl(dataUrl: string): Blob | null {
   }
 }
 
-export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
+export function getChatAttachmentBlob(attachment: ChatAttachment, cache = true): Blob | null {
   const stored = payloads.get(attachment.id);
   if (stored?.blob) {
     return stored.blob;
@@ -108,7 +108,7 @@ export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
     return null;
   }
   const blob = blobFromDataUrl(dataUrl);
-  if (blob) {
+  if (blob && cache) {
     payloads.set(attachment.id, { ...stored, blob, dataUrl });
   }
   return blob;
@@ -135,6 +135,27 @@ export function cloneChatAttachmentsForIndependentOwner(
     const dataUrl = getChatAttachmentDataUrl(attachment);
     return { ...metadata, id: generateAttachmentId(), ...(dataUrl ? { dataUrl } : {}) };
   });
+}
+
+export function snapshotChatAttachments(attachments: readonly ChatAttachment[]): ChatAttachment[] {
+  return attachments.map((attachment) => {
+    const dataUrl = getChatAttachmentDataUrl(attachment);
+    return { ...attachment, ...(dataUrl ? { dataUrl } : {}) };
+  });
+}
+
+export function restoreChatAttachmentCheckpoint(
+  current: ChatAttachment[],
+  original: readonly ChatAttachment[],
+): ChatAttachment[] {
+  const remaining = new Map(current.map((attachment) => [attachment.id, attachment]));
+  const restored = original.map((attachment) => {
+    const live = remaining.get(attachment.id);
+    remaining.delete(attachment.id);
+    const { previewUrl: _previewUrl, ...snapshot } = attachment;
+    return live ?? snapshot;
+  });
+  return [...restored, ...remaining.values()];
 }
 
 export function releaseDisplacedChatAttachmentPayloads(

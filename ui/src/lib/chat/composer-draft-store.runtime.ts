@@ -125,6 +125,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     modelSelection: undefined,
     permissionMode: undefined,
     attachments: [],
+    goalAttachmentCheckpoint: undefined,
     questionDrafts: undefined,
     updatedAt: now,
     writeId: `fence:${revision}`,
@@ -480,6 +481,9 @@ export async function readDurableComposerDraft(
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
         attachments: current.attachments,
+        ...(current.goalAttachmentCheckpoint
+          ? { goalAttachmentCheckpoint: current.goalAttachmentCheckpoint }
+          : {}),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }
@@ -552,7 +556,7 @@ export async function writeDurableComposerDraft(
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const fallbackResult = await writeDurableComposerDraft(
       scope,
-      { ...draft, attachments: [] },
+      { ...draft, attachments: [], goalAttachmentCheckpoint: undefined },
       options,
     );
     return fallbackResult.status === "persisted"
@@ -612,6 +616,9 @@ export async function writeDurableComposerDraft(
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
+      ...(draft.goalAttachmentCheckpoint
+        ? { goalAttachmentCheckpoint: draft.goalAttachmentCheckpoint }
+        : {}),
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length

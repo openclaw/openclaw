@@ -8,7 +8,6 @@ import type {
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
-  getChatAttachmentDataUrl,
   releaseChatAttachmentPayloads,
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
@@ -97,12 +96,7 @@ export function clearSubmittedComposerState(
   };
 }
 
-export function snapshotChatAttachments(attachments: readonly ChatAttachment[]): ChatAttachment[] {
-  return attachments.map((attachment) => {
-    const dataUrl = getChatAttachmentDataUrl(attachment);
-    return { ...attachment, ...(dataUrl ? { dataUrl } : {}) };
-  });
-}
+export { snapshotChatAttachments } from "./attachment-payload-store.ts";
 
 export type ChatCommandComposerRecovery = ReturnType<typeof captureChatCommandComposerRecovery>;
 

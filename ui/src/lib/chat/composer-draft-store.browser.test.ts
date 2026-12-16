@@ -178,6 +178,128 @@ it.each(["oversized", "missing payload"])(
   },
 );
 
+it.each(["objective", "remove", "entry"])(
+  "keeps original goal attachments after an interrupted %s write",
+  async (phase) => {
+    type State = NonNullable<
+      ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
+    >;
+    const gatewayUrl = `${namespace}:goal-checkpoint-reload:${phase}`;
+    const scope = {
+      gatewayOwner: gatewayUrl,
+      recoveryScope: "goal-checkpoint-owner",
+      scopeKey: "chat:v3:agent:main:goal-checkpoint\u0000agent:main",
+    };
+    await draftApi.writeDurableComposerDraft(
+      scope,
+      {
+        revision: 1,
+        attachmentVersion: "original-attachments",
+        text: phase === "entry" ? "Chat draft" : "Earlier objective",
+        ...(phase === "entry"
+          ? {}
+          : {
+              goalMode: {
+                action: "edit" as const,
+                goalId: "goal",
+                previousDraft: {
+                  chatMessage: "Chat draft",
+                  chatAttachmentIds: ["checkpoint-original"],
+                },
+              },
+              goalAttachmentCheckpoint: { visible: phase === "remove" ? 1 : 0, original: [0] },
+            }),
+        attachments: [
+          { blob: new Blob(["original bytes"]), mimeType: "text/plain", fileName: "original.txt" },
+        ],
+      },
+      { expectedRevision: 0, writeId: "saved" },
+    );
+    const open = () => {
+      const state: State = {
+        settings: { gatewayUrl },
+        sessionKey: "agent:main:goal-checkpoint",
+        chatMessage: "",
+        chatAttachments: [],
+        chatQueue: [],
+        client: { recoveryScope: scope.recoveryScope, recoveryScopeReady: true },
+        connected: true,
+        selectedChatSessionIncognito: false,
+      };
+      let owner: State | undefined = state;
+      const persistence = new composer.ChatComposerPersistence(() => owner);
+      const close = () => {
+        owner = undefined;
+        persistence.stop();
+        releaseChatAttachmentPayloads(state.chatAttachments);
+      };
+      onTestFinished(close);
+      persistence.restore();
+      persistence.start();
+      return { state, persistence, close };
+    };
+    const original = (state: State) =>
+      state.chatGoalDraftMode?.action === "edit"
+        ? state.chatGoalDraftMode.previousDraft.chatAttachments
+        : undefined;
+    const first = open();
+    await expect
+      .poll(() =>
+        phase === "entry" ? first.state.chatAttachments?.length : original(first.state)?.length,
+      )
+      .toBe(1);
+    const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+      ?.value as IDBObjectStore["put"];
+    let interrupted = 0;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === "composerDrafts" && value.scopeKey === scope.scopeKey) {
+        interrupted += 1;
+        this.transaction.abort();
+        throw new DOMException("Interrupted draft write", "AbortError");
+      }
+      return key === undefined ? put.call(this, value) : put.call(this, value, key);
+    };
+    onTestFinished(() => {
+      IDBObjectStore.prototype.put = put;
+    });
+    if (phase === "entry") {
+      first.state.chatGoalDraftMode = {
+        action: "edit",
+        goalId: "goal",
+        previousDraft: {
+          chatMessage: first.state.chatMessage,
+          chatAttachments: first.state.chatAttachments,
+          chatAttachmentIds: first.state.chatAttachments?.map(({ id }) => id) ?? [],
+        },
+      };
+    } else if (phase === "remove") {
+      releaseChatAttachmentPayloads(first.state.chatAttachments);
+      first.state.chatAttachments = [];
+    }
+    first.state.chatMessage = "Newer objective";
+    first.persistence.schedule();
+    first.persistence.persistNow();
+    await expect.poll(() => interrupted).toBe(1);
+    first.close();
+    IDBObjectStore.prototype.put = put;
+    const reloaded = open();
+    await expect
+      .poll(() => original(reloaded.state)?.[0]?.dataUrl)
+      .toBe("data:text/plain;base64," + btoa("original bytes"));
+    expect(reloaded.state.chatMessage).toBe("Newer objective");
+    expect(reloaded.state.chatAttachments).toHaveLength(phase === "entry" ? 1 : 0);
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({
+        status: "found",
+        draft: {
+          text: "Newer objective",
+          goalAttachmentCheckpoint: { visible: phase === "entry" ? 1 : 0, original: [0] },
+        },
+      });
+  },
+);
+
 it("recovers saved attachments with a newer caption after an interrupted write, but not after removal", async () => {
   type State = NonNullable<
     ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>

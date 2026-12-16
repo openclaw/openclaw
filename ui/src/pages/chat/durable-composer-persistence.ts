@@ -1,13 +1,21 @@
 import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
-import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatGoalDraftMode,
+  DurableComposerDraftAttachment,
+} from "../../lib/chat/chat-types.ts";
 import type {
   DurableComposerDraft,
   DurableComposerDraftScope,
   writeDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
-import { generateAttachmentId, getChatAttachmentBlob } from "./attachment-payload-store.ts";
+import {
+  generateAttachmentId,
+  getChatAttachmentBlob,
+  snapshotChatAttachments,
+} from "./attachment-payload-store.ts";
 
 export type DurableChatComposerSnapshot = Omit<
   DurableComposerDraft,
@@ -22,6 +30,7 @@ type RestoreBaseline = {
   scope: DurableComposerDraftScope;
   latestRevision: number;
   attachmentVersion?: string;
+  goalMode?: ChatGoalDraftMode;
   signature: string;
 };
 
@@ -57,10 +66,11 @@ export function reportDurableComposerStorageError(
 
 export function captureDurableChatAttachments(
   attachments: readonly ChatAttachment[],
+  cache = true,
 ): DurableComposerDraftAttachment[] | null {
   const stored: DurableComposerDraftAttachment[] = [];
   for (const attachment of attachments) {
-    const blob = getChatAttachmentBlob(attachment);
+    const blob = getChatAttachmentBlob(attachment, cache);
     if (!blob) {
       return null;
     }
@@ -120,6 +130,9 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
       ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
       attachments: snapshot.storedAttachments ?? [],
+      ...(snapshot.goalAttachmentCheckpoint && !payloadUnavailable
+        ? { goalAttachmentCheckpoint: snapshot.goalAttachmentCheckpoint }
+        : {}),
     },
     {
       expectedRevision: snapshot.expectedRevision,
@@ -227,7 +240,27 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      if (revision === undefined || (revision < baseline.latestRevision && !sameAttachments)) {
+      const localGoal = baseline.goalMode;
+      const storedGoal = draft?.goalMode;
+      const originalIds =
+        localGoal?.action === "edit" ? localGoal.previousDraft.chatAttachmentIds : undefined;
+      const storedIds =
+        storedGoal?.action === "edit" ? storedGoal.previousDraft.chatAttachmentIds : undefined;
+      const sameGoalCheckpoint = Boolean(
+        localGoal?.action === "edit" &&
+        storedGoal?.action === "edit" &&
+        localGoal.previousDraft.chatAttachments === undefined &&
+        localGoal.goalId === storedGoal.goalId &&
+        localGoal.sessionId === storedGoal.sessionId &&
+        draft?.goalAttachmentCheckpoint &&
+        originalIds?.length &&
+        originalIds.length === storedIds?.length &&
+        originalIds.every((id, index) => id === storedIds?.[index]),
+      );
+      if (
+        revision === undefined ||
+        (revision < baseline.latestRevision && !sameAttachments && !sameGoalCheckpoint)
+      ) {
         if (isCurrent()) {
           onCurrentWins(revision ?? 0);
         }
@@ -247,13 +280,48 @@ export class DurableChatComposerPersistence {
       if (!isCurrent()) {
         return;
       }
+      let goalMode = draft?.goalMode;
+      const checkpoint = draft?.goalAttachmentCheckpoint;
+      if (
+        goalMode?.action === "edit" &&
+        checkpoint &&
+        attachments.length === draft?.attachments.length
+      ) {
+        goalMode = {
+          ...goalMode,
+          previousDraft: {
+            ...goalMode.previousDraft,
+            chatAttachments: snapshotChatAttachments(
+              checkpoint.original.map((index) => attachments[index]!),
+            ),
+            chatAttachmentIds:
+              goalMode.previousDraft.chatAttachmentIds ??
+              checkpoint.original.map((index) => attachments[index]!.id),
+          },
+        };
+        attachments = attachments.slice(0, checkpoint.visible);
+      } else if (goalMode?.action === "edit") {
+        const original = goalMode.previousDraft.chatAttachmentIds === undefined ? attachments : [];
+        goalMode = {
+          ...goalMode,
+          previousDraft: {
+            ...goalMode.previousDraft,
+            chatAttachments: snapshotChatAttachments(original),
+            chatAttachmentIds:
+              goalMode.previousDraft.chatAttachmentIds ?? original.map(({ id }) => id),
+          },
+        };
+      }
+      if (revision < baseline.latestRevision && !sameAttachments && sameGoalCheckpoint) {
+        attachments = [];
+      }
       apply({
         revision,
         writeId: result.status === "found" ? result.draft.writeId : result.writeId,
         attachmentVersion,
         text: draft ? draft.text : "",
         ...(draft?.mentions ? { mentions: draft.mentions } : {}),
-        ...(draft?.goalMode ? { goalMode: draft.goalMode } : {}),
+        ...(goalMode ? { goalMode } : {}),
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });

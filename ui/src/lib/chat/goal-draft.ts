@@ -1,23 +1,29 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ChatGoalDraftMode, ChatInputDraft } from "./chat-types.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 
 export type StoredGoalDraft = {
   goalMode?: ChatGoalDraftMode<string>;
-  previousInput?: Omit<ChatInputDraft, "chatMessage">;
+  previousInput?: Omit<ChatInputDraft, "chatMessage"> & { chatAttachmentIds?: string[] };
 };
 
 export function storeGoalDraft(goalMode?: ChatGoalDraftMode | null): StoredGoalDraft {
   if (goalMode?.action !== "edit") {
     return { goalMode: goalMode ?? undefined };
   }
-  const { chatMessage, ...previousInput } = goalMode.previousDraft;
+  const { chatMessage, chatMentions, chatAttachmentIds } = goalMode.previousDraft;
+  const previousInput = { chatMentions, ...(chatAttachmentIds ? { chatAttachmentIds } : {}) };
   return { goalMode: { ...goalMode, previousDraft: chatMessage }, previousInput };
 }
 
 export function readPreviousInput(goalMode: ChatGoalDraftMode<string> | undefined, value: unknown) {
   if (goalMode?.action === "edit" && isRecord(value)) {
-    return { chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions) };
+    return {
+      chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions),
+      ...(isStringArray(value.chatAttachmentIds)
+        ? { chatAttachmentIds: value.chatAttachmentIds }
+        : {}),
+    };
   }
   return undefined;
 }

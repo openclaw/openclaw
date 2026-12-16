@@ -99,6 +99,7 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachmentCheckpoint?: { visible: number; original: number[] };
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
@@ -120,7 +121,9 @@ export type ChatInputDraft = {
   chatMentions?: readonly HumanMention[];
 };
 
-export type ChatGoalDraftMode<Draft = ChatInputDraft> = { sessionId?: string } & (
+export type ChatGoalDraftMode<
+  Draft = ChatInputDraft & { chatAttachments?: ChatAttachment[]; chatAttachmentIds?: string[] },
+> = { sessionId?: string } & (
   | { action: "start"; fromCommand?: true }
   | { action: "edit"; goalId: string; previousDraft: Draft }
 );

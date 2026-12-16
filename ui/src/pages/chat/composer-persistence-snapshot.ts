@@ -42,6 +42,20 @@ export function captureChatComposerDraftSnapshot(
     replyTarget: state.chatReplyTarget ?? undefined,
   };
   const attachments = state.chatAttachments ?? [];
+  const original =
+    durableScope && state.chatGoalDraftMode?.action === "edit"
+      ? state.chatGoalDraftMode.previousDraft.chatAttachments
+      : undefined;
+  const retained = original?.length ? [...attachments] : attachments;
+  const originalIndexes = original?.map((attachment) => {
+    const index = retained.findIndex(({ id }) => id === attachment.id);
+    return index === -1 ? retained.push(attachment) - 1 : index;
+  });
+  let stored = durableScope ? captureDurableChatAttachments(attachments) : null;
+  if (stored && retained.length > attachments.length) {
+    const suspended = captureDurableChatAttachments(retained.slice(attachments.length), false);
+    stored = suspended ? [...stored, ...suspended] : null;
+  }
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -59,7 +73,10 @@ export function captureChatComposerDraftSnapshot(
             : writeId),
         text,
         ...input,
-        storedAttachments: captureDurableChatAttachments(attachments),
+        storedAttachments: stored,
+        ...(originalIndexes?.length
+          ? { goalAttachmentCheckpoint: { visible: attachments.length, original: originalIndexes } }
+          : {}),
         writeId,
       }
     : undefined;
