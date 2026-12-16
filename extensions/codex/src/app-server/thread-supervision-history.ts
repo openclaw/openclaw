@@ -55,17 +55,15 @@ export async function readCodexSupervisionHistory(
           continue;
         }
       }
-      // A steer may arrive on the newest turn while the last terminal turn is still
-      // the import boundary. Count every user item on the newest turn only.
       const baseline = typeof purpose === "string" && !turns.length;
-      const { items, userMessageCount, more } = await readTurn(turn, itemPages(turn.id), {
+      const { selected, userMessageCount, more } = await readTurn(turn, itemPages(turn.id), {
         importing,
         baseline,
       });
       if (baseline) {
         latestUserMessageCount = userMessageCount;
       }
-      turns.push({ ...turn, items });
+      turns.push(selected);
       if (purpose === "baseline" || !more) {
         return result();
       }

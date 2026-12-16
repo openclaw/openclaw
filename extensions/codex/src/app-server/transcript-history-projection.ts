@@ -12,7 +12,7 @@ import {
   codexProviderRefusalDiagnostics,
   readCodexProviderRefusal,
 } from "./event-projector-values.js";
-import type { CodexThread, CodexTurn, JsonValue } from "./protocol.js";
+import type { CodexThread, CodexThreadItem, CodexTurn, JsonValue } from "./protocol.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 const CODEX_HISTORY_IMPORT_MAX_MESSAGES = 200;
@@ -136,7 +136,12 @@ function selectTurnsThroughBoundary(
   return turns.slice(0, boundaryIndex + 1);
 }
 
-function isTerminalHistoryAnswer(item: CodexTurn["items"][number]) {
+const omittedPrefix = Symbol("omitted history prefix");
+type HistoryTurn = CodexTurn & {
+  [omittedPrefix]?: { length: number; hasAnswer: boolean };
+};
+
+function isTerminalHistoryAnswer(item: CodexThreadItem) {
   return (
     item.type === "agentMessage" &&
     item.phase !== "commentary" &&
@@ -148,7 +153,7 @@ function isTerminalHistoryAnswer(item: CodexTurn["items"][number]) {
 function projectCodexThreadHistory(params: {
   partialTurn?: boolean;
   thread: CodexThread;
-  turns: CodexTurn[];
+  turns: HistoryTurn[];
   importedAt: number;
   modelProvider?: string;
 }): ProjectedCodexHistoryMessage[] {
@@ -176,7 +181,9 @@ function projectCodexThreadHistory(params: {
             nativeTurnId: turn.id,
           })
         : undefined;
-    let hasAssistantMessage = false;
+    const prefix = turn[omittedPrefix];
+    itemOffset += prefix?.length ?? 0;
+    let hasAssistantMessage = prefix?.hasAnswer ?? false;
     for (const item of turn.items) {
       const itemId = normalizeOptionalString(item.id);
       const identity = `${turn.id}:${itemId ?? itemOffset}`;
@@ -300,53 +307,105 @@ function selectBoundedCodexHistoryTail(
   return projected.slice(start);
 }
 
+function compactHistoryItem(item: CodexThreadItem): CodexThreadItem | undefined {
+  const user = item.type === "userMessage";
+  const text = user
+    ? projectCodexUserItemText(item)
+    : item.type === "agentMessage"
+      ? normalizeImportedHistoryText(item.text)
+      : undefined;
+  if (!text) {
+    return undefined;
+  }
+  return {
+    id: item.id,
+    type: item.type,
+    title: null,
+    status: null,
+    name: null,
+    tool: null,
+    server: null,
+    command: null,
+    cwd: null,
+    query: null,
+    aggregatedOutput: null,
+    changes: [],
+    text: user ? "" : text,
+    ...(user ? { content: [{ type: "text", text }] } : {}),
+    ...(item.phase === "final_answer" || item.phase === "commentary" ? { phase: item.phase } : {}),
+    ...(item.delivery === "async"
+      ? { delivery: "async", questions: readCodexAsyncQuestions(item.questions) }
+      : {}),
+  };
+}
+
 export function createCodexHistoryTailReader(thread: CodexThread) {
   const budget = createHistoryTailBudget();
   const importedAt = Date.now();
-  const take = (turn: CodexTurn, partialTurn: boolean) => {
-    const messages = projectCodexThreadHistory({ thread, turns: [turn], importedAt, partialTurn });
-    return messages.toReversed().every(budget.take) && !budget.full;
-  };
   return async (
     turn: CodexTurn,
     pages: AsyncIterable<CodexTurn["items"]>,
     options: { importing: boolean; baseline: boolean },
   ) => {
-    const items: CodexTurn["items"] = [];
+    const items: CodexThreadItem[] = [];
+    const omitted = { length: 0, hasAnswer: false };
     let userMessageCount = 0;
     let more = true;
-    // A failed turn gets a synthetic error only if no page has a terminal answer.
-    // Beyond a full tail, keep only the first such answer to suppress that error.
     let missingAnswer =
       options.importing && turn.status === "failed" && Boolean(turn.error?.message);
     for await (const page of pages) {
       if (options.baseline) {
         userMessageCount += page.filter((item) => item.type === "userMessage").length;
       }
-      if (missingAnswer) {
-        const answer = page.find(isTerminalHistoryAnswer);
-        if (answer) {
-          missingAnswer = false;
+      if (options.importing && (more || missingAnswer)) {
+        for (const raw of page) {
           if (!more) {
-            items.push(answer);
+            omitted.length++;
+            if (missingAnswer && isTerminalHistoryAnswer(raw)) {
+              omitted.hasAnswer = true;
+              missingAnswer = false;
+            }
+            continue;
           }
+          const item = compactHistoryItem(raw);
+          if (!item) {
+            continue;
+          }
+          const [projected] = projectCodexThreadHistory({
+            thread,
+            turns: [{ ...turn, items: [item] }],
+            importedAt,
+            partialTurn: true,
+          });
+          const answer = missingAnswer && isTerminalHistoryAnswer(item);
+          if (projected && budget.take(projected)) {
+            items.push(item);
+            more = !budget.full;
+          } else {
+            omitted.length++;
+            omitted.hasAnswer = answer;
+            more = false;
+          }
+          missingAnswer &&= !answer;
         }
-      }
-      if (options.importing && more) {
-        const visible = page.filter(
-          (item) => item.type === "userMessage" || item.type === "agentMessage",
-        );
-        items.push(...visible);
-        more = take({ ...turn, items: visible.toReversed() }, true);
       }
       if (!more && !missingAnswer && !options.baseline) {
         break;
       }
     }
     if (missingAnswer && more) {
-      more = take({ ...turn, items: [] }, false);
+      const [failure] = projectCodexThreadHistory({
+        thread,
+        turns: [{ ...turn, items: [] }],
+        importedAt,
+      });
+      more = Boolean(failure && budget.take(failure) && !budget.full);
     }
-    return { items: items.toReversed(), userMessageCount, more };
+    const selected: HistoryTurn = { ...turn, items: items.toReversed() };
+    if (omitted.length) {
+      selected[omittedPrefix] = omitted;
+    }
+    return { selected, userMessageCount, more };
   };
 }
 

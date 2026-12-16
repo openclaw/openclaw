@@ -1247,6 +1247,81 @@ describe("paged supervised history", () => {
     expect(listItemPage).toHaveBeenCalledOnce();
   });
 
+  it("rejects overlapping rows even when the last page ends normally", async () => {
+    const frozen = turn("overlap", [userItem("prompt", "sent once")]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => ({
+      data: frozen.items.map((item) => ({ turnId: frozen.id, item })),
+      nextCursor: cursor ? null : "older",
+    }));
+    await expect(
+      readCodexSupervisionHistory({ ...fromTurns([frozen]), listItemPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow("repeated Codex turn item");
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks cursor length before returning a turn that fills the import budget", async () => {
+    const frozen = turn(
+      "full",
+      Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536))),
+    );
+    const source = fromTurns([frozen]);
+    const listTurnPage = async () => ({
+      data: [{ ...frozen, items: [] }],
+      nextCursor: "c".repeat(4097),
+    });
+    await expect(
+      readCodexSupervisionHistory({ ...source, listTurnPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow(/cursor/i);
+    expect(source.listItemPage).not.toHaveBeenCalled();
+  });
+
+  it("retains the projected tail without inline attachments or older rows on the same page", async () => {
+    const image = historyItem("photo", "", {
+      type: "userMessage",
+      content: [
+        { type: "text", text: "Photo" },
+        { type: "image", url: "data:image/png;base64," + "x".repeat(1024 * 1024) },
+      ],
+    });
+    const reply = historyItem("ask", "which one?", {
+      delivery: "async",
+      questions: [{ title: "Pick one", options: ["a", "b"] }],
+    });
+    const frozen = turn("large", [
+      userItem("discard", "old prompt"),
+      ...Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536))),
+      image,
+      reply,
+    ]);
+    const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+      fromTurns([frozen]),
+      threadId,
+      "continue",
+    );
+    expect(latestUserMessageCount).toBe(10);
+    const projected = project(thread, frozen.id);
+    expect(projected.responseItems).toEqual(project([frozen]).responseItems);
+    expect(projected.transcriptMessages.at(-1)).toMatchObject({
+      openclawAsyncDelivery: { itemId: "ask", questions: reply.questions },
+    });
+    expect(JSON.stringify(thread)).not.toContain("data:image/");
+    expect(thread.turns?.[0]?.items.map((item) => item.id)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "photo",
+      "ask",
+    ]);
+  });
+
   it("rejects a repeated cursor before the duplicate page can fill the tail", async () => {
     const frozen = turn(
       "repeated",

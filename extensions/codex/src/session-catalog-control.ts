@@ -577,8 +577,6 @@ export function createCodexSessionCatalogControl(params: {
           runtime.requestTimeoutMs,
       });
       try {
-        // Continue serializes actions on this thread. Give its pages one deadline so
-        // a slow source cannot keep a queued retry waiting for a fresh timeout per page.
         const deadline = options?.shareRequestTimeout
           ? performance.now() + runtime.requestTimeoutMs
           : undefined;

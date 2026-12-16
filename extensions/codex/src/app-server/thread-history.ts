@@ -1,3 +1,4 @@
+import { readControlCursor } from "../session-catalog-parsing.js";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexCursorPage } from "./protocol-json.js";
@@ -15,18 +16,17 @@ async function* pages<T>(request: (cursor?: string) => Promise<CodexCursorPage<T
     if (!Array.isArray(data) || data.length > PAGE_SIZE) {
       throw new Error("Invalid Codex history page");
     }
-    if (nextCursor != null) {
-      if (typeof nextCursor !== "string" || !nextCursor.trim() || seen.has(nextCursor)) {
+    cursor = readControlCursor(nextCursor, "history");
+    if (cursor) {
+      if (seen.has(cursor)) {
         throw new Error("Invalid or repeated Codex history cursor");
       }
-      seen.add(nextCursor);
+      seen.add(cursor);
     }
-    // The consumer can stop at its budget without resuming this generator.
     yield data;
-    if (nextCursor == null) {
+    if (!cursor) {
       return;
     }
-    cursor = nextCursor;
   }
   throw new Error("Codex history exceeded the page limit");
 }
@@ -85,6 +85,7 @@ export function createHistoryReader(
   }
 
   async function* itemPages(turnId: string) {
+    const seen = new Set<string>();
     for await (const data of pages((cursor) => {
       consumePage();
       return source.listItemPage({
@@ -100,6 +101,11 @@ export function createHistoryReader(
         if (row.turnId !== turnId || !isJsonObject(row.item)) {
           throw new Error("Invalid Codex turn item");
         }
+        const id = typeof row.item.id === "string" ? row.item.id.trim() : "";
+        if (!id || seen.has(id)) {
+          throw new Error("Invalid or repeated Codex turn item");
+        }
+        seen.add(id);
         items.push(row.item);
       }
       yield items;
