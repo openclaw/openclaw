@@ -106,8 +106,7 @@ export async function buildTalkTranscriptionCatalog(
         rawConfigWithModel;
       if (!configured) {
         try {
-          const choice = { cfg: config, providerConfig, selectedExplicitly: true };
-          configured = await (provider.isConfiguredAsync?.(choice) ??
+          configured = await (provider.isConfiguredAsync?.({ cfg: config, providerConfig }) ??
             provider.isConfigured?.({ cfg: config, providerConfig }) ??
             false);
         } catch (error) {

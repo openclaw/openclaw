@@ -401,6 +401,40 @@ describe("talk.catalog handler", () => {
     });
   });
 
+  it("does not tell unselected providers the user selected them while listing choices", async () => {
+    const checks: Array<boolean | undefined> = [];
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "saved",
+        label: "Saved",
+        isConfigured: () => false,
+        isConfiguredAsync: async ({ selectedExplicitly }) => {
+          checks.push(selectedExplicitly);
+          return selectedExplicitly === true;
+        },
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const read = (provider: string) =>
+      invokeTalkHandler("talk.catalog", { config: { talk: { transcription: { provider } } } });
+    const passive = await read("media-understanding");
+    expect(mockCallArg(passive, 0, 1)).toMatchObject({
+      transcription: { streamingProviders: [{ id: "saved", configured: false }] },
+    });
+    expect(checks).not.toContain(true);
+    const selected = await read("saved");
+    expect(mockCallArg(selected, 0, 1)).toMatchObject({
+      transcription: {
+        activeProvider: "saved",
+        ready: true,
+        providers: [{ id: "saved", configured: true }],
+      },
+    });
+    expect(checks.at(-1)).toBe(true);
+  });
+
   it.each([
     { local: true, baseUrl: undefined, location: { local: true } },
     { local: false, baseUrl: undefined, location: { local: false } },
@@ -416,8 +450,8 @@ describe("talk.catalog handler", () => {
           apiKeyRequired: true,
           resolveConfig: ({ rawConfig }) => ({ ...rawConfig, baseUrl }),
           isConfigured: () => false,
-          isConfiguredAsync: async ({ providerConfig, selectedExplicitly }) =>
-            selectedExplicitly === true && providerConfig.apiKey === "catalog-test-key",
+          isConfiguredAsync: async ({ providerConfig }) =>
+            providerConfig.apiKey === "catalog-test-key",
           createSession: () => {
             throw new Error("Catalog reads must not open a transcription session");
           },

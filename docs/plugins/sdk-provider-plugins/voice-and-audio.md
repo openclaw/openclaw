@@ -77,7 +77,10 @@ Register each capability inside `register(api)` alongside your existing
     for a cloud service. Omit `local` if the location varies or is unknown.
     Settings → Talk shows a **Local** or **Cloud** badge only for a declared
     location. Set `apiKeyRequired: true` if the provider requires an API key.
-    These hints do not change routing or readiness.
+    These hints do not change routing or readiness. Listing an alternative in
+    Settings does not set `selectedExplicitly` on its `isConfiguredAsync` check.
+    Providers that only check saved keys for explicit selections can show setup
+    guidance until the user selects them and the Gateway checks that route.
 
     Prefer `createRealtimeTranscriptionWebSocketSession(...)` - the shared
     helper handles proxy capture, reconnect backoff, close flushing, ready
