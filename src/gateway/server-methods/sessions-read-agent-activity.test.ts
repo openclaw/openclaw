@@ -21,7 +21,7 @@ it("projects visible agent activity beyond the page without materializing older 
     const context = requestContext({ agents: { entries: { main: {}, work: {} } } });
     setRuntimeConfigSnapshot(context.getRuntimeConfig());
     const client = identifiedClient("viewer");
-    const read = (involvingMe = false) =>
+    const read = (options: { involvingMe?: boolean; unreadAgentsOnly?: boolean } = {}) =>
       listSessions({
         context,
         client,
@@ -32,7 +32,7 @@ it("projects visible agent activity beyond the page without materializing older 
           limit: 1,
           includeLastMessage: true,
           includeAgentActivity: true,
-          involvingMe,
+          ...options,
         },
       });
     const { target } = seedProjectionRow("notes", profileSessionEntry("notes", 1, "other"), "work");
@@ -41,7 +41,10 @@ it("projects visible agent activity beyond the page without materializing older 
       { ...profileSessionEntry("private", 2, "other"), visibility: "draft" },
       "work",
     );
-    seedProjectionRow("recent", profileSessionEntry("recent", 3, "viewer"));
+    seedProjectionRow("recent", {
+      ...profileSessionEntry("recent", 3, "viewer"),
+      markedUnreadAt: 4,
+    });
     await appendProjectionMessages(target, { role: "assistant", content: "First", timestamp: 10 });
     await appendProjectionMessages(hidden.target, {
       role: "assistant",
@@ -54,7 +57,9 @@ it("projects visible agent activity beyond the page without materializing older 
       projectSessionActive: true,
     });
     const work = async (personal = false) =>
-      (await read(personal)).agentActivity?.find((item) => item.agentId === "work");
+      (await read({ involvingMe: personal })).agentActivity?.find(
+        (item) => item.agentId === "work",
+      );
     try {
       const page = await read();
       expect(page.sessions.map((row) => row.key)).toEqual(["agent:main:recent"]);
@@ -65,6 +70,10 @@ it("projects visible agent activity beyond the page without materializing older 
           reply: { key: target.sessionKey, text: "First", timestamp: 10 },
         }),
       );
+      const combined = await read({ unreadAgentsOnly: true });
+      expect(combined.sessions).toEqual([]);
+      expect(combined.unreadAgentIds).toEqual(["main"]);
+      expect(combined.agentActivity).toEqual(page.agentActivity);
       expect(await work(true)).toBeUndefined();
       const projection = getSessionRowProjection(context)!;
       const before = projection.materializedCount;

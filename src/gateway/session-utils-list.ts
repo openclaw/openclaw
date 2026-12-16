@@ -409,7 +409,7 @@ function withRunningAgents(
   );
   const visible = filterSessionEntries({
     ...filters,
-    opts: { ...filters.opts, includeAgentActivity: false },
+    opts: { ...filters.opts, includeAgentActivity: false, unreadAgentsOnly: false },
     *entries() {
       for (const row of rows) {
         const { key, entry } = row;
