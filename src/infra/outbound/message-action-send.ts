@@ -74,6 +74,7 @@ import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
 } from "./message-action-threading.js";
+import { resolveThreadContextTarget } from "./outbound-policy.js";
 import {
   executeSendAction,
   hasCorePresentationDelivery,
@@ -387,11 +388,12 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   throwIfAborted(abortSignal);
   const action: ChannelMessageActionName = "send";
   const to = readToolStringParam(params, "to", { required: true });
+  const contextTarget = resolveThreadContextTarget(to, params.threadId, channelPlugin.threading);
   let sendPayload = await buildMessagePayload({
     actionParams: params,
     input,
     channel,
-    target: to,
+    target: contextTarget,
     accountId,
     agentId,
   });
@@ -428,6 +430,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
+    target: contextTarget,
     toolContext: input.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });

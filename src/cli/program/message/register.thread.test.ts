@@ -26,6 +26,12 @@ describe("registerMessageThreadCommands", () => {
                   return { action, args: { ...args, target: "room-1", threadId: 77 } };
                 }
                 if (action === "thread-reply") {
+                  if (args.target === "topic-chat:room-1:topic:77") {
+                    return {
+                      action: "send",
+                      args: { target: "room-1", message: args.message, media: args.media },
+                    };
+                  }
                   return { action: "send", args };
                 }
                 const { threadName, ...rest } = args;
@@ -215,50 +221,69 @@ describe("registerMessageThreadCommands", () => {
     });
   });
 
-  it("selects the configured channel before adapting replies and normalizes attachment paths", async () => {
-    const plugin = {
-      ...createChannelTestPluginBase({ id: "telegram" }),
-      outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
-      actions: getChannelPlugin("topic-chat")?.actions,
-    };
-    setActivePluginRegistry(createTestRegistry([]));
-    const release = vi.fn(async () => {});
-    const loader = await import("../../../plugins/loader.js");
-    const inspection = vi
-      .spyOn(loader, "acquirePluginRegistryForInspection")
-      .mockResolvedValueOnce({
-        registry: createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
-        release,
-      });
-    try {
-      await createMessageCliProgram(plugin.id).parseAsync(
-        [
-          "message",
-          "thread",
-          "reply",
-          "-t",
-          "room-1:topic:77",
-          "-m",
-          "hello",
-          "--media",
-          "./diagram.png",
-          "--dry-run",
-        ],
-        { from: "user" },
-      );
-      expect(inspection).toHaveBeenCalledOnce();
-      expect(release).toHaveBeenCalledOnce();
-      const call = messageCliMocks.command.mock.calls[0]?.[0];
-      expect(call).toMatchObject({
-        action: "send",
-        channel: plugin.id,
-        mediaUrls: ["./diagram.png"],
-      });
-      expect(call).not.toHaveProperty("media");
-    } finally {
-      inspection.mockRestore();
-    }
-  });
+  it.each([
+    { target: "room-1:topic:77", expected: "telegram" },
+    { target: "topic-chat:room-1:topic:77", expected: "topic-chat" },
+    { target: "topic-chat:room-1:topic:77", expected: "topic-chat", channel: "topic-chat" },
+  ])(
+    "selects the channel from a cold registry before adapting a reply to $target via $channel",
+    async ({ target, expected, channel }) => {
+      const thirdParty = getChannelPlugin("topic-chat")!;
+      const plugin = {
+        ...createChannelTestPluginBase({ id: "telegram" }),
+        outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
+        actions: thirdParty.actions,
+      };
+      const plugins = expected === "telegram" ? [plugin] : [plugin, thirdParty];
+      setActivePluginRegistry(createTestRegistry([]));
+      const release = vi.fn(async () => {});
+      const loader = await import("../../../plugins/loader.js");
+      const inspection = vi
+        .spyOn(loader, "acquirePluginRegistryForInspection")
+        .mockResolvedValueOnce({
+          registry: createTestRegistry(
+            plugins.map((entry) => ({ pluginId: entry.id, source: "test", plugin: entry })),
+          ),
+          release,
+        });
+      try {
+        await createMessageCliProgram(plugins.map((entry) => entry.id).join("|")).parseAsync(
+          [
+            "message",
+            "thread",
+            "reply",
+            ...(channel ? ["--channel", channel] : []),
+            "-t",
+            target,
+            "-m",
+            "hello",
+            "--media",
+            "./diagram.png",
+            "--account",
+            "work",
+            "--json",
+            "--dry-run",
+          ],
+          { from: "user" },
+        );
+        expect(inspection).toHaveBeenCalledOnce();
+        expect(release).toHaveBeenCalledOnce();
+        const call = messageCliMocks.command.mock.calls[0]?.[0];
+        expect(call).toMatchObject({
+          action: "send",
+          channel: expected,
+          accountId: "work",
+          json: true,
+          dryRun: true,
+          target: expected === "topic-chat" ? "room-1" : target,
+          mediaUrls: ["./diagram.png"],
+        });
+        expect(call).not.toHaveProperty("media");
+      } finally {
+        inspection.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ["topic-chat", "send"],
@@ -320,7 +345,7 @@ describe("registerMessageThreadCommands", () => {
         target,
         [remapped ? "name" : "threadName"]: "Build Updates",
       });
-      expect(call?.channel).toBe(channel ?? (remapped ? "topic-chat" : undefined));
+      expect(call?.channel).toBe(remapped ? "topic-chat" : "plain-chat");
       expect(call).not.toHaveProperty(remapped ? "threadName" : "name");
       if (withMessage) {
         expect(call?.message).toBe("hello");

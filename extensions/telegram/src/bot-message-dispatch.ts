@@ -41,6 +41,7 @@ import {
   getTelegramTextParts,
   resolveTelegramReplyId,
   TELEGRAM_GENERAL_TOPIC_ID,
+  telegramPrivateTopicRoute,
 } from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
@@ -149,7 +150,14 @@ export const dispatchTelegramMessage = async (
   } = dispatchParams;
   const dispatchStartedAt = Date.now();
   const dispatchContext = await resolveDispatchTelegramContext({ context });
-  const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({ cfg });
+  const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({
+    cfg,
+    threadTitleFor: telegramPrivateTopicRoute(
+      dispatchContext.route.accountId,
+      dispatchContext.chatId,
+      dispatchContext.threadSpec,
+    ),
+  });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
   const statusReactionController = isRoomEvent ? null : dispatchContext.statusReactionController;
   const finalizeStatus = async (outcome: "done" | "error" | "cancelled") => {
@@ -358,17 +366,17 @@ export const dispatchTelegramMessage = async (
         const intent =
           isDmTopic &&
           (!incoming || incoming === "quoted") &&
-          entry?.topicName === topicNameBeforeLabel
-            ? (entry?.topicNameSource ?? incoming)
+          entry?.topicName &&
+          entry.topicName === topicNameBeforeLabel
+            ? entry.topicNameSource
             : incoming;
         shouldLabelTopic =
           !entry?.label?.trim() &&
           entry?.topicNameSource !== "explicit" &&
-          intent !== "explicit" &&
-          intent !== "created" &&
           (intent === "automatic" ||
-            (topicNameBeforeLabel === "New Thread" && entry?.topicNameSource !== "quoted") ||
-            (!intent && !topicNameBeforeLabel && !entry?.systemSent));
+            (!intent &&
+              (topicNameBeforeLabel === "New Thread" ||
+                (!topicNameBeforeLabel && !entry?.systemSent))));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
