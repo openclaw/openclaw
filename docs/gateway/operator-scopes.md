@@ -628,7 +628,9 @@ is checked like a direct call: a call outside the participant's access never
 runs and returns the same refusal a direct call would. The cell's discovery
 globals follow the participant's discovery tools: `catalog.search` needs
 `tool_search`, `API.read` of a tool declaration needs `tool_describe`, and
-`skills.list` needs a `skills_search` the turn can call. A participant turn
+`skills.list` needs a `skills_search` the turn can call. Participant turns
+can't use saved Code Mode values: `store` and `load` return a refusal, and the
+conversation carries context between turns instead. A participant turn
 reuses the Code Mode tool list an owner turn started when that list covers
 every tool the participant's turn built. Under the default `node` executor, or
 when QuickJS is unavailable, participant turns run without Code Mode because

@@ -25,6 +25,7 @@ import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
+import { bindCodeModeSessionStore } from "./code-mode-session-store.js";
 import type { CodeModeSkill } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
@@ -48,6 +49,7 @@ import {
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { gateParticipationTool } from "./participation-ceiling.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import { createToolSearchCatalogRef } from "./tool-search-catalog.js";
@@ -1089,8 +1091,9 @@ describe("Code Mode participant cells under QuickJS", () => {
         ),
       ],
     });
-    return (code: string) =>
+    const run = (code: string) =>
       runUntilCompleted({ execTool: controls[0]!, waitTool: controls[1]!, code });
+    return Object.assign(run, { owner, catalogRef: ctx.catalogRef });
   }
 
   const attempt = (expression: string) => `
@@ -1174,5 +1177,26 @@ describe("Code Mode participant cells under QuickJS", () => {
     const details = await participantCells([nodes], ["fixture_allowed"])(attempt("nodes.list()"));
     expect(JSON.stringify(details.value)).not.toContain("desk");
     expect(nodes.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses participant store and load without touching the owner's saved values", async () => {
+    const participant = participantCells([], ["fixture_allowed"]);
+    const { owner } = participant;
+    const manager = SessionManager.inMemory();
+    bindCodeModeSessionStore(owner.ctx.catalogRef, manager);
+    bindCodeModeSessionStore(participant.catalogRef, manager);
+    expect(await owner.complete('await store("note", "owner secret"); return true;')).toMatchObject(
+      { status: "completed", value: true },
+    );
+    const refusal = "store/load is unavailable on a participant's turn";
+    const loaded = await participant(attempt('load("note")'));
+    expect(loaded.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(JSON.stringify(loaded)).not.toContain("owner secret");
+    const stored = await participant(attempt('store("note", "participant")'));
+    expect(stored.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(await owner.complete('return await load("note");')).toMatchObject({
+      status: "completed",
+      value: "owner secret",
+    });
   });
 });
