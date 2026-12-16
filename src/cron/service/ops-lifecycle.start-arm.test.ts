@@ -27,6 +27,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerOperations } from "../../state/openclaw-state-worker-contract.js";
 import { retainOpenClawStateWorkerLease } from "../../state/openclaw-state-worker-lease.js";
+import { getOpenClawStateWorkerOwner } from "../../state/openclaw-state-worker-owner.js";
 import * as leaseStore from "../../state/openclaw-state-worker-store.js";
 import {
   createGatewaySchedulerClock,
@@ -222,6 +223,102 @@ for (const failAdmission of [false, true]) {
     }
   }, 15_000);
 }
+
+it.for(["opens", "rejects"] as const)(
+  "restarts and delivers a timed job after stopping while the replacement lease %s",
+  async (outcome, { signal }) => {
+    vi.useRealTimers();
+    const { storePath } = fixtures.makeStorePath();
+    const scheduler = createTestGatewayScheduler();
+    const entered = createDeferred();
+    const releaseOpen = createDeferred();
+    const finished = createDeferred();
+    const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
+      status: "ok",
+    }));
+    const { cron, state } = createCronServiceWithStateForTest({
+      scheduler,
+      storePath,
+      defaultAgentId: "main",
+      nowMs: Date.now,
+      cronEnabled: true,
+      log: noopLogger,
+      enqueueSystemEvent: vi.fn(),
+      runSessionEvent,
+      runIsolatedAgentJob: vi.fn(),
+      onEvent: (event) => {
+        if (event.action === "finished") {
+          finished.resolve();
+        }
+      },
+    });
+    const { capture, worker } = captureStartupWorker();
+    try {
+      await cron.start();
+      await expectIdleWorkerExit(worker, signal);
+      const owner = getOpenClawStateWorkerOwner();
+      const leases = vi.spyOn(leaseStore, "createOpenClawStateWorkerLease");
+      for (const replacement of [false, true]) {
+        leases.mockImplementationOnce((context, finalize, onNativeLost) =>
+          retainOpenClawStateWorkerLease(
+            context,
+            {
+              open: async (captured) => {
+                if (!replacement) {
+                  throw new Error("injected initial admission refusal");
+                }
+                entered.resolve();
+                await releaseOpen.promise;
+                if (outcome === "rejects") {
+                  throw new Error("injected replacement admission refusal");
+                }
+                return await owner.open(captured);
+              },
+              retainOperation: (store, listener) => owner.retainOperation(store, listener),
+            },
+            finalize,
+            onNativeLost,
+          ),
+        );
+      }
+      cron.pauseScheduling();
+      cron.resumeScheduling();
+      await withinTest(entered.promise, signal);
+      cron.stop();
+      releaseOpen.resolve();
+      await withinTest(state.schedulerDrain, signal);
+      expect(state.schedulerStarted, "the stopped generation was published as started").toBe(false);
+      const beforeRestart = leases.mock.calls.length;
+      await cron.start();
+      expect(
+        leases.mock.calls.length,
+        "restart reused a disposed scheduler connection",
+      ).toBeGreaterThan(beforeRestart);
+      const job = await cron.add({
+        name: "timed-after-restart",
+        enabled: true,
+        deleteAfterRun: false,
+        schedule: { kind: "at", at: new Date(Date.now() + 1_000).toISOString() },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "timed-after-restart" },
+      });
+      await withinTest(finished.promise, signal);
+      await waitForCronRunQueue(state);
+      expect(runSessionEvent).toHaveBeenCalledOnce();
+      expect((await loadCronStore(storePath)).jobs).toMatchObject([
+        { id: job.id, enabled: false, state: { lastRunStatus: "ok" } },
+      ]);
+    } finally {
+      releaseOpen.resolve();
+      capture.mockRestore();
+      cron.stop();
+      await state.schedulerDrain;
+      await scheduler.stop();
+    }
+  },
+  15_000,
+);
 
 it("joins a disabled scheduler borrow when stopped during its native command", async ({
   signal,
