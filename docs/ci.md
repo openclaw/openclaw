@@ -577,6 +577,16 @@ Build, QA and test orchestration restore the same [protected Node compile cache]
 
 Scheduled current-main artifact builds also [publish their completed build-all cache](/ci/pipeline#job-ordering-and-failure-reporting) without another declaration compile. The full warmer keeps its release profile; PRs and manual runs do not publish this archive.
 
+SDK-only declaration builds on already-throttled Linux CI hosts use four Go workers
+and a 6 GiB soft memory limit when CPU affinity and fully visible cgroup CPU quotas admit
+four workers, at least 15 GiB of memory capacity is available, and the existing
+native-emission heap admission passes. The settings
+are paired: explicit `GOMAXPROCS` or `GOMEMLIMIT` tuning, an explicit low-memory
+mode, and smaller or unknown hosts retain their existing policy. Other declaration
+groups and build steps keep their budgets. `build-all` uses the same environment
+owner as the SDK compiler, preserving caller tuning and applying the budget to
+the writer's native preparation work too.
+
 In-process Gateway test configs use [exclusive plan admission within existing packed jobs](/ci/capacity#measured-shard-weights).
 
 Changed-owner Node rows use existing file/group timing evidence with a
