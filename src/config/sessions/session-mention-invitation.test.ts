@@ -314,6 +314,12 @@ it.each(["commit", "rollback"] as const)(
       await nextTurn();
       queryObjects(WeakRef);
       expect(control.deref()).toBeUndefined();
+      // Bun can retain a settled callback through the first collection. Give the
+      // collector a fresh job without dereferencing (and pinning) the sentinel.
+      if (process.versions.bun) {
+        await nextTurn();
+        queryObjects(WeakRef);
+      }
       expect(reference.deref()).toBeUndefined();
       expect(
         (await loadTranscriptEvents(f.scope)).filter(
