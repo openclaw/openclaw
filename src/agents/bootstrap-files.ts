@@ -376,6 +376,13 @@ async function resolveBootstrapFiles(
   );
   const bootstrapFiles = params.contextMode === "lightweight" ? [] : sessionFiles;
 
+  // A bootstrap hook may replace a file object or update it in place.
+  // Keep the original slot's provenance for reporting and profile budgets.
+  const origins = new Map(
+    bootstrapFiles.map(
+      ({ path: filePath, origin }) => [filePath, origin && { ...origin }] as const,
+    ),
+  );
   let hooked = bootstrapFiles;
   if (hooks === "registered") {
     const hookSessionKey = params.sessionKey ?? params.sessionId ?? "unknown";
@@ -441,6 +448,10 @@ async function resolveBootstrapFiles(
     }
     seenPaths.add(dedupeKey);
     const projected = { ...file, path: resolvedPath };
+    const origin = origins.get(resolvedPath);
+    if (origin) {
+      projected.origin = origin;
+    }
     if (file.content && isFileMemoryStarter(file.name, file.content)) {
       projected.content = (await loadOptionalWorkspaceTemplate(file.name)) ?? file.content;
     }
