@@ -6,6 +6,7 @@ import "../llm/ai-transport-host.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { clearPreparedEmbeddedAgentSettings } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
 import {
@@ -24,8 +25,13 @@ const sessionId = "warm-clawrouter-test";
 afterEach(() => clearPreparedEmbeddedAgentSettings([sessionId]));
 afterEach(closeProviderTransportDispatcherPool);
 
-it("refreshes warm ClawRouter audio permission before sending on the same route", async () => {
+it("refreshes warm ClawRouter audio permission before sending on the same route", async ({
+  onTestFinished,
+}) => {
+  const state = await createOpenClawTestState({ label: "dictation-account", scenario: "minimal" });
+  onTestFinished(() => state.cleanup());
   const apiKey = "synthetic-dictation-key";
+  const pinnedKey = "synthetic-pinned-key";
   const agentId = "main";
   const provider = "clawrouter";
   const id = "openai/gpt-5.5";
@@ -48,7 +54,8 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
       const request = `${req.method} ${req.url}`;
       const sameKey = req.headers.authorization === `Bearer ${apiKey}`;
       if (request === "GET /v1/catalog") {
-        const input = audio ? ["text", "audio"] : ["text"];
+        const pinned = req.headers.authorization === `Bearer ${pinnedKey}`;
+        const input = (pinned ? !audio : audio) ? ["text", "audio"] : ["text"];
         trace.push({ request, sameKey, input });
         res.writeHead(200, { "content-type": "application/json" }).end(
           JSON.stringify({
@@ -89,7 +96,20 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
       writeOpenAiResponsesText(res, { text: "ok", messageId: "msg_test", responseId: "resp_test" });
     },
     async (origin) => {
+      const primary = "clawrouter:default";
+      const selected = "clawrouter:selected";
+      await state.writeAuthProfiles({
+        version: 1,
+        order: { clawrouter: [primary, selected] },
+        profiles: {
+          [primary]: { type: "api_key", provider, key: apiKey },
+          [selected]: { type: "api_key", provider, key: pinnedKey },
+        },
+      });
       const cfg: OpenClawConfig = {
+        agents: {
+          entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
+        },
         plugins: { entries: { clawrouter: { enabled: true } } },
         models: {
           providers: {
@@ -104,6 +124,7 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
       };
       const agentDir = resolveAgentDir(cfg, agentId);
       const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+      expect(agentDir).toBe(state.agentDir());
       const resolve = () =>
         resolveModelAsync(provider, id, agentDir, cfg, {
           agentId,
@@ -201,6 +222,22 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
         ]);
       }
       expect(trace).toHaveLength(6);
+      for (const available of [false, true]) {
+        audio = available;
+        const check = (authProfileOverride?: string) =>
+          supportsDictationAudio({
+            cfg,
+            agentId,
+            ...turn,
+            sessionEntry: { sessionId, authProfileOverride, authProfileOverrideSource: "user" },
+          });
+        expect(await check()).toBe(available);
+        expect(await check(selected)).toBe(!available);
+        expect(trace.slice(-2)).toMatchObject([
+          { request: "GET /v1/catalog", sameKey: true },
+          { request: "GET /v1/catalog", sameKey: false },
+        ]);
+      }
     },
   );
 }, 60000);

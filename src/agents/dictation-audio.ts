@@ -2,8 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveAudioInputApi, type AudioInputApi } from "@openclaw/ai/internal/model-request-body";
 import type { Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEnabledDebugProxySettings } from "../proxy-capture/env.js";
+import { resolveSessionAuthProfilePreference } from "./auth-profiles/selection-preference.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
@@ -168,9 +170,10 @@ export async function supportsDictationAudio(
     cfg: OpenClawConfig;
     agentId: string;
     thinking?: string;
-    sessionEntry?: Parameters<typeof resolveEffectiveAgentRuntime>[0]["sessionEntry"] & {
-      sessionId?: string;
-    };
+    sessionEntry?: Parameters<typeof resolveEffectiveAgentRuntime>[0]["sessionEntry"] &
+      Parameters<typeof resolveSessionAuthProfileOverrideSource>[0] & {
+        sessionId?: string;
+      };
   },
 ): Promise<boolean> {
   try {
@@ -214,6 +217,14 @@ export async function supportsDictationAudio(
     ) {
       return false;
     }
+    const profile = resolveSessionAuthProfilePreference({
+      cfg,
+      agentId,
+      provider,
+      modelId,
+      sessionProfileId: sessionEntry?.authProfileOverride?.trim(),
+      sessionProfileSource: resolveSessionAuthProfileOverrideSource(sessionEntry),
+    });
     const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
     const { captureProviderCatalogExpiries } =
       await import("../plugins/provider-catalog-expiry.js");
@@ -224,6 +235,7 @@ export async function supportsDictationAudio(
         resolveModelAsync(provider, modelId, agentDir, cfg, {
           agentId,
           workspaceDir,
+          authProfileId: profile?.profileId,
           preparedModelRuntime: runtime,
           skipAgentDiscovery: true,
           selectedModelStores: true,
