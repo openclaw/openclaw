@@ -125,6 +125,10 @@ export function buildDeepgramRealtimeTranscriptionProvider({
   }) => Boolean(normalizeProviderConfig(providerConfig).apiKey || process.env.DEEPGRAM_API_KEY);
   return {
     id: "deepgram",
+    get local() {
+      return normalizeOptionalString(process.env.DEEPGRAM_BASE_URL) ? undefined : false;
+    },
+    apiKeyRequired: true,
     label: "Deepgram Realtime Transcription",
     aliases: ["deepgram-realtime", "nova-3-streaming"],
     defaultModel: DEFAULT_DEEPGRAM_AUDIO_MODEL,
