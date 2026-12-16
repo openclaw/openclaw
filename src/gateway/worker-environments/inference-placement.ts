@@ -46,6 +46,7 @@ export function workerInferenceMetadata(environment: WorkerInferenceProfile): {
 export function workerInferenceProfileError(
   config: OpenClawConfig,
   profileId: string,
+  required = false,
 ): string | undefined {
   const profile = config.cloudWorkers?.profiles?.[profileId];
   if (!profile) {
@@ -63,5 +64,7 @@ export function workerInferenceProfileError(
   } catch {
     return undefined;
   }
-  return `Profile "${profileId}" uses worker-local inference, which OpenClaw sessions no longer support. Choose another cloud device or run the session on the Gateway; an operator can switch this profile to Gateway inference.`;
+  return required
+    ? `Required profile "${profileId}" uses worker-local inference, which OpenClaw sessions no longer support. Ask an operator to switch it to Gateway inference, then retry.`
+    : `Profile "${profileId}" uses worker-local inference, which OpenClaw sessions no longer support. Choose another cloud device or run the session on the Gateway; an operator can switch this profile to Gateway inference.`;
 }

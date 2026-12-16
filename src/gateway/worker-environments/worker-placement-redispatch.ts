@@ -60,7 +60,9 @@ export function createWorkerPlacementRedispatch(params: {
         workerInferencePlacement(previousEnvironment) === "worker"
       ) {
         throw new Error(
-          `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Dispatch it to another cloud device or run it on the Gateway; an operator can switch profile "${profileId}" to Gateway inference.`,
+          getRuntimeConfig().cloudWorkers?.requiredProfile === profileId
+            ? `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Ask an operator to switch required profile "${profileId}" to Gateway inference, then retry.`
+            : `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Dispatch it to another cloud device or run it on the Gateway; an operator can switch profile "${profileId}" to Gateway inference.`,
         );
       }
     }

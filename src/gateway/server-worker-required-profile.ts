@@ -35,7 +35,7 @@ export function createRequiredWorkerSessionPreparation(options: {
         'Required worker profile "' + required + '" is not configured; configure it and retry.',
       );
     }
-    const inferenceError = workerInferenceProfileError(options.getConfig(), required);
+    const inferenceError = workerInferenceProfileError(options.getConfig(), required, true);
     if (inferenceError) {
       throw new RequiredWorkerProfileError(inferenceError);
     }

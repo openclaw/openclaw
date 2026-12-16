@@ -206,14 +206,14 @@ async function configureWorkerProfile(sandbox: string, options: WorkerOptions) {
     );
   }
   const previous = source.cloudWorkers?.profiles?.[profile];
-  if (
-    previous &&
-    (previous.provider !== "device" ||
-      previous.settings?.device !== device ||
-      previous.settings?.inference !== "worker")
-  ) {
+  if (previous && (previous.provider !== "device" || previous.settings?.device !== device)) {
     throw new Error(
       "That profile already has a different worker binding. Reclaim its sessions and choose a new profile name; existing placements are not rewritten.",
+    );
+  }
+  if (previous?.settings?.inference === "worker") {
+    throw new Error(
+      "That profile uses worker-local inference, which OpenClaw sessions no longer support. Remove its settings.inference or choose a new profile name; existing placements are not rewritten.",
     );
   }
   if (
@@ -225,7 +225,7 @@ async function configureWorkerProfile(sandbox: string, options: WorkerOptions) {
       "Another required worker profile is configured. Preserve it or remove it explicitly before changing the required destination.",
     );
   }
-  const nextProfile = previous ?? { provider: "device", settings: { device, inference: "worker" } };
+  const nextProfile = previous ?? { provider: "device", settings: { device } };
   const agentWorkspace = worker.agentWorkspace;
   const fileTransfer = agentWorkspace
     ? prepareOpenShellAgentWorkspace(
@@ -381,7 +381,7 @@ export function registerOpenShellWorkerCli(program: Command, config: OpenClawCon
     );
   worker
     .command("configure <sandbox>")
-    .description("Preview or apply a paired-device worker-inference profile on this Gateway")
+    .description("Preview or apply a paired-device worker profile on this Gateway")
     .requiredOption("--worker-profile <id>", "New Gateway worker profile name")
     .option("--device <id>", "Optional expected paired device ID; rejects a sandbox mismatch")
     .option("--required", "Require this profile for all sessions; unavailable workers block turns")

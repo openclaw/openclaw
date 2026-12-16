@@ -18,7 +18,7 @@ export function resolveWorkerPlacementRuntimeChangeError(
     return `${sessionLabel} runs on a cloud device placed with worker-local inference, which OpenClaw runtimes don't support. Keep the current runtime, or stop the cloud device and dispatch again with Gateway inference.`;
   }
   if (deviceFolder && next.devicePlacement?.sandboxExec !== true) {
-    return `${sessionLabel} runs in a device folder, which only OpenClaw runtimes support while placement is ${placement.state}. Select an OpenClaw model, or move the session back to the Gateway first.`;
+    return `${sessionLabel} runs in a device folder, which only OpenClaw runtimes support while placement is ${placement.state}. Keep an OpenClaw model, or create a session in another workspace.`;
   }
   if (executionMode === placement.executionMode) {
     return undefined;

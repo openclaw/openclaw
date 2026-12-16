@@ -623,7 +623,7 @@ test("required worker-inference profiles are refused before dispatch", async () 
       { agentId: "main", sessionKey: "agent:main:worker-inference", sessionId: "worker-inference" },
       task,
     ),
-  ).rejects.toThrow('Profile "dedicated-native" uses worker-local inference');
+  ).rejects.toThrow('Required profile "dedicated-native" uses worker-local inference');
   expect(task).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
 });

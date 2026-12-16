@@ -263,7 +263,7 @@ describe("OpenShell standalone worker CLI", () => {
           unrelated: source.cloudWorkers.profiles.unrelated,
           native: {
             provider: "device",
-            settings: { device: deviceId, inference: "worker" },
+            settings: { device: deviceId },
           },
         },
       });
@@ -273,6 +273,12 @@ describe("OpenShell standalone worker CLI", () => {
       await expect(configure(source, "--device", "different-device", "--apply")).rejects.toThrow(
         "does not match",
       );
+      const legacy = structuredClone(source);
+      legacy.cloudWorkers!.profiles!.native = {
+        provider: "device",
+        settings: { device: deviceId, inference: "worker" },
+      };
+      await expect(configure(legacy, "--apply")).rejects.toThrow("worker-local inference");
       expect((await readConfig(configPath)).cloudWorkers.profiles.native.settings.device).toBe(
         deviceId,
       );
