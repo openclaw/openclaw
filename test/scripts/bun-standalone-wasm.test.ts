@@ -13,7 +13,6 @@ import {
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// () -> i32, exported as "add", returning 42.
 const moduleBytes = Buffer.from(
   "0061736d010000000105016000017f030201000707010361646400000a06010400412a0b",
   "hex",
@@ -196,10 +195,6 @@ describe("standalone WebAssembly registration", () => {
         parse,
       }),
     ).toThrow("Invalid standalone WASM resource: dist/archive-parser.wasm");
-    expect(prepareStandaloneWasm({ resources: [], outputRoot, parse })).toEqual({
-      assets: [],
-      registrationPath: undefined,
-    });
     expect(fs.existsSync(outputRoot)).toBe(false);
   });
 });

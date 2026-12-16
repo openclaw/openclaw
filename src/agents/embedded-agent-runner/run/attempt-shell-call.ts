@@ -88,8 +88,6 @@ export function createShellCallAdmission(
     const channel = normalizeMessageChannel(source?.originatingChannel);
     const event = source?.run.internalEventExecution;
     const provenance = source?.run.inputProvenance;
-    // A delivering restart continuation admitted on the interrupted requester's saved route
-    // answers that request, so its own shell calls keep the route and anchor for a later restart.
     const restart =
       claim.sources.length === 1 &&
       event?.deliver !== false &&
@@ -116,7 +114,6 @@ export function createShellCallAdmission(
       import("../../../auto-reply/reply/queue/delivery-context.js"),
       import("../../../gateway/operator-run-recovery-source.js"),
     ]);
-    // Collected input can share a reply only when both delivery and authority agree.
     const routeKey = resolveFollowupReplyDeliveryKey(source);
     const authorizationKey = resolveFollowupAuthorizationKey(source);
     if (
@@ -136,7 +133,6 @@ export function createShellCallAdmission(
       to: source.originatingTo,
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
-      // The synthetic restart event has no message of its own to answer.
       replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
       operatorSource: captureQueuedOperatorRecoverySource(
         readRunOperatorAuthority({ admittedRunContext }),

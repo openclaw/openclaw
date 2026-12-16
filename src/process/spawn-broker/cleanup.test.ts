@@ -1,6 +1,10 @@
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
+import { describe, expect, it, vi } from "vitest";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { isBrokerChildGroupAlive } from "./cleanup.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
@@ -24,12 +28,9 @@ describe.skipIf(skipBrokerTests)("spawn broker joined shutdown", () => {
       await child.ready();
       childPid = child.pid;
       expect(String((await once(child.stdout!, "data"))[0])).toBe("ready");
-      // The broker cannot process disconnect or perform its own graceful cleanup.
       process.kill(host.pid!, "SIGSTOP");
       const closing = host.close();
       expect(isPidDefinitelyDead(host.pid!)).toBe(false);
-      // A paused owner cannot settle native work. Resume it instead of treating
-      // a watchdog kill as proof that its cleanup ran.
       process.kill(host.pid!, "SIGCONT");
       await closing;
       stopped = isPidDefinitelyDead(childPid!);
@@ -47,4 +48,54 @@ describe.skipIf(skipBrokerTests)("spawn broker joined shutdown", () => {
       await host.close();
     }
   }, 15_000);
+
+  it("frees a finished detached command's slot for the next command", async () => {
+    const host = createSpawnBrokerHost();
+    try {
+      await host.ready();
+      for (let filled = 0; filled < 511; filled += 128) {
+        const fillers = Array.from({ length: Math.min(128, 511 - filled) }, () =>
+          host.spawn("/bin/sleep", ["30"], { stdio: "ignore" }),
+        );
+        await Promise.all(fillers.map((child) => child.ready()));
+      }
+      const finished = host.spawn("/bin/true", [], { stdio: "ignore", detached: true });
+      await finished.ready();
+      await finished.waitForClose();
+      const spawnNext = () => host.spawn("/bin/true", [], { stdio: "ignore", detached: true });
+      let next = spawnNext();
+      while (next.notStarted) {
+        await next.ready().catch(() => {});
+        await setImmediate();
+        next = spawnNext();
+      }
+      await next.ready();
+      await next.waitForClose();
+    } finally {
+      await host.close();
+    }
+  }, 15_000);
+});
+
+describe.runIf(process.platform === "linux")("retained broker group custody", () => {
+  it("releases a group once only zombies remain in it", async () => {
+    const parent = spawn(
+      "/bin/sh",
+      ["-c", 'setsid /bin/sh -c "sleep 30 & echo \\$!; exit 0" & exec sleep 30'],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const state = (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.[0];
+    try {
+      const member = Number(String((await once(parent.stdout!, "data"))[0]).trim());
+      const leader = Number(readFileSync(`/proc/${member}/stat`, "utf8").split(" ")[4]);
+      await vi.waitFor(() => expect(state(leader)).toBe("Z"));
+      const identity = { pid: leader, startedAt: null, isLeaderAlive: () => false };
+      expect(isBrokerChildGroupAlive(identity)).toBe(true);
+      process.kill(member, "SIGKILL");
+      await vi.waitFor(() => expect(isPidDefinitelyDead(member)).toBe(true));
+      expect(isBrokerChildGroupAlive(identity)).toBe(false);
+    } finally {
+      parent.kill("SIGKILL");
+    }
+  });
 });

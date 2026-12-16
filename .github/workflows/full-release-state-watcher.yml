@@ -6,6 +6,9 @@ on:
       mode:
         type: string
         required: true
+      source_admitted:
+        type: boolean
+        required: true
       # Retained for callers pinned to the existing reusable-workflow interface.
       runner_label:
         type: string
@@ -37,6 +40,11 @@ on:
       docker_preparation_result:
         type: string
         required: true
+    secrets:
+      BOAT_API_KEY:
+        required: true
+      BOAT_RUNNER_APP_PRIVATE_KEY:
+        required: true
     outputs:
       state:
         value: ${{ jobs.watch.outputs.state }}
@@ -67,15 +75,86 @@ env:
   FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1"
 
 jobs:
-  watch:
-    name: Watch
+  provision:
+    name: Provision Boat ${{ inputs.mode }} watcher
     if: >-
-      always() && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      !cancelled() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
       (inputs.mode == 'decision' || inputs.mode == 'drain')
-    # Release-only routing: normal CI and nightly keep their existing backend.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      vm: ${{ steps.runner.outputs.vm }}
+      runner: ${{ steps.runner.outputs.runner }}
+      label: ${{ steps.runner.outputs.label }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Checkout Boat runner tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the release execution plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: full-release-execution-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/full-release-execution-plan
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+          install-deps: "false"
+      - name: Install runner tooling
+        env:
+          CI: "true"
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
+      - name: Setup Boat
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Recover earlier Boat allocations
+        id: recovery
+        timeout-minutes: 10
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: recover
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+      - name: Provision Boat watcher
+        id: runner
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: provision
+          runner-token: ${{ steps.recovery.outputs.token }}
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+
+  watch:
+    name: Watch
+    if: >-
+      !cancelled() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain') &&
+      needs.provision.result == 'success'
+    needs: [provision]
+    runs-on: >-
+      ${{ needs.provision.outputs.attempt != format('{0}', github.run_attempt) && 'ubuntu-24.04' ||
+      fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.BOAT_RELEASE_RUNNER_GROUP),
+      toJSON(needs.provision.outputs.label))) }}
     timeout-minutes: 720
     env:
       OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
@@ -90,6 +169,12 @@ jobs:
       npm_telegram_conclusion: ${{ steps.state.outputs.npmTelegram_conclusion }}
       performance_conclusion: ${{ steps.state.outputs.productPerformance_conclusion }}
     steps:
+      - name: Require a current-attempt Boat runner
+        if: needs.provision.outputs.attempt != format('{0}', github.run_attempt)
+        run: |
+          echo "::error::The previous attempt's Boat runner has been removed or is awaiting cleanup. Re-run this watcher's Provision Boat decision watcher or Provision Boat drain watcher job; recovery reconciles earlier allocations before replacement."
+          exit 1
+
       - name: Checkout release state tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,3 +298,118 @@ jobs:
           fi
           echo "::error::Release ${RELEASE_STATE_MODE} ended in ${RELEASE_STATE:-orchestration_error}."
           exit 1
+
+  startup:
+    name: Await Boat watcher startup
+    needs: [provision]
+    if: >-
+      !cancelled() && inputs.source_admitted && needs.provision.result == 'success' &&
+      needs.provision.outputs.attempt == format('{0}', github.run_attempt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      actions: write
+    steps:
+      # A queued self-hosted job has no execution timeout. Stop the parent if the
+      # runner stays offline; cleanup still waits for Watch to actually finish.
+      - name: Bound the Boat watcher queue
+        timeout-minutes: 47
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          WATCHER_LABEL: ${{ needs.provision.outputs.label }}
+        with:
+          script: |
+            const startupDeadline = Date.now() + 5 * 60_000;
+            const settlementDeadline = Date.now() + 45 * 60_000;
+            while (Date.now() < settlementDeadline) {
+              try {
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  ...context.repo, run_id: context.runId, filter: "all", per_page: 100,
+                  request: { timeout: 10_000 },
+                });
+                const matches = jobs.filter((job) => job.labels.includes(process.env.WATCHER_LABEL));
+                if (matches.length > 1) throw new Error("Ambiguous Boat watcher job.");
+                const job = matches[0];
+                if (job) {
+                  if (job.head_sha !== context.sha || !(job.name === "Watch" || job.name.endsWith(" / Watch"))) {
+                    throw new Error("Boat watcher does not match this workflow.");
+                  }
+                  if (job.status === "completed" || (job.status === "in_progress" &&
+                      job.runner_id > 0 && job.runner_name === process.env.WATCHER_LABEL)) return;
+                  // A selective retry omits unchanged jobs from the latest attempt.
+                  // Use the newest attempt for each role so an old completion
+                  // cannot hide a provisioner that is still running.
+                  const settled = ["decision", "drain"].every((role) => {
+                    const provisions = jobs.filter((provision) => provision.name === `Provision Boat ${role} watcher` ||
+                      provision.name.endsWith(` / Provision Boat ${role} watcher`));
+                    const attempt = Math.max(0, ...provisions.map((provision) => provision.run_attempt));
+                    const newest = provisions.filter((provision) => provision.run_attempt === attempt);
+                    return newest.length === 1 && newest[0].head_sha === context.sha && newest[0].status === "completed";
+                  });
+                  if (Date.now() >= startupDeadline && job.status === "queued" && settled) {
+                    await github.rest.actions.cancelWorkflowRun({
+                      ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
+                    });
+                    core.setFailed("Boat watcher stayed queued after provisioning settled. Cancelled this run; wait for cleanup, then re-provision every interrupted watcher whose result is missing.");
+                    return;
+                  }
+                }
+              } catch (error) {
+                core.warning(`Could not verify Boat watcher startup: ${error.message}`);
+              }
+              await new Promise((resolve) => setTimeout(resolve, 5_000));
+            }
+            core.setFailed(`Boat watcher state is unconfirmed. Settle both provisioning jobs or reconcile their VMs before cancelling run ${context.runId} with pnpm frv cancel --run ${context.runId}.`);
+
+  cleanup:
+    name: Remove Boat watcher
+    needs: [provision, watch]
+    if: >-
+      always() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain') &&
+      (needs.provision.outputs.vm != '' || needs.provision.outputs.runner != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Boat runner tooling
+        if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node environment
+        if: always()
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+          install-deps: "false"
+      - name: Install runner tooling
+        if: always()
+        env:
+          CI: "true"
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
+      - name: Setup Boat
+        if: always()
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        if: always()
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Remove Boat watcher
+        if: always()
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: cleanup
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+          vm: ${{ needs.provision.outputs.vm }}
+          runner: ${{ needs.provision.outputs.runner }}
+          runner-attempt: ${{ needs.provision.outputs.attempt }}

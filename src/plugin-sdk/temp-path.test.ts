@@ -10,9 +10,7 @@ function expectPathInsideTmpRoot(resultPath: string) {
   let resolved = path.resolve(resultPath);
   try {
     resolved = path.join(fsSync.realpathSync(path.dirname(resultPath)), path.basename(resultPath));
-  } catch {
-    // The temp parent is intentionally gone after withTempDownloadPath cleanup.
-  }
+  } catch {}
   const rel = path.relative(tmpRoot, resolved);
   expect(rel === ".." || rel.startsWith(`..${path.sep}`)).toBe(false);
   expect(resultPath).not.toContain("..");

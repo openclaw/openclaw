@@ -45,10 +45,6 @@ function createActivityButton(ctx: AgentComponentContext) {
       if (!runtime || !channelId || !discordUserId) {
         logPendingLaunchFailure(new Error("missing activity runtime or interaction identity"));
       } else {
-        // Await the write within a small budget so the record is visible before the Activity
-        // can query api/widget, while never risking Discord's 3-second interaction ack: a
-        // healthy store commits in single-digit milliseconds; on timeout the write continues
-        // in the background and the mangled-ID multi-widget case degrades to fail-closed.
         const write = runtime.store
           .recordPendingLaunch({
             accountId: ctx.accountId,

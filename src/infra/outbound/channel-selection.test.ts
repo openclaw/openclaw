@@ -1,5 +1,3 @@
-// Covers message channel selection from explicit input, tool context fallback,
-// configured accounts, and missing official external plugin repair hints.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultRuntime } from "../../runtime.js";
 
@@ -42,7 +40,6 @@ vi.mock("./channel-resolution.js", () => ({
 }));
 
 vi.mock("./runtime-visible-channels.js", () => ({
-  // Defaults to the process-root list; scoped-registry tests override it.
   listRuntimeVisibleChannelPlugins: (...args: unknown[]) =>
     mocks.listRuntimeVisibleChannelPlugins(...args) ?? mocks.listChannelPlugins(...args),
   getRuntimeVisibleChannelPlugin: (channel: string) =>
@@ -203,6 +200,30 @@ describe("resolveMessageChannelSelection", () => {
     mocks.resolveOutboundChannelPlugin.mockReset();
     mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
     mocks.missingOfficialExternalChannels.clear();
+  });
+
+  it("excludes a disabled channel without redirecting explicit or fallback sends", async () => {
+    const { NoConfiguredMessageChannelError } = await import("./channel-selection.js");
+    const cfg = { channels: { muted: { enabled: false } } };
+    mocks.listChannelPlugins.mockReturnValue([makePlugin({ id: "muted" })]);
+    await expect(listConfiguredMessageChannels(cfg)).resolves.toEqual([]);
+    await expect(
+      resolveMessageChannelSelection({
+        cfg,
+        accountResolution: "read_only",
+        allowBootstrap: false,
+      }),
+    ).rejects.toBeInstanceOf(NoConfiguredMessageChannelError);
+    await expect(
+      resolveMessageChannelSelection({ cfg, channel: "muted", fallbackChannel: "gamma" }),
+    ).rejects.toThrow("Channel muted is disabled");
+    await expect(resolveMessageChannelSelection({ cfg, fallbackChannel: "muted" })).rejects.toThrow(
+      "Channel muted is disabled",
+    );
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+    await expect(
+      resolveMessageChannelSelection({ cfg: {}, channel: "muted" }),
+    ).resolves.toMatchObject({ channel: "muted" });
   });
 
   it("resolves the fallback channel", async () => {

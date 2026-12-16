@@ -1,4 +1,3 @@
-// Control UI tests cover the Models settings page against a mocked Gateway.
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { applyMergePatch } from "../../../src/config/merge-patch.js";
@@ -137,13 +136,12 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         }),
       ]);
       expect(await page.getByRole("heading", { name: "Add provider" }).count()).toBe(0);
-      // A signed-in provider can list models, so the defaults (and any listing error) show.
       expect(await page.locator(".model-providers__defaults").count()).toBe(1);
 
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await expect
         .poll(async () => providerReadiness.textContent())
-        .toContain("Credentials rejected");
+        .toContain("Can’t access the provider’s model list");
       await expect.poll(async () => (await profileStatus.textContent())?.trim()).toBe("");
       expect(
         (await gateway.getRequests("models.list")).filter(
@@ -206,7 +204,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         catalogModel("ß-provider", "test-model", "Test Model"),
       ],
       methodResponses: {
-        // The agent's chosen model keeps setup out of the way of provider access.
         "config.get": sourceConfigSnapshot(
           { agents: { defaults: { model: "openai/gpt-5.5" } } },
           "configured-providers",
@@ -223,8 +220,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
                 {
                   profileId: "anthropic:default",
                   type: "oauth",
-                  status: "expired",
-                  expiry: { at: NOW - 1, remainingMs: -1, label: "0m" },
+                  status: "ok",
                 },
               ],
               usage: {
@@ -262,19 +258,18 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
 
       const claudeCard = page.locator(".model-providers__row", { hasText: "Claude" });
       await claudeCard.waitFor();
-      // Alias auth row (claude-cli) merges onto the canonical anthropic card.
       await expect.poll(async () => claudeCard.getAttribute("data-provider-id")).toBe("anthropic");
       await expect.poll(async () => claudeCard.textContent()).toContain("Max 20x");
       const claudeReadiness = claudeCard.locator(".model-providers__head");
       await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Expired");
       await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Expiring");
-      await expect.poll(async () => claudeReadiness.textContent()).not.toContain("Not signed in");
+      await expect
+        .poll(async () => claudeReadiness.textContent())
+        .not.toContain("A credential needs attention");
       await expandProvider(page, "anthropic");
       const claudeProfile = claudeCard.locator(".model-providers__profile");
-      await expect.poll(async () => claudeProfile.textContent()).toContain("Access token expired");
-      expect(await claudeProfile.textContent()).toContain(
-        "Access-token expiry alone does not mean you need to sign in again.",
-      );
+      expect(await claudeProfile.textContent()).not.toContain("expires");
+      expect(await claudeProfile.textContent()).not.toContain("expired");
       const fiveHour = claudeCard.locator(".provider-usage__window", { hasText: "5h" });
       await expect.poll(() => fiveHour.textContent()).toContain("62% left");
       await expect.poll(() => fiveHour.textContent()).toContain("Resets");
@@ -295,18 +290,13 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         )
         .toContain("$12.34");
 
-      // openai qualifies via its available catalog model despite having no
-      // auth row; the shared label map renders "OpenAI", not "Openai".
       const openaiCard = page.locator(".model-providers__row", { hasText: "OpenAI" });
       await openaiCard.waitFor();
       await expect.poll(async () => openaiCard.textContent()).toContain("1 model");
 
-      // google is in the configured catalog with an unavailable model; the
-      // page surfaces it instead of hiding the broken provider.
       const googleCard = page.locator(".model-providers__row", { hasText: "Google" });
       await googleCard.waitFor();
       await expect.poll(async () => googleCard.textContent()).toContain("1 model in the catalog");
-      // Without credentials or a usable model it sits in the quiet group.
       expect(
         await page
           .locator(".provider-list--quiet .provider-row")
@@ -493,7 +483,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         models: { providers: { openai: providerConfig("openai:manual-api-key") } },
       };
       await resolveConfigMutation(gateway, keyedConfig, "model-providers-hash-key", "openai");
-      // The saved key is checked right away with the same probe as Test access.
       await expect
         .poll(async () => openaiCard.textContent())
         .toContain("API key saved and verified.");
@@ -638,7 +627,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         await selectModelPicker(utility, choice.value);
         const request = await gateway.waitForRequest("config.patch", { after: before });
         const patch = requestRaw(request);
-        // The fixture commits the actual wire patch, not the expected selection.
         const next = applyMergePatch(config, patch);
         const noop = JSON.stringify(next) === JSON.stringify(config);
         hash = noop ? hash : `${hash}-updated`;
@@ -757,7 +745,6 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       await gateway.setMethodResponse("models.list", {
         models: [catalogModel("openai", "reconnected-model", "Reconnected Model")],
       });
-      // The rail retains its main-agent scope while Settings follows Writer.
       const authScope = { agentId: "writer" };
       const authRequestCount = (await gateway.getRequests("models.authStatus", authScope)).length;
       await gateway.closeLatest(1012, "model provider reconnect proof");

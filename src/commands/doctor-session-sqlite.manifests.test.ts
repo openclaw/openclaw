@@ -429,7 +429,6 @@ it.each([
       fs.writeFileSync(archivePath, archivedIndex);
     }
     const move = { archivePath, sourcePath: store.storePath, kind: "legacy-store" };
-    // v2026.8.1-beta.1 doctor-session-sqlite-migration-run.ts wrote this V2 shape.
     const receipt = {
       manifestVersion: 2,
       openClawVersion: "2026.8.1-beta.1",

@@ -229,6 +229,22 @@ Recover the retained packaging run and inspect existing central requests before
 using the manual Store adapter; do not rerun the core request or blindly retry
 an ambiguous dispatch. Evidence is retained for 90 days.
 
+## Approve automated Windows Store requests
+
+Tideclaw approves every automated (`automatic: true`) `windows-store-publish.yml`
+run in `openclaw/releases`, for Gateway and Companion, without asking. Approve
+promptly: GitHub keeps only the newest pending run per product, so a run left
+waiting drops later releases. Check after each Windows release:
+
+```bash
+gh run list --repo openclaw/releases --workflow windows-store-publish.yml --status waiting
+```
+
+If Partner Center is busy, the approved run submits nothing and requests the
+release again; approve that new run after the pending submission named in the
+job summary is finished or deleted. Manual requests (`automatic: false`) still
+need operator direction.
+
 ## Windows Hub
 
 The optional parent inputs `windows_node_tag` and

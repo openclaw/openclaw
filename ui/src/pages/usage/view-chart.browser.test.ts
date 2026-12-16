@@ -104,7 +104,6 @@ it("keeps token segments proportional and legend markers round beside form style
     [...container.querySelectorAll("openclaw-tooltip")].map((tooltip) => tooltip.updateComplete),
   );
   const segments = [...container.querySelectorAll<HTMLElement>(".daily-bar .cost-segment")];
-  // Cache write is zero, so it draws no segment.
   expect(segments).toHaveLength(3);
   const input = segments[1]!;
   const cacheRead = segments[2]!;

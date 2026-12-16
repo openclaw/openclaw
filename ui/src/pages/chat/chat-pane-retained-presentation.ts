@@ -56,6 +56,7 @@ import {
   isThreadPresentationFocused,
   resetTranscriptSession,
 } from "./components/chat-thread-interactions.ts";
+import { chatDraftForPersistence } from "./input-history.ts";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 
@@ -73,7 +74,6 @@ type RetainedProgressCard = {
   identity: string;
 };
 
-/** Owns foreground resources and composer state that follow one retained presentation. */
 export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   readonly activeSessionResources = new ChatPaneActiveResources();
 
@@ -84,7 +84,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.detailsOutputsBinding = undefined;
   }
 
-  /** The Details host consumes this binding; native workspace/board projections already subscribe the pane. */
   protected captureDetailsOutputs(): ReturnType<typeof projectDetailsOutputs> {
     const state = this.state;
     if (!state || !this.presented || !this.isConnected) {
@@ -127,8 +126,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     return {
       ...projectDetailsOutputs(binding, workspace, board),
-      // Artifacts can load alongside the Details module once the transcript paints.
-      // A failed history read also settles hydration; Outputs has independent recovery.
       retainOutputs: this.secondarySessionReadsReady(this.sessionPresentation === "mobile")
         ? binding.retain
         : undefined,
@@ -217,7 +214,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         gateway: () => this.context.gateway,
         currentCard: () => this.detailsProgressCardPresentation?.card,
         clearSaved: (card) => this.clearSavedProgressCard(card),
-        openSettings: () => this.context.navigate("appearance"),
+        openSettings: () =>
+          this.context.navigate("appearance", {
+            search: "?from=task-progress",
+            hash: "#local.chatShowTaskProgress",
+          }),
       },
       canWrite,
     );
@@ -345,7 +346,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         agentId,
         card,
         lifetime: progress.lifetime,
-        // Global and ordinary sessions can share the progress-card wire key.
         identity: JSON.stringify([target.agentId ?? null, target.sessionKey]),
       };
     } else if (!progress.loading) {
@@ -367,8 +367,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     if (!this.showTaskProgress) {
       return null;
     }
-    // The X only hides the chat presentation. Details still reads the saved plan.
-    // A new card lifetime can restore this local dismissal, never the preference.
     if (!presented) {
       return null;
     }
@@ -399,7 +397,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
 
   protected hideProgressCard(rendered: RetainedProgressCard, card: ProgressCard): void {
     const presented = this.progressCardPresentation;
-    // Refreshes replace the card object without retiring its displayed lifetime.
     if (
       !presented ||
       rendered.card !== card ||
@@ -430,7 +427,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     ) {
       return undefined;
     }
-    // Details remains available when the user hides progress from the chat.
     return this.resolveChatReadTarget();
   }
 
@@ -470,7 +466,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         return true;
       }
     }
-    // Only the first read reserves an empty card slot; refreshes retain the mounted card.
     this.progressPresentationReady = true;
     return false;
   }
@@ -489,11 +484,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       return;
     }
     this.clearComposerPrefillAttention();
-    // Force a fresh animation frame when the same mounted composer is prompted again.
     void input.offsetWidth;
     input.classList.add(COMPOSER_PREFILL_ATTENTION_CLASS);
     this.composerPrefillAttentionTarget = input;
-    // Reduced motion disables animation events, so timer cleanup owns both modes.
     this.composerPrefillAttentionTimer = window.setTimeout(() => {
       if (this.composerPrefillAttentionTarget === input) {
         this.clearComposerPrefillAttention();
@@ -554,13 +547,26 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       void refreshCurrentChatSessionList(this.state).catch(() => undefined);
       void resumeStoredChatOutboxes(this.state);
     }
-    // Parked transcript snapshots do not rerender; update their component-owned live region now.
     this.transcriptAnnouncement?.setAttribute("aria-live", active ? "polite" : "off");
+  }
+
+  protected catchUpPresentedRun(
+    state: ChatPageHost,
+    row: ReturnType<typeof selectedChatSessionRow>,
+  ): void {
+    if (
+      state.connected &&
+      this.resolveChatReadTarget() &&
+      (state.chatRunId ||
+        row?.hasActiveRun ||
+        (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
+    ) {
+      void loadChatHistory(state, { deferBranches: true });
+    }
   }
 
   protected override presentedChanged(presented: boolean): void {
     if (!presented) {
-      // The hidden frame is parked; retire feedback without releasing its admitted publication.
       this.publication.binding?.sync(null);
       this.retireDetailsOutputs();
       this.retireHeaderSessionMutations();
@@ -593,17 +599,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       if (state && !deferredHydrationActive) {
         const row = selectedChatSessionRow(state);
         this.markSessionRead(row);
-        if (
-          state.connected &&
-          this.resolveChatReadTarget() &&
-          (state.chatRunId ||
-            row?.hasActiveRun ||
-            (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
-        ) {
-          // A roster update can settle a hidden run without delivering its final message.
-          // Keep the retained transcript visible while catching up with that run.
-          void loadChatHistory(state, { deferBranches: true });
-        }
+        this.catchUpPresentedRun(state, row);
         if (
           !areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey) ||
           state.chatBranchesConnectionEpoch !== state.connectionEpoch
@@ -617,8 +613,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     if (this.state) {
       retireChatBranchRequests(this.state);
-      // Unwatch can cancel an admitted refresh before sync; a later presentation
-      // must not inherit a receipt for work its watch no longer owns.
       retirePullRequestRefreshes(this.state);
     }
     this.swarm.hydrator?.dispose();
@@ -639,7 +633,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       state.sidebarContent = null;
       clearSessionWorkspacePreviews(state);
     }
-    // Hidden snapshots stay parked, so the retained live region must be silenced synchronously.
     this.transcriptAnnouncement?.setAttribute("aria-live", "off");
   }
 
@@ -652,9 +645,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     if (persistResult.status === "storage-failed") {
       const scope = this.chatState.composerPersistence.scopeForRouteSwitch();
       if (scope) {
+        const draft = chatDraftForPersistence(state);
         storeChatComposerMemoryFallback(state, scope, {
-          message: state.chatMessage,
-          mentions: state.chatMentions,
+          message: draft.chatMessage,
+          mentions: draft.chatMentions,
           goalMode: state.chatGoalDraftMode,
           replyTarget: state.chatReplyTarget,
           attachments: state.chatAttachments,
@@ -662,8 +656,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         });
       }
     }
-    // Disconnect transfers the complete composer under its existing revision;
-    // a separate unversioned draft would supersede newer edits on remount.
   }
 
   protected takeSessionHandoff(sessionKey: string): PaneSessionHandoff | null {
@@ -693,11 +685,13 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.chatReplyTarget = handoff.replyTarget ?? null;
     state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
     state.composerDraftChanged?.();
+    if (handoff.editorAttachmentsIncomplete) {
+      this.showIncompleteEditorRestore();
+    }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;
       queueMicrotask(() => {
-        // The initial pane applies its gateway snapshot after consuming the handoff.
         if (this.state !== state || state.sessionKey !== sessionKey) {
           return;
         }
@@ -716,7 +710,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           this.isConnected &&
           this.active &&
           this.ownsHeaderOutcome(presentationOwner) &&
-          // IME and dictation own edits before they commit text to the draft store.
           composer.editRevision === editRevision &&
           state.chatMessage === handoff.draft &&
           state.chatAttachments === attachments &&
@@ -726,8 +719,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         if (!isCurrent()) {
           return;
         }
-        // Catalog continuation already owns a send intent. Join the pane's initial
-        // history load; manual input during that load never creates such an intent.
         const load = getChatHistoryLoadState(state);
         const ready =
           load.phase === "in-flight"

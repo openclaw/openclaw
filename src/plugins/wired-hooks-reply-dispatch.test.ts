@@ -152,7 +152,6 @@ describe("reply_dispatch hook runner", () => {
       );
       const handler = vi.fn(() => handledResult);
       const options: PluginHookRegistrationOptions<"reply_dispatch"> = {};
-      // JavaScript plugins can supply invalid metadata despite the typed contract.
       Reflect.set(options, "eligibleDispatchKinds", kinds);
       api.on("reply_dispatch", handler, options);
       const runner = createHookRunner(builder.registry);

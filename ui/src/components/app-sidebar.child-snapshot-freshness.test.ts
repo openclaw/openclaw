@@ -4,7 +4,10 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -34,7 +37,7 @@ import "./app-sidebar.tsx";
 
 const parentKey = "agent:main:parent";
 const childKey = "agent:worker:child";
-const childQuery = childSessionListQuery(parentKey);
+const childQuery = childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE);
 const parentRow = { key: parentKey, kind: "direct" as const, childSessions: [childKey] };
 const child = {
   key: childKey,
@@ -143,7 +146,6 @@ it("hydrates a connection replacement while an old child page is pending", async
       () => result([replacement]),
     );
     harness.publish({ client: createTestGatewayClient(newRequest) });
-    // Wait for the replacement parent, not the old toggle awaiting retirement.
     await waitForFast(() =>
       expect(sidebar.querySelector(`[data-session-key="${parentKey}"]`)?.textContent).toContain(
         "Replacement parent",
@@ -202,7 +204,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   expandCollapsed(sidebar);
   await waitForFast(() => expect(sidebar.textContent).toContain("Original child"));
   expect(childList).toHaveBeenCalledTimes(1);
-  // The newer child list already covers the initial selected descriptor.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(childList).toHaveBeenCalledTimes(1);
   await settleLitElement(sidebar);
@@ -217,7 +218,6 @@ it("keeps a selected child query across unrelated publications", async () => {
   }
   expect(childList).toHaveBeenCalledTimes(1);
   expect(bootstrapRun.mock.calls.filter(([key]) => key === childScope)).toHaveLength(0);
-  // Settled observations need at most the full projection for each render.
   expect(projectSections.mock.calls.length).toBeGreaterThan(0);
   expect(projectRows.mock.calls.length).toBeLessThanOrEqual(projectSections.mock.calls.length);
   expect(rowElement(sidebar, queryChildKey)?.textContent).toContain("Original child");
@@ -293,6 +293,35 @@ it("keeps loaded children visible while a child event revalidates them", async (
   );
   expect(sidebar.querySelectorAll(`[data-session-key="${childKey}"]`)).toHaveLength(1);
   expect(rowElement(sidebar, sibling.key)).toBeNull();
+});
+
+it("keeps a warm child read out of the initial-loading projection", async () => {
+  const { harness, sidebar, data, expand } = await mountParent();
+  harness.list.mockResolvedValueOnce(result([child]));
+  expand();
+  await waitForFast(() =>
+    expect(rowElement(sidebar, childKey)?.textContent).toContain(child.label),
+  );
+  await data.loadChildSessions(parentKey);
+  await settleLitElement(sidebar);
+  const project = vi.spyOn(sidebarAgentSessionRows, "projectSidebarAgentSessionRows");
+  project.mockClear();
+  const response = deferred<SessionsListResult>();
+  harness.list.mockReturnValueOnce(response.promise);
+  const refresh = harness.sessions.refreshList({ ...childQuery, force: true });
+  try {
+    await settleLitElement(sidebar);
+    expect(data.loadingChildSessionKeys.has(parentKey)).toBe(true);
+    expect(rowElement(sidebar, childKey)?.textContent).toContain(child.label);
+    expect(sidebar.querySelector(".sidebar-session-tree__loading")).toBeNull();
+    expect(project).not.toHaveBeenCalled();
+  } finally {
+    response.resolve(result([{ ...child, label: "Fresh child", updatedAt: 20 }]));
+    await refresh;
+  }
+  await waitForFast(() =>
+    expect(rowElement(sidebar, childKey)?.textContent).toContain("Fresh child"),
+  );
 });
 
 it.each(["shared rejection", "incomplete window"] as const)(

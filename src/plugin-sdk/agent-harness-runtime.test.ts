@@ -26,6 +26,7 @@ import {
   retireSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as attemptRuntime from "./agent-harness-attempt-runtime.js";
 import {
   abortAgentHarnessRun as abortRun,
@@ -36,6 +37,7 @@ import {
   buildAgentHarnessUserInputAnswers as buildAnswers,
   classifyAgentHarnessTerminalOutcome as classifyOutcome,
   clearActiveEmbeddedRun as clear,
+  compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
@@ -56,6 +58,10 @@ import {
   type HarnessContextEngine,
 } from "./agent-harness-runtime.js";
 import type { OpenClawPluginApi } from "./plugin-entry.js";
+import {
+  runInHarnessToolAuthorityForTest,
+  withAdmittedSessionTurnForTest,
+} from "./plugin-test-runtime.js";
 
 type Handle = Parameters<typeof register>[1];
 type Cleanup = ReturnType<typeof register>;
@@ -217,6 +223,22 @@ it.each([
 });
 
 describe("agent harness runtime SDK facade", () => {
+  it("keeps skill descriptions by default for SDK callers", () => {
+    const catalog = `<available_skills>
+  <skill>
+    <name>release-notes</name>
+    <description>Draft release notes.</description>
+    <location>/skills/release-notes/SKILL.md</location>
+  </skill>
+</available_skills>`;
+    expect(compactCatalogForSkillRead(catalog)).toBe(
+      '<available_skills>\n- "release-notes": Draft release notes.\n</available_skills>',
+    );
+    expect(compactCatalogForSkillRead(catalog, false)).toBe(
+      '<available_skills>\n- "release-notes"\n</available_skills>',
+    );
+  });
+
   it("keeps the published attempt runtime update error identical to the host error", () => {
     const error = new attemptRuntime.AgentHarnessRuntimeUpdateRequiredError("Update required");
     expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);
@@ -252,6 +274,59 @@ describe("agent harness runtime SDK facade", () => {
     >().toEqualTypeOf<AttemptV3>();
     expectTypeOf<RequiresHost<AttemptV3>>().toEqualTypeOf<true>();
     expectTypeOf(rejectMarkedLegacyRegistration).returns.toEqualTypeOf<void>();
+  });
+
+  it("preserves native payload and caller operation through admitted test authority", async () => {
+    await withOpenClawTestState({ label: "sdk-harness-authority" }, async (state) => {
+      const identity = {
+        sessionId: "sdk-native-authority",
+        sessionKey: "agent:main:sdk-native-authority",
+        agentId: "main",
+      };
+      const storePath = state.path("sessions.json");
+      await withAdmittedSessionTurnForTest({ ...identity, storePath }, async (operation) => {
+        const nativeOwnership = {
+          model: "native",
+          auth: "native",
+        } satisfies NonNullable<AttemptV3["expectedSessionRuntimeOwnership"]>;
+        const input = {
+          ...identity,
+          runId: "sdk-native-authority-run",
+          sessionFile: state.path("session.jsonl"),
+          workspaceDir: state.workspaceDir,
+          provider: "openai",
+          modelId: "gpt-5.4",
+          config: { session: { store: storePath } },
+          expectedSessionRuntimeOwnership: nativeOwnership,
+          replyOperation: operation,
+        };
+        expect(Object.hasOwn(input, "replyOperation")).toBe(true);
+        expect(input.replyOperation).toBe(operation);
+        expect(input).not.toHaveProperty("toolAuthorityFingerprint");
+        let invoked = false;
+        await runInHarnessToolAuthorityForTest(input, "sdk-native-fixture", async (prepared) => {
+          invoked = true;
+          expect(prepared).not.toBe(input);
+          expectTypeOf(prepared.expectedSessionRuntimeOwnership).toEqualTypeOf<
+            typeof nativeOwnership
+          >();
+          expect(prepared.expectedSessionRuntimeOwnership).toBe(nativeOwnership);
+          expect(prepared).not.toHaveProperty("thinkLevel");
+          expect(prepared).toHaveProperty("replyOperation", operation);
+          const fingerprint = expectDefined(
+            prepared.toolAuthorityFingerprint,
+            "admitted native fixture fingerprint",
+          );
+          expect(fingerprint).not.toBe("");
+          expect(input).toHaveProperty("toolAuthorityFingerprint", fingerprint);
+          expect(input.replyOperation).toBe(operation);
+        });
+        expect(invoked).toBe(true);
+        expect(Object.hasOwn(input, "replyOperation")).toBe(true);
+        expect(input.replyOperation).toBe(operation);
+        expect(input).not.toHaveProperty("toolAuthorityFingerprint");
+      });
+    });
   });
 
   it("contextually types inline V3 callbacks at canonical registration", () => {
@@ -336,12 +411,19 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<RequiresHost<AttemptV2>>().toEqualTypeOf<true>();
     expectTypeOf<RequiresHost<EmbeddedAttemptV2>>().toEqualTypeOf<true>();
     expectTypeOf<RequiresHost<SideQuestionV2>>().toEqualTypeOf<true>();
+    type LegacyCompletion = Parameters<NonNullable<AgentHarness["runIsolatedCompletion"]>>[0];
+    type CompletionV2 = Parameters<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>[0];
+    expectTypeOf<LegacyCompletion>().toHaveProperty("auth");
+    expectTypeOf<CompletionV2>().not.toHaveProperty("auth");
+    expectTypeOf<CompletionV2["authorization"]["owner"]>().toEqualTypeOf<"host" | "harness">();
+    expectTypeOf<
+      Parameters<NonNullable<AgentHarness["runIsolatedCompletionV2"]>>[0]
+    >().toEqualTypeOf<CompletionV2>();
     expectTypeOf<Omit<ForkV2, "assertCurrent">>().toEqualTypeOf<AgentHarnessSessionForkParams>();
     expectTypeOf<
       Omit<ForkV2, "assertCurrent"> extends ForkV2 ? true : false
     >().toEqualTypeOf<false>();
 
-    // V1 injection remains supported inside a host-admitted harness attempt.
     const queueMessage = async (_text: string, _options?: QueueOptions) => {};
     expectTypeOf({
       queueMessage,
@@ -356,6 +438,8 @@ describe("agent harness runtime SDK facade", () => {
       ((reason?: string) => void) | undefined
     >();
     expectTypeOf(queue).returns.toEqualTypeOf<boolean>();
+    type QueueContext = NonNullable<NonNullable<QueueOptions>["currentInboundContext"]>;
+    expectTypeOf<QueueContext>().not.toHaveProperty("consumeForSubmission");
     type GuardedInjection = NonNullable<Handle["messageInjectionV2"]>;
     expectTypeOf<Parameters<GuardedInjection["queueMessage"]>[2]>().toEqualTypeOf<() => void>();
     expectTypeOf<Parameters<GuardedInjection["queueMessage"]>[3]>().toEqualTypeOf<
@@ -478,12 +562,22 @@ describe("agent harness active-run SDK controls", () => {
     const abort = vi.fn();
     const handle = nativeSink(kind, queueMessage, true, { abort });
     const effect = await aliasEffect("sdk-detached");
-    // The alias must be released before checking detached abort, not at test teardown.
     try {
       register("sdk-detached", handle);
-      expect(queue("sdk-detached", "steer")).toBe(true);
+      const currentInboundContext = {
+        text: "Thursday",
+        consumeForSubmission: () => ({ text: "Friday" }),
+      };
+      const accepted = queue("sdk-detached", "steer", { currentInboundContext });
+      expect(accepted).toBe(kind === "V2");
+      if (!accepted) {
+        expect(queue("sdk-detached", "steer")).toBe(true);
+      }
       await vi.waitFor(() => expect(queueMessage).toHaveBeenCalledOnce());
       expect(queueMessage.mock.calls[0]?.[0]).toBe("steer");
+      if (kind === "V2") {
+        expect(queueMessage.mock.calls[0]?.[1]?.currentInboundContext).toEqual({ text: "Friday" });
+      }
     } finally {
       effect.release();
     }

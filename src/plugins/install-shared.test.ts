@@ -53,28 +53,25 @@ it("preserves structured warnings returned by a staged dependency scan", async (
   expect(fs.existsSync(options.targetDir)).toBe(false);
 });
 
-it("reviews the staged copy before dependency preparation", async () => {
-  const options = fixture("reviewed capabilities");
-  const order: string[] = [];
-  let reviewedDir: string | undefined;
+it("reviews the final staged artifact after source-copy mutations", async () => {
+  const options = fixture("original capabilities");
+  let reviewed: { dir: string; contents: string } | undefined;
   const result = await installDirectory({
     ...options,
     afterInstall: async (installedDir) => {
-      order.push("prepare");
-      await fs.promises.writeFile(path.join(installedDir, "index.js"), "prepared");
+      await fs.promises.writeFile(path.join(installedDir, "index.js"), "final capabilities");
       return null;
     },
     onBeforePluginArtifactCommit: async ({ stagedArtifactDir }) => {
-      order.push(`review:${read(stagedArtifactDir)}`);
-      reviewedDir = stagedArtifactDir;
+      reviewed = { dir: stagedArtifactDir, contents: read(stagedArtifactDir) };
     },
   });
 
   expect(result.ok).toBe(true);
-  expect(order).toEqual(["review:reviewed capabilities", "prepare"]);
-  expect(reviewedDir).not.toBe(options.sourceDir);
-  expect(read(options.targetDir)).toBe("prepared");
-  expect(read(options.sourceDir)).toBe("reviewed capabilities");
+  expect(reviewed?.contents).toBe("final capabilities");
+  expect(reviewed?.dir).not.toBe(options.sourceDir);
+  expect(read(options.targetDir)).toBe("final capabilities");
+  expect(read(options.sourceDir)).toBe("original capabilities");
 });
 
 it("preserves the original consent rejection while rolling back the staged artifact", async () => {
@@ -100,7 +97,7 @@ it("prepares final staged bytes without publication, commit callbacks or persist
   let staged: string | undefined;
   const inspect = vi.fn(async ({ stagedArtifactDir }: { stagedArtifactDir: string }) => {
     staged = stagedArtifactDir;
-    expect(read(stagedArtifactDir)).toBe("export default {};\n");
+    expect(read(stagedArtifactDir)).toBe("resolved dependency scan completed");
     expect(fs.existsSync(options.targetDir)).toBe(false);
   });
   expect(

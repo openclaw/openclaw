@@ -22,7 +22,6 @@ it.each(["content", "metadata"])(
       sessionId: threadId,
       message: { role: "user", content: "earlier question" },
     });
-    // Construct wire JSON directly: serializing the fixture would overflow before the reader runs.
     const nested = `${`{"${key}":[`.repeat(50_000)}{"text":"answer","thinking":"thought","content":"detail","input":"argument"}${"]}".repeat(50_000)}`;
     const latest = `{"type":"assistant","uuid":"latest","timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"fixture-model","content":[{"type":"text","text":"before"},{"type":"tool_result","content":${nested}},{"type":"text","text":"after"}]}}`;
     const transcript = path.join(project, `${threadId}.jsonl`);

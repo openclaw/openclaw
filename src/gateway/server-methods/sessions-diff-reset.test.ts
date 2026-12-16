@@ -133,7 +133,6 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
       }
     }
     const commit = git("rev-parse", "HEAD");
-    // Pre-session work in the agent workspace is not this conversation's change.
     await fs.writeFile(path.join(repo, "before-session.txt"), "existing\n");
     const sessionKey = "agent:main:main";
     const { sessionEntry } = await initSessionState({

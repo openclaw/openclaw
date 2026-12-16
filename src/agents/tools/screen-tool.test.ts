@@ -47,11 +47,6 @@ describe("screen tool", () => {
       },
     });
     expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
-    expect(tool.description).toContain("does not publish");
-    expect(tool.description).toContain("Never create/expand a dashboard to open a panel");
-    expect(tool.description).toContain("browser_show is for agent Browser only");
-    expect(tool.description).toContain("app previews use portal_show(portalId)");
-    expect(tool.description).toContain('Optional dock="right"|"bottom"');
   });
 
   it.each([
@@ -94,31 +89,22 @@ describe("screen tool", () => {
     ).toBe(true);
   });
 
-  it("omits unsupported actions and requires the base UI capability", () => {
+  it("lists GitHub identity settings independent of the requesting Control UI", () => {
     const tool = createScreenTool();
     expect(tool.requiredClientCaps).toEqual([GATEWAY_CLIENT_CAPS.UI_COMMANDS]);
+    expect(createScreenTool({ githubIdentitySettingsAvailable: true }).parameters).toBe(
+      tool.parameters,
+    );
+    expect(createScreenTool({ githubIdentitySettingsAvailable: true }).description).toBe(
+      tool.description,
+    );
     expect(tool.parameters).toMatchObject({
       properties: {
         action: {
           type: "string",
-          enum: expect.arrayContaining(["split_right", "terminal_show", "navigate"]),
+          enum: expect.arrayContaining(["split_right", "navigate", "github_identity_settings"]),
         },
       },
-    });
-    expect(tool.parameters).not.toMatchObject({
-      properties: { action: { enum: expect.arrayContaining(["github_identity_settings"]) } },
-    });
-  });
-
-  it("exposes GitHub identity settings only for a capable Control UI", () => {
-    const tool = createScreenTool({ githubIdentitySettingsAvailable: true });
-    expect(
-      createScreenTool({ agentSessionKey: "other-session", githubIdentitySettingsAvailable: true })
-        .parameters,
-    ).toBe(tool.parameters);
-
-    expect(tool.parameters).toMatchObject({
-      properties: { action: { enum: expect.arrayContaining(["github_identity_settings"]) } },
     });
     expect(tool.description).toContain("github_identity_settings");
   });

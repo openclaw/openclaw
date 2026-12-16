@@ -86,7 +86,6 @@ it.each(["tool", "item"] as const)(
         );
     const before = rows();
     expect(before).toEqual(["Original prompt", "tool", "Already visible answer."]);
-    // Durable sequence, not skewed event time, anchors output on either side of acceptance.
     const persistTool = (toolCallId: string, seq: number, timestamp: number) => {
       const message = nativeMessage(
         "assistant",
@@ -114,7 +113,6 @@ it.each(["tool", "item"] as const)(
     history.inFlightRun!.text = "";
     await loadChatHistory(state);
     expect(rows()).toEqual([...before, steer.content]);
-    // First-observed live activity stays after acceptance despite its earlier timestamp.
     emitTool("read-after-steer", 2, 500);
     await vi.runOnlyPendingTimersAsync();
     expect(rows()).toEqual([...before, steer.content, "tool"]);
@@ -122,7 +120,6 @@ it.each(["tool", "item"] as const)(
     emitReply("Continued.");
     const continued = [...before, steer.content, "tool", "Continued."];
     expect(rows()).toEqual(continued);
-    // Completion updates the original card in place.
     emitTool("read-before-steer", 3, 30_000, true);
     await vi.runOnlyPendingTimersAsync();
     expect(rows()).toEqual(continued);
@@ -141,7 +138,6 @@ it.each(["tool", "item"] as const)(
     expect(rows()).toEqual(accepted);
     emitReply("Continued. Finishing.");
     expect(rows()).toEqual([...accepted.slice(0, -1), "Continued. Finishing."]);
-    // The terminal owns the complete unsaved tail, without splitting it at a steer.
     emitReply("Continued. Finishing. Done.", true);
     expect(rows()).toEqual([...accepted.slice(0, -1), "Continued. Finishing. Done."]);
   },

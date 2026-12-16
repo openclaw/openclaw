@@ -13,7 +13,6 @@ const node = resolveTestNodeExecPath();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("generates identical standalone validators across physical pnpm layouts without hiding schema drift", async () => {
-  // Only TypeBox must be physically relocated. Other pinned tools retain their installed owners.
   const scratch = tempDirs.make("validator-layouts-");
   const closure = await build({
     absWorkingDir: repoRoot,
@@ -34,7 +33,6 @@ it("generates identical standalone validators across physical pnpm layouts witho
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.copyFileSync(path.join(repoRoot, input), destination);
     }
-    // Compiler optimizations must preserve code-looking data in canonical schemas.
     const reactions = path.join(root, "packages/gateway-protocol/src/schema/sessions-reactions.ts");
     fs.writeFileSync(
       reactions,
@@ -86,7 +84,6 @@ it("generates identical standalone validators across physical pnpm layouts witho
     );
     outputs.push(output);
     expect(run("--check").status).toBe(0);
-    // Freshness must notice an actual public schema constraint change, not merely edited output.
     if (layout === "hoisted") {
       const source = fs.readFileSync(reactions, "utf8");
       expect(source).toContain("maxLength: 32");

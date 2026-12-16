@@ -68,7 +68,6 @@ function observeSkillUploadOperation(
                     succeeded = true;
                     return result;
                   } finally {
-                    // Inventory waits for success; renewal observers also join failed settlement.
                     if ((succeeded || type === "skillUploads.renew") && args[0].type === type) {
                       settled.resolve();
                     }
@@ -88,7 +87,6 @@ export function observeExpiredUploadInventory(): Promise<void> {
   return observeSkillUploadOperation("skillUploads.expired");
 }
 
-/** Observe real worker settlement without making the interval callback an awaitable API. */
 export function observeSkillUploadRenewal(): Promise<void> {
   return observeSkillUploadOperation("skillUploads.renew");
 }

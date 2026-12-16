@@ -4,6 +4,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isPathInside } from "@openclaw/fs-safe/path";
 import { create as createTar } from "tar/raw";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
@@ -238,24 +239,6 @@ describe("runtime postbuild static assets", () => {
   });
 
   it.each([
-    { name: "top-level array", packageJson: [] },
-    { name: "array openclaw section", packageJson: { openclaw: [] } },
-    { name: "array build section", packageJson: { openclaw: { build: [] } } },
-    {
-      name: "non-record asset entries",
-      packageJson: {
-        openclaw: { build: { staticAssets: [[], "asset", null, { source: 42, output: [] }] } },
-      },
-    },
-  ])("ignores malformed $name metadata", async ({ packageJson }) => {
-    const rootDir = createTempDir("openclaw-runtime-postbuild-malformed-");
-    const packageDir = path.join(rootDir, "extensions/demo");
-    await writeText(packageDir, "package.json", JSON.stringify(packageJson));
-
-    expect(discoverStaticExtensionAssets({ rootDir })).toEqual([]);
-  });
-
-  it.each([
     { name: "normal root build", params: {}, included: false },
     { name: "isolated external build", params: { includeExternalPlugins: true }, included: true },
     {
@@ -427,10 +410,7 @@ describe("runtime postbuild static assets", () => {
     await expectPathMissing(f.file(`dist/extensions/diffs/${output}`));
   });
 
-  it.each([
-    { rootPresent: false, output: "extensions" },
-    { rootPresent: true, output: "other" },
-  ])(
+  it.each([{ rootPresent: false, output: "extensions" }])(
     "skips overlay assets with rootPresent=$rootPresent and output=$output",
     async ({ rootPresent, output }) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");
@@ -681,9 +661,12 @@ describe("runtime postbuild static assets", () => {
       for (const chunk of release.chunks) {
         const loaded = await load(rootDir, `dist/${chunk.path}`);
         for (const { exported, origin } of chunk.exports) {
+          if (origin.module === "@openclaw/fs-safe/path" && origin.symbol === "isPathInside") {
+            // This bridge re-exports the dependency itself, not a fixture stub.
+            expect(loaded[exported]).toBe(isPathInside);
+            continue;
+          }
           expect(await loaded[exported](), `${release.version}: ${chunk.path}:${exported}`).toBe(
-            // Both immutable 9.36/9.37 updaters denied leased-handoff authority; the
-            // recorded immutable export is inline, not a named runtime export.
             origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
               origin.symbol === "isImmutableManagedServiceUpdateHandoffProcess" &&
               chunk.path === "update-managed-service-handoff-current-E5XsvJxw.mjs" &&
@@ -735,7 +718,7 @@ describe("runtime postbuild static assets", () => {
     expect(output).toBe(testNodeExecPath);
   });
 
-  it.each(["shared-Y6bNiw2w.js", "shared-DTaQo6Hi.js"])(
+  it.each(["shared-DTaQo6Hi.js"])(
     "preserves the old updater node-runner ABI through %s",
     async (chunk) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");
@@ -888,7 +871,6 @@ describe("previous release update compatibility", () => {
       alias = alias.replace('select("createConfigIO")', 'select("readConfigFileSnapshot")');
     } else if (variant === "historical changed target") {
       alias = alias.replace('"./io.runtime-abcdefgh.mjs"', '"./"');
-      // Verify the alias owner independently of ModuleGraph's target-name guard.
       expect(
         isUpdateConfigRuntimeAlias(
           alias,

@@ -2,10 +2,8 @@ import CryptoKit
 import Foundation
 import OpenClawNativeState
 
-/// Independent native input remains untouched so the previous app can still use it.
 enum NativeClientCredentialMigration {
-    /// Timestamps must be exactly representable by the TypeScript credential owner.
-    private static let timestampRange: ClosedRange<Int64> = 0...9_007_199_254_740_991
+    private static let typeScriptSafeTimestampRange: ClosedRange<Int64> = 0...9_007_199_254_740_991
 
     private struct Rows: Encodable {
         let authTablePresent: Bool
@@ -20,7 +18,6 @@ enum NativeClientCredentialMigration {
         inspection: Bool = false) throws
     {
         let recorded = try owner.readReceipt()
-        // A PG anchor is also version zero. A canonical binding must never reach SQLite admission here.
         if recorded?.receipt.source?.kind == "canonical" ||
             (recorded?.receipt.source == nil && recorded?.receipt.sharedFile != nil)
         {
@@ -52,7 +49,6 @@ enum NativeClientCredentialMigration {
             "index:idx_device_identities_device",
             "table:device_auth_tokens",
             "index:idx_device_auth_tokens_updated",
-            // readOnlyCredentialSource already validates the exact native table and index shapes.
             "table:macos_port_guardian_records",
             "index:idx_macos_port_guardian_records_port",
         ])
@@ -63,16 +59,22 @@ enum NativeClientCredentialMigration {
             tokens: self.readTokens(source, names: names))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let fingerprint = try ClientCredentialReceipt.Source(
-            kind: "independent",
-            engine: "native-v0",
-            identity: "\(binding.dev):\(binding.ino)",
-            generation: "0",
-            sha256: SHA256.hash(data: encoder.encode(rows)).map { String(format: "%02x", $0) }.joined())
+        let digest = try SHA256.hash(data: encoder.encode(rows)).map { String(format: "%02x", $0) }.joined()
+        func fingerprint(for file: ClientCredentialReceipt.SharedFile) -> ClientCredentialReceipt.Source {
+            .init(engine: "native-v0", identity: "\(file.dev):\(file.ino)", generation: "0", sha256: digest)
+        }
         guard try ClientCredentialReceipt.SharedFile.inspect(sourceURL) == binding else {
             throw OpenClawNativeStateError("Native credential source changed during import; retry")
         }
-        if recorded?.receipt.source == fingerprint, recorded?.receipt.sharedFile == binding {
+        if let recorded, let previous = recorded.receipt.sharedFile,
+           recorded.receipt.matchesSharedFile(binding), recorded.receipt.source == fingerprint(for: previous)
+        {
+            if !inspection, previous.dev != binding.dev {
+                var receipt = recorded.receipt
+                receipt.sharedFile = binding
+                receipt.source = fingerprint(for: binding)
+                try owner.writeReceipt(receipt, phase: recorded.phase)
+            }
             return
         }
         guard !inspection else {
@@ -84,7 +86,7 @@ enum NativeClientCredentialMigration {
             identities: rows.identities,
             tokens: rows.tokens,
             authTablePresent: rows.authTablePresent,
-            receipt: ClientCredentialReceipt(source: fingerprint, sharedFile: binding))
+            receipt: ClientCredentialReceipt(source: fingerprint(for: binding), sharedFile: binding))
     }
 
     private static func readIdentities(
@@ -105,7 +107,8 @@ enum NativeClientCredentialMigration {
                     privateKeyPEM: rows.requiredText(at: 3, field: "private key"),
                     createdAtMs: rows.int64(at: 4),
                     updatedAtMs: rows.int64(at: 5))
-                guard self.timestampRange.contains(row.createdAtMs), self.timestampRange.contains(row.updatedAtMs)
+                guard self.typeScriptSafeTimestampRange.contains(row.createdAtMs),
+                      self.typeScriptSafeTimestampRange.contains(row.updatedAtMs)
                 else {
                     throw OpenClawNativeStateError(
                         "Native device identity timestamps are invalid; source preserved. Run openclaw doctor --fix")
@@ -138,7 +141,8 @@ enum NativeClientCredentialMigration {
                     token: rows.requiredText(at: 2, field: "token"),
                     scopesJSON: rows.requiredText(at: 3, field: "scopes"),
                     updatedAtMs: rows.int64(at: 4))
-                guard self.timestampRange.contains(row.updatedAtMs), DeviceAuthStore.decodeScopes(row.scopesJSON) != nil
+                guard self.typeScriptSafeTimestampRange.contains(row.updatedAtMs),
+                      DeviceAuthStore.decodeScopes(row.scopesJSON) != nil
                 else {
                     throw OpenClawNativeStateError(
                         "Native device token timestamp or scopes are invalid; source preserved. " +

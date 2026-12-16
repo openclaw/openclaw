@@ -16,7 +16,7 @@ import "./chat-inter-session.css";
 function ChatInterSessionMessages(props: SessionActivityProps) {
   return (
     <div
-      class="chat-group assistant chat-group--forwarded chat-group--sender-tint chat-group--inter-session"
+      class="chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session"
       style={
         props.group.senderSession?.sessionKey
           ? participantPalette
@@ -123,9 +123,7 @@ function AutomationSessionActivity(props: SessionActivityProps) {
               }
             }}
           >
-            {/* One summary for both states, so only the chevron moves on toggle. The
-                source link's click is canceled by the transcript's navigation
-                handler, which also cancels the summary's toggle activation. */}
+            {}
             <ForwardedAttribution
               group={props.group}
               options={{

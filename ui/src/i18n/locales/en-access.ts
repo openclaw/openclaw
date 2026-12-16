@@ -29,20 +29,40 @@ const enAccess = {
     sandboxRequired: "Sandbox required",
     ownSandboxRequired: "Sandbox required for their own sessions",
     sandboxInherited: "Sandbox follows agent settings",
-    sandboxNotReady: "Sandbox required · not set up yet",
+    sandboxNotReady: "Required sandbox unavailable",
     sandboxNeeded: "The {role} role needs a sandbox.",
-    sandboxEngineUnavailable: "{engine} isn't running on the computer that hosts this claw.",
-    sandboxImageMissing: "Its sandbox isn't installed on this claw yet.",
+    sandboxEngineUnavailable: "OpenClaw can’t check this role’s sandbox with {engine}.",
+    sandboxImageMissing: "The image this role needs to start its sandbox is missing.",
     sandboxAskBody: "OpenClaw can set this up for you.",
     sandboxAsk: "Ask OpenClaw to set it up",
     sandboxAsked:
       "OpenClaw is working on this in the chat beside this page. When it's done, check again to invite people with this role.",
     sandboxAskFailed: "Couldn't start a chat with OpenClaw. Try again.",
     sandboxCheckAgain: "Check again",
+    codeModeOff: "Guests on {agents} won't get Code Mode.",
+    codeModeNodeBody:
+      "Code Mode runs in the Gateway process under Node, so OpenClaw turns it off for invited people. QuickJS gives guests Code Mode and lets their turns share the owner's prompt cache.",
+    codeModeQuickjsUnavailable: "QuickJS is selected for {agent} but can't load: {detail}",
+    codeModeSwitch: "Switch to QuickJS…",
+    codeModeSwitchTitle: "Switch to QuickJS",
+    codeModeSwitchBody: "OpenClaw will make this change to the Gateway config:",
+    codeModeSwitchActivation:
+      "Whether Code Mode is on stays as it is. The change applies to future replies.",
+    codeModeSwitchConfirm: "Switch to QuickJS",
+    codeModeSwitching: "Switching…",
+    codeModeSwitchFailed: "The config wasn't saved. Try again.",
+    codeModeQuickjsCannotLoad:
+      "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: {detail}",
+    codeModeSwitchQuickjsUnavailable:
+      "QuickJS can't load on this Gateway right now, so nothing was saved and your agents keep Node. Close this to see why.",
+    codeModeSwitchCheckFailed:
+      "OpenClaw couldn't check QuickJS before saving, so nothing was saved. Try again.",
+    codeModeSwitchAgentsChanged:
+      "These agents changed since this page loaded. Close this and check again before switching.",
     noRoles:
       "No roles are defined on this claw. Add a role in gateway.roles.definitions before inviting someone.",
     invalidRoleName:
-      "Unavailable for members: use 1–64 lowercase letters, digits, - or _, starting with a letter. Rename this role in config.",
+      "You can’t invite someone with this role because of its name. Choose another role, or have this role renamed in the config file to 1–64 characters (a–z, 0–9, hyphens, or underscores), starting with a letter.",
     noUsableRoles:
       "No roles have a valid member role name. Use 1–64 lowercase letters, digits, - or _, starting with a letter, in gateway.roles.definitions.",
     adminConfirm:
@@ -56,7 +76,6 @@ const enAccess = {
   },
 } satisfies TranslationMap;
 
-/** Registers the Access page's role copy (loaded with the page). */
 export const registerAccessEnglish = Object.assign(
   () => Object.assign(en.accessPage, enAccess.accessPage),
   { catalog: enAccess },

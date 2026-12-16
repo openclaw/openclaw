@@ -2,6 +2,7 @@ export const MAX_RELEASE_ARTIFACT_BYTES: number;
 export function validateReleaseManifestAdvisoryJobs(
   manifest: unknown,
   options?: {
+    authenticatedEvidence?: unknown;
     deferWaiverPolicy?: boolean;
     waiverPolicy?: import("./lib/release-validation-waivers.mjs").ReleaseValidationWaiver[];
   },
@@ -150,6 +151,7 @@ export function matchesReleaseChildAttemptEvidence(
   live: ReleaseRecord,
 ): boolean;
 export function compareReleaseJobsByName(left: { name: string }, right: { name: string }): number;
+export function normalizeReleaseAttemptJob(job: ReleaseRecord, runAttempt: number): ReleaseRecord;
 export function resolveReleaseAttemptJobs<T extends ReleaseRecord>(
   jobs: T[],
   runAttempt: number,

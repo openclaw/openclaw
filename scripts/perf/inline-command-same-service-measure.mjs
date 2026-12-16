@@ -1,6 +1,3 @@
-// Targeted same-service UX/resource proof. Production source/builds remain untouched.
-// Reuses the existing native512 workload and Gateway/pairing/cleanup/resource owners.
-// Required: --comparison-plan <json> --candidate <path> --candidate-source <commit> --candidate-tree <tree> --output <path>.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -106,8 +103,6 @@ assert(
 );
 await verifyInlineCommandBuilds(cells, comparisonPlan, values["candidate-tree"]);
 
-// The source-loaded driver needs the built kernel owner, shared across all cells.
-// Loading the owner through tsx would invalidate its exclusive child-wait contract.
 registerSealedRuntimeProcessEntrypoints(
   "serviceChildRelay",
   await prepareGatewayMatrixProcessOwner(path.resolve(values.candidate), root),
@@ -197,8 +192,6 @@ try {
   };
   const readGatewayTree = (rootPid, commandPid, browserPid) => {
     assert(Number.isInteger(rootPid) && rootPid > 0, "Gateway custody root is required");
-    // Existing proof needs live native-process RSS as well as the Gateway isolate.
-    // PIDs/parentage only: never capture unrelated command lines or environments.
     const children = new Map();
     for (const line of execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" })
       .trim()
@@ -239,7 +232,6 @@ try {
         }
       }
     }
-    // One inventory covers custody/browser helpers while retaining command-only attribution.
     return {
       commandTree: selected.filter((entry) => commandPids.has(entry.pid)),
       custodyTree: selected.filter((entry) => custodyPids.has(entry.pid)),
@@ -640,7 +632,6 @@ try {
             await page.evaluate((index) => window.sameServiceProbe.begin(index), turn);
             await pane.getByRole("button", { name: "Send message", exact: true }).click();
             await waitForFile(path.join(turnDir, "producer-ready"));
-            // A typed draft hides Stop; establish running state before composing.
             await stop.waitFor({ state: "visible" });
             if (cell.inline) {
               await pane
@@ -674,7 +665,6 @@ try {
             for (let checkpoint = 0; checkpoint < 16; checkpoint++) {
               await delay(Math.max(0, warmStart + checkpoint * 640 - performance.now()));
               const action = { checkpoint, atMs: performance.now() };
-              // Keep the in-progress action if an awaited outcome fails.
               receipt.actions.push(action);
               if ([6, 8, 10].includes(checkpoint) && releasedReaderAnchor !== undefined) {
                 const currentTop = await thread.evaluate((element) => element.scrollTop);
@@ -696,7 +686,6 @@ try {
                 await page.mouse.wheel(0, deltaY);
                 action.wheel = { before, deltaY, box };
               }
-              // Hover/wheel must not steal keyboard focus from this same composer.
               if (checkpoint === 12) {
                 await page.keyboard.press("Shift+ArrowLeft");
                 action.selectionBefore = await composer.evaluate((element) => ({
@@ -754,7 +743,6 @@ try {
                 action.wheel.hadRoom =
                   deltaY < 0 ? before.top >= 24 : before.max - before.top >= 24;
                 if (action.wheel.hadRoom) {
-                  // Produced position, not wheel dispatch acknowledgement. Animation may finish after two frames.
                   await page.waitForFunction(
                     ({ deltaY: requestedDeltaY, top }) => {
                       const target = document.querySelector(
@@ -1053,7 +1041,6 @@ try {
           await writeFile(path.join(cellDir, "completion.json"), JSON.stringify(summary, null, 2));
           await json("cells.json", summaries);
         } catch (error) {
-          // Failed gestures need the same trusted-event evidence as completed turns.
           const observation =
             page && !page.isClosed()
               ? await page
@@ -1131,8 +1118,6 @@ try {
         );
       })
       .catch(async (error) => {
-        // A failing historical control must not hide current-candidate evidence.
-        // Continue only after the existing owner settled every cleanup phase.
         if (
           settlementPhases.length !== 7 ||
           settlementPhases.some((phase) => phase.status !== "settled")

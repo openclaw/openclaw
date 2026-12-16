@@ -7,7 +7,6 @@ import { RememberItem } from "./remember-contract.js";
 const prompt = (tools: string[]) =>
   buildKnowledgeMemoryPrompt({ availableTools: new Set(tools) } as never).join("\n");
 
-// Named keys of one object literal in a call shape; "?" marks optional ones.
 function shapeKeys(shape: string) {
   const keys = [...shape.replaceAll(/"[^"]*"/gu, "").matchAll(/(\w+)(\??)(?=\s*[:,}])/gu)];
   return {
@@ -46,16 +45,20 @@ it("prompt shows each call shape only with its tool", () => {
   expect(prompt(["knowledge_lookup"])).not.toMatch(/knowledge_(grep|remember)\(/u);
 });
 
-it("routes a hold's all-clear to the available lifecycle tool without requiring page editing", () => {
+it("advertises the available hold lifecycle tools even without page editing", () => {
   const tools = ["knowledge_grep", "knowledge_record", "knowledge_remember"];
   for (const tool of ["knowledge_correct", "knowledge_supersede"]) {
-    expect(prompt([...tools, tool])).toMatch(new RegExp(`hold.*${tool}`, "s"));
+    expect(prompt([...tools, tool])).toContain(tool);
     expect(prompt(tools)).not.toContain(tool);
   }
 });
 
-it("asks for more evidence when event periods overlap and their order is unknown", () => {
-  const guidance = prompt(["knowledge_grep"]);
-  expect(guidance).toMatch(/overlap[^.]*knowledge_grep/i);
-  expect(guidance).toMatch(/order is unknown/i);
+it("guides the available claim operation in a write-only session", () => {
+  for (const tool of ["knowledge_remember", "knowledge_correct", "knowledge_supersede"]) {
+    const text = prompt([tool]);
+    expect(text).toContain(tool);
+    expect(text).not.toMatch(/knowledge_(grep|lookup|record)\b/u);
+    expect(text.includes("leave the claim unchanged")).toBe(tool !== "knowledge_remember");
+  }
+  expect(prompt(["sessions_history"])).toBe("");
 });

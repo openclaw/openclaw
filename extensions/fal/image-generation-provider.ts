@@ -5,9 +5,11 @@ import type {
 } from "openclaw/plugin-sdk/image-generation";
 import {
   imageFileExtensionForMimeType,
+  sniffImageMimeType,
   toImageDataUrl,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -149,6 +151,23 @@ function parseFalImageGenerationResponse(payload: unknown) {
   return { images, prompt: normalizeOptionalString(payload.prompt) };
 }
 
+function resolveFalImageMimeType(
+  buffer: Buffer,
+  header: string | null,
+  contentType: unknown,
+): string {
+  const type = normalizeMimeType(header);
+  if (header && type && type !== "application/octet-stream" && type !== "binary/octet-stream") {
+    return header.trim();
+  }
+  // The CDN can omit the type, and the requested format need not match the returned image.
+  const hint = normalizeMimeType(normalizeOptionalString(contentType));
+  return sniffImageMimeType(
+    buffer,
+    hint === "image/jpeg" || hint === "image/webp" ? hint : "image/png",
+  ).mimeType;
+}
+
 function ensureFalModelPath(
   model: string,
   hasInputImages: boolean,
@@ -223,9 +242,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: isNanoBanana ? "fal Nano Banana 2" : "fal GPT Image edit",
     };
   }
-  // Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) uses /edit and the same
-  // aspect_ratio/image_urls contracts as Nano Banana 2. Its published schema
-  // has no resolution field, so explicit resolution overrides fail locally.
   if (model.startsWith(FAL_NANO_BANANA_2_LITE_MODEL)) {
     return {
       ...editDefaults,
@@ -236,9 +252,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: "fal Nano Banana 2 Lite",
     };
   }
-  // Grok Imagine (xAI) — text-to-image at /xai/grok-imagine-image, standard
-  // edits at /xai/grok-imagine-image/edit. Explicit quality/edit model paths
-  // remain unchanged. Accepts up to 3 reference images via image_urls.
   if (model.startsWith(FAL_GROK_IMAGINE_MODEL)) {
     return {
       ...editDefaults,
@@ -512,7 +525,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (isGptImage25 && req.size === "auto") {
         imageSize = "auto";
       } else if (isGptImage25 && req.aspectRatio && !req.size) {
-        // Keep ratios through 3:1 above the pixel minimum and on the API's 16px grid.
         const { width, height } = aspectRatioToDimensions(req.aspectRatio, 1536);
         imageSize = { width: Math.round(width / 16) * 16, height: Math.round(height / 16) * 16 };
       } else {
@@ -532,7 +544,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         );
       }
 
-      // Flux/custom edit endpoints use the singular image_url contract.
       if (hasInputImages && schema.referenceImages === "image_url" && req.aspectRatio) {
         throw new Error("fal flux image edit endpoint does not support aspectRatio overrides");
       }
@@ -595,7 +606,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           requestBody.aspect_ratio = nativeAspectRatio;
         }
         if (req.resolution && schema.referenceImages === "image_urls") {
-          // An absent allowlist forwards resolutions; an empty one rejects all overrides.
           const allowedResolutions = schema.resolutions;
           if (allowedResolutions === undefined) {
             requestBody.resolution = req.resolution;
@@ -667,18 +677,21 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           });
           try {
             await assertOkOrThrowProviderError(download, "fal image download failed");
-            const mimeType = download.headers.get("content-type")?.trim() || "image/png";
             const buffer = await readProviderBinaryResponse(
               download,
               "fal generated image download",
               "image",
               {
                 maxBytes: maxImageBytes,
-                // Guarded fetch already bounds the download; preserve its deadline-only timing.
                 chunkTimeoutMs: 0,
                 onOverflow: ({ maxBytes }) =>
                   new Error(`fal generated image download exceeds ${maxBytes} bytes`),
               },
+            );
+            const mimeType = resolveFalImageMimeType(
+              buffer,
+              download.headers.get("content-type"),
+              entry.content_type,
             );
             images.push({
               buffer,

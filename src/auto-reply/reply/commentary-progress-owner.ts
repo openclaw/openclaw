@@ -1,7 +1,6 @@
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 
-/** Freezes and registers one commentary owner for the current agent turn. */
 export async function resolveTurnCommentaryProgressOwner(params: {
   commentaryPayloadsEnabled: boolean;
   options?: Pick<

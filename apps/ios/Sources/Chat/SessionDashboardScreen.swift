@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -22,7 +23,7 @@ struct SessionDashboardScreen: View {
         let url = Self.dashboardURL(config: config, sessionKey: self.sessionKey, agentId: self.agentId)
         let accessCookieAdmission = AuthenticatedControlUI.dashboardAccessCookieAdmission(
             url: url,
-            requiresCookie: authorization != nil,
+            requiresCookie: authorization?.requiresForegroundSignIn == true,
             cookieForURL: { authorization?.dashboardCookie($0) })
         let authScript: String?
         let authScriptProvider: (@MainActor () async -> String?)?
@@ -62,6 +63,7 @@ struct SessionDashboardScreen: View {
                     basicProxyCredentialProvider: {
                         AuthenticatedControlUI.basicProxyCredential(config: config)
                     },
+                    basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
                     allowedMainFramePathPrefix: Self.dashboardPathPrefix(config: config),
                     onMainFrameNavigationOutsideScope: {
                         self.dismiss()
@@ -79,6 +81,7 @@ struct SessionDashboardScreen: View {
         .navigationTitle("Dashboard")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            OpenClawSheetCloseItem(identifier: "SessionDashboard.Close") { self.dismiss() }
             if self.appModel.isDesktopObserveAvailable {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -89,14 +92,6 @@ struct SessionDashboardScreen: View {
                     }
                     .accessibilityLabel("Open Desktop")
                     .accessibilityIdentifier("SessionDashboard.Desktop")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    self.dismiss()
-                } label: {
-                    Text("Done")
-                        .font(OpenClawType.subheadSemiBold)
                 }
             }
         }

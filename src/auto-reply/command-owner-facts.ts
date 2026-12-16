@@ -26,6 +26,7 @@ export function resolveOwnerAllowFromList(
     providerId?: ChannelId;
     allowFrom?: Array<string | number>;
     migrationDeferredChannels?: readonly string[];
+    ownerComparison?: boolean;
   },
 ): string[] {
   const raw = params.allowFrom ?? params.cfg.commands?.ownerAllowFrom;
@@ -43,7 +44,6 @@ export function resolveOwnerAllowFromList(
     }
     const separatorIndex = trimmed.indexOf(":");
     const prefix = trimmed.slice(0, separatorIndex);
-    // Bundled channel metadata names the prefix when its plugin is not loaded in this process.
     const channel =
       separatorIndex > 0
         ? (normalizeAnyChannelId(prefix) ?? normalizeChatChannelId(prefix))
@@ -56,10 +56,6 @@ export function resolveOwnerAllowFromList(
       continue;
     }
     const remainder = trimmed.slice(separatorIndex + 1).trim();
-    // Normally the channel formats its typed direct target. A delegated update may lack the
-    // formatter while Doctor owns the channel plugin's migration; the exact user ID still names
-    // the owner. Without the plugin, its target style is unknown, so this accepts the typed
-    // form for any deferred channel; the ID must still match the sender exactly.
     if (
       normalizeChatChannelId(prefix) &&
       /^[^:]+:user:[^:\s*]+$/i.test(trimmed) &&
@@ -77,14 +73,14 @@ export function resolveOwnerAllowFromList(
   return formatAllowFromList({ ...params, allowFrom: filtered });
 }
 
-/** Configured owners that a turn on this channel account renders; a config fact, not authority. */
 export function resolveConfiguredCommandOwners(
   cfg: OpenClawConfig,
   requester: { channel?: string; accountId?: string },
+  options?: { ownerComparison?: boolean },
 ): string[] {
   const providerId = normalizeAnyChannelId(requester.channel) ?? requester.channel;
   const plugin = providerId ? getLoadedChannelPluginForRead(providerId) : undefined;
-  const params = { cfg, plugin, providerId, accountId: requester.accountId };
+  const params = { cfg, plugin, providerId, accountId: requester.accountId, ...options };
   return Array.from(new Set(stripWildcardAllowFrom(resolveOwnerAllowFromList(params))));
 }
 
@@ -101,6 +97,7 @@ export function isConfiguredCommandOwner(
       plugin,
       providerId,
       accountId: requester.accountId,
+      ownerComparison: true,
       ...options,
     }),
   );
@@ -110,6 +107,7 @@ export function isConfiguredCommandOwner(
     accountId: requester.accountId,
     senderId: requester.senderId,
     senderE164: requester.senderE164,
+    ownerComparison: true,
   }).some((sender) => owners.includes(sender));
 }
 
@@ -128,7 +126,6 @@ function resolveCommandOwnerIdentity(requester?: {
     : undefined;
 }
 
-/** Synchronous capture (CLI, update driver); deferred effects keep the original person grant. */
 export function captureCommandOwnerIdentity(
   cfg: OpenClawConfig,
   requester: { channel?: string; accountId?: string; senderId?: string },
@@ -158,11 +155,9 @@ export type PreparedCommandOwnerAuthority = Readonly<{
   source: string | undefined;
   recoveryReference?: Exclude<CommandOwnerAssertion["recoveryReference"], null>;
   isCurrent: (currentCfg: OpenClawConfig) => boolean;
-  /** The original additional person-policy grant, never a substitute for the current check. */
   signal?: AbortSignal;
 }>;
 
-/** Admission and recovery share the original authority owner; final checks never touch SQLite. */
 export async function prepareCommandOwnerAuthority(
   cfg: OpenClawConfig,
   requester:
@@ -192,7 +187,6 @@ export async function prepareCommandOwnerAuthority(
     return Object.freeze({
       source: accepted ? "configured-owner" : undefined,
       recoveryReference: prepared?.recoveryReference,
-      // Live configured admission remains config-owned; an absent durable policy cannot recover.
       isCurrent: (currentCfg: OpenClawConfig) =>
         accepted &&
         (prepared ? prepared.isCurrent() : !reference) &&

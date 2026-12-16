@@ -7,6 +7,7 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
+import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
@@ -15,7 +16,10 @@ import {
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
@@ -44,14 +48,13 @@ export function resolveReplyScheduledToolPolicy(
   });
 }
 
-export function resolveModelFallbackOptions(
+export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  // Only agent-turn jobs pick a model; system-event turns keep the session's fallback policy.
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
-  const modelFallbackAvailability = resolveModelFallbackAvailability({
+  return resolveModelFallbackAvailability({
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
@@ -75,6 +78,26 @@ export function resolveModelFallbackOptions(
           subagentSpawnLineage: run.subagentSpawnLineage,
         }),
   });
+}
+
+export function resolveModelFallbackOptions(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+) {
+  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
+  if (
+    modelFallbackAvailability.kind === "disabled_by_model_override" &&
+    run.modelOverrideSource === "user" &&
+    // A parent can pin a different model on a visible child. Only a direct chat
+    // turn can use the chat picker's backups for that otherwise strict pin.
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+  ) {
+    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
+    if (models.length > 0) {
+      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
+    }
+  }
   return {
     cfg: config,
     provider: run.provider,
@@ -104,7 +127,6 @@ export function buildRunEntrySelection(
   };
 }
 
-/** Prepare the selected candidate's input before placement can bypass local model resolution. */
 export async function resolveRunModelHasVision(params: {
   run: FollowupRun["run"];
   provider: string;
@@ -143,17 +165,13 @@ export async function resolveRunModelHasVision(params: {
   return modelSupportsInput(findModelInCatalog(catalog, provider, model), "image");
 }
 
-/** Project prepared turn facts shared by the CLI and embedded runtime adapters. */
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
   const { turn } = params;
-  // Add guidance after queue summarization so overflow cannot discard it.
   const prompt = isExecCompletionInputProvenance(turn.followupRun.run.inputProvenance)
     ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
-      // One turn can carry several batched results; keep the guidance count-neutral.
       "Treat each completion result above as an internal continuation, not a new user request. " +
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
       "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
-      // A result-required turn rejects silence, so offering it only forces a retry or fallback.
       (resolveFollowupReplyExpectation({
         queued: turn.followupRun,
         config: turn.followupRun.run.config,
@@ -210,7 +228,6 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
   } satisfies Partial<RunEmbeddedAgentInternalParams>;
 }
 
-/** Carry the same session-selected facts while each adapter owns runtime and route overrides. */
 export function buildReplyRunStateParams(run: FollowupRun["run"]) {
   return {
     sessionFile: run.sessionFile,

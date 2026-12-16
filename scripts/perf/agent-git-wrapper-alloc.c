@@ -1,5 +1,5 @@
-// Linux/glibc allocation requests for agent-git-wrapper.py; timing runs omit this preload.
-// cc -shared -fPIC -o /absolute/alloc.so scripts/perf/agent-git-wrapper-alloc.c -ldl
+
+
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -36,18 +36,18 @@ static void emit(void) {
 __attribute__((destructor)) static void finish(void) { emit(); }
 int execve(const char *p, char *const args[], char *const env[]) {
   int (*next)(const char *, char *const[], char *const[]) = dlsym(RTLD_NEXT, "execve");
-  // exec replaces the shell without running its destructor.
+
   emit();
   return next(p, args, env);
 }
 
-// Dash terminates with _exit, including the parent of a non-exec Git probe.
+
 void _exit(int code) {
   emit();
   syscall(SYS_exit_group, code);
   __builtin_unreachable();
 }
 
-// Keep counters private: vfork would let the child's accounting overwrite its parent.
-// This allocation-only run uses fork; its timings are deliberately discarded.
+
+
 pid_t vfork(void) { return fork(); }

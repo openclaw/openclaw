@@ -18,7 +18,6 @@ export type CliReply = {
   kind: CliTurnKind;
 };
 
-// Legacy bindings use ordinary replies as their boundary; announcements may save only a reply.
 export function classifyCliReplies(entries: SessionEntry[], provider: string | undefined) {
   const replies: CliReply[] = [];
   let kind: CliTurnKind = "ordinary";
@@ -48,8 +47,6 @@ export function classifyCliReplies(entries: SessionEntry[], provider: string | u
   return replies;
 }
 
-// A reset closes the chat window: only its retained prefix and later entries belong to it.
-// Compaction does not; summarized turns are still earlier messages in this chat.
 export function resolveResetWindowStart(entries: SessionEntry[]): number {
   const boundaryIndex = entries.findLastIndex((entry) => entry.type === "reset");
   const boundary = entries[boundaryIndex];
@@ -67,7 +64,11 @@ function stoppedPromptKey(message: object): string | undefined {
     : undefined;
 }
 
-/** Keep the opener first in the budget and count a stopped prompt and reply together. */
+function steeredPromptKey(message: object): string | undefined {
+  const runId = readCliTranscriptRunMetadata(message)?.steerTargetRunId;
+  return typeof runId === "string" ? buildRunUserTurnIdempotencyKey(runId) : undefined;
+}
+
 export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }>(
   turns: T[],
   openerId: string | undefined,
@@ -81,10 +82,13 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
       continue;
     }
     const { message } = turn.entry;
+    const steeringKey = steeredPromptKey(message);
     const inputKey =
       message.role === "assistant"
         ? stoppedPromptKey(message)
-        : asOptionalRecord(message)?.idempotencyKey;
+        : steeringKey && exchanges.has(steeringKey)
+          ? steeringKey
+          : asOptionalRecord(message)?.idempotencyKey;
     const key = typeof inputKey === "string" ? inputKey : turn.entry;
     const exchange = exchanges.get(key);
     if (exchange) {
@@ -103,7 +107,6 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
   return turns.filter((turn) => kept.has(turn));
 }
 
-/** Select unseen entries from the already loaded branch; never read the live parent transcript. */
 export function selectCliResumeEntries(
   entries: SessionEntry[],
   binding: CliSessionBinding | undefined,
@@ -111,21 +114,7 @@ export function selectCliResumeEntries(
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
   isRequesterInput: (entry: SessionMessageEntry) => boolean,
-  opening?: { copiedThrough: number; currentUserEntryId?: string },
 ): SessionEntry[] {
-  if (opening) {
-    const laterTurn = entries
-      .slice(opening.copiedThrough + 1)
-      .some(
-        (entry) =>
-          entry.type === "message" &&
-          entry.id !== opening.currentUserEntryId &&
-          (entry.message.role === "user" || entry.message.role === "assistant"),
-      );
-    return laterTurn
-      ? []
-      : entries.filter((entry) => entry.type === "message" && isRequesterInput(entry));
-  }
   const start = resolveCliTranscriptResumeStart({
     entries,
     binding,
@@ -142,7 +131,6 @@ export function selectCliResumeEntries(
 
   const stoppedInputs = new Set<string>();
   const turns: SessionEntry[] = [];
-  // A stopped partial identifies its own prompt, not a queued neighbor.
   for (let i = entries.length - 1; i >= start; i--) {
     const entry = entries[i]!;
     if (entry.type !== "message" || !eligible.has(entry)) {
@@ -156,7 +144,7 @@ export function selectCliResumeEntries(
         turns.push(entry);
       }
     } else if (message.role === "user") {
-      const key = asOptionalRecord(message)?.idempotencyKey;
+      const key = steeredPromptKey(message) ?? asOptionalRecord(message)?.idempotencyKey;
       if (isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key))) {
         turns.push(entry);
       }

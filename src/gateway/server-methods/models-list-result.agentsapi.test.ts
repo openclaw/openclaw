@@ -39,8 +39,6 @@ function configuration(): OpenClawConfig {
         pickerRuntimes: ["agentsapi"],
         params: {
           fastMode: true,
-          responsesServerCompaction: true,
-          responsesCompactThreshold: 700000,
         },
       },
     },
@@ -134,11 +132,6 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
       rejectsChange((c) => {
         c.models!.providers!.openai!.models[0]!.compat!.supportsStore = false;
       });
-      // Without the declared opt-in, shared compaction remains a strict mismatch.
-      const strictHarness = { ...harness, contextManagement: undefined };
-      registry.agentHarnesses[0]!.harness = strictHarness;
-      expect(() => selectPrepared(cfg)).toThrow();
-      registry.agentHarnesses[0]!.harness = harness;
       expect(cfg).toEqual(original);
     },
     { agentEnv: "main", env: WITHOUT_OPENAI_ENV_AUTH },

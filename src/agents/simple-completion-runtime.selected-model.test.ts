@@ -25,6 +25,7 @@ import {
   completionConfig,
   completionContext,
   completionModel,
+  completionModelDefinition,
   startCompletionServer,
 } from "./simple-completion.test-support.js";
 
@@ -119,7 +120,7 @@ module.exports = {
           api,
           baseUrl,
           apiKey: "synthetic-fixture",
-          models: [],
+          models: mode === "agent" ? [completionModelDefinition({ id: "entry" })] : [],
         },
         {
           agents: {
@@ -170,9 +171,7 @@ module.exports = {
         storePath: state.path("unused-session-store.sqlite"),
       };
       if (mode === "worker") {
-        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({
-          boundaryCount: 0,
-        });
+        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({});
         vi.spyOn(sessionEntryRuntime, "readSessionEntryInWorker").mockImplementation(
           async (target) => {
             expect(target).toEqual(sessionTarget);

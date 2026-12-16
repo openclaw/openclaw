@@ -352,7 +352,6 @@ it("rejects stale session instances and clears reactions on replacement and node
 
 it("refuses to add a reaction for a message deleted since the caller's read", async () => {
   await react({ messageId: "message-b" });
-  // The handler read message-a asynchronously; a rewrite removes it before the write.
   await seedMessages("session-a", ["message-b"]);
   await expect(react()).rejects.toThrow(SessionReactionMessageMissingError);
   expect(await react({ remove: true })).toEqual(result([], undefined, false));

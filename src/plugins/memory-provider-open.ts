@@ -14,8 +14,6 @@ import type {
 import { runPluginCleanup } from "./plugin-instance-scope.js";
 import type { MemoryBackendRegistration } from "./registry-contribution-types.js";
 
-/** Caller-bound open steps shared by the slot owner and the passive backends it opens. */
-
 function isValidMemoryProviderCapabilities(
   capabilities: MemoryProviderCapabilities | undefined,
 ): capabilities is MemoryProviderCapabilities {
@@ -39,7 +37,6 @@ export async function waitForMemoryCallerRead(context: MemoryCallerContext): Pro
   context.assertCurrent();
 }
 
-/** Revalidates the caller after open, checks the handle shape, and binds it to its provider. */
 export async function settleMemoryProviderOpen(
   result: MemoryProviderOpenResult,
   providerId: string,
@@ -84,18 +81,12 @@ export async function settleMemoryProviderOpen(
   };
 }
 
-/**
- * Lets the selected slot owner open passive backends under its own open() authority.
- * The owner's context shares the caller's authority object, so access keeps a frozen copy
- * taken before the owner runs. Backend leases the owner leaves open close with its lease.
- */
 export function createMemoryBackendAccess(
   backends: readonly MemoryBackendRegistration[],
   params: MemoryProviderOpenParams,
 ) {
   const caller = params.context;
   const { authority } = caller;
-  // Host-minted audiences are already frozen; every other nested value is copied.
   const callerContext: MemoryCallerContext = Object.freeze({
     authority: Object.freeze(
       authority.kind === "operator"

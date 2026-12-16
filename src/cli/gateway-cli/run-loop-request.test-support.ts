@@ -182,7 +182,6 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
         closing.release();
         await expect(exited).resolves.toBe(0);
       }
-      // The Stop queued behind the restart ends it; the later durable update cannot revive it.
       expect(consumeIntent).toHaveBeenCalledTimes(3);
       expectCallCount(0, restartProcess, writeHandoff);
     });
@@ -308,6 +307,10 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           "Stop did not join update owner",
         );
         replace("replaced runtime while updater is held");
+        // A missing chunk records the replacement after an asynchronous install-complete check.
+        const { getGatewayInstallationReplacement } =
+          await import("../../gateway/stale-install.js");
+        await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
         expect(admissionClosed()).toBe(true);
         expectCallCount(1, captureStop, settle);
         expectCallCount(0, close, runtime.exit);
@@ -415,6 +418,9 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             );
             const replaceInstallation = await loadInstallationReplacement();
             replaceInstallation("replaced runtime");
+            const { getGatewayInstallationReplacement } =
+              await import("../../gateway/stale-install.js");
+            await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
             expect(start).toHaveBeenCalledTimes(phase === "beginBoot" ? 0 : 1);
             expect(runtime.exit).not.toHaveBeenCalled();
             startup.release();
@@ -528,6 +534,9 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             await closing.entered;
           }
           replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
+          const { getGatewayInstallationReplacement } =
+            await import("../../gateway/stale-install.js");
+          await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
           expect(admissionClosed()).toBe(true);
           await closing.entered;
           expect(close).toHaveBeenCalledOnce();

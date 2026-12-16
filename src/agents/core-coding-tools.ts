@@ -1,6 +1,7 @@
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
+import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
 import {
   resolvePromptSkillReadRoots,
   type SkillReadResources,
@@ -32,7 +33,7 @@ import {
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint.js";
 import { createApplyPatchTool } from "./apply-patch.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
@@ -47,7 +48,7 @@ import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
 import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
-import { createReadTool } from "./sessions/tools/read.js";
+import { createReadTool, createSkillRootReadTool } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -63,7 +64,6 @@ const processAction: AgentToolActionDescriptor = Object.freeze({
   operation: "process",
 });
 
-/** Route only selected workspace Skills; their paths never name Gateway files. */
 function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
   skills: SkillReadResources["skills"] | undefined,
@@ -175,7 +175,6 @@ type CoreCodingToolsOptions = {
   includeBaseCodingTools: boolean;
   shellTools: "disabled" | "patch-only" | "full";
   workspaceOnly: boolean;
-  /** Keep participant access within this root, except exact-session attachment reads. */
   strictWorkspaceRoot?: boolean;
   readOnly: boolean;
   sandbox?: SandboxContext;
@@ -191,12 +190,11 @@ type CoreCodingToolsOptions = {
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
-  execDefaults: ExecToolDefaults;
+  execDefaults: RunnerExecToolDefaults;
   processDefaults: ProcessToolDefaults;
   recordToolPrepStage?: (name: string) => void;
 };
 
-/** Materialize only the core file and shell families selected by the runtime owner. */
 export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgentTool[] {
   const spillOwner = options.spillOwner;
   const sandbox = options.sandbox;
@@ -219,10 +217,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       ? undefined
       : (options.skillReadResources?.hostRoots ??
         resolvePromptSkillReadRoots(options.skillsSnapshot));
+  const resolveSelectedSkillRead =
+    options.workspaceOnly && skillReadRoots?.length
+      ? createSkillReadPathResolver(skillReadRoots, [options.codingRoot, options.containmentRoot])
+      : () => undefined;
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
+  const skillReadRootPaths = skillReadRoots?.map((root) => root.directoryPath);
   const hostReadRoots = attachmentReadRoot
-    ? [...(skillReadRoots ?? []), attachmentReadRoot]
-    : skillReadRoots;
+    ? [...(skillReadRootPaths ?? []), attachmentReadRoot]
+    : skillReadRootPaths;
   const needsReadOnlyWorkspaceSkillMounts =
     options.shellTools !== "disabled" || (options.includeBaseCodingTools && options.workspaceOnly);
   const readOnlyWorkspaceSkillMounts =
@@ -237,8 +240,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         }))
       : [];
 
-  // Older external SDK bridges predate pathMappings. Only absence selects
-  // their reconstructed admission; a supplied empty table is authoritative.
   const sandboxFileMounts =
     sandbox &&
     ((options.includeBaseCodingTools && options.workspaceOnly) ||
@@ -253,8 +254,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           relativePathInsideSandboxRoot(sandbox.containerWorkdir, mount.containerRoot) !== null,
       )
     : [];
-  // Declared mount read exceptions do not grant writes or enumeration outside
-  // the container workspace. Both sets reuse the same effective selection.
   const sandboxReadMounts = options.strictWorkspaceRoot
     ? sandboxFileMounts.filter(
         (mount) =>
@@ -312,9 +311,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         operations: listingOperations,
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
       });
-      // Skill-content read exceptions do not grant directory enumeration outside the workspace.
       const guardedLs = guardWorkspaceTool(ls);
-      // Resolve the default directory before the guard as well as execution.
       base.push(
         bindAgentToolReplaySafety(
           sandboxRoot
@@ -336,11 +333,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
         })
-      : createReadTool(options.codingRoot, {
-          maxBytes: resolveAdaptiveReadMaxBytes(options),
-          modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
-          modelHasVision: options.modelHasVision,
-        });
+      : createSkillRootReadTool(
+          options.codingRoot,
+          {
+            maxBytes: resolveAdaptiveReadMaxBytes(options),
+            modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
+            modelHasVision: options.modelHasVision,
+          },
+          resolveSelectedSkillRead,
+        );
     const guarded = options.workspaceOnly
       ? wrapToolWorkspaceRootGuardWithOptions(
           read,
@@ -364,8 +365,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
               },
         )
       : read;
-    // Relative read semantics (including optional daily journals) run before
-    // the guard forwards its checked absolute path to the filesystem reader.
     const wrapped = sandboxRoot
       ? guarded
       : createOpenClawReadTool(guarded, {

@@ -2,11 +2,24 @@ import DOMPurify from "dompurify";
 import { renderToString } from "katex";
 import { rememberRenderedMarkdownMathSource } from "./markdown-math-element.ts";
 import { markdownMathSanitizer } from "./markdown-math-sanitizer.ts";
-import mathStyles from "katex/dist/katex.min.css?inline";
+import mathStyles from "katex/dist/katex.min.css?raw";
 
-const displayMathLayout = `
+const mathFonts = import.meta.glob<string>("/node_modules/katex/dist/fonts/*.woff2", {
+  eager: true,
+  import: "default",
+  query: "?inline",
+});
+
+const mathLayout = `
+/* Keep KaTeX's line breaks between groups and its text baseline inside each viewport. */
+.markdown-math-inline-group {
+  display: inline-grid;
+}
 openclaw-markdown-math[data-display="true"] {
   display: block;
+}
+.markdown-math-inline-group,
+openclaw-markdown-math[data-display="true"] {
   max-width: 100%;
   overflow: auto hidden;
   /* KaTeX lays math out left to right; keep the scroll origin and edge fades aligned. */
@@ -38,15 +51,42 @@ openclaw-markdown-math[data-display="true"] > .katex-display {
 }
 `;
 
-// One lazy sheet serves light-DOM Markdown and shadow-root file previews.
-// Inline CSS stays in the async chunk; adopting it synchronously precedes typesetting.
 let stylesheet: CSSStyleSheet | undefined;
 
 function applyMarkdownMathStyles(root: Node): void {
   if (!stylesheet) {
-    stylesheet = new CSSStyleSheet();
-    // Intrinsic display width keeps both ends reachable; short equations stay centered.
-    stylesheet.replaceSync(mathStyles + displayMathLayout);
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(mathStyles + mathLayout);
+    const faces: FontFace[] = [];
+    for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+      const rule = sheet.cssRules[index];
+      if (!(rule instanceof CSSFontFaceRule)) {
+        continue;
+      }
+      const fontPath = rule.style
+        .getPropertyValue("src")
+        .match(/url\("?(fonts\/[^")]+\.woff2)"?\)/u)?.[1];
+      const data = mathFonts[`/node_modules/katex/dist/${fontPath}`];
+      if (!data) {
+        throw new Error("Missing bundled KaTeX font");
+      }
+      faces.push(
+        new FontFace(
+          rule.style.getPropertyValue("font-family"),
+          Uint8Array.fromBase64(data.slice(data.indexOf(",") + 1)),
+          {
+            style: rule.style.getPropertyValue("font-style"),
+            weight: rule.style.getPropertyValue("font-weight"),
+            display: "block",
+          },
+        ),
+      );
+      sheet.deleteRule(index);
+    }
+    for (const face of faces) {
+      document.fonts.add(face);
+    }
+    stylesheet = sheet;
   }
   for (const target of root instanceof ShadowRoot ? [document, root] : [document]) {
     if (!target.adoptedStyleSheets.includes(stylesheet)) {
@@ -64,22 +104,16 @@ const sanitizeOptions = {
 
 function renderMath(source: string, displayMode: boolean): string {
   try {
-    return (
-      renderToString(source, {
-        displayMode,
-        output: "htmlAndMathml",
-        strict: "ignore",
-        throwOnError: false,
-        trust: false,
-        maxExpand: 1000,
-        maxSize: 10,
-      })
-        // KaTeX's source annotation is redundant for our accessible MathML
-        // branch and would echo untrusted command arguments into the DOM.
-        .replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/gu, "")
-    );
+    return renderToString(source, {
+      displayMode,
+      output: "htmlAndMathml",
+      strict: "ignore",
+      throwOnError: false,
+      trust: false,
+      maxExpand: 1000,
+      maxSize: 10,
+    }).replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/gu, "");
   } catch {
-    // Keep malformed or unexpectedly expensive input visible as literal text.
     return "";
   }
 }
@@ -107,8 +141,18 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   if (!fragment.childNodes.length) {
     return;
   }
-  // Only sanitized generated nodes enter the light DOM. Source remains readable
-  // when rendering fails.
+  const html = fragment.firstElementChild?.lastElementChild;
+  if (!displayMode && html?.classList.contains("katex-html")) {
+    for (const group of Array.from(html.children)) {
+      if (!group.classList.contains("katex-base")) {
+        continue;
+      }
+      const viewport = document.createElement("span");
+      viewport.className = "markdown-math-inline-group";
+      group.replaceWith(viewport);
+      viewport.append(group);
+    }
+  }
   element.replaceChildren(fragment);
   rememberRenderedMarkdownMathSource(element, { source, literal });
 }
