@@ -412,32 +412,35 @@ describe("Telegram recorded session destinations", () => {
     { implicit: true, initialName: "Review an i...", expected: "Invoice review" },
     { implicit: false, initialName: "My accounts", expected: "My accounts" },
     { implicit: false, initialName: "New Thread", expected: "New Thread" },
-  ])("uses Telegram's naming intent for $initialName", async ({ implicit, initialName, expected }) => {
-    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
-    const label = vi
-      .spyOn(replyRuntime, "generateConversationLabel")
-      .mockResolvedValue("Invoice review");
-    onTestFinished(() => label.mockRestore());
-    const bot = await createBot(false, true, cfg, true);
-    const topic = { message_thread_id: 77, is_topic_message: true };
-    await receive(
-      bot,
-      serviceMessage({
-        ...topic,
-        forum_topic_created: {
-          name: initialName,
-          icon_color: 7322096,
-          ...(implicit ? { is_name_implicit: true as const } : {}),
-        },
-      }),
-    );
-    await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
-    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(expected));
-    expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
-    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
-      implicit ? 1 : 0,
-    );
-  });
+  ])(
+    "uses Telegram's naming intent for $initialName",
+    async ({ implicit, initialName, expected }) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      await receive(
+        bot,
+        serviceMessage({
+          ...topic,
+          forum_topic_created: {
+            name: initialName,
+            icon_color: 7322096,
+            ...(implicit ? { is_name_implicit: true as const } : {}),
+          },
+        }),
+      );
+      await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(expected));
+      expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
+        implicit ? 1 : 0,
+      );
+    },
+  );
 
   it("learns reply topic names and restores them after plugin-state reopen", async () => {
     const bot = await createBot(false, true, cfg);

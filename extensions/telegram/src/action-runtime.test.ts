@@ -31,10 +31,7 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import {
-  getTopicMetadata,
-  resolveTelegramDirectTopicNameCacheScope,
-} from "./topic-name-cache.js";
+import { getTopicMetadata, resolveTelegramDirectTopicNameCacheScope } from "./topic-name-cache.js";
 
 describe("Telegram registered action authority and input contracts", () => {
   const fixture = useTelegramHttpFixture();
@@ -236,13 +233,19 @@ describe("Telegram registered action authority and input contracts", () => {
         expect(await getTopicMetadata(chatId, 77, ownerStore)).toBeUndefined();
       }
       await invoke("topic-edit", { chatId, threadId: 77, name: "Explicit topic title" });
-      expect(await getTopicMetadata(chatId, 77, scope)).toMatchObject({ name: "Explicit topic title" });
+      expect(await getTopicMetadata(chatId, 77, scope)).toMatchObject({
+        name: "Explicit topic title",
+      });
       const otherScope = resolveTelegramDirectTopicNameCacheScope(ownerStore, "other");
       expect((await getTopicMetadata(chatId, 77, otherScope))?.name).toBe(
         chatId === "123" ? "Other bot" : undefined,
       );
       expect(
-        await getTopicMetadata(chatId, 77, resolveStorePath(cfg.session?.store, { agentId: "main" })),
+        await getTopicMetadata(
+          chatId,
+          77,
+          resolveStorePath(cfg.session?.store, { agentId: "main" }),
+        ),
       ).toBeUndefined();
     },
   );

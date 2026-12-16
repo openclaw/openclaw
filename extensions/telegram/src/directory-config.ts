@@ -27,7 +27,7 @@ function configuredTelegramTargets(config: TelegramAccountConfig, kind: "group" 
     if (
       !chat ||
       String(chat) !== chatId ||
-      (chat < 0) !== (kind === "group") ||
+      chat < 0 !== (kind === "group") ||
       settings?.enabled === false
     ) {
       continue;
@@ -55,7 +55,10 @@ function configuredTelegramTargets(config: TelegramAccountConfig, kind: "group" 
 }
 
 function normalizeDirectoryPeer(entry: string) {
-  const trimmed = entry.trim().replace(/^(telegram|tg):/i, "").trim();
+  const trimmed = entry
+    .trim()
+    .replace(/^(telegram|tg):/i, "")
+    .trim();
   if (!trimmed || trimmed === "*") {
     return null;
   }

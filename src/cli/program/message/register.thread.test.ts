@@ -46,7 +46,18 @@ describe("registerMessageThreadCommands", () => {
   ])("resolves %s replies to %s before dispatch", async (channel, action) => {
     const target = "room-1:topic:77";
     await createMessageCliProgram("topic-chat|plain-chat").parseAsync(
-      ["message", "thread", "reply", "--channel", channel, "-t", target, "-m", "hello", "--dry-run"],
+      [
+        "message",
+        "thread",
+        "reply",
+        "--channel",
+        channel,
+        "-t",
+        target,
+        "-m",
+        "hello",
+        "--dry-run",
+      ],
       { from: "user" },
     );
     expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({

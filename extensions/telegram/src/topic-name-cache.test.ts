@@ -101,8 +101,12 @@ describe("topic-name-cache", () => {
     await updateTopicMetadata(42001, 77, { name: "Personal" }, secondAccount);
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(getTopicMetadata(42001, 77, firstAccount)).resolves.toMatchObject({ name: "Work" });
-    await expect(getTopicMetadata(42001, 77, secondAccount)).resolves.toMatchObject({ name: "Personal" });
+    await expect(getTopicMetadata(42001, 77, firstAccount)).resolves.toMatchObject({
+      name: "Work",
+    });
+    await expect(getTopicMetadata(42001, 77, secondAccount)).resolves.toMatchObject({
+      name: "Personal",
+    });
   });
 
   it("isolates identical topic coordinates in separate persisted scopes", async () => {
@@ -110,7 +114,11 @@ describe("topic-name-cache", () => {
     await updateTopicMetadata(-100123, 42, { name: "Incidents" }, "second");
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(getTopicMetadata(-100123, 42, "first")).resolves.toMatchObject({ name: "Deployments" });
-    await expect(getTopicMetadata(-100123, 42, "second")).resolves.toMatchObject({ name: "Incidents" });
+    await expect(getTopicMetadata(-100123, 42, "first")).resolves.toMatchObject({
+      name: "Deployments",
+    });
+    await expect(getTopicMetadata(-100123, 42, "second")).resolves.toMatchObject({
+      name: "Incidents",
+    });
   });
 });

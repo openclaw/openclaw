@@ -541,7 +541,10 @@ export const dispatchTelegramMessage = async (
           topicThreadId,
           topicNameScope,
         );
-        if (observed && (observed.implicitName === false || observed.name !== topicNameBeforeLabel)) {
+        if (
+          observed &&
+          (observed.implicitName === false || observed.name !== topicNameBeforeLabel)
+        ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }

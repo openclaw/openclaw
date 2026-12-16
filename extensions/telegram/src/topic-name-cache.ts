@@ -55,7 +55,8 @@ export function resolveTelegramTopicNameCacheScope(params: {
   );
   const scope = resolveStorePath(params.cfg.session?.store, {
     agentId:
-      params.ownerAgentId?.trim() || resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
+      params.ownerAgentId?.trim() ||
+      resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
   });
   return params.direct ? resolveTelegramDirectTopicNameCacheScope(scope, accountId) : scope;
 }

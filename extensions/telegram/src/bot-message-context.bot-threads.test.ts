@@ -79,11 +79,7 @@ async function createTopic(cfg: OpenClawConfig, creatorToken?: string) {
     ...(creatorToken ? { token: creatorToken } : {}),
   });
   await expect(
-    getTopicMetadata(
-      groupChat.id,
-      99,
-      resolveStorePath(cfg.session?.store, { agentId: "main" }),
-    ),
+    getTopicMetadata(groupChat.id, 99, resolveStorePath(cfg.session?.store, { agentId: "main" })),
   ).resolves.toMatchObject({
     creatorUserId: creatorToken ? 123456789 : telegramBotInfoForTest.id,
   });

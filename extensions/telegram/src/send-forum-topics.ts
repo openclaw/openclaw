@@ -57,58 +57,55 @@ export async function editForumTopicTelegram(
     throw new Error("Telegram forum topic update requires a name or iconCustomEmojiId");
   }
 
-  return withTelegramMessageAction(
-    chatIdInput,
-    messageThreadIdInput,
-    opts,
-    async (context) => {
-      const { api, chatId, messageId: messageThreadId, request } = context;
-      const general =
-        messageThreadId === TELEGRAM_GENERAL_TOPIC_ID &&
-        resolveTelegramTargetChatType(chatId) === "group";
-      const options = { shouldLog: (err: unknown) => !isTelegramTopicNotModifiedError(err) };
-      try {
-        if (general) {
-          if (!trimmedName || trimmedIconCustomEmojiId !== undefined) {
-            throw new Error("Telegram General only supports renaming. Provide a name without an icon.");
-          }
-          await request(
-            () => api.editGeneralForumTopic(chatId, trimmedName),
-            "editGeneralForumTopic",
-            options,
-          );
-        } else {
-          const payload = {
-            ...(trimmedName ? { name: trimmedName } : {}),
-            ...(trimmedIconCustomEmojiId !== undefined
-              ? { icon_custom_emoji_id: trimmedIconCustomEmojiId }
-              : {}),
-          };
-          await request(
-            () => api.editForumTopic(chatId, messageThreadId, payload),
-            "editForumTopic",
-            options,
+  return withTelegramMessageAction(chatIdInput, messageThreadIdInput, opts, async (context) => {
+    const { api, chatId, messageId: messageThreadId, request } = context;
+    const general =
+      messageThreadId === TELEGRAM_GENERAL_TOPIC_ID &&
+      resolveTelegramTargetChatType(chatId) === "group";
+    const options = { shouldLog: (err: unknown) => !isTelegramTopicNotModifiedError(err) };
+    try {
+      if (general) {
+        if (!trimmedName || trimmedIconCustomEmojiId !== undefined) {
+          throw new Error(
+            "Telegram General only supports renaming. Provide a name without an icon.",
           );
         }
-      } catch (err) {
-        if (!isTelegramTopicNotModifiedError(err)) {
-          throw err;
-        }
+        await request(
+          () => api.editGeneralForumTopic(chatId, trimmedName),
+          "editGeneralForumTopic",
+          options,
+        );
+      } else {
+        const payload = {
+          ...(trimmedName ? { name: trimmedName } : {}),
+          ...(trimmedIconCustomEmojiId !== undefined
+            ? { icon_custom_emoji_id: trimmedIconCustomEmojiId }
+            : {}),
+        };
+        await request(
+          () => api.editForumTopic(chatId, messageThreadId, payload),
+          "editForumTopic",
+          options,
+        );
       }
-      const changes = {
-        ...(trimmedName ? { name: trimmedName } : {}),
-        ...(trimmedIconCustomEmojiId !== undefined
-          ? { iconCustomEmojiId: trimmedIconCustomEmojiId }
-          : {}),
-      };
-      await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
-        (err: unknown) => {
-          logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
-        },
-      );
-      return { ok: true as const, chatId, messageThreadId, ...changes };
-    },
-  );
+    } catch (err) {
+      if (!isTelegramTopicNotModifiedError(err)) {
+        throw err;
+      }
+    }
+    const changes = {
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(trimmedIconCustomEmojiId !== undefined
+        ? { iconCustomEmojiId: trimmedIconCustomEmojiId }
+        : {}),
+    };
+    await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
+      (err: unknown) => {
+        logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
+      },
+    );
+    return { ok: true as const, chatId, messageThreadId, ...changes };
+  });
 }
 
 export async function renameForumTopicTelegram(

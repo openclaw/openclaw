@@ -22,10 +22,7 @@ import {
   resolveTelegramPollActionGateState,
 } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
-import {
-  readTelegramMessageEffectId,
-  TELEGRAM_FORUM_TOPIC_ICON_COLORS,
-} from "./action-params.js";
+import { readTelegramMessageEffectId, TELEGRAM_FORUM_TOPIC_ICON_COLORS } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import { parseTelegramTarget } from "./targets.js";
@@ -149,7 +146,8 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         properties: {
           iconCustomEmojiId: Type.Optional(
             Type.String({
-              description: "Telegram topic emoji ID. Use an empty string to remove it when editing.",
+              description:
+                "Telegram topic emoji ID. Use an empty string to remove it when editing.",
             }),
           ),
         },
