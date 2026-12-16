@@ -4,6 +4,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
 
 afterEach(() => {
@@ -39,6 +40,14 @@ function createHook(enabled = true) {
         agentId: "main",
         trigger: "heartbeat",
         workspaceDir: ".",
+        ...(context.trigger === "cron"
+          ? {
+              scheduledJob: {
+                id: "dreaming",
+                systemDeclaration: MANAGED_DREAMING_DECLARATION_KEY,
+              },
+            }
+          : {}),
         ...context,
       },
     );
@@ -69,5 +78,6 @@ it.each(["heartbeat", "cron"] as const)(
 it("requires a supported trigger and the managed dreaming token", async () => {
   const beforeReply = createHook();
   expect(await beforeReply({ trigger: "user" })).toBeUndefined();
+  expect(await beforeReply({ trigger: "cron", scheduledJob: undefined })).toBeUndefined();
   expect(await beforeReply({ trigger: "cron" }, "ordinary reminder")).toBeUndefined();
 });

@@ -4,10 +4,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as fixtureConfig from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readScheduledHookJob } from "../cron/execution-context-registry.js";
 import { createTestPluginServiceScheduler } from "../plugin-sdk/plugin-test-api.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { prepareDreamingCronRun } from "../test-utils/dreaming-hook.test-support.js";
 import { createHookRunner } from "./hooks.js";
 import {
   createLazyPluginRuntime,
@@ -54,6 +57,8 @@ it("keeps successor sweeps and diary publication owned after another registratio
   const instances: PluginInstance[] = [];
   const stops: Array<() => Promise<void>> = [];
   const completion = createDeferredCore<{ text: string }>();
+  const completionStarted = createDeferredCore<void>();
+  let sweepSequence = 0;
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const config: OpenClawConfig = {
     agents: { entries: { main: { workspace: state.workspaceDir } } },
@@ -66,7 +71,10 @@ it("keeps successor sweeps and diary publication owned after another registratio
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const load = () => {
     const subagent = {
-      complete: vi.fn(() => completion.promise),
+      complete: vi.fn(() => {
+        completionStarted.resolve();
+        return completion.promise;
+      }),
       forkSession: vi.fn(async () => ({ text: "" })),
       runForkedTurn: vi.fn(async () => ({
         status: "refused" as const,
@@ -128,11 +136,25 @@ it("keeps successor sweeps and diary publication owned after another registratio
       subagent,
       start: () => service.start(context),
       stop,
-      sweep: () =>
-        runner.runBeforeAgentReply(
-          { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
-          { trigger: "cron", agentId: "main", workspaceDir: state.workspaceDir },
-        ),
+      sweep: async () => {
+        const admission = await prepareDreamingCronRun({
+          config,
+          runId: `dreaming-reload-${++sweepSequence}`,
+        });
+        try {
+          return await runner.runBeforeAgentReply(
+            { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
+            {
+              trigger: "cron",
+              agentId: "main",
+              workspaceDir: state.workspaceDir,
+              scheduledJob: readScheduledHookJob(admission.preparedRunAdmission),
+            },
+          );
+        } finally {
+          admission.release();
+        }
+      },
     };
   };
   try {
@@ -156,7 +178,17 @@ it("keeps successor sweeps and diary publication owned after another registratio
       path.join(state.workspaceDir, "memory", `${new Date().toISOString().slice(0, 10)}.md`),
       "- The violet telescope belongs on the library roof.\n",
     );
-    await expect(successor.sweep()).resolves.toMatchObject({ handled: true });
+    let sweepSettled = false;
+    const sweeping = successor.sweep().then((result) => {
+      sweepSettled = true;
+      return result;
+    });
+    await awaitGateBeforeSettlement(
+      completionStarted.promise,
+      sweeping,
+      "sweep ended before its completion started",
+    );
+    expect(sweepSettled).toBe(false);
     expect(successor.subagent.complete).toHaveBeenCalled();
     expect(initial.subagent.complete).not.toHaveBeenCalled();
     expect(inspection.subagent.complete).not.toHaveBeenCalled();
@@ -168,7 +200,8 @@ it("keeps successor sweeps and diary publication owned after another registratio
     expect(stopped).toBe(false);
     const text = "The violet telescope gathered constellations above the library.";
     completion.resolve({ text });
-    await stopping;
+    await Promise.all([stopping, expect(sweeping).resolves.toMatchObject({ handled: true })]);
+    expect(sweepSettled).toBe(true);
     stops.pop();
     await expect(successor.instance.dispose()).resolves.toEqual({ errors: [] });
     expect(await fs.readFile(path.join(state.workspaceDir, "DREAMS.md"), "utf8")).toContain(text);

@@ -8,11 +8,7 @@ import {
   resolveMemoryDeepDreamingConfig,
   resolveMemoryDreamingWorkspaces,
 } from "openclaw/plugin-sdk/memory-core-host-status";
-import type {
-  OpenClawPluginApi,
-  PluginHookAgentContext,
-  PluginServiceSchedulerV1,
-} from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -65,7 +61,11 @@ function formatRepairSummary(repair: {
 
 async function runShortTermDreamingPromotion(params: {
   runInBackground?: DreamNarrativeRequest["runInBackground"];
-  invocation?: PluginHookAgentContext["hookInvocation"];
+  invocation?: Readonly<{
+    signal?: AbortSignal;
+    assertActive(): void;
+    waitFor?<T>(operation: () => Promise<T>): Promise<T>;
+  }>;
   reportFailure?: boolean;
   agentId?: string;
   workspaceDir?: string;
