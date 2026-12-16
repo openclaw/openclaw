@@ -9,6 +9,7 @@ import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
+import { waitForExecYieldWake } from "../../bash-process-registry.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -261,9 +262,31 @@ export class SessionFollowupCompletion<
     if (this.execution.runId !== runId) {
       throw new Error("Followup terminal execution was replaced.");
     }
-    if (reply.status === "ok" && reply.yielded && this.cohort) {
-      this.execution.yielded = true;
-      return { kind: "yielded" };
+    if (reply.status === "ok" && reply.yielded) {
+      const command =
+        !this.cohort &&
+        "requesterSessionKey" in this.request &&
+        this.request.requesterSessionKey === this.request.targetSessionKey &&
+        waitForExecYieldWake(runId, this.request.targetSessionKey);
+      if (command) {
+        void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
+          if (this.ownsExecution(runId)) {
+            this.result.resolve(
+              completed
+                ? { status: "ok", terminalReply: { disposition: "silent" } }
+                : {
+                    status: "error",
+                    error:
+                      "The command did not resume the chat. Check its result before running it again.",
+                  },
+            );
+          }
+        });
+      }
+      if (this.cohort || command) {
+        this.execution.yielded = true;
+        return { kind: "yielded" };
+      }
     }
     const result: FollowupReply =
       reply.status === "ok" && reply.yielded
