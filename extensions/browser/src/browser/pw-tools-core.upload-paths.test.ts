@@ -5,6 +5,7 @@ import {
   getPwToolsCoreSessionMocks,
   installPwToolsCoreTestHooks,
   setPwToolsCoreCurrentPage,
+  setPwToolsCoreCurrentRefLocator,
 } from "./pw-tools-core.test-harness.js";
 
 const pathMocks = vi.hoisted(() => ({
@@ -64,6 +65,7 @@ describe("armFileUploadViaPlaywright upload path validation", () => {
     vi.clearAllMocks();
     page = fileChooserPage();
     setPwToolsCoreCurrentPage(page.currentPage);
+    setPwToolsCoreCurrentRefLocator(page.refLocator);
     interactionMocks.clickViaPlaywright.mockReset().mockResolvedValue(undefined);
     pathMocks.resolveStrictExistingUploadPaths.mockResolvedValue({
       ok: true,
@@ -158,6 +160,35 @@ describe("armFileUploadViaPlaywright upload path validation", () => {
     expect(page.press).not.toHaveBeenCalled();
     expect(page.fileChooser.setFiles).not.toHaveBeenCalled();
     expect(page.listenerCount()).toBe(0);
+  });
+
+  it.each(["frame", "document"] as const)(
+    "refuses a chooser from another %s than the clicked element",
+    async (mismatch) => {
+      if (mismatch === "frame") {
+        page.chooserInput.ownerFrame.mockResolvedValue({});
+      } else {
+        page.chooserInput.evaluate.mockResolvedValue(false);
+      }
+      interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+
+      await expect(startUpload("e12")).rejects.toThrow(
+        "File chooser did not open from the clicked element's page",
+      );
+      expect(page.fileChooser.setFiles).not.toHaveBeenCalled();
+      expect(page.press).toHaveBeenCalledExactlyOnceWith("Escape");
+      expect(page.clicked.dispose).toHaveBeenCalledOnce();
+      expect(page.listenerCount()).toBe(0);
+    },
+  );
+
+  it("fills a chooser opened by the clicked element", async () => {
+    interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+
+    await startUpload("e12");
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    expect(page.chooserInput.evaluate).toHaveBeenCalledWith(expect.any(Function), page.clicked);
+    expect(page.clicked.dispose).toHaveBeenCalledOnce();
   });
 
   it("bounds file assignment by the same request deadline", async () => {
