@@ -567,6 +567,21 @@ it("automatically includes unchanged dictation only on eligible sessions", async
   expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(KeyboardEvent), "audio");
   renderComposerInto(view.container, { ...view.props, sending: true });
   expect(status()).toBe("");
+  view.textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+  );
+  expect(view.props.onSend).toHaveBeenCalledTimes(1);
+  expect(state.presentation.recording?.audio).toBe("audio");
+  renderComposerInto(view.container, {
+    ...view.props,
+    sending: true,
+    submitPending: true,
+    canSend: false,
+  });
+  view.textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+  );
+  expect(state.presentation.queuedSubmit).toBeNull();
   renderComposerInto(view.container, { ...view.props, sending: false });
   expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
   renderComposerInto(view.container, {
@@ -585,6 +600,12 @@ it("automatically includes unchanged dictation only on eligible sessions", async
   connectedOwner = false;
   renderComposerInto(view.container, { ...view.props, selectedSession: { ...selectedSession } });
   expect(status()).toContain(t("chat.composer.dictationAudioUnavailable"));
+  renderComposerInto(view.container, { ...view.props, sending: true, draft: "Follow-up" });
+  view.textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+  );
+  expect(view.props.onSend).toHaveBeenCalledTimes(2);
+  expect(view.props.onSend).toHaveBeenLastCalledWith(undefined, expect.any(KeyboardEvent));
 });
 
 it("discards audio on edit even if the original transcript is typed back", async () => {

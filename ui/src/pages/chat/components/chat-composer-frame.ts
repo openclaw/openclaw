@@ -317,12 +317,20 @@ export function createChatComposerContext(
     state.skillMenu.reset();
   };
 
+  // The recording keeps its draft until acknowledgment. A second Enter must not
+  // submit or queue that same draft as a text follow-up.
+  const pendingRecording = props.sending && currentRecording?.audio ? currentRecording : undefined;
   const submitDraft = (
     draft: string,
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
+    if (
+      state.composerDraftScope !== draftScope ||
+      recalling() ||
+      draft === pendingRecording?.transcript ||
+      !canSubmitDraft(draft)
+    ) {
       return false;
     }
     state.composerComposing = false;
@@ -368,7 +376,7 @@ export function createChatComposerContext(
     visibleDraft,
     canSubmitDraft,
     submitDraft,
-    supportsRecording,
+    supportsRecording || Boolean(pendingRecording),
   );
 
   const acceptPrediction = () => {
