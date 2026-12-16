@@ -6,6 +6,10 @@ import { readConfigMachineStateRowInDatabase } from "../state/config-machine-sta
 import type { DefaultProactiveJobReceipt } from "./proactive-job-receipt.types.js";
 export type { DefaultProactiveJobReceipt } from "./proactive-job-receipt.types.js";
 
+export function proactiveOptInKey(storeKey: string, jobId: string) {
+  return `automation-opt-in:${storeKey}:${jobId}`;
+}
+
 export function isProactiveJobMigrationPending(
   receipt: DefaultProactiveJobReceipt | undefined,
   jobId: string,

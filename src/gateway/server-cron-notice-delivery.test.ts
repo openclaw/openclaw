@@ -196,3 +196,21 @@ it("declines the private notice and repair turn when the recorded conversation n
     handoff.mockRestore();
   }
 });
+
+it("posts an upgrade question once without starting a model turn on retry", async () => {
+  const { job, resolver } = await createNoticeFixture();
+  using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+  const text = "Do you want to turn Proactive check back on?";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(
+      await resolver.enqueueSessionEvent(text, {
+        agentId: "main",
+        sessionKey: SESSION,
+        jobId: job.id,
+        noticeOnlyKey: `cron-proactive-opt-in:${job.id}`,
+      }),
+    ).toEqual({ ok: true });
+  }
+  expect(await shownNoticeRoles(SESSION, text)).toEqual(["assistant"]);
+  expect(handoff).not.toHaveBeenCalled();
+});

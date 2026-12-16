@@ -140,11 +140,23 @@ openclaw automations list --all
 openclaw automations enable <job-id>
 ```
 
-Once enabled, it runs every 30 minutes unless the provider supplies a different
-initial cadence, uses the agent's main conversation, waits for idle execution,
-and delivers to a resolved owner DM. The job skips an explicitly empty scratch
-checklist; missing scratch still runs. Edit its schedule, prompt, model, or
-delivery like any other automation.
+Starting with **2026.12.1**, fresh installs leave this check off. Earlier
+versions could turn it on during setup. On the first start after this update,
+OpenClaw pauses enabled built-in checks, including customized ones, before
+running missed jobs. It asks the owner whether to turn the check back on.
+Without an explicit opt-in, it stays off. Later restarts respect your choice.
+Separately created jobs are unaffected.
+
+To review your checks, open **Automations** or run
+`openclaw automations list --all`. To stop it without deleting its settings,
+run `openclaw automations disable <job-id>`.
+
+When enabled, the check can use your model allowance even if you send no
+messages. It runs in the agent's main conversation every 30 minutes unless
+the provider supplies a different initial interval. It waits for idle execution
+and sends updates to a resolved owner DM. An explicitly empty scratch checklist
+skips the check, but a missing checklist does not. A silent `NO_REPLY` can still
+cost tokens.
 
 Provisioning happens once. Gateway startup and config reload do not create the
 job, and deleting it remains a lasting choice. Other agents need their own

@@ -12,6 +12,7 @@ export type CronRunRecoveryInput = {
 
 export type CronRunRecoveryOutcome = {
   jobs: CronJob[];
+  proactiveNotices?: { jobId: string; key: string; agentId: string }[];
   removedJobIds: string[];
   interruptedRuns: InterruptedStartupRun[];
   notifications: CronNotificationIntent[];
