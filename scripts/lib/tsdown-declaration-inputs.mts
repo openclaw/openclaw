@@ -3,6 +3,7 @@ import path from "node:path";
 import type { BuildContext } from "tsdown";
 import { portableRelativePath } from "./build-artifact-cache.mts";
 import { createDeclarationInputBoundary } from "./local-check-runtime.mts";
+import { readDeclarationBuildInputs } from "./tsdown-declaration-boundary.mts";
 
 export type NativeDeclarationScratch = { stage: string; configFile: string };
 
@@ -98,7 +99,6 @@ export function createDeclarationInputCapture(name: string) {
       return;
     }
     const request: { roots: string[] } = JSON.parse(fs.readFileSync(file, "utf8"));
-    const { readDeclarationBuildInputs } = await import("./tsdown-declaration-boundary.mts");
     const compilation = readDeclarationBuildInputs(options);
     if (request.roots.some((root) => !compilation.roots.has(boundary.resolve(root)))) {
       throw new Error(`Incomplete compiler membership for ${name}`);
