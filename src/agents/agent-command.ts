@@ -25,6 +25,7 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sessionDeliveryChannel, type DeliveryContext } from "../utils/delivery-context.read.js";
 import {
   executionIdentity,
+  applyExecutionGrantToolCeiling,
   prepareAgentCommandExecutionIdentity,
   sanitizePublicAgentCommandIngressOpts,
   type AgentCommandAdmissionIngress,
@@ -402,6 +403,7 @@ async function agentCommandInternalOwned(
           ingress: admissionIngress,
           lifecycleGeneration,
         });
+        opts = applyExecutionGrantToolCeiling(opts, preparedRunAdmission);
         return await runAcpAgentCommand({
           ...preparedContext,
           deps: resolvedDeps,
@@ -492,6 +494,7 @@ async function agentCommandInternalOwned(
         ingress: admissionIngress,
       });
       preparedRunAdmission = admission;
+      opts = applyExecutionGrantToolCeiling(opts, admission);
       sessionEntry = attemptPrepared.sessionEntry;
       if (attemptPrepared.sessionId !== runOwnedSessionId) {
         runOwnedSessionId = attemptPrepared.sessionId;

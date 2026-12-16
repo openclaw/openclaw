@@ -16,7 +16,9 @@ import type { SkillLibraryAuthoringCapability } from "../skills/library/authorin
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { decideSessionExecutionGrant } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { applyExecutionGrantToolCeiling } from "./agent-command-execution-identity.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
@@ -27,6 +29,7 @@ import {
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
+import { gateEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import {
   participationDisablesCodeMode,
   selectSessionToolPolicyDigest,
@@ -768,6 +771,30 @@ it("lists one tool set for a run allowlist and a per-sender deny, and refuses th
   expect((await guestFetch.execute("fetch", { url: "https://example.com" })).details).toMatchObject(
     { gated: true },
   );
+});
+
+it("keeps the tool list for a request from a read-only session and refuses its exec calls", async () => {
+  const { operator } = await webchatSession();
+  const ceiling = applyExecutionGrantToolCeiling(
+    { message: "" },
+    { executionGrant: decideSessionExecutionGrant({ senderPermissionMode: "read-only" }) },
+  );
+  const normal = createOpenClawCodingTools(operator);
+  const narrowed = gateEmbeddedAttemptToolsAllow(
+    createOpenClawCodingTools({ ...operator, runtimeToolAllowlist: ceiling.toolsAllow }),
+    ceiling.toolsAllow,
+  );
+  expect(surface(narrowed)).toEqual(surface(normal));
+  const exec = narrowed.find((tool) => tool.name === "exec")!;
+  expect(isAgentToolExecutionAvailable(exec)).toBe(false);
+  expect((await exec.execute("exec", { command: "true" })).details).toMatchObject({ gated: true });
+  expect(isAgentToolExecutionAvailable(narrowed.find((tool) => tool.name === "read")!)).toBe(true);
+  expect(isAgentToolExecutionAvailable(normal.find((tool) => tool.name === "exec")!)).toBe(true);
+  const userTurnOpts = applyExecutionGrantToolCeiling(
+    { message: "" },
+    { executionGrant: decideSessionExecutionGrant({}) },
+  );
+  expect(userTurnOpts.toolsAllow).toBeUndefined();
 });
 
 it("lists one MCP tool set for a per-sender deny, and refuses the denied sender's call", async () => {

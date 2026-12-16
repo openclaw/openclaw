@@ -106,3 +106,23 @@ describe.each(Object.entries(admissionEntries))("%s admission", (_entry, prepare
     },
   );
 });
+
+it.each([
+  { sender: "read-only", target: undefined, ceiling: "read-only" },
+  { sender: "read-only", target: "full", ceiling: "read-only" },
+  { sender: "guarded", target: "workspace", ceiling: "guarded" },
+  { sender: "workspace", target: "read-only", ceiling: undefined },
+  { sender: "read-only", target: "read-only", ceiling: undefined },
+  { sender: "full", target: "read-only", ceiling: undefined },
+  { sender: undefined, target: "full", ceiling: undefined },
+] as const)(
+  "runs a $sender sender's request in a $target target under ceiling $ceiling",
+  ({ sender, target, ceiling }) => {
+    const grant = decideSessionExecutionGrant({
+      permissionMode: target,
+      senderPermissionMode: sender,
+    });
+    expect(grant.permissionMode).toBe(target);
+    expect(grant.permissionCeiling).toBe(ceiling);
+  },
+);

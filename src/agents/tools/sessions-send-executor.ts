@@ -28,6 +28,7 @@ import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
+import { resolveSenderPermissionCeiling } from "../session-permission-mode.js";
 import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
@@ -466,6 +467,18 @@ export async function executeSessionsSend(
       ) {
         dispatchMessage = `${formatSystemTurnPrompt(RESTART_RECOVERY_INTERRUPTION_NOTE)}\n\n${dispatchMessage}`;
       }
+      // A restricted sender's request runs as its own turn in a broader target, never folded
+      // into a running turn or a later turn's system events. Own children are unchanged.
+      const senderMode = opts?.sessionPermissionPolicy?.mode;
+      const senderCeiling =
+        targetSessionEntry?.spawnedBy === requesterSession.canonicalKey || mode === "resume"
+          ? undefined
+          : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
+      if (senderCeiling && senderMode) {
+        dispatchMessage = `${formatSystemTurnPrompt(
+          `This request came from session ${requesterSession.canonicalKey}, which runs in ${PERMISSION_MODE_LABELS[senderMode]}. Tools that change things or run commands are unavailable for this request; the user can ask you directly.`,
+        )}\n\n${dispatchMessage}`;
+      }
       const source = {
         agentId: requesterSession.agentId,
         sessionKey: requesterSession.canonicalKey,
@@ -551,7 +564,9 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
-        if (mode === "notify") {
+        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        const deliveryMode = senderCeiling ? "followup" : mode;
+        if (deliveryMode === "notify") {
           return await notifySessionsSendSession({
             message,
             inputProvenance,
@@ -584,7 +599,7 @@ export async function executeSessionsSend(
           });
         }
         if (
-          mode === "resume" ||
+          deliveryMode === "resume" ||
           (mode === undefined &&
             resumeCaller &&
             !targetAcpMeta &&
@@ -613,18 +628,19 @@ export async function executeSessionsSend(
           }
           return attempt.result;
         }
-        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
           callGateway: communication.callGateway,
           runId,
-          mode,
+          mode: deliveryMode,
+          ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
-          allowActiveRunQueueDelivery: !sameSession && (timeoutSeconds === 0 || ownChild),
+          allowActiveRunQueueDelivery:
+            !senderCeiling && !sameSession && (timeoutSeconds === 0 || ownChild),
           expectedSessionId,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
@@ -727,3 +743,10 @@ export async function executeSessionsSend(
     },
   });
 }
+
+const PERMISSION_MODE_LABELS = {
+  "read-only": "Read only",
+  guarded: "Guarded",
+  workspace: "Workspace",
+  full: "Full access",
+} as const;

@@ -102,6 +102,28 @@ request. Keep target tools and instructions appropriate for incoming requests;
 use separate Gateways for strong isolation. See [Security trust model](/gateway/security/trust-model).
 </Warning>
 
+### Requests from a narrower session
+
+When a session in **Read only**, **Guarded**, or **Workspace** sends to a session
+with broader permissions, the target answers that request as its own turn under
+the sender's limit:
+
+- The send still succeeds. The target sees a short note that says which session
+  asked and that tools which change things or run commands are unavailable for
+  this request.
+- The target keeps its tool list. Calls to `read`, `ls`, web search and fetch,
+  memory reads, session list and history, skill reads, and tool search work;
+  other calls return the usual "not allowed" result. Guarded and Workspace
+  senders get the same read-only set.
+- `mode: "steer"` and `mode: "notify"` arrive as a separate queued turn instead of
+  joining the target's running turn.
+- A run interrupted by a Gateway restart resumes under the same limit.
+- The user's own next message to the target, sends from Full access sessions or
+  sessions with no mode, and sends to the sender's own child sessions are
+  unchanged.
+- Native tools of an external agent runtime that runs with its own permissions
+  are not covered by this limit.
+
 ## `tools.sessions`
 
 Controls which sessions can be targeted by the session tools (`sessions_list`, `sessions_history`, `sessions_search`, `sessions_send`, `session_status`).

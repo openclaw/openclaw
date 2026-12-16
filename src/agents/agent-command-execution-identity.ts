@@ -1,6 +1,7 @@
 import type { ExecutionIdentityAdmissionFacts } from "../audit/execution-identity-admission.js";
 import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
+import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../infra/agent-run-terminal-writes.js";
@@ -26,6 +27,7 @@ import {
   type AgentCommandIngressOpts,
   type AgentCommandOpts,
 } from "./command/types.js";
+import { SENDER_CEILING_TOOLS } from "./session-permission-mode.js";
 
 export type AgentCommandAdmissionIngress = ExecutionIdentityAdmissionFacts["ingress"];
 
@@ -117,6 +119,7 @@ export function prepareAgentCommandExecutionIdentity(params: {
       permissionMode: prepared.sessionEntry?.permissionMode,
       sessionRoot: prepared.sessionEntry?.sessionRoot,
       operatorAuthority: opts.operatorAuthority,
+      senderPermissionMode: opts.senderPermissionMode,
     }),
     onAdmitted: opts.onAdmittedRunContext,
   };
@@ -140,6 +143,22 @@ export function prepareAgentCommandExecutionIdentity(params: {
       await drainAgentRunTerminalWrites(admission.operationalRunInstance).finally(admission.close);
     },
   });
+}
+
+/**
+ * A request from a narrower session keeps the session's tool list; calls outside the ceiling
+ * are refused by the per-turn tool gate. Every runtime reads its allowlist from these opts.
+ */
+export function applyExecutionGrantToolCeiling(
+  opts: AgentCommandOpts,
+  admission: { executionGrant?: ExecutionGrant },
+): AgentCommandOpts {
+  return admission.executionGrant?.permissionCeiling
+    ? {
+        ...opts,
+        toolsAllow: intersectSessionEventToolsAllow(opts.toolsAllow, SENDER_CEILING_TOOLS),
+      }
+    : opts;
 }
 
 export function sanitizePublicAgentCommandIngressOpts(

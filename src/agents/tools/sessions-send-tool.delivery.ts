@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -173,6 +174,8 @@ type SessionsSendDeliveryParams = {
     close: () => void;
   }>;
   mode?: "steer" | "followup";
+  /** Mode of a restricted sender whose request the target must run within. */
+  senderPermissionMode?: SessionPermissionMode;
 };
 
 export type SessionsSendStart =
@@ -433,6 +436,9 @@ export async function startSessionsSendAgentRun(
               sessionKey: caller.sessionKey,
               runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
+              ...(params.senderPermissionMode
+                ? { senderPermissionMode: params.senderPermissionMode }
+                : {}),
             },
           }
         : {}),

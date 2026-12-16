@@ -928,3 +928,54 @@ it("recovers a current owner certificate independently of the linked profile's r
       setOpenClawIdTunnelPrincipalLookup(undefined);
     }
   }));
+
+it.for([true, false])(
+  "resumes a run from a restricted sender under its saved ceiling (ceiling=%s)",
+  (restricted) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const target = { agentId: "main", sessionKey: "agent:main:ceiling-resume" };
+      replaceSessionEntrySync(target, {
+        sessionId: "ceiling-resume",
+        updatedAt: 110,
+        lifecycleRunId: "predecessor",
+        startedAt: 110,
+      });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          sourceRunId: "predecessor",
+          operatorSource: restricted
+            ? { ...recordedRestartSource, permissionCeiling: "read-only" }
+            : recordedRestartSource,
+        },
+      });
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+        id: "ceiling-resume-input",
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+        cancel: () => false,
+      });
+      try {
+        await resumeMarkedSessions({
+          context: {
+            ...createContext([], () => cfg),
+            restartResumeWindows: { main: [{ startedAt: 100, endedAt: 200 }] },
+          },
+          signal: new AbortController().signal,
+          log: { warn() {} },
+        });
+        expect(enqueue).toHaveBeenCalledOnce();
+        const resumed = enqueue.mock.calls[0]![1].expectedTarget!;
+        if (restricted) {
+          expect(resumed.toolsAllow).toContain("read");
+          expect(resumed.toolsAllow).not.toContain("exec");
+        } else {
+          expect(resumed.toolsAllow).toBeUndefined();
+        }
+      } finally {
+        enqueue.mockRestore();
+      }
+    }),
+);

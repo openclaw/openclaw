@@ -41,6 +41,7 @@ import {
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
 import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
+import { resolveSenderPermissionCeiling } from "./session-permission-mode.js";
 
 type OperatorModelSelection = ModelRef & {
   cyberAccessProgram?: CyberAccessProgram;
@@ -63,17 +64,28 @@ export type AdmittedRunContext = Readonly<{
 export type ExecutionGrant = Readonly<{
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
+  /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */
+  permissionCeiling?: SessionPermissionMode;
 }>;
 
-/** A session turn's grant: an invited participant's run stays in the root of its source. */
+/**
+ * A session turn's grant: an invited participant's run stays in the root of its source, and a
+ * request from a narrower session runs under that session's mode.
+ */
 export function decideSessionExecutionGrant(params: {
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  senderPermissionMode?: SessionPermissionMode;
 }): ExecutionGrant {
+  const permissionCeiling = resolveSenderPermissionCeiling(
+    params.senderPermissionMode,
+    params.permissionMode,
+  );
   return {
     permissionMode: params.permissionMode,
     sessionRoot: params.operatorAuthority?.participationCeiling?.source?.root ?? params.sessionRoot,
+    ...(permissionCeiling ? { permissionCeiling } : {}),
   };
 }
 
