@@ -441,7 +441,7 @@ export function createKnowledgeService(
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<
-                string | { sourceHash?: string; pendingDates: string[] }
+                string | { sourceHash?: string; pendingDates: [string, number][] }
               >(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
@@ -488,7 +488,7 @@ export function createKnowledgeService(
                 const prior = path.startsWith("memory/")
                   ? await progress.lookup(pendingKey)
                   : undefined;
-                const pending = new Set(
+                const pending = new Map<string, number>(
                   typeof prior === "object" &&
                     (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
                     ? prior.pendingDates
@@ -518,6 +518,8 @@ export function createKnowledgeService(
                     counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                   }
                   if (pending.size || checked.items.length !== learning.items.length) {
+                    const groups = new Map<string, Set<string>>();
+                    const unresolved = new Set<string>();
                     for (const item of learning.items) {
                       const id = publicationRequestId(
                         canonical([
@@ -526,10 +528,26 @@ export function createKnowledgeService(
                           item.text.trim().replace(/\s+/gu, " "),
                         ]),
                       );
-                      if (checked.items.includes(item)) {
+                      const dates = groups.get(id) ?? new Set<string>();
+                      dates.add(
+                        canonical([
+                          item.occurred_at,
+                          item.due_at,
+                          item.valid_from,
+                          item.expires_at,
+                        ]),
+                      );
+                      groups.set(id, dates);
+                      if (!checked.items.includes(item)) {
+                        unresolved.add(id);
+                      }
+                    }
+                    for (const [id, dates] of groups) {
+                      const required = pending.get(id) ?? 0;
+                      if (unresolved.has(id)) {
+                        pending.set(id, Math.max(required, dates.size));
+                      } else if (dates.size >= required) {
                         pending.delete(id);
-                      } else {
-                        pending.add(id);
                       }
                     }
                   }
