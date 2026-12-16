@@ -635,9 +635,6 @@ it.each([
   ["Cannot access a chrome:// URL", true],
   ["Cannot access a chrome-extension:// URL of different extension", true],
   ["Cannot attach to this target.", true],
-  ["tab 2 contains a restricted extension frame", true],
-  ["tab 3 contains a restricted extension frame", false],
-  ["tab 2 contains a restricted extension frame. Please retry.", false],
   ["Cannot attach to this target. Please retry.", false],
 ] as const)("classifies refusal %s and retries after recovery", async (refusal, permanent) => {
   let refused = true;

@@ -114,7 +114,7 @@ describe("extension-origin resource boundary", () => {
             }
           : send(target, method),
       );
-      await expect(h.owner.attach(7, () => {})).rejects.toThrow("restricted extension frame");
+      await expect(h.owner.attach(7, () => {})).rejects.toThrow(/^Cannot attach to this target\.$/);
       expect(h.native.has(7)).toBe(false);
       expect(() => h.owner.capture(7)).toThrow();
     },
@@ -159,7 +159,9 @@ describe("extension-origin resource boundary", () => {
         await h.owner.attach(7, () => {});
         expect(() => h.owner.capture(7)()).not.toThrow();
       } else {
-        await expect(h.owner.attach(7, () => {})).rejects.toThrow("restricted extension frame");
+        await expect(h.owner.attach(7, () => {})).rejects.toThrow(
+          /^Cannot attach to this target\.$/,
+        );
         expect(h.native.has(7)).toBe(false);
       }
       expect(discovery).toBe(false);

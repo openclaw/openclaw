@@ -142,7 +142,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         while (frames.length) {
           const entry = frames.pop();
           if (isOwnExtensionUrl(entry.frame.url) || isOwnExtensionUrl(entry.frame.securityOrigin)) {
-            throw new Error(`tab ${tabId} contains a restricted extension frame`);
+            throw new Error("Cannot attach to this target.");
           }
           frames.push(...(entry.childFrames ?? []));
         }

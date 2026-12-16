@@ -569,12 +569,12 @@ A complete tab-list request returns an error when native targets cannot yet be
 matched to Playwright pages, rather than reporting a partial list as complete.
 Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
 or tabs Chrome reports as "Cannot attach to this target.", are excluded from
-this list. Tabs containing a protected OpenClaw extension frame are also excluded.
-The Gateway warns the first time it skips a tab for a given refusal,
-then retries on each listing without repeating the same warning. Ordinary tabs
-remain available. Transient attachment
-failures still fail the complete request. This handling is Gateway-side and
-does not require a new Chrome extension release.
+this list. An updated extension also uses this refusal for tabs containing a
+protected OpenClaw extension frame, so existing Gateways can keep listing healthy
+tabs during a staggered upgrade. The Gateway warns the first time it skips a tab
+for a given refusal, then retries on each listing without repeating the same warning. Ordinary tabs
+remain available. Transient attachment failures still fail the complete request. Inventory handling is Gateway-side;
+the protected-extension-frame denial requires an updated Chrome extension.
 
 If the extension connection drops, its debugger attachments retire before the
 replacement connection reattaches. An uncertain native Fetch operation also

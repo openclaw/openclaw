@@ -7,14 +7,8 @@ const PERMANENT_PAGE_REFUSALS = new Set([
   "Cannot attach to this target.",
 ]);
 
-export function classifyPageRefusal(
-  error: unknown,
-  url: string,
-  tabId: number,
-): PageRefusal | undefined {
-  return error instanceof Error &&
-    (PERMANENT_PAGE_REFUSALS.has(error.message) ||
-      error.message === `tab ${tabId} contains a restricted extension frame`)
+export function classifyPageRefusal(error: unknown, url: string): PageRefusal | undefined {
+  return error instanceof Error && PERMANENT_PAGE_REFUSALS.has(error.message)
     ? { url, reason: error.message }
     : undefined;
 }
