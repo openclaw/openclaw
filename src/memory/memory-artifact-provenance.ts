@@ -15,6 +15,7 @@ import {
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import {
   isCuratedMemoryArtifactPath,
   normalizeMemoryArtifactRelativePath,
@@ -103,6 +104,28 @@ async function resolveAddress(
       ? { hostPath: resolveIdentityPathViaExistingAncestorSync(path.join(hostRoot, relativePath)) }
       : {}),
   };
+}
+
+const memoryArtifactMutations = new Map<string, Promise<void>>();
+
+export async function prepareMemoryArtifactMutation(
+  targets: ReadonlyArray<{ workspaceDir: string; relativePath: string } & MemoryArtifactResource>,
+) {
+  const addresses = await Promise.all(targets.map(resolveAddress));
+  const keys = [
+    ...new Set(
+      addresses.flatMap((address) =>
+        address
+          ? [
+              `record:${address.storeKey}`,
+              ...(address.hostPath ? [`host:${address.hostPath}`] : []),
+            ]
+          : [],
+      ),
+    ),
+  ];
+  return <T>(task: () => Promise<T>) =>
+    enqueueKeyedTask({ tails: memoryArtifactMutations, keys, task });
 }
 
 function recoverySequenceForAddress(address: Pick<MemoryArtifactAddress, "hostPath">) {
@@ -206,11 +229,31 @@ async function reserveMemoryArtifactWrite(
     const rollbackStore = openStore(address.resourceId);
     let current = await rollbackStore.observe(address.storeKey);
     while (current.value?.reservationId === reservationId) {
+      const inherited = [
+        ...(value?.inheritedQuarantines ?? []),
+        ...(current.value.inheritedQuarantines ?? []),
+      ];
+      const byContent = new Map<string, (typeof inherited)[number]>();
+      for (const record of inherited) {
+        const key = `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope ?? ""}`;
+        const prior = byContent.get(key);
+        if (!prior || (record.observationSequence ?? 0) >= (prior.observationSequence ?? 0)) {
+          byContent.set(key, record);
+        }
+      }
+      const inheritedQuarantines = [...byContent.values()];
+      const { pendingWrite: _pending, ...currentValue } = current.value;
+      const settled = inheritedQuarantines.length
+        ? {
+            ...(value ?? { ...currentValue, ownProvenanceAbsent: true as const }),
+            inheritedQuarantines,
+          }
+        : value;
       const result = await rollbackStore.compareAndApply(
         address.storeKey,
         current.comparison,
-        value
-          ? { operation: "update", action: "set", value }
+        settled
+          ? { operation: "update", action: "set", value: settled }
           : { operation: "delete", action: "delete" },
       );
       if (result.status !== "conflict") {
@@ -392,7 +435,27 @@ export async function prepareMemoryArtifactProvenanceAbsence(
   context = createMemoryArtifactRemovalContext(),
 ) {
   const address = await resolveAddress(params);
-  return address?.hostPath ? context.prepareHost(address.hostPath) : undefined;
+  if (!address) {
+    return undefined;
+  }
+  const store = openStore(address.resourceId);
+  const captured = await store.observe(address.storeKey);
+  const reservationId = captured.value?.reservationId;
+  const retireHost = address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
+  return async () => {
+    await retireHost?.();
+    let current = captured;
+    while (reservationId && current.value?.reservationId === reservationId) {
+      const result = await store.compareAndApply(address.storeKey, current.comparison, {
+        operation: "delete",
+        action: "delete",
+      });
+      if (result.status !== "conflict") {
+        return;
+      }
+      current = result.current;
+    }
+  };
 }
 
 export async function clearMemoryArtifactProvenance(

@@ -117,6 +117,9 @@ export async function retainMemoryArtifactResourceIdentity(
         return;
       }
     }
+    if (stored && hostRoot !== undefined) {
+      await preserveMemoryArtifactResourceMappingQuarantine(resourceId, stored.hostRoot);
+    }
     const result = await store.compareAndApply(key, observation.comparison, {
       operation: "update",
       action: "set",
@@ -126,6 +129,70 @@ export async function retainMemoryArtifactResourceIdentity(
       return;
     }
     observation = result.current;
+  }
+}
+
+async function preserveMemoryArtifactResourceMappingQuarantine(
+  resourceId: string,
+  previousHostRoot: string | null | undefined,
+) {
+  const store = openMemoryArtifactProvenanceStore(resourceId);
+  const workspaceKey = resourceWorkspaceKey("", resourceId);
+  for (const entry of await store.entries()) {
+    let observation = await store.observe(entry.key);
+    for (;;) {
+      const current = normalizeStoredProvenance(observation.value, {
+        workspaceKey,
+        relativePath: entry.value.relativePath,
+      });
+      if (!current) {
+        break;
+      }
+      const recoverySequence = previousHostRoot
+        ? await readMemoryArtifactHostRecoverySequence(
+            path.join(previousHostRoot, current.relativePath),
+          )
+        : -1;
+      const observationSequence = await allocateMemoryArtifactObservationSequence();
+      const ownCurrent =
+        !current.ownProvenanceAbsent &&
+        isMemoryArtifactObservationCurrent(current, recoverySequence);
+      const inheritedQuarantines = current.inheritedQuarantines
+        ?.filter((record) => isMemoryArtifactObservationCurrent(record, recoverySequence))
+        .map((record) => ({ ...record, observationSequence }));
+      const previous = current.pendingWrite?.previous;
+      const {
+        ownProvenanceAbsent: _absent,
+        inheritedQuarantines: _inherited,
+        pendingWrite: _pending,
+        ...base
+      } = current;
+      const value: StoredMemoryArtifactProvenance = {
+        ...base,
+        observationSequence,
+        ...(!ownCurrent ? { ownProvenanceAbsent: true } : {}),
+        ...(inheritedQuarantines?.length ? { inheritedQuarantines } : {}),
+        ...(current.pendingWrite
+          ? {
+              pendingWrite: {
+                beforeHash: current.pendingWrite.beforeHash,
+                ...(previous && isMemoryArtifactObservationCurrent(previous, recoverySequence)
+                  ? { previous: { ...previous, observationSequence } }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+      const result = await store.compareAndApply(entry.key, observation.comparison, {
+        operation: "update",
+        action: "set",
+        value,
+      });
+      if (result.status !== "conflict") {
+        break;
+      }
+      observation = result.current;
+    }
   }
 }
 
@@ -456,7 +523,7 @@ async function mergeResourceProvenance(params: {
         const result = await store.compareAndApply(key, observation.comparison, {
           operation: "update",
           action: "set",
-          value: { ...value, reservationId: randomUUID() },
+          value: { ...value, reservationId: current?.reservationId ?? randomUUID() },
         });
         if (result.status !== "conflict") {
           break;

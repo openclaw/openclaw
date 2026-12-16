@@ -172,8 +172,10 @@ Providers that copy Gateway workspace files into an admitted canonical resource
 use `withAgentWorkspaceMemoryCopy({ version: 1, copies, publish })`. Each copy
 names the source workspace and relative path, the exact staged bytes, the
 destination resource ID and relative path, and a reader for the actual destination.
-The provenance owner reserves any existing source quarantine before `publish`
-and settles the destination's actual bytes afterward, including a partial upload.
+The provenance owner orders writes and copies to the same memory resource,
+reserves any existing source quarantine before `publish`, and settles the
+destination's actual bytes afterward, including a partial upload. A destination
+observed to be absent retires its stale record before recreation.
 The capability does not grant file access or create trusted provenance for an
 unrecorded source. OpenShell uses it for initial workspace seeding.
 

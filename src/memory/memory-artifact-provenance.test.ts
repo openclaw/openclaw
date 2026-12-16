@@ -25,6 +25,7 @@ import {
   normalizeMemoryArtifactRelativePath as normalizePath,
   prepareMemoryArtifactProvenanceRemoval as prepareRemoval,
   prepareMemoryArtifactProvenanceAbsence as prepareAbsence,
+  prepareMemoryArtifactMutation,
   readMemoryArtifactProvenance as read,
   recordCuratedMemoryArtifactRewrite as rewrite,
   recordMemoryArtifactWriteProvenance as recordWrite,
@@ -172,6 +173,131 @@ test("does not retire observations newer than an absence check", async ({ addres
       })
     )?.originClass,
   ).toBe("untrusted");
+});
+
+test("carries a moved resource's quarantine past an unrelated destination cutoff", async ({
+  tempRoot,
+}) => {
+  const oldRoot = path.join(tempRoot, "old");
+  const nextRoot = path.join(tempRoot, "next");
+  const logical = path.join(tempRoot, "logical");
+  const relativePath = "MEMORY.md";
+  const content = "quarantined moving bytes";
+  const id = `test-node:move-cutoff:${tempRoot}`;
+  await Promise.all([oldRoot, nextRoot].map((root) => mkdir(root)));
+  await writeFile(path.join(oldRoot, relativePath), content);
+  const bind = (root: string) =>
+    registerAgentWorkspaceAccess(logical, {
+      memoryResource: { version: 1, id, hostRoot: root },
+      bridge: {
+        readFile: () => readFile(path.join(root, relativePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+  const first = bind(oldRoot);
+  await write({ workspaceDir: logical, relativePath }, "", content, 1, "untrusted");
+  first();
+  const local = { workspaceDir: nextRoot, resourceId: null, relativePath };
+  await writeFile(path.join(nextRoot, relativePath), "unrelated bytes");
+  await write(local, "", "unrelated bytes", 2, "untrusted");
+  const remove = await prepareRemoval({ ...local, contentBefore: "unrelated bytes" });
+  await unlink(path.join(nextRoot, relativePath));
+  await remove?.();
+  await writeFile(path.join(nextRoot, relativePath), content);
+  const second = bind(nextRoot);
+  try {
+    expect((await read({ workspaceDir: logical, relativePath }))?.originClass).toBe("untrusted");
+    expect((await read(local))?.originClass).toBe("untrusted");
+  } finally {
+    second();
+  }
+});
+
+test("refuses cold-start conflicting mappings before either provider can use them", async ({
+  tempRoot,
+}) => {
+  const physical = path.join(tempRoot, "physical");
+  const other = path.join(tempRoot, "other");
+  const firstRoot = path.join(tempRoot, "first");
+  const secondRoot = path.join(tempRoot, "second");
+  const id = `test-node:cold-conflict:${tempRoot}`;
+  await retainMemoryArtifactResourceIdentity(id, physical);
+  const bridge = {
+    readFile: async () => Buffer.from("note"),
+    writeFile: async () => {},
+    stat: async () => null,
+  };
+  const first = registerAgentWorkspaceAccess(firstRoot, {
+    memoryResource: { version: 1, id },
+    bridge,
+  });
+  const second = registerAgentWorkspaceAccess(secondRoot, {
+    memoryResource: { version: 1, id, hostRoot: other },
+    bridge,
+  });
+  try {
+    await expect(read({ workspaceDir: firstRoot, relativePath: "MEMORY.md" })).rejects.toThrow(
+      "Conflicting physical host mappings",
+    );
+    expect(
+      (await listMemoryArtifactResourceDescriptors()).find((entry) => entry.id === id)?.hostRoot,
+    ).toBe(physical);
+  } finally {
+    second();
+    first();
+  }
+});
+
+test("serializes canonical and local publications for one physical file", async ({ tempRoot }) => {
+  const logical = path.join(tempRoot, "logical");
+  const id = `test-node:publication-order:${tempRoot}`;
+  const release = registerAgentWorkspaceAccess(logical, {
+    memoryResource: { version: 1, id, hostRoot: tempRoot },
+    bridge: {
+      readFile: async () => Buffer.from("note"),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+  try {
+    const local = await prepareMemoryArtifactMutation([
+      { workspaceDir: tempRoot, resourceId: null, relativePath: "MEMORY.md" },
+    ]);
+    const canonical = await prepareMemoryArtifactMutation([
+      { workspaceDir: logical, resourceId: id, relativePath: "MEMORY.md" },
+    ]);
+    const other = await prepareMemoryArtifactMutation([
+      { workspaceDir: tempRoot, resourceId: null, relativePath: "memory/other.md" },
+    ]);
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const first = local(async () => {
+      events.push("first started");
+      entered.resolve();
+      await finish.promise;
+      events.push("first settled");
+    });
+    await entered.promise;
+    const second = canonical(async () => {
+      events.push("second published");
+    });
+    await other(async () => {
+      events.push("other published");
+    });
+    expect(events).toEqual(["first started", "other published"]);
+    finish.resolve();
+    await Promise.all([first, second]);
+    expect(events).toEqual([
+      "first started",
+      "other published",
+      "first settled",
+      "second published",
+    ]);
+  } finally {
+    release();
+  }
 });
 
 test("preserves tracked deletion recovery when a new shared resource imports legacy state", async ({

@@ -11,6 +11,9 @@ import type { AgentWorkspaceMemoryCopyV1 } from "../agents/workspace-memory-copy
 import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
 import {
+  createMemoryArtifactRemovalContext,
+  prepareMemoryArtifactProvenanceAbsence,
+  prepareMemoryArtifactMutation,
   readMemoryArtifactProvenanceObservation,
   recordMemoryArtifactWriteProvenance,
   reserveMemoryArtifactWriteProvenance,
@@ -20,6 +23,18 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
   if (params.version !== 1) {
     throw new Error("Unsupported workspace memory copy version");
   }
+  const publish = await prepareMemoryArtifactMutation(
+    params.copies.map((copy) => ({
+      workspaceDir: copy.sourceWorkspaceDir,
+      resourceId: copy.destination.id,
+      relativePath: copy.destination.relativePath,
+    })),
+  );
+  await publish(() => publishMemoryArtifactCopy(params));
+}
+
+async function publishMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1): Promise<void> {
+  const absenceContext = createMemoryArtifactRemovalContext();
   const reservations: Array<{
     copy: AgentWorkspaceMemoryCopyV1["copies"][number];
     before: Uint8Array | undefined;
@@ -105,7 +120,15 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
           });
         }
       }
+      const recoverAbsent = await Promise.all(
+        [...targets.values()].map((target) =>
+          prepareMemoryArtifactProvenanceAbsence(target, absenceContext),
+        ),
+      );
       const before = await copy.readDestination();
+      if (before === undefined) {
+        await settle(recoverAbsent.map((recover) => Promise.resolve(recover?.())));
+      }
       let provenance = source?.originClass === "untrusted" ? source : undefined;
       for (const [key, target] of targets) {
         if (destinations.has(key)) {

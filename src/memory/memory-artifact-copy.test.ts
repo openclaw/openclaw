@@ -255,3 +255,57 @@ it("reserves a copied quarantine in every admitted physical view", async () =>
       }
     }
   }));
+
+it("retires stale canonical path quarantine when a clean copy observes absence", async () =>
+  withStateDirEnv("memory-artifact-copy-absent-", async ({ tempRoot }) => {
+    const logical = path.join(tempRoot, "logical");
+    const id = `copy-absent:${randomUUID()}`;
+    let destination: Uint8Array | undefined;
+    const release = registerAgentWorkspaceAccess(logical, {
+      memoryResource: { version: 1, id },
+      bridge: {
+        readFile: async () => {
+          if (!destination) {
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          }
+          return Buffer.from(destination);
+        },
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    try {
+      await recordMemoryArtifactWriteProvenance({
+        workspaceDir: logical,
+        relativePath: "memory/daily.md",
+        contentBefore: "",
+        contentAfter: "old quarantine",
+        originClass: "untrusted",
+        observedAt: 1,
+      });
+      const content = Buffer.from("new clean copy");
+      await withAgentWorkspaceMemoryCopy({
+        version: 1,
+        copies: [
+          {
+            sourceWorkspaceDir: tempRoot,
+            sourceRelativePath: "memory/daily.md",
+            content,
+            destination: { version: 1, id, relativePath: "memory/daily.md" },
+            readDestination: async () => destination,
+          },
+        ],
+        publish: async () => {
+          destination = content;
+        },
+      });
+      expect(
+        await readMemoryArtifactProvenance({
+          workspaceDir: logical,
+          relativePath: "memory/daily.md",
+        }),
+      ).toBeUndefined();
+    } finally {
+      release();
+    }
+  }));

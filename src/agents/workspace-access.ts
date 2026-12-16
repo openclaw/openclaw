@@ -99,6 +99,17 @@ function restoreMemoryResourceInventory(): Promise<void> {
   const promise = import("../memory/memory-artifact-provenance-store.js").then(async (owner) => {
     for (const stored of await owner.listMemoryArtifactResourceDescriptors()) {
       const current = memoryResources.get(stored.id);
+      if (current?.hostRootDeclared && stored.hostRoot && current.hostRoot !== stored.hostRoot) {
+        const active = [...bindings.values()].filter(
+          (binding) => binding.active && binding.memoryResource.id === stored.id,
+        );
+        if (
+          active.length > 1 &&
+          active.some((binding) => binding.memoryResource.hostRoot === undefined)
+        ) {
+          throw new Error("Conflicting physical host mappings for workspace memory resource");
+        }
+      }
       if (current?.hostRootDeclared || !stored.hostRoot) {
         continue;
       }
@@ -262,6 +273,7 @@ async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise
     .catch(() => {})
     .then(() => import("../memory/memory-artifact-provenance-store.js"))
     .then(async (owner) => {
+      await owner.retainMemoryArtifactResourceIdentity(resource.id, declaredHostRoot);
       for (const sourceWorkspaceKey of sourceWorkspaceKeys) {
         await owner.initializeMemoryArtifactResource({
           sourceWorkspaceKey,
@@ -294,7 +306,6 @@ async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise
           localRoots: [...memoryHostRoots],
         });
       }
-      await owner.retainMemoryArtifactResourceIdentity(resource.id, declaredHostRoot);
     });
   resource.preparation = { revision, promise: preparation };
   void preparation.catch(() => {

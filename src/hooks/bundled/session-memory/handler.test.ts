@@ -40,6 +40,9 @@ vi.mock("../../../memory/memory-artifact-provenance.js", () => ({
   normalizeMemoryArtifactRelativePath: (relativePath: string) => relativePath,
   reserveMemoryArtifactWriteProvenance: recordProvenance,
   prepareMemoryArtifactProvenanceRemoval: vi.fn(),
+  createMemoryArtifactRemovalContext: vi.fn(),
+  prepareMemoryArtifactProvenanceAbsence: vi.fn(),
+  prepareMemoryArtifactMutation: async () => (task: () => Promise<unknown>) => task(),
 }));
 
 vi.mock("../../../agents/workspace-access.js", async (importOriginal) => ({
