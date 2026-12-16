@@ -20,8 +20,6 @@ export type PickerWindowRow<Option> = {
   start: number;
 };
 
-/** Mounted only for an open, caller-sized large picker. The menu owns selection;
- * virtual-core owns geometry, and the existing scroll primitive owns reveal. */
 export default function PickerWindow<Option extends PickerOption>(props: {
   options: readonly Option[];
   active: string | null;
@@ -34,7 +32,6 @@ export default function PickerWindow<Option extends PickerOption>(props: {
   ) => JSX.Element;
 }) {
   let current: readonly Option[] = [];
-  // Absolute rows cannot take CSS margins, so the virtualizer spaces them from the menu token.
   const rowGap =
     Number.parseFloat(
       getComputedStyle(document.documentElement).getPropertyValue("--menu-item-gap"),
@@ -78,8 +75,12 @@ export default function PickerWindow<Option extends PickerOption>(props: {
     const { _didMount: mount } = virtualizer;
     return mount();
   });
+  const itemKey = createMemo(() => {
+    const source = props.options;
+    return (index: number) => source[index]!.value;
+  });
   createLayoutMeasurement(
-    () => ({ rows: props.options, active: props.active }),
+    () => ({ rows: props.options, active: props.active, itemKey: itemKey() }),
     (next) => {
       if (!next) {
         return;
@@ -89,7 +90,7 @@ export default function PickerWindow<Option extends PickerOption>(props: {
       virtualizer.setOptions({
         ...virtualizer.options,
         count: current.length,
-        getItemKey: (index) => current[index]!.value,
+        getItemKey: next.itemKey,
         rangeExtractor: (range) =>
           [
             ...new Set([
@@ -104,7 +105,6 @@ export default function PickerWindow<Option extends PickerOption>(props: {
     },
     { targets: () => [props.viewport()], changeTiming: "sync" },
   );
-  // The first spacer supplies a measurable viewport before the library has a range.
   const height = () =>
     window().source === props.options
       ? window().height
@@ -115,7 +115,6 @@ export default function PickerWindow<Option extends PickerOption>(props: {
     const active = props.active;
     return props.target() ?? (registered?.dataset.value === active ? registered : undefined);
   });
-  // Row registration admits reveal after DOM commit without waiting for a WebKit frame.
   createScrollPosition(
     () => {
       const staticTarget = activeTarget();

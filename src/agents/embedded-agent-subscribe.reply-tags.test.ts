@@ -296,28 +296,84 @@ describe("streamed final tags", () => {
     expect(payloads.some((payload) => payload.replace)).toBe(false);
   });
 
-  it("keeps trailing tag prefixes when message_end drains chunked text_end replies", async () => {
-    const onBlockReply = vi.fn();
-    const { emit, subscription } = createTextEndBlockReplyHarness({
-      onBlockReply,
-      blockReplyChunking: { minChars: 1, maxChars: 200 },
-    });
-    onTestFinished(() => subscription.unsubscribe());
-    const text = "Answer ends with <fi";
-    emit({ type: "message_start", message: { role: "assistant" } });
-    emitAssistantTextDelta({ emit, delta: text });
-    emitAssistantTextEnd({ emit });
-    emit({ type: "message_end", message: textAssistant(text) });
-    await Promise.resolve();
-    expect(onBlockReply.mock.calls.map(([payload]) => payload?.text)).toEqual([text]);
-  });
-
   it("preserves literal trailing tag-prefix text in message_end fallback", () => {
     const onAgentEvent = vi.fn();
     const emit = subscribe({ onAgentEvent });
     emitMessageStartAndEndForAssistantText({ emit, text: "Answer ends with <" });
     expectSingleAgentEventText(onAgentEvent.mock.calls, "Answer ends with <");
   });
+
+  it("keeps trailing tag prefixes when message_end drains chunked text_end replies", async () => {
+    const onBlockReply = vi.fn();
+    const { emit, subscription } = createTextEndBlockReplyHarness({
+      onBlockReply,
+      blockReplyChunking: { minChars: 1, maxChars: 200 },
+    });
+    onTestFinished(async () => {
+      subscription.unsubscribe();
+      await subscription.waitForPendingEvents();
+    });
+    const text = "Answer ends with <fi";
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emitAssistantTextDelta({ emit, delta: text });
+    emitAssistantTextEnd({ emit });
+    emit({ type: "message_end", message: textAssistant(text) });
+    await subscription.waitForPendingEvents();
+    expect(onBlockReply.mock.calls.map(([payload]) => payload?.text)).toEqual([text]);
+  });
+
+  const literalTailCases = ["[", "[[", "[[literal", "[[E1008]timeout] tail", "<fi", "<"].flatMap(
+    (tail) =>
+      [" ", "  ", "\t"].flatMap((separator) =>
+        ["whole", "characters"].flatMap((chunking) =>
+          ["text_end", "message_end"].map((completion) => ({
+            tail,
+            separator,
+            chunking,
+            completion,
+          })),
+        ),
+      ),
+  );
+
+  it.each(literalTailCases)(
+    "preserves literal $tail with $separator in $chunking deltas at $completion",
+    async ({ tail, separator, chunking, completion }) => {
+      const onBlockReply = vi.fn<(payload: Reply) => void>();
+      const onAgentEvent = vi.fn();
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: "literal-tail",
+        onBlockReply,
+        onAgentEvent,
+        blockReplyBreak: "text_end",
+        blockReplyChunking: { minChars: 1, maxChars: 200 },
+      });
+      onTestFinished(async () => {
+        subscription.unsubscribe();
+        await subscription.waitForPendingEvents();
+      });
+      const expected = `Answer ends with${separator}${tail}`;
+      emit({ type: "message_start", message: { role: "assistant" } });
+      for (const delta of chunking === "whole" ? [expected] : Array.from(expected)) {
+        emitAssistantTextDelta({ emit, delta });
+      }
+      if (completion === "text_end") {
+        emitAssistantTextEnd({ emit });
+      } else {
+        emit({ type: "message_end", message: textAssistant(expected) });
+      }
+      await subscription.waitForPendingEvents();
+      expect(extractTextPayloads(onBlockReply.mock.calls).join("")).toBe(expected);
+      expect(extractAgentEventPayloads(onAgentEvent.mock.calls).at(-1)?.text).toBe(expected);
+      for (const [payload] of onBlockReply.mock.calls) {
+        expect(payload.mediaUrls ?? []).toEqual([]);
+        expect(payload.replyToId).toBeUndefined();
+        expect(payload.replyToTag).toBeFalsy();
+        expect(payload.replyToCurrent).toBeFalsy();
+        expect(payload.audioAsVoice).toBeFalsy();
+      }
+    },
+  );
 });
 
 function replies() {

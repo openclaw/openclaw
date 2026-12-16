@@ -1,4 +1,3 @@
-// The pairing transaction owns both the per-listing receipt and the node-role grant.
 import { createHash } from "node:crypto";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state-row.js";
 import { writeConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
@@ -8,24 +7,23 @@ import type {
   ApproveDevicePairingResult,
   DevicePairingAccessMetadata,
 } from "./device-pairing-core.types.js";
+import { resolveMemberOperatorGrantChange } from "./device-pairing-identity.js";
 import {
   loadDevicePairingStateForMutation,
   resolveRequestedDeviceRoles,
 } from "./device-pairing-state.kernel.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
+import { createDeviceAuthToken } from "./device-pairing-token-utils.js";
 import type { OpenClawIdNodePairingProvenance } from "./device-pairing.types.js";
 import type { EngineConnection } from "./sql-connection.js";
 
 type NodeListing = Pick<OpenClawIdNodePairingProvenance, "peerKey" | "authority">;
 
-// One receipt per owner-approved listing: removal and re-approval list W under a new seq, while
-// re-approving a still-listed W keeps its seq. Peer-only receipts from unreleased builds are not read.
 const receiptKey = ({ peerKey, authority }: NodeListing) =>
   `devicePairing.openclawIdNode.${peerKey}.${createHash("sha256")
     .update(JSON.stringify([authority.clawId, authority.rootPub, authority.listedSeq]))
     .digest("hex")}`;
 
-/** A node grant under this listing consumes its automatic pairing, even when approved manually. */
 export function consumeOpenClawIdNodePairingInWorker(
   db: EngineConnection,
   listing: NodeListing,
@@ -46,19 +44,18 @@ type OpenClawIdNodePairingInput = {
   publicKey: string;
   commands: string[];
   caps: string[];
+  permissions?: Record<string, boolean>;
   displayName: string;
   accessMetadata?: DevicePairingAccessMetadata;
   nowMs: number;
 };
 
-/** Consume this listing's automatic approval and install its bounded surface in one transaction. */
 export function approveOpenClawIdNodeInWorker(
   db: EngineConnection,
   input: OpenClawIdNodePairingInput,
 ): ApproveDevicePairingResult {
   const state = loadDevicePairingStateForMutation(input.nowMs);
   const pending = state.pendingById[input.requestId];
-  // Never consume a pending operator request, repair, or previously granted role.
   if (
     !pending ||
     pending.deviceId !== input.deviceId ||
@@ -96,17 +93,16 @@ export function approveOpenClawIdNodeInWorker(
     displayName: input.displayName,
     commands: input.commands,
     caps: input.caps,
+    ...(input.permissions ? { permissions: input.permissions } : {}),
     createdAtMs: input.nowMs,
     approvedAtMs: input.nowMs,
   };
   const approvedState = loadDevicePairingStateForMutation(input.nowMs);
   approvedState.pairedByDeviceId[input.deviceId] = result.device;
   persistDevicePairingStoreState(approvedState, undefined, "paired");
-  // The receipt survives manual removal under this listing; token provenance identifies live grants.
   return result;
 }
 
-/** Remove every peer-bound node role, including manual re-pairings; suppression receipts stay. */
 export function removeOpenClawIdNodePairingsInWorker(input: {
   peerKeys: readonly string[];
   sources?: readonly OpenClawIdNodePairingProvenance[];
@@ -142,4 +138,43 @@ export function removeOpenClawIdNodePairingsInWorker(input: {
     }
   }
   return removed;
+}
+
+export function setOpenClawIdMemberOperatorGrantInWorker(input: {
+  deviceId: string;
+  publicKey: string;
+  scopes: string[];
+  nowMs: number;
+}): boolean {
+  const state = loadDevicePairingStateForMutation(input.nowMs);
+  const device = state.pairedByDeviceId[input.deviceId];
+  const token = device?.tokens?.operator;
+  const change = resolveMemberOperatorGrantChange(device, input.publicKey, input.scopes);
+  if (!device || !token || !change) {
+    return false;
+  }
+  state.pairedByDeviceId[input.deviceId] = {
+    ...device,
+    scopes: change.approvedScopes,
+    approvedScopes: change.approvedScopes,
+    tokens: {
+      ...device.tokens,
+      operator:
+        token.revokedAtMs === undefined
+          ? createDeviceAuthToken({
+              role: "operator",
+              scopes: change.tokenScopes,
+              person: token.person
+                ? { ...token.person, deviceScopes: change.tokenScopes }
+                : undefined,
+              existing: token,
+              preserveExistingIssuer: true,
+              now: input.nowMs,
+              rotatedAtMs: input.nowMs,
+            })
+          : { ...token, scopes: change.tokenScopes },
+    },
+  };
+  persistDevicePairingStoreState(state, undefined, "paired");
+  return true;
 }

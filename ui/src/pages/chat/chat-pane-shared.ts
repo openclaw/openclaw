@@ -11,6 +11,7 @@ import { hasModalSurface, registryFor } from "../../components/overlay-registry.
 import type { BoardProvider } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { BoardSnapshot } from "../../lib/board/types.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
   PANE_SESSION_HANDOFF_TTL_MS,
@@ -121,9 +122,6 @@ export type ResolvedBoardView = {
   activeTabId: string;
 };
 
-// One distance owns both halves of early history loading: upward intent within
-// this range arms the sentinel observer, and the observer's rootMargin fires
-// the same distance out. Splitting them re-creates the wall at the smaller value.
 export const CHAT_HISTORY_PREFETCH_EDGE_PX = 1200;
 export const CHAT_HISTORY_INTENT_IDLE_MS = 200;
 
@@ -135,12 +133,10 @@ export type ChatPaneConnectionScope = {
   headerOutcomeOwner: string;
   sessions: ApplicationContext["sessions"];
 };
-// Menus without typeahead own activation/navigation, not printable input.
-// Keeping those key classes separate prevents an open menu from silently dropping a letter.
 const CHAT_PRINTABLE_KEY_TARGET_SELECTOR =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='combobox'], [role='listbox'], [role='textbox'], [data-chat-autotype-exempt]";
-const CHAT_SPACE_ACTIVATION_SELECTOR =
-  "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab']";
+const CHAT_SPACE_KEY_TARGET_SELECTOR =
+  "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab'], .chat-thread";
 const CHAT_DROPDOWN_KEYS = new Set([
   " ",
   "Enter",
@@ -151,7 +147,6 @@ const CHAT_DROPDOWN_KEYS = new Set([
   "Escape",
 ]);
 
-// Expanded questions own only their advertised, enabled numeric shortcuts.
 function questionOwnsNumericShortcut(target: HTMLElement, key: string): boolean {
   return (
     /^[1-9]$/u.test(key) &&
@@ -172,12 +167,11 @@ function keyboardEventPathHasInteractiveTarget(event: KeyboardEvent): boolean {
           menuOwnsShortcut(target, event.key) ||
           (!(event.target instanceof HTMLAnchorElement) &&
             questionOwnsNumericShortcut(target, event.key)) ||
-          (event.key === " " && target.matches(CHAT_SPACE_ACTIVATION_SELECTOR))),
+          (event.key === " " && target.matches(CHAT_SPACE_KEY_TARGET_SELECTOR))),
     );
 }
 
 function openDropdownOwnsKey(root: HTMLElement, key: string): boolean {
-  // Portaled menus can belong to any surface in the containing app.
   const surface = root.closest("openclaw-app, openclaw-app-shell") ?? root;
   return [...registryFor(root.ownerDocument).members.keys()].some(
     (overlay) =>
@@ -189,6 +183,36 @@ function openDropdownOwnsKey(root: HTMLElement, key: string): boolean {
         menuOwnsShortcut(overlay.surface, key) ||
         (key.length === 1 && Boolean(findMenuSearch(overlay.surface)))),
   );
+}
+
+export function stopChatRunFromEscape(
+  root: HTMLElement,
+  event: KeyboardEvent,
+  stopRun: (() => boolean) | null,
+): void {
+  const doc = root.ownerDocument;
+  const target = event.target;
+  if (
+    event.key !== "Escape" ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    !(target === doc.body || (target instanceof Node && root.contains(target))) ||
+    openDropdownOwnsKey(root, event.key) ||
+    registryFor(doc).stack.length > 0 ||
+    keyboardEventPathHasInteractiveTarget(event) ||
+    root.closest("[inert]") ||
+    hasModalSurface(doc)
+  ) {
+    return;
+  }
+  if (stopRun?.()) {
+    event.preventDefault();
+  }
 }
 
 export function focusChatComposerFromKeydown(
@@ -205,7 +229,6 @@ export function focusChatComposerFromKeydown(
       isApplePlatform(),
       resolveAsciiShortcutKey(event),
     );
-  // Native callers cross modal and composer renderer boundaries to transfer keyboard ownership.
   if (
     event.defaultPrevented ||
     event.isComposing ||
@@ -220,8 +243,6 @@ export function focusChatComposerFromKeydown(
   if (!composer || composer.disabled || composer.readOnly) {
     return;
   }
-  // Keep the native default: paste must reach this textarea with its original clipboard data.
-  // Block old-target dropdown typeahead from cancelling the transferred input.
-  composer.focus({ preventScroll: true });
+  focusComposerInput(composer, { preventScroll: true });
   event.stopImmediatePropagation();
 }

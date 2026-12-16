@@ -1,9 +1,7 @@
-// Provides test helpers for TUI submit handler scenarios.
 import { vi } from "vitest";
 import type { TuiChatSubmitAdmission } from "./tui-submit-state.js";
 import { createEditorSubmitHandler } from "./tui-submit.js";
 
-/** Creates editor/command/message mocks wired to the real submit handler. */
 export function createSubmitHarness(params?: {
   admitMessage?: (value: string) => TuiChatSubmitAdmission;
 }) {

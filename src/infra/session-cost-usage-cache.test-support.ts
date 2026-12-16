@@ -21,7 +21,7 @@ export async function pruneUsageCostRollupsForTest(params: {
   liveKeys: ReadonlySet<string>;
   rows: readonly SessionCostUsageRollupSnapshot[];
 }): Promise<void> {
-  const owner = prepareSessionCostUsageRefreshLock(params.agentId, params.databasePath);
+  const owner = await prepareSessionCostUsageRefreshLock(params.agentId, params.databasePath);
   try {
     expect(await owner.acquire()).toBe(true);
     await owner.pruneRows(params.rows.filter((row) => !params.liveKeys.has(row.key)));
@@ -41,7 +41,6 @@ export function readSessionCostUsageRollupRows(
   return result.found ? result.value : [];
 }
 
-/** Seed the obsolete tool-count semantics through the real cache writer. */
 export async function writeLegacyUsageCostRollupForTest(sessionFile: string): Promise<void> {
   const currentRow = expectDefined(
     readSessionCostUsageRollupRows("main").find((row) => row.key === sessionFile),
@@ -60,7 +59,7 @@ export async function writeLegacyUsageCostRollupForTest(sessionFile: string): Pr
     bucket.messageCounts.toolCalls = 1;
     bucket.tools = [{ name: "read", count: 1 }];
   }
-  const lock = prepareSessionCostUsageRefreshLock("main");
+  const lock = await prepareSessionCostUsageRefreshLock("main");
   const encoded = encodeUsageCostRollup(currentRollup);
   try {
     expect(await lock.acquire()).toBe(true);

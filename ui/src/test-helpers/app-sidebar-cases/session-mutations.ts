@@ -150,7 +150,6 @@ describe("AppSidebar session mutation feedback", () => {
     let menu = await openMenu();
     const current = { ...row, label: "Latest" };
 
-    // The filtered roster changes before rendering; the primary roster keeps its old row.
     publish([current]);
     await selectMenuValue(menu, menu.querySelector<HTMLButtonElement>(actionSelector)!.value);
     expect(run.mock.calls.length).toBe(1);
@@ -234,14 +233,12 @@ describe("AppSidebar session mutation feedback", () => {
     await sidebar.updateComplete;
     expect(sidebar.querySelector(rowSelector)).toBeNull();
 
-    // Undo cancels the held archive locally: the row returns with no Gateway write.
     toast.querySelector<HTMLButtonElement>(".app-toast__action")?.click();
     await vi.waitFor(() => expect(sidebar.querySelector(rowSelector)).not.toBeNull());
     expect(harness.patch).not.toHaveBeenCalled();
     expect(harness.refreshReplacement).not.toHaveBeenCalled();
     expect(sidebar.sidebarEntries).toEqual([`session:${archivedKey}`]);
 
-    // Closing the toast ends the window and archives once.
     harness.patch.mockResolvedValueOnce(successfulSessionPatch(archivedRow.key));
     sidebar
       .querySelector<HTMLButtonElement>(`${rowSelector} [data-sidebar-session-archive]`)!
@@ -507,7 +504,8 @@ describe("AppSidebar session mutation feedback", () => {
     } else {
       await closeArchiveUndoToast();
     }
-    await waitForFast(() => expect(toast.textContent).toContain("agent:main:b: rejected"));
+    const expectedError = action === "archive" ? "b: rejected" : "agent:main:b: rejected";
+    await waitForFast(() => expect(toast.textContent).toContain(expectedError));
     expect(action === "delete" ? harness.deleteMany : harness.patchMany).toHaveBeenCalledOnce();
     expect(harness.patch).not.toHaveBeenCalled();
     expect(harness.reconcileMutation).toHaveBeenCalledTimes(action === "archive" ? 1 : 0);
@@ -548,6 +546,7 @@ describe("AppSidebar session mutation feedback", () => {
 
     gateway.publish({ phase: "reconnecting" });
     gateway.publish({ phase: "connected" });
+    expect(harness.sessions.archiveVisibility("agent:main:a")).toBe("pending");
     pending.resolve({
       outcomes: [
         { ok: true, key: "agent:main:a" },
@@ -555,12 +554,13 @@ describe("AppSidebar session mutation feedback", () => {
       ],
     });
     await pending.promise;
-    await new Promise<void>((resolve) => {
-      globalThis.setTimeout(resolve, 0);
-    });
+    await waitForFast(() =>
+      expect(harness.sessions.archiveVisibility("agent:main:a")).toBeUndefined(),
+    );
 
     expect(harness.patchMany).toHaveBeenCalledOnce();
     expect(harness.patch).not.toHaveBeenCalled();
+    expect(harness.reconcileMutation).not.toHaveBeenCalled();
   });
 
   it("does not truncate a pending batch when another mutation starts", async () => {
@@ -636,8 +636,6 @@ describe("AppSidebar session mutation feedback", () => {
     answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
     await waitForFast(() => expect(harness.deleteSession).toHaveBeenCalledOnce());
 
-    // The worktree-removal confirm is open; a reconnect retires the captured
-    // client, so accepting it must not force-remove through the new one.
     const worktreeActions = await waitForConfirmDialogActions();
     gateway.publish({ phase: "reconnecting" });
     gateway.publish({ phase: "connected" });

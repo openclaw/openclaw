@@ -8,7 +8,10 @@ import * as ts from "typescript/ast";
 import { serverFS } from "typescript/fs";
 import { API } from "typescript/sync";
 import { readNativeTypeScriptConfig } from "./native-typescript-config.mts";
-import { createNativeTypeScriptProject } from "./native-typescript.mts";
+import {
+  createNativeTypeScriptProject,
+  resolveInstalledNativeTypeScriptCompiler,
+} from "./native-typescript.mts";
 import { visitModuleSpecifiers } from "./ts-guard-utils.mts";
 
 const sourceFilePattern = /\.[cm]?[jt]sx?$/;
@@ -76,7 +79,6 @@ function resolutionMode(node: ts.Node, kind: string): "import" | "require" | und
   return kind === "dynamic-import" && ts.isCallExpression(node) ? "import" : undefined;
 }
 
-/** Resolve selected runtime edges with the native compiler's config and package rules. */
 export function createRuntimeImportGraph(
   rootPath: string,
   inputs: readonly string[],
@@ -103,7 +105,6 @@ export function createRuntimeImportGraph(
         allowJs: true,
         noLib: true,
         types: [],
-        // Source guards follow JSX files without choosing a renderer's emit mode.
         ...(sourceImports ? { jsx: "preserve" } : {}),
       },
       files: [...roots],
@@ -135,7 +136,10 @@ export function createRuntimeImportGraph(
       verbatimModuleSyntax: options.verbatimModuleSyntax,
     },
   });
-  const parser = new API({ cwd: root });
+  const parser = new API({
+    cwd: root,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+  });
   const references = new Map<string, ImportReference[]>();
   let session;
   try {
@@ -169,8 +173,6 @@ export function createRuntimeImportGraph(
             return undefined;
           }
           const text = readFileSync(file, "utf8");
-          // Source guards discard explicitly type-only bindings. Runtime capture follows
-          // emitted code, including side effects retained by verbatimModuleSyntax.
           const sourceText = sourceImports
             ? text
             : transformSync(text, {
@@ -208,8 +210,6 @@ export function createRuntimeImportGraph(
             { includeCommonJs, includeImportTypes: includeTypeOnlyImports, includeImportMetaUrl },
           );
           references.set(resolve(file), selected);
-          // A require literal has no checker symbol. Project each selected edge into
-          // an import at the original path, retaining NodeNext's require conditions.
           return selected
             .map(
               ({ specifier, resolutionMode: mode }, index) =>
@@ -244,8 +244,6 @@ export function createRuntimeImportGraph(
       }
       let source = project.program.getSourceFile(absolute);
       if (!source && sourceFilePattern.test(absolute) && !roots.has(absolute)) {
-        // Exact runtime files and computed generator inputs can be outside the
-        // compiler's discovered graph. Admit them into this same projection.
         roots.add(absolute);
         const updated = snapshot.update({
           fileNotifications: { changed: [configFileName] },
@@ -332,7 +330,6 @@ export function collectRuntimeImportClosure(
   }: { includeDynamicImports?: boolean; validatePackages?: boolean } = {},
 ): string[] {
   const closure = new Set(inputs.map((file) => file.split(sep).join("/")));
-  // Declaration artifacts remain in the inventory, but cannot execute imports.
   const sourceInputs = inputs.filter((file) => /\.[cm]?[jt]s$/.test(file) && !isDeclaration(file));
   if (sourceInputs.length === 0) {
     return [...closure].toSorted();

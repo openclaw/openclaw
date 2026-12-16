@@ -21,13 +21,8 @@ suite.define(() => {
         await installMockGateway(page);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
         await page.locator(".agent-chat__composer-combobox > textarea").waitFor();
-        // Cover both lazy-loaded and already-loaded shortcut/draft surfaces.
         for (let iteration = 0; iteration < 2; iteration += 1) {
-          // A fixed rail control keeps the shortcut origin connected across navigation.
-          await page
-            .locator("openclaw-app-sidebar")
-            .getByRole("button", { name: "Sessions", exact: true })
-            .click();
+          await page.locator('openclaw-app-sidebar [data-navigation-view="online"]').focus();
           await page.keyboard.press(`${modifier}+/`);
           const hint = page
             .locator("openclaw-keyboard-shortcuts-dialog .shortcut-row")
@@ -38,7 +33,6 @@ suite.define(() => {
           await page.keyboard.press(`${modifier}+Shift+O`);
           const draft = page.locator("openclaw-new-session-page .new-session-page__message");
           await draft.waitFor({ state: "visible" });
-          // Observe queued dismissal and route frames before accepting stable focus.
           await page.evaluate(
             () =>
               new Promise<void>((resolve) => {

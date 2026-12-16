@@ -23,6 +23,14 @@ public struct OpenClawNativeStateError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct VersionedCredentialSource: LocalizedError {
+    public let databaseURL: URL
+
+    public var errorDescription: String? {
+        "Versioned credential sources require the matching OpenClaw Doctor."
+    }
+}
+
 public enum OpenClawNativeStateCanonicalTable: Sendable {
     case deviceAuthTokens
     case deviceIdentities
@@ -42,12 +50,8 @@ public enum OpenClawNativeStateSQLiteValueType: Equatable, Sendable {
     case null
 }
 
-/// Synchronous access to the shared native SQLite bootstrap surface.
-/// One recursive connection lock serializes transactions and statement access.
 public final class OpenClawNativeStateSQLite: @unchecked Sendable {
-    // Keep aligned with OPENCLAW_STATE_SCHEMA_VERSION for backend-owned native surfaces.
-    // Device credentials have a separate, exact table contract. Native clients never upgrade this database.
-    private static let maximumSupportedSchemaVersion: Int64 = 39
+    private static let maximumSupportedSchemaVersion: Int64 = 42
     private static let defaultBusyTimeoutMilliseconds: Int32 = 5000
 
     private struct SchemaObject: Hashable {
@@ -196,19 +200,18 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
             nativeCredentialSource: false)
     }
 
-    /// Legacy native sources are DELETE-mode only; never create WAL sidecars while importing.
     public static func readOnlyCredentialSource(databaseURL: URL) throws -> OpenClawNativeStateSQLite {
         let file = try FileHandle(forReadingFrom: databaseURL)
         defer { try? file.close() }
+        let unsupported = OpenClawNativeStateError(
+            "Native credentials require a version-zero DELETE-mode source; " +
+                "export or restore it with the previous OpenClaw version before retrying")
         guard let header = try file.read(upToCount: 100), header.count == 100,
-              header.prefix(16) == Data("SQLite format 3\0".utf8),
-              header[18] == 1, header[19] == 1,
-              header[60..<64].allSatisfy({ $0 == 0 })
-        else {
-            throw OpenClawNativeStateError(
-                "Native credentials require a version-zero DELETE-mode source; " +
-                    "export or restore it with the previous OpenClaw version before retrying")
+              header.prefix(16) == Data("SQLite format 3\0".utf8) else { throw unsupported }
+        if !header[60..<64].allSatisfy({ $0 == 0 }) {
+            throw VersionedCredentialSource(databaseURL: databaseURL)
         }
+        guard header[18] == 1, header[19] == 1 else { throw unsupported }
         return try self.init(
             databaseURL: databaseURL,
             busyTimeoutMilliseconds: 5000,
@@ -248,7 +251,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         self.database = database
         try OpenClawNativeStateAdmission.assertDatabaseHasNotMoved(database)
         self.databaseIdentity = try OpenClawNativeStateAdmission.databaseIdentity(at: databaseURL)
-        // Once all stored properties exist, a throwing initializer also runs deinit.
         databaseOwnedByInstance = true
         try self.admission.assertAvailable()
         let timeout = busyTimeoutMilliseconds > 0
@@ -293,7 +295,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
                 if !committed { sqlite3_exec(self.database, "ROLLBACK", nil, nil, nil) }
             }
             let value = try body()
-            // Protect journal/WAL files while the write transaction still excludes removal.
             try self.withCurrentDatabase {
                 try Self.secureDatabaseFiles(self.databaseURL)
             }
@@ -303,8 +304,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         }
     }
 
-    /// Creates a requested table only in an owned schema-version-zero bootstrap database.
-    /// Node-owned versioned databases must already contain the canonical table.
     public func ensureCanonicalTable(
         _ table: OpenClawNativeStateCanonicalTable,
         allowVersionZeroCreation: Bool = true) throws
@@ -470,7 +469,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         }
         try self.validateSharedDatabaseMetadata(userVersion: version)
         let available = try self.schemaObjectExists(type: "table", name: "config_machine_state")
-        // This table was added during schema 5 and became required with the canonical schema in version 6.
         guard available || (1...5).contains(version) else {
             throw OpenClawNativeStateError("The shared state database is missing config_machine_state")
         }
@@ -497,8 +495,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
                 "Schema version zero database contains objects not owned by a native OpenClaw store")
         }
 
-        // A known name is not enough: every present native table must be complete and exact
-        // before another store composes its own schema into the same version-zero database.
         for table in Self.canonicalTables where !objects.isDisjoint(with: table.objects) {
             guard table.objects.isSubset(of: objects) else {
                 throw OpenClawNativeStateError(
@@ -543,7 +539,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         }
     }
 
-    /// The bounded native-v0 importer accepts the complete historical contract.
     private func validateLegacyCredentialContract(_ table: CanonicalTable) throws {
         func normalize(_ sql: String) -> String {
             sql.replacingOccurrences(
@@ -635,8 +630,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
             do {
                 try setAttributes(attributes, url.path)
             } catch where isTransient && Self.isMissingFileError(error) {
-                // SQLite can remove sidecars between the probe and chmod. A vanished sidecar is
-                // already secure; surfacing it after COMMIT would misreport a durable write.
                 continue
             }
         }
@@ -649,7 +642,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         defer { filesec_free(security) }
-        // Do not open and close another database descriptor: that can release SQLite's POSIX locks.
         var metadata = stat()
         guard statx_np(path, &metadata, security) == 0 else {
             if errno == ENOTSUP || errno == EOPNOTSUPP { return }
@@ -658,7 +650,6 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         guard metadata.st_uid == geteuid() else { return }
         var storedACL: acl_t?
         guard filesec_get_property(security, FILESEC_ACL, &storedACL) == 0 else {
-            // Unlike a failed stat, a missing ACL property means the existing object has no ACL.
             if errno == ENOENT || errno == ENOTSUP || errno == EOPNOTSUPP { return }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
@@ -674,10 +665,8 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         guard hasFlags >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        // Empty ACLs can lose their ACL-level inheritance flags when persisted.
         guard hasFlags == 0 else { return }
 
-        // Mixed ACLs can depend on allow-before-deny ordering, even for the owner.
         var index: Int32 = 0
         while true {
             var entry: acl_entry_t?
@@ -736,8 +725,6 @@ public final class OpenClawNativeStateSQLiteStatement {
             case SQLITE_ROW:
                 try self.connection.assertCurrentDatabase()
                 return .row
-            // SQLITE_DONE may have committed and released the last file lock.
-            // Later removal must not turn that durable receipt into a failed write.
             case SQLITE_DONE: return .done
             default: throw self.connection.databaseError(operation: "step SQLite statement")
             }

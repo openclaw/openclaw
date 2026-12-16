@@ -8,6 +8,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
   newChatPage,
+  queueMessages,
   requireRecord,
   requireString,
   scrollChatThreadToTop,
@@ -45,7 +46,23 @@ async function openHistory(prefix: string, options: Parameters<typeof installMoc
 }
 
 suite.define(() => {
-  it("scrolls the transcript over the pinned composer while preserving nested scrolling", async () => {
+  it("keeps the reader's place when saving a queued edit", async () => {
+    const { page, gateway } = await openHistory("Queued edit history");
+    await gateway.setOnline(false);
+    await gateway.closeLatest();
+    await queueMessages(page, ["Original follow-up"]);
+    const row = page.locator(".chat-queue__item");
+    await scrollChatThreadToTop(page);
+    expect(await chatThreadDistanceFromBottom(page)).toBeGreaterThan(0);
+    await row.dblclick();
+    await row.locator(".chat-queue__edit-input").fill("Edited follow-up");
+    await row.locator(".chat-queue__edit-submit").click();
+    await row.getByText("Edited follow-up", { exact: true }).waitFor();
+    await waitForChatScrollIdle(page);
+    expect(await scrollTop(page.locator(".chat-thread"))).toBe(0);
+  });
+
+  it("keeps transcript wheels native while forwarding composer and overlay scrolling", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const baseTs = Date.now() - 100_000;
       const runId = "composer-scroll-run";
@@ -69,8 +86,6 @@ suite.define(() => {
       expect(await latest.getAttribute("aria-hidden")).toBe("true");
       expect(await latest.evaluate((element: HTMLButtonElement) => element.inert)).toBe(true);
 
-      // Chromium's blocked-input warning must not crash while resolving the
-      // conversation's listener. Age trusted input instead of stalling the UI.
       const devtools = await page.context().newCDPSession(page);
       await devtools.send("Log.enable");
       await devtools.send("Log.startViolationsReport", {
@@ -88,6 +103,28 @@ suite.define(() => {
       };
       page.on("crash", onCrash);
       try {
+        const { result, exceptionDetails } = await devtools.send("Runtime.evaluate", {
+          expression: `(() => {
+            const targets = [document, window];
+            for (let node = document.querySelector(".chat-thread"); node; node = node.parentElement) {
+              targets.push(node);
+            }
+            return targets.flatMap(target =>
+              (getEventListeners(target).wheel ?? [])
+                .filter(listener => !listener.passive)
+                .map(() => target.className || target.nodeName || "window")
+            );
+          })()`,
+          includeCommandLineAPI: true,
+          returnByValue: true,
+        });
+        expect(exceptionDetails).toBeUndefined();
+        expect(result.value).toEqual([]);
+
+        await page.mouse.move(threadBounds.x + 24, threadBounds.y + threadBounds.height / 2);
+        await page.mouse.wheel(0, -120);
+        await expect.poll(() => scrollTop(thread)).toBeLessThan(originalTop - 80);
+        await waitForChatScrollIdle(page);
         await Promise.race([
           devtools.send("Input.dispatchMouseEvent", {
             type: "mouseWheel",
@@ -107,9 +144,10 @@ suite.define(() => {
         }
       }
 
+      const beforeComposerWheel = await scrollTop(thread);
       await composer.hover();
       await page.mouse.wheel(0, -300);
-      await expect.poll(() => scrollTop(thread)).toBeLessThan(originalTop - 100);
+      await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeComposerWheel - 100);
       await waitForChatScrollIdle(page);
       expect(await input.boundingBox()).toEqual(composerBounds);
       await page.getByRole("button", { name: "Scroll to latest" }).waitFor();
@@ -120,7 +158,21 @@ suite.define(() => {
         (await page.locator(".agent-chat__composer-shell").boundingBox())!.y,
       );
 
-      const beforeFooter = await scrollTop(thread);
+      for (const target of [latest]) {
+        await target.hover();
+        const beforeOverlay = await scrollTop(thread);
+        await page.mouse.wheel(0, -120);
+        await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeOverlay - 80);
+        await waitForChatScrollIdle(page);
+      }
+      const skipLink = page.locator(".chat-composer-skip-link");
+      await skipLink.focus();
+      await skipLink.hover();
+      const beforeSkipLink = await scrollTop(thread);
+      await page.mouse.wheel(0, -120);
+      await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeSkipLink - 80);
+      await waitForChatScrollIdle(page);
+
       const footerAnchor = await captureTopVisibleVirtualRow(thread);
       await gateway.emitGatewayEvent("chat", {
         sessionKey: "agent:main:main",
@@ -158,9 +210,10 @@ suite.define(() => {
         key: footerAnchor.key,
         viewportTop: footerAnchor.viewportTop,
       });
-      await page.waitForTimeout(201); // Start a second gesture beyond the 200 ms burst window.
+      await page.waitForTimeout(201);
+      const beforeFooterWheel = await scrollTop(thread);
       await page.mouse.wheel(0, -200);
-      await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeFooter - 100);
+      await expect.poll(() => scrollTop(thread)).toBeLessThan(beforeFooterWheel - 100);
       await waitForChatScrollIdle(page);
 
       await composer.fill(draft("Draft line", 30));
@@ -233,8 +286,6 @@ suite.define(() => {
     const composer = page.locator(".agent-chat__composer-combobox textarea");
     await composer.fill(prompt);
     const draftHeight = await composer.evaluate((element) => element.clientHeight);
-    // Opening Details must not interfere with submission or the pending-send
-    // scroll, even before the delayed ACK resolves.
     await openChatDetails(page);
     await progress.locator("summary").click();
     await composer.press("Enter");

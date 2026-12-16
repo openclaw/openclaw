@@ -27,7 +27,7 @@ import {
   readGatewayDedupeEntry,
   setAbortedAgentDedupeEntries,
 } from "./agent-dedupe.js";
-import { resolveAgentSessionWorkStartError } from "./agent-handler-helpers.js";
+import { resolveAgentSessionWorkStartBlock } from "./agent-handler-helpers.js";
 import type { AgentTurnContext, AgentTurnIo } from "./types.js";
 
 export function createAgentAdmissionController(params: {
@@ -120,7 +120,6 @@ export function createAgentAdmissionController(params: {
     if (!resolvedSessionKey) {
       return undefined;
     }
-    // The work lease owns lifecycle interruption; committed request writes update this entry.
     const latestEntry = params.getSessionEntry();
     assertExpectedExistingSession({
       constraint: params.expectedSession,
@@ -130,9 +129,9 @@ export function createAgentAdmissionController(params: {
     if (params.getSessionPersisted() && !latestEntry) {
       throw new Error(`Session "${resolvedSessionKey}" was deleted while starting work. Retry.`);
     }
-    const archivedError = resolveAgentSessionWorkStartError(resolvedSessionKey, latestEntry);
-    if (archivedError) {
-      throw new Error(archivedError);
+    const workStartBlock = resolveAgentSessionWorkStartBlock(resolvedSessionKey, latestEntry);
+    if (workStartBlock) {
+      throw new Error(workStartBlock.message);
     }
     if (
       commitOutcome &&
@@ -145,7 +144,6 @@ export function createAgentAdmissionController(params: {
   };
 
   const interrupt = (reason?: Error) => {
-    // Draining an already-stopped admission must preserve its original cancellation reason.
     if (admittedRunAbort?.controller.signal.aborted) {
       return undefined;
     }
@@ -204,6 +202,7 @@ export function createAgentAdmissionController(params: {
         getAbortReason,
       }) ??
       (await beginSessionEffect({
+        producer: "agent-rpc",
         agentId: admissionAgentId(),
         target,
         sourceInput: admittedRunAbort?.entry?.input,
@@ -222,7 +221,6 @@ export function createAgentAdmissionController(params: {
         onInterrupt: interrupt,
       }));
     if (sessionKey) {
-      // A queued lifecycle mutation may finish before this lease is acquired.
       const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: params.context.getRuntimeConfig(),
         key: sessionKey,

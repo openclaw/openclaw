@@ -2,7 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { expect, it } from "vitest";
 import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
+import { withinTest } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { killPidIfAlive } from "../test-utils/process-tree.js";
 
 const moduleArgs = ["--input-type=module", "-e"];
 const moduleUrl = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
@@ -54,6 +56,102 @@ it.each([
   },
 );
 
+it.for(["preload", "env", "unbound", "mismatched"] as const)(
+  "late watcher preserves %s custody after its real launcher exits",
+  async (transport, { signal }) => {
+    const bound = transport === "preload" || transport === "env";
+    const source = `
+      import assert from "node:assert/strict";
+      import { watchCliRespawnParent, getCliParentPid } from ${moduleUrl("../../cli-parent-lifetime.mjs")};
+      const timer = setInterval(() => {}, 1000);
+      let signals = 0;
+      process.on("SIGTERM", () => { signals++; clearInterval(timer); });
+      process.once("disconnect", () => {
+        assert.equal(process.connected, false);
+        assert.equal(process.channel, null);
+        watchCliRespawnParent();
+        watchCliRespawnParent();
+        assert.equal(signals, ${bound ? 1 : 0}, "only an admitted parent may dispatch termination once");
+        if (!${bound}) clearInterval(timer);
+        process.stdout.write("settled");
+      });
+      process.send({ pid: process.pid, parent: getCliParentPid(),
+        marker: process.env.OPENCLAW_CLI_RESPAWN_PARENT });
+    `;
+    const args = [
+      ...(transport === "preload" ? ["--import", CLI_PARENT_BOUND_PRELOAD] : []),
+      ...moduleArgs,
+      source,
+    ];
+    const launcher = spawn(
+      resolveTestNodeExecPath(),
+      [
+        ...moduleArgs,
+        `
+      import { spawn } from "node:child_process";
+      const child = spawn(process.execPath, ${JSON.stringify(args)}, {
+        stdio: ["ignore", "inherit", "inherit", "ipc"],
+        env: { ...process.env, ...(${transport === "env" || transport === "mismatched"} ? { OPENCLAW_CLI_RESPAWN_PARENT: String(process.pid + ${transport === "mismatched" ? 1 : 0}) } : {}) },
+      });
+      child.once("message", message => process.send(message, () => process.exit(0)));
+    `,
+      ],
+      { stdio: ["ignore", "pipe", "pipe", "ipc"] },
+    );
+    const closed = once(launcher, "close");
+    let stdout = "";
+    let stderr = "";
+    let childPid: number | undefined;
+    launcher.stdout?.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    launcher.stderr?.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    try {
+      const [message] = await withinTest(once(launcher, "message"), signal);
+      childPid = message.pid;
+      expect(message).toEqual({ pid: childPid, ...(bound ? { parent: launcher.pid } : {}) });
+      expect(await withinTest(closed, signal), stderr).toEqual([0, null]);
+      expect(stdout, stderr).toBe("settled");
+    } finally {
+      killPidIfAlive(childPid);
+      if (launcher.exitCode === null && launcher.signalCode === null) {
+        launcher.kill("SIGKILL");
+      }
+      await closed;
+    }
+  },
+);
+
+it.each(["preload", "env"])("preserves a bound %s Node process without IPC", (transport) => {
+  const result = spawnSync(
+    resolveTestNodeExecPath(),
+    [
+      ...(transport === "preload" ? ["--import", CLI_PARENT_BOUND_PRELOAD] : []),
+      ...moduleArgs,
+      `
+        import assert from "node:assert/strict";
+        import { watchCliRespawnParent } from ${moduleUrl("../../cli-parent-lifetime.mjs")};
+        assert.equal(process.connected, undefined);
+        watchCliRespawnParent();
+        process.stdout.write("complete");
+      `,
+    ],
+    {
+      env: { ...process.env, OPENCLAW_CLI_RESPAWN_PARENT: String(process.pid) },
+      encoding: "utf8",
+      timeout: 10_000,
+    },
+  );
+  expect(result.error).toBeUndefined();
+  expect({ code: result.status, signal: result.signal }, result.stderr).toEqual({
+    code: 0,
+    signal: null,
+  });
+  expect(result.stdout).toBe("complete");
+});
+
 it.runIf(process.platform !== "win32").each([
   { owner: "entry", signal: true },
   { owner: "entry", signal: false },
@@ -97,7 +195,6 @@ it.runIf(process.platform !== "win32").each([
   "$owner launcher lets only update ($command) outlast the generic signal escalation",
   { timeout: 20_000 },
   async ({ owner, command, closed }) => {
-    // Like the update signal handler, the child needs longer than the generic 2s backstop.
     const child =
       "process.on('SIGTERM', () => setTimeout(() => process.exit(143), 2_500));" +
       "process.stdout.write('ready'); setInterval(() => {}, 1000);";

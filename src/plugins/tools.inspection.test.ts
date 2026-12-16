@@ -20,7 +20,7 @@ import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-s
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { acquirePluginToolInspectionRegistry } from "./tools.js";
 import { readToolTestEvents } from "./tools.test-support.js";
-import { resolveRuntimeWebSearchProviders } from "./web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
 afterEach(() => {
   clearPluginMetadataLifecycleCaches();
@@ -384,7 +384,7 @@ it.each(["a-first", "z-second"])(
       assert(registry, "Expected the selected inspection registry");
       expect(registry.webSearchProviders.map(({ provider }) => provider.id)).toEqual([providerId]);
       const resolveProviders = () =>
-        resolveRuntimeWebSearchProviders({
+        resolvePluginWebSearchProviders({
           config,
           onlyPluginIds: ids,
           manifestRecords: loadContext.manifestRegistry?.plugins,

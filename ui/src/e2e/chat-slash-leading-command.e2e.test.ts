@@ -66,20 +66,45 @@ suite.define(() => {
     }
   };
 
+  it.each([
+    "Please explain /goal prompt",
+    "Please explain\n/goal prompt",
+    "Please explain\t/goal prompt",
+  ])("sends %j as one ordinary message without extracting a command", async (draft) => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const { gateway, composer } = await openComposer(page);
+      await composer.fill(draft);
+      await screenshot(
+        page,
+        `inline-slash-${draft.includes("\n") ? "newline" : draft.includes("\t") ? "tab" : "prose"}-draft.png`,
+        composer,
+      );
+      await composer.press("Enter");
+      const sent = await gateway.waitForRequest("chat.send");
+      await screenshot(
+        page,
+        `inline-slash-${draft.includes("\n") ? "newline" : draft.includes("\t") ? "tab" : "prose"}-submitted.png`,
+        composer,
+      );
+      expect(sent.params).toMatchObject({ message: draft });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.goal.update")).toHaveLength(0);
+      expect(await page.locator(".agent-chat__goal-mode").count()).toBe(0);
+      await composer.fill("");
+    });
+  });
+
   it("completes a leading command typed in front of pasted prose", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, composer } = await openComposer(page);
       await composer.fill(prompt);
-      // Home alone stops at the wrapped visual line; the command belongs at the draft start.
-      await composer.press("Control+Home");
+      await composer.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
       await composer.pressSequentially("/loo");
 
       const picker = page.locator(".slash-menu[role='listbox']");
       await picker.waitFor({ state: "visible" });
       const names = () => picker.getByRole("option").locator(".slash-menu-name").allTextContents();
-      await expect
-        .poll(names)
-        .toContainEqual(expect.stringContaining("/paced_contributor_pr_loop"));
+      await expect.poll(names).toContainEqual(expect.stringContaining("paced_contributor_pr_loop"));
       await screenshot(page, "leading-command-menu.png", picker);
       await expect.poll(names).toContainEqual(expect.stringContaining("/loop"));
 
@@ -89,14 +114,13 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       await screenshot(page, "leading-command-completed.png", composer);
 
-      // Completing inside a colon-terminated skill consumes the entire token.
       await composer.fill("Please use /wether:");
       await composer.press("Control+End");
       for (let index = 0; index < 5; index += 1) {
         await composer.press("ArrowLeft");
       }
       await composer.pressSequentially("a");
-      await expect.poll(names).toEqual(["/weather"]);
+      await expect.poll(names).toEqual(["weather"]);
       await composer.press("Enter");
       await expect.poll(() => composer.inputValue()).toBe("Please use $weather ");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -107,13 +131,12 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, composer } = await openComposer(page);
       await composer.fill(prompt);
-      // Home alone stops at the wrapped visual line; the command belongs at the draft start.
-      await composer.press("Control+Home");
+      await composer.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
       await composer.pressSequentially("/goa");
       const picker = page.locator(".slash-menu[role='listbox']");
       await expect
         .poll(() => picker.getByRole("option").locator(".slash-menu-name").allTextContents())
-        .toContainEqual(expect.stringContaining("/goal"));
+        .toContainEqual(expect.stringContaining("Goal"));
       await composer.press("Enter");
 
       const goalMode = page.locator(".agent-chat__goal-mode");

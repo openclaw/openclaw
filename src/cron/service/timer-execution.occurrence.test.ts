@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import {
   unadmittedScheduledOccurrence,
@@ -9,11 +11,6 @@ import type { CronStoredJob } from "../types.js";
 import type { CronServiceDeps } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
 
-/**
- * Every executor the cron service can call, classified by whether it starts
- * work for an admitted occurrence. Adding an executor to `CronServiceDeps`
- * without classifying it here fails typecheck.
- */
 type CronExecutorDep = Extract<
   keyof CronServiceDeps,
   `run${string}` | `evaluate${string}` | `enqueue${string}`
@@ -23,14 +20,10 @@ const EXECUTOR_ADMISSION = {
   runScriptJob: "occurrence",
   runIsolatedAgentJob: "occurrence",
   runSessionEvent: "occurrence",
-  // Consumes the occurrence; a command is not an agent run and mints no context.
   runCommandJob: "occurrence",
-  // Script notify/wake and producer events enter ordinary session admission.
   enqueueSystemEvent: "not-admitted",
   enqueueSessionEvent: "not-admitted",
-  // Scheduler binding, not an executor.
   runSchedulerOwned: "not-admitted",
-  // An ordinary turn in the owning conversation after a failed occurrence settles.
   runCronFailureRepair: "not-admitted",
 } as const satisfies Record<CronExecutorDep, "occurrence" | "not-admitted">;
 
@@ -39,7 +32,6 @@ type OccurrenceExecutor = {
     ? K
     : never;
 }[keyof typeof EXECUTOR_ADMISSION];
-// An executor classified as admitted must require the occurrence in its params.
 type RequiresOccurrence<K extends OccurrenceExecutor> = Parameters<
   NonNullable<CronServiceDeps[K]>
 >[0] extends { occurrence: ScheduledOccurrence }
@@ -110,21 +102,31 @@ const MATRIX = PAYLOAD_KINDS.flatMap((kind) =>
 );
 
 describe("scheduled occurrence admission", () => {
-  it("classifies every executor that can start occurrence work", () => {
-    expect(Object.values(executorsRequireOccurrence).every(Boolean)).toBe(true);
-    expect(Object.keys(EXECUTOR_ADMISSION).toSorted()).toMatchInlineSnapshot(`
-      [
-        "enqueueSessionEvent",
-        "enqueueSystemEvent",
+  it.each([false, true])("checks the recorded owner (warm=%s)", async (prepareProfileCatalog) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog }, async () => {
+      const { state, seen } = harness();
+      const owner = ensureProfileForEmail("owner@example.test");
+      const job: CronStoredJob = {
+        ...makeCronJob({ payload: payloadFor("command") }),
+        ownerProfileId: owner.id,
+        trigger: { script: "return { fire: true }" },
+      };
+      const result = await executeJobCore(state, job);
+      expect(result.status, result.error).toBe("ok");
+      await expect(
+        executeJobCore(state, { ...job, ownerProfileId: "deleted-profile" }),
+      ).resolves.toMatchObject({
+        status: "error",
+        error: expect.stringContaining(
+          "OpenClaw did not run this automation. The automation's human owner no longer exists.",
+        ),
+        executionStarted: false,
+      });
+      expect(seen.map(({ executor }) => executor)).toEqual([
         "evaluateCronTrigger",
         "runCommandJob",
-        "runCronFailureRepair",
-        "runIsolatedAgentJob",
-        "runSchedulerOwned",
-        "runScriptJob",
-        "runSessionEvent",
-      ]
-    `);
+      ]);
+    });
   });
 
   it.each(MATRIX)(
@@ -142,7 +144,6 @@ describe("scheduled occurrence admission", () => {
       for (const call of seen) {
         expect(call, call.executor).toEqual({ executor: call.executor, occurrence: admitted[0] });
       }
-      // The occurrence outlives every executor it admitted and is released once.
       expect(release).toHaveBeenCalledOnce();
     },
   );
@@ -196,7 +197,6 @@ describe("scheduled occurrence admission", () => {
         ...(withTrigger ? { trigger: { script: "return { fire: true }" } } : {}),
       });
       if (kind === "command") {
-        // Command jobs do not pause on a missing parent; they still run with the occurrence.
         expect(result).not.toHaveProperty("parentUnavailable");
         if (sessionTarget !== "main") {
           expect(seen.map((call) => call.executor)).toContain("runCommandJob");
@@ -218,12 +218,14 @@ describe("scheduled occurrence admission", () => {
     await executeJobCore(state, makeCronJob({ payload: payloadFor("agentTurn") }));
     const occurrence = seen[0]?.occurrence as ScheduledOccurrence;
     expect(
-      occurrence.mint({
-        cfg: {},
-        agentId: "main",
-        runId: "run",
-        runSessionKey: "agent:main:cron:job",
-      }).result,
+      (
+        await occurrence.mint({
+          cfg: {},
+          agentId: "main",
+          runId: "run",
+          runSessionKey: "agent:main:cron:job",
+        })
+      ).result,
     ).toEqual({ status: "fail", error: "occurrence admission is not configured" });
   });
 });

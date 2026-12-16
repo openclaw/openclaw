@@ -1,4 +1,3 @@
-/** Runs image model candidates through the shared fallback attempt machinery. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -23,14 +22,14 @@ type ImageFallbackSelectionParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-/** Resolve one canonical candidate set for preparation and image/PDF execution. */
 export function resolveAllowedImageFallbackCandidates(params: ImageFallbackSelectionParams) {
   const authority = params.operatorAuthority;
   if (authority) {
     assertAdmittedRunOperatorAuthority(authority);
-    authority.assertCurrent();
   }
-  const candidates = resolveImageFallbackCandidates(params);
+  const candidates = resolveImageFallbackCandidates(params).map((candidate) =>
+    Object.assign(candidate, { configuredDefault: candidate.routeOrigin !== "requested" }),
+  );
   if (params.modelOverride?.trim()) {
     assertOperatorModelAllowed(
       authority,
@@ -48,7 +47,7 @@ export function resolveAllowedImageFallbackCandidates(params: ImageFallbackSelec
 
 export async function runWithImageModelFallback<T>(
   params: ImageFallbackSelectionParams & {
-    run: (provider: string, model: string) => Promise<T>;
+    run: (provider: string, model: string, configuredDefault: boolean) => Promise<T>;
     onError?: ModelFallbackErrorHandler;
     abortSignal?: AbortSignal;
   },
@@ -66,14 +65,13 @@ export async function runWithImageModelFallback<T>(
   for (const [i, candidate] of candidates.entries()) {
     assertOperatorModelAllowed(params.operatorAuthority, candidate);
     const attemptRun = await runFallbackAttempt({
-      run: params.run,
+      run: (provider, model) => params.run(provider, model, candidate.configuredDefault),
       ...candidate,
       attempts,
       attempt: i + 1,
       total: candidates.length,
       abortSignal: params.abortSignal,
     }).catch((error: unknown) => {
-      params.operatorAuthority?.assertCurrent();
       params.abortSignal?.throwIfAborted();
       throw error;
     });

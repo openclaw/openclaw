@@ -6,9 +6,6 @@ export type ChannelMessageToolDiscoveryAdapter = Pick<
   "describeMessageTool" | "describeMessageToolAsync"
 >;
 
-/**
- * Resolves a bundled channel's message-tool discovery adapter without loading the full plugin.
- */
 export function resolveBundledChannelMessageToolDiscoveryAdapter(
   channelId: string,
 ): ChannelMessageToolDiscoveryAdapter | undefined {

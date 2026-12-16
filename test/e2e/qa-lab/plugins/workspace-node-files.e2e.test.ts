@@ -24,7 +24,6 @@ const expectFile = async (file: string, content: string) =>
 const expectMissing = (file: string) =>
   expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
 
-// Only the trigger is synthetic; workspace service, policy, pairing and binary wire are real.
 async function writeAttachmentFixture(root: string): Promise<string> {
   const directory = path.join(root, ATTACHMENT_FIXTURE);
   await fs.mkdir(directory);
@@ -125,10 +124,8 @@ it(
     let node: ChildProcess | undefined;
     let nodeOutput = "";
     try {
-      // A source host and packaged plugin would have separate workspace registries.
       const gateway = await gatewayOwner.start({
         repoRoot: process.cwd(),
-        initializeCurrentRuntimeState: true,
         command: {
           executablePath: process.execPath,
           argsPrefix: [path.resolve("openclaw.mjs")],
@@ -273,7 +270,6 @@ it(
         const prepare = () =>
           fixture<{ note: string; source: string; unchanged: boolean }>({ size });
         const prepared = await prepare();
-        // Inbound media resolution canonicalizes the store path (e.g. /tmp on macOS).
         const source = await fs.realpath(prepared.source);
         const directory = `media/inbound/openclaw-staged-${digest(source)}`;
         const target = path.join(remote, directory, `input-${path.basename(prepared.source)}`);
@@ -334,14 +330,12 @@ it(
       await expect(readOutput()).rejects.toThrow(/node|connected|unavailable/i);
       await expectFile(localDocument, "Stale Gateway copy");
 
-      // Normal restarts reuse the saved endpoint, identity and token, not the single-use setup code.
       await startNode();
       expect((await get()).file.content).toBe("Recreated workspace");
       expect(await readOutput()).toBe("Harness output after workspace recreation");
       await set("Owner edit after node restart");
       await expectFile(document, "Owner edit after node restart");
 
-      // A supervisor may replay the consumed setup code; the saved device token must take precedence.
       await stopNode();
       await startNode(setup.setupCode);
       expect((await get()).file.content).toBe("Owner edit after node restart");

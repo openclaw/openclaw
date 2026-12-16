@@ -18,9 +18,6 @@ import type { RemoteControlUiIngressContext } from "./server/client-identity-typ
 export const PROXY_ATTRIBUTION_REQUIRED_REASON = "proxy_attribution_required";
 export const PROXY_ATTRIBUTION_GUIDANCE =
   "Configure gateway.trustedProxies narrowly and make the proxy overwrite or safely rebuild forwarded client headers.";
-// Surface a small fleet's distinct peers while capping hostile unique-source log growth.
-// Each source waits out its own window before warning again, so long-lived Gateways keep
-// reporting later incidents without one noisy peer spending the whole budget.
 const UNATTRIBUTABLE_PROXY_WARNING_WINDOW_MS = 5 * 60_000;
 const UNATTRIBUTABLE_PROXY_WARNING_MAX_SOURCES = 16;
 
@@ -37,16 +34,9 @@ export type GatewayIngressTransport =
   | { kind: "managed-tailscale"; mode: GatewayTailscaleIngressMode }
   | OpenClawIdTunnelIngressTransport;
 
-/**
- * A request relayed by the supervised OpenClaw ID tunnel child. Only the
- * private ingress listener assigns it, after checking the per-boot proxy token;
- * the peer key comes from the QUIC handshake, never from a client header.
- */
 type OpenClawIdTunnelIngressTransport = {
   kind: "openclaw-id-tunnel";
-  /** Authenticated device endpoint key W, `iroh:<hex>`. */
   peerKey: string;
-  /** Synthetic per-device address; never loopback. */
   clientIp: string;
 };
 
@@ -74,12 +64,11 @@ export type GatewayIngressAttribution =
   | (AttributedGatewayIngress & { kind: "remote-forwarded" })
   | (AttributedGatewayIngress & {
       kind: "trusted-proxy";
-      /** Deny-only observation; this never grants managed Tailscale provenance. */
       externalTailscaleExposure?: "funnel";
     })
   | (AttributedGatewayIngress & {
       kind: "tailscale-serve";
-      verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | undefined>;
+      verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | null | undefined>;
     })
   | (AttributedGatewayIngress & { kind: "tailscale-funnel" })
   | (AttributedGatewayIngress & { kind: "openclaw-id-tunnel"; peerKey: string })
@@ -100,7 +89,6 @@ type TailscaleWhoisLookup = (ip: string) => Promise<TailscaleWhoisIdentity | nul
 const requestTransport = new WeakMap<IncomingMessage, GatewayIngressTransport>();
 const preparedAttribution = new WeakMap<IncomingMessage, GatewayIngressAttribution>();
 
-/** Records listener-owned provenance before any request-time policy runs. */
 export function markGatewayIngressTransport(
   req: IncomingMessage,
   transport: GatewayIngressTransport,
@@ -133,6 +121,18 @@ export function readGatewayIngressTransport(
   req: IncomingMessage,
 ): GatewayIngressTransport | undefined {
   return requestTransport.get(req);
+}
+
+export function isManagedTailscaleServeRequest(
+  req: IncomingMessage,
+  attribution: GatewayIngressAttribution,
+): boolean {
+  const transport = readGatewayIngressTransport(req);
+  return (
+    attribution.kind === "tailscale-serve" &&
+    transport?.kind === "managed-tailscale" &&
+    transport.mode === "serve"
+  );
 }
 
 export function getRemoteControlUiIngressContext(
@@ -237,16 +237,21 @@ function resolveManagedTailscaleIngress(params: {
   const headerLogin = normalizeOptionalString(req.headers?.["tailscale-user-login"]);
   const headerName = normalizeOptionalString(req.headers?.["tailscale-user-name"]);
   const profilePic = normalizeOptionalString(req.headers?.["tailscale-user-profile-pic"]);
-  let identityPromise: Promise<VerifiedTailscaleIngressIdentity | undefined> | undefined;
+  const hasIdentityEvidence = [
+    "tailscale-user-login",
+    "tailscale-user-name",
+    "tailscale-user-profile-pic",
+  ].some((name) => req.headers[name] !== undefined);
+  let identityPromise: Promise<VerifiedTailscaleIngressIdentity | null | undefined> | undefined;
   const verifyIdentity = () => {
     if (!headerLogin) {
-      return Promise.resolve(undefined);
+      return Promise.resolve(hasIdentityEvidence ? null : undefined);
     }
     identityPromise ??= (async () => {
       try {
         const whois = await tailscaleWhois(clientIp);
         if (!whois?.login || whois.login.toLowerCase() !== headerLogin.toLowerCase()) {
-          return undefined;
+          return null;
         }
         return {
           login: whois.login,
@@ -254,12 +259,26 @@ function resolveManagedTailscaleIngress(params: {
           ...(profilePic ? { profilePic } : {}),
         };
       } catch {
-        return undefined;
+        return null;
       }
     })();
     return identityPromise;
   };
   return { ...attributed("tailscale-serve", clientIp), verifyIdentity };
+}
+
+export function hasGatewayProxyIdentityHeaders(
+  req: IncomingMessage,
+  trustedProxy?: Pick<GatewayTrustedProxyConfig, "userHeader" | "requiredHeaders">,
+): boolean {
+  return [
+    "cf-access-authenticated-user-email",
+    "cf-access-jwt-assertion",
+    "remote-user",
+    "x-remote-user",
+    trustedProxy?.userHeader,
+    ...(trustedProxy?.requiredHeaders ?? []),
+  ].some((name) => name && req.headers[name.trim().toLowerCase()] !== undefined);
 }
 
 function resolveGatewayIngressAttribution(params: {
@@ -288,7 +307,6 @@ function resolveGatewayIngressAttribution(params: {
   }
 
   if (transport.kind === "openclaw-id-tunnel") {
-    // Relayed traffic is never direct loopback, whatever the socket says.
     return Object.freeze({
       kind: "openclaw-id-tunnel",
       clientIp: transport.clientIp,
@@ -316,19 +334,9 @@ function resolveGatewayIngressAttribution(params: {
 
   const hasProxyHeaders = hasForwardedRequestHeaders(req);
   const hasTailscaleHeaders = hasTailscaleOwnedHeaders(req);
-  // With OpenClaw ID on, identity evidence also disqualifies locality (its link
-  // ceremony is local-only), even when a proxy omitted its client-address headers.
-  // Header presence can deny locality, never establish it. Off, nothing changes.
   const hasIdentityHeaders =
     isOpenClawIdEnabled(getRuntimeConfigSnapshot()?.gateway?.openclawId) &&
-    [
-      "cf-access-authenticated-user-email",
-      "cf-access-jwt-assertion",
-      "remote-user",
-      "x-remote-user",
-      params.trustedProxy?.userHeader,
-      ...(params.trustedProxy?.requiredHeaders ?? []),
-    ].some((name) => name && req.headers[name.trim().toLowerCase()] !== undefined);
+    hasGatewayProxyIdentityHeaders(req, params.trustedProxy);
   if (
     isLoopbackAddress(remoteAddress) &&
     !hasProxyHeaders &&
@@ -353,8 +361,6 @@ function resolveGatewayIngressAttribution(params: {
         : {}),
     };
   }
-  // Tailscale-owned headers grant managed semantics only on the dedicated listener.
-  // An explicitly trusted ordinary proxy remains generic; every other source fails closed.
   if (hasProxyHeaders || hasTailscaleHeaders || hasIdentityHeaders) {
     return unattributableProxy(remoteAddress);
   }
@@ -383,13 +389,11 @@ export type GatewayUnattributableProxyReporter = (
   attribution: Extract<GatewayIngressAttribution, { kind: "unattributable-proxy" }>,
 ) => void;
 
-/** Emits bounded, per-source warnings so one rejected peer cannot hide every later peer. */
 export function createGatewayUnattributableProxyReporter(log: {
   warn: (message: string) => void;
 }): GatewayUnattributableProxyReporter {
   const reportedSources = createDedupeCache({
     ttlMs: UNATTRIBUTABLE_PROXY_WARNING_WINDOW_MS,
-    // A source TTL can straddle an aggregate reset, so retain both adjacent budgets.
     maxSize: UNATTRIBUTABLE_PROXY_WARNING_MAX_SOURCES * 2,
   });
   let windowStartedAt = Date.now();
@@ -397,8 +401,6 @@ export function createGatewayUnattributableProxyReporter(log: {
   let emittedInWindow = 0;
   return (attribution) => {
     const now = Date.now();
-    // Reset the aggregate budget on expiry or rollback. Only rollback invalidates
-    // per-source TTLs; an ordinary refill must retain peers warned beside it.
     if (now < lastObservedAt || now - windowStartedAt >= UNATTRIBUTABLE_PROXY_WARNING_WINDOW_MS) {
       windowStartedAt = now;
       emittedInWindow = 0;
@@ -409,8 +411,6 @@ export function createGatewayUnattributableProxyReporter(log: {
     lastObservedAt = now;
     if (
       emittedInWindow >= UNATTRIBUTABLE_PROXY_WARNING_MAX_SOURCES ||
-      // Peek rather than check: continued traffic from a suppressed peer must not keep
-      // refreshing its record, or a persistent source would never be reported again.
       reportedSources.peek(attribution.remoteAddress, now)
     ) {
       return;

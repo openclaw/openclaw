@@ -74,9 +74,6 @@ const GATEWAY_LOG_SENTINEL_RULES: GatewayLogSentinelRule[] = [
       ),
   },
   {
-    // Channel reply dispatchers log `<channel> final reply failed: <error>` when
-    // the final answer never reached the chat; the channel may only show a
-    // generic notice, so the log line is the actionable evidence.
     kind: "final-reply-delivery-failure",
     verdict: "product-bug",
     owner: "openclaw-routing",

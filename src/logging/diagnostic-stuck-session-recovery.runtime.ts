@@ -9,11 +9,9 @@ import {
 } from "./diagnostic-session-recovery.js";
 import { isIncognitoDiagnosticSession } from "./diagnostic-session-state.js";
 
-/** Diagnostics may request a tick, but never decide admission, cancel by ID or clear custody. */
 export async function recoverStuckDiagnosticSession(
   params: StuckSessionRecoveryRequest,
 ): Promise<StuckSessionRecoveryOutcome> {
-  // Keep privacy after the diagnostic alias retires while recovery loads or runs.
   const incognito =
     isIncognitoDiagnosticSession(params) || isIncognitoSessionKey(params.operation?.key);
   const reportOutcome = (outcome: StuckSessionRecoveryOutcome) => {
@@ -39,9 +37,16 @@ export async function recoverStuckDiagnosticSession(
     }
     return { ...base, status: "skipped", action: "observe_only", reason: "missing_session_ref" };
   }
+  const preciseCause = params.classification?.classification;
   try {
+    if (preciseCause !== undefined) {
+      operation.recoveryClassification = preciseCause;
+    }
     const decision = await operation.watchdog.tick();
     if (decision.action === "observe" && decision.reason === "model_recovery") {
+      if (preciseCause !== undefined) {
+        operation.recoveryClassification = undefined;
+      }
       return reportOutcome({
         ...base,
         status: "skipped",
@@ -50,6 +55,7 @@ export async function recoverStuckDiagnosticSession(
       });
     }
     const state = operation.watchdog.snapshot();
+    const recoveryReason = params.classification?.classification ?? decision.reason;
     const outcome: StuckSessionRecoveryOutcome =
       state.recovery?.status === "settled" && decision.action === "stop"
         ? {
@@ -60,6 +66,7 @@ export async function recoverStuckDiagnosticSession(
             drained: true,
             forceCleared: false,
             released: 0,
+            reason: recoveryReason,
           }
         : decision.action === "blocked" || state.recovery?.status === "blocked"
           ? {
@@ -82,6 +89,12 @@ export async function recoverStuckDiagnosticSession(
                     ? "stale_session_state"
                     : "active_reply_work",
             };
+    if (outcome.status === "skipped" && preciseCause !== undefined) {
+      operation.recoveryClassification = undefined;
+    }
+    if (outcome.status === "aborted" && recoveryReason) {
+      operation.recoveryClassification = recoveryReason;
+    }
     return reportOutcome(outcome);
   } catch (error) {
     return reportOutcome({

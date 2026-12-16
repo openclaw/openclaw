@@ -6,18 +6,20 @@ import {
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
 import { matchesVitestGlob } from "./vitest.pattern-file.ts";
 import { createUiE2eVitestConfig } from "./vitest.ui-e2e.config.ts";
-import { uiE2ePrebuiltParallelTestFiles, uiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
-
-const parallelFiles = new Set(uiE2ePrebuiltParallelTestFiles);
+import {
+  getUiE2ePrebuiltParallelTestFiles,
+  getUiE2eRealGatewayTestFiles,
+} from "./vitest.ui-paths.mjs";
 
 export function createPrebuiltUiE2eVitestConfig(
   env: Record<string, string | undefined> = process.env,
   argv: string[] = process.argv,
 ) {
   const base = createUiE2eVitestConfig(env, argv);
+  const parallelFiles = new Set(getUiE2ePrebuiltParallelTestFiles());
   const include =
     intersectIncludePatterns(
-      uiE2eRealGatewayTestFiles,
+      getUiE2eRealGatewayTestFiles(),
       base.test?.include ?? [],
       matchesVitestGlob,
     ) ?? [];
@@ -60,7 +62,6 @@ export function createPrebuiltUiE2eVitestConfig(
           include: files.filter((file) => parallelFiles.has(file)),
           name: name.replace("serial", "real-gateway"),
           fileParallelism: true,
-          // Both later projects use the same explicit cap as the root worker pool.
           maxWorkers: base.test?.maxWorkers,
           sequence: { ...template.test.sequence, groupOrder: 2 },
         },

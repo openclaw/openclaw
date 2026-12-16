@@ -34,7 +34,7 @@ import {
   seedLinearSessionTranscript,
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
-import { agentsHandlers } from "./agents.js";
+import { agentListHandlers } from "./agents-list.js";
 import {
   identifiedClient,
   listSessions,
@@ -135,7 +135,7 @@ async function listAgentsViaRpc(
 ): Promise<AgentsListResult> {
   const { getRuntimeConfig } = await getGatewayConfigModule();
   const respond = vi.fn<RespondFn>();
-  await agentsHandlers["agents.list"]?.({
+  await agentListHandlers["agents.list"]?.({
     req: {} as never,
     params: {},
     respond,
@@ -200,6 +200,7 @@ function avatarRosterConfig(agents: string[]): OpenClawConfig {
     },
     gateway: {
       roles: {
+        default: "reader",
         definitions: {
           reader: { agents, scopes: ["operator.read"], sessions: { others: "none" } },
         },
@@ -330,7 +331,7 @@ afterEach(async () => {
   await closeSessionSqliteDatabasesForTest();
 });
 
-async function configureFixedSessionStore(label = "default"): Promise<string> {
+async function configureFixedSessionStore(label: string): Promise<string> {
   const storePath = path.join(requireStateDir(), `shared-sessions-${label}`, "sessions.json");
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   fs.writeFileSync(storePath, "{}\n", "utf8");
@@ -467,28 +468,52 @@ test.each([
   },
 );
 
-test("sessions.search accepts an ACP allowlist owner absent from the agent roster", async () => {
-  const agentId = "codex";
-  const sessionKey = `agent:${agentId}:acp:search-owner`;
-  const storePath = path.join(requireStateDir(), "agents", agentId, "sessions", "sessions.json");
-  const cfg = await setAgentsConfig({ entries: { main: {} } });
-  cfg.acp = { allowedAgents: [agentId] };
-  await seedReadableSession(
-    sessionScope(sessionKey, agentId, storePath),
-    "ACP owner search needle",
-  );
-  await expectRead(
-    "sessions.search",
-    { agentId, query: "ACP owner search needle", sessionKeys: [sessionKey] },
-    { results: [expect.objectContaining({ sessionKey })] },
-  );
-  await expectInvalidRead("sessions.search", {
-    agentId,
-    query: "ACP owner search needle",
-    sessionKeys: [`agent:claude:acp:search-owner`],
-  });
-  expect(await listAgentIdsViaRpc()).toEqual(["main"]);
-});
+test.each(["acp:search-owner", "ordinary"])(
+  "sessions.search accepts an ACP allowlist owner absent from the agent roster: %s",
+  async (rest) => {
+    const agentId = "codex";
+    const sessionKey = `agent:${agentId}:${rest}`;
+    const storePath = path.join(requireStateDir(), "agents", agentId, "sessions", "sessions.json");
+    const cfg = await setAgentsConfig({ entries: { main: {} } });
+    cfg.acp = { allowedAgents: [agentId] };
+    await seedReadableSession(
+      sessionScope(sessionKey, agentId, storePath),
+      "ACP owner search needle",
+    );
+    await expectRead(
+      "sessions.search",
+      { agentId, query: "ACP owner search needle", sessionKeys: [sessionKey] },
+      { results: [expect.objectContaining({ sessionKey })] },
+    );
+    await expectInvalidRead("sessions.search", {
+      agentId,
+      query: "ACP owner search needle",
+      sessionKeys: [`agent:claude:${rest}`],
+    });
+    expect(await listAgentIdsViaRpc()).toEqual(["main"]);
+  },
+);
+
+test.each(["per-sender", "global"] as const)(
+  "sessions.search keeps configured store owners from bypassing fixed-store main aliases in %s scope",
+  async (scope) => {
+    const agentId = "codex";
+    await configureFixedSessionStore("acp-main-aliases");
+    testState.sessionConfig = { scope, mainKey: "primary" };
+    const cfg = await setAgentsConfig({
+      entries: { main: {} },
+      defaults: { sessionStore: { agentId: "main" } },
+    });
+    cfg.acp = { allowedAgents: [agentId] };
+    for (const key of [`agent:${agentId}:main`, `agent:${agentId}:primary`]) {
+      await expectInvalidRead("sessions.search", {
+        agentId,
+        query: "main alias needle",
+        sessionKeys: [key],
+      });
+    }
+  },
+);
 
 test("sessions history reads a configured ACP owner without an explicit agent id", async () => {
   const agentId = "gemini";
@@ -515,7 +540,6 @@ test("sessions history reads a configured ACP owner without an explicit agent id
   expect(
     history.payload?.messages.some((message) => message.content === "ACP owner history needle"),
   ).toBe(true);
-  // The explicit roster-gated id stays rejected so redundant callers keep failing loudly.
   const rejected = await directSessionReq("chat.history", { sessionKey, agentId, limit: 10 });
   expect(rejected).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
 });

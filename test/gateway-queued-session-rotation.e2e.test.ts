@@ -174,7 +174,6 @@ describe("Gateway queued session rotation", () => {
         }, WAIT_OPTS);
 
         await send(sessionKey, "/new OPENCLAW_E2E_AFTER_RESET", "queued-rotation-reset");
-        // The reset turn must survive cancellation/rotation and reach both hook and model.
         await vi.waitFor(async () => {
           expect(modelServer.requests).toHaveLength(2);
           expect(await readTraceCount(tracePath)).toBe(2);

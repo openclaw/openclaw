@@ -55,6 +55,8 @@ describe("managed worktree protocol schemas", () => {
     };
     expect(remove({ ...owned, exactState })).toBe(true);
     expect(restore({ ...owned, recoverExactState: exactState })).toBe(true);
+    expect(restore({ id: "id", sessionKey: "agent:main:main" })).toBe(true);
+    expect(restore({ id: "id", sessionKey: "" })).toBe(false);
     expect(remove({ id: "id", exactState: { ...exactState, head: "main" } })).toBe(false);
     expect(recoverRemoval({ ...owned, snapshot: "a".repeat(64) })).toBe(true);
     const recovery = {
@@ -90,6 +92,12 @@ describe("managed worktree protocol schemas", () => {
       removed: ["removed"],
       orphansRetired: 1,
       retiredCheckoutPaths: ["/retired"],
+      retiredCheckoutBacklog: {
+        directories: 6,
+        directoriesComplete: true,
+        bytes: 2048,
+        bytesComplete: false,
+      },
       outcome: "partial",
       issues: [{ id: "retained", stage: "snapshots", outcome: "failed", reason: "unavailable" }],
       issueCount: 1,

@@ -220,7 +220,7 @@ describe("native harness auth failover", () => {
         config: {
           agents: {
             defaults: {
-              models: { [configuredModel]: { params: { responsesServerCompaction: true } } },
+              models: { [configuredModel]: { params: { store: false } } },
             },
           },
         },
@@ -288,7 +288,6 @@ describe("native harness auth failover", () => {
 
   it("does not rotate or mark profiles for a preflight harness failure", async () => {
     const runEmbeddedAgent = prepareAuthFailoverRun();
-    // The harness resets modules before loading the runtime.
     const { AgentHarnessPreflightError } = await import("../harness/errors.js");
     const failure = new AgentHarnessPreflightError("handoff refused; reconnect before continuing", {
       cause: permanentAuthFailure(),
@@ -375,7 +374,7 @@ describe("native harness auth failover", () => {
         expect.objectContaining({ profileId: failedProfile, reason: "auth" }),
       );
       expect(buildExternalRunFailureReply({ error: failure, message }).text).toBe(
-        "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.",
+        "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
       );
     },
   );

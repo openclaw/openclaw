@@ -29,8 +29,9 @@ struct ChatMarkdownBlockSegmenterTests {
         #expect(self.segments("  \n\n ") == [])
     }
 
-    @Test func `crlf input is normalized`() {
-        let blocks = self.segments("alpha\r\n```\r\ncode\r\n```")
+    @Test(arguments: ["\n", "\r\n", "\r"])
+    func `fenced code after prose recognizes CommonMark line endings`(_ newline: String) {
+        let blocks = self.segments(["alpha", "```", "code", "```"].joined(separator: newline))
         #expect(blocks == [
             .prose("alpha"),
             .code(ChatCodeBlock(language: nil, code: "code", isComplete: true)),
@@ -424,9 +425,30 @@ struct ChatMarkdownBlockSegmenterTests {
         ])
     }
 
-    @Test func `heading nested in block quote stays prose`() {
-        let markdown = "> # Quoted"
-        #expect(self.segments(markdown) == [.prose(markdown)])
+    @Test func `heading nested in block quote stays inside the quote`() {
+        #expect(self.segments("> # Quoted") == [
+            .quote([.heading(ChatMarkdownHeading(level: 1, markdown: "# Quoted"))]),
+        ])
+    }
+
+    // MARK: - Quotes
+
+    @Test func `a quoted reply keeps the quote apart from the reply`() {
+        let quote = "Parei. Daqui em diante eu recebo, delego e fecho o turno."
+        let reply = "delega. maestro."
+        #expect(self.segments("> \(quote)\n\n\(reply)") == [.quote([.prose(quote)]), .prose(reply)])
+        #expect(self.segments("> \(quote)") == [.quote([.prose(quote)])])
+        #expect(self.segments("> one\n>\n> two\nlazy\n\n\(reply)") == [
+            .quote([.prose("one\n\ntwo\nlazy")]),
+            .prose(reply),
+        ])
+        #expect(self.segments(">> nested") == [.quote([.quote([.prose("nested")])])])
+    }
+
+    @Test func `a collapsed prompt still starts with its quote`() throws {
+        let text = "> quoted line\n\n" + String(repeating: "reply ", count: 200)
+        let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(self.segments(preview).first == .quote([.prose("quoted line")]))
     }
 
     @Test func `heading nested in list stays attached to its item`() {
@@ -702,6 +724,16 @@ struct ChatMarkdownBlockSegmenterTests {
             checkbox: .checked))
     }
 
+    @Test func `nested bullets take a hollow marker`() throws {
+        guard case let .list(list) = try #require(self.segments("- Parent").first) else {
+            Issue.record("expected list block")
+            return
+        }
+
+        #expect(list.marker(for: list.items[0], at: 0).text == "•")
+        #expect(list.marker(for: list.items[0], at: 0, depth: 1).text == "◦")
+    }
+
     @Test func `nested and task lists preserve structure and state`() {
         #expect(self.segments("- Parent\n  1. Child one\n  2. Child two\n- [x] Done\n- [ ] Pending") == [
             .list(ChatMarkdownList(
@@ -794,6 +826,7 @@ struct ChatMarkdownBlockSegmenterTests {
         ])
     }
 
+    #if !os(iOS)
     @Test func `trailing list and thematic break stay prose while streaming`() {
         for markdown in ["- streamed item", "---"] {
             #expect(self.segments(markdown, isComplete: false) == [.prose(markdown)])
@@ -822,6 +855,15 @@ struct ChatMarkdownBlockSegmenterTests {
             return
         }
     }
+
+    #else
+    @Test func `streaming lists retain final markers indentation and nesting`() {
+        for markdown in ["1. first\n2. second", "- **first**\n  - nested\n- second", "- [x] done\n- [ ] pending"] {
+            #expect(self.segments(markdown, isComplete: false) == self.segments(markdown))
+        }
+        #expect(self.segments("---", isComplete: false) == [.prose("---")])
+    }
+    #endif
 
     @Test func `oversized and overdeep lists stay raw prose`() {
         let oversized = Array(
@@ -1170,7 +1212,7 @@ struct ChatMarkdownBlockSegmenterTests {
                 header: ["a", "b"],
                 alignments: [.leading, .leading],
                 rows: [["1", "2"]])),
-            .prose("> quote"),
+            .quote([.prose("quote")]),
         ])
     }
 

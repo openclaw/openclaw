@@ -37,7 +37,6 @@ export async function buildCommandsListResult(params: {
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;
-  /** Admitted project root and its file host, selected before session creation. */
   projectSkillRoot?: ExecutionSkillWorkspace;
   provider?: string;
   scope?: "native" | "text" | "both";
@@ -56,7 +55,7 @@ export async function buildCommandsListResult(params: {
     ...params.projectSkillRoot,
   });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
-  const skillsByKey = new Map(skillCommands.map((skill) => [`skill:${skill.skillName}`, skill]));
+  const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
 
   const commands: CommandEntry[] = [];
 
@@ -72,7 +71,8 @@ export async function buildCommandsListResult(params: {
     ) {
       continue;
     }
-    const skill = skillsByKey.get(cmd.key);
+    const skill =
+      cmd.nativeName && cmd.key.startsWith("skill:") ? skillsByName.get(cmd.nativeName) : undefined;
     const baseName = cmd.nativeName ?? cmd.key;
     const nativeName =
       cmd.scope === "text"
@@ -110,7 +110,6 @@ export async function buildCommandsListResult(params: {
       ...(nativeName ? { nativeName: truncateUtf16Safe(nativeName, COMMAND_NAME_MAX_LENGTH) } : {}),
       ...(textAliases ? { textAliases } : {}),
       description: truncateUtf16Safe(cmd.description ?? "", COMMAND_DESCRIPTION_MAX_LENGTH),
-      // The v2026.8.1 SDK category remains accepted, but clients use the current Tools group.
       ...(cmd.category ? { category: cmd.category === "docks" ? "tools" : cmd.category } : {}),
       source: skill ? "skill" : "native",
       scope: cmd.scope,
@@ -150,7 +149,7 @@ export async function buildCommandsListResult(params: {
       ...(skill
         ? {
             skillDisplayName: truncateUtf16Safe(
-              skill.displayName ?? skill.skillName,
+              skill.displayName ?? textAliases?.[0] ?? skill.name,
               COMMAND_NAME_MAX_LENGTH,
             ),
             skillModelVisible: skill.modelVisible !== false,

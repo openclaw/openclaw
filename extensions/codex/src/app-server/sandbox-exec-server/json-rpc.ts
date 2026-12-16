@@ -1,7 +1,6 @@
 import type { JsonObject, JsonValue } from "../protocol.js";
 import type { CodexSandboxExecMessageTransport, HttpHeader, JsonRpcRequest } from "./types.js";
 
-/** JSON-RPC error code used when a sandbox filesystem resource does not exist. */
 export const JSON_RPC_NOT_FOUND = -32004;
 
 export const JSON_RPC_METHOD_NOT_FOUND = -32601;

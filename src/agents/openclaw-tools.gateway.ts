@@ -6,7 +6,6 @@ import { createPersonalInstructionsTool } from "./tools/personal-instructions-to
 import { createPluginsTool } from "./tools/plugins-tool.js";
 import { createPresenceTool } from "./tools/presence-tool.js";
 
-/** Gateway-owned operations are not standalone embedded-host capabilities. */
 export function createHostedGatewayTools(
   embedded: boolean,
   sessionAgentId: string,
@@ -20,7 +19,7 @@ export function createHostedGatewayTools(
   return [
     createPresenceTool({ runId: options?.runId }),
     createGatewayTool({
-      allowConfigReads: options?.gatewayConfigReadAllowed === true,
+      allowManagementActions: options?.gatewayManagementActionsAllowed === true,
       senderIsOwner: options?.senderIsOwner,
       operatorAuthority: options?.pluginExecutionAuthority,
       requesterSenderId: options?.requesterSenderId,
@@ -29,7 +28,6 @@ export function createHostedGatewayTools(
       sessionId: options?.sessionId,
       runId: options?.runId,
       onYield: options?.onYield,
-      senderIsOwner: options?.senderIsOwner,
     }),
     ...(preparedDelegateTools ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId })),
     ...(personalInstructionsEnabled ? [createPersonalInstructionsTool(sessionAgentId)] : []),

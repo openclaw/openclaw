@@ -20,6 +20,5 @@ vi.mock("openclaw/plugin-sdk/approval-reaction-runtime", async (importOriginal) 
 });
 
 export function clearSignalApprovalReactionStoresForTest(): void {
-  // Module reloads create new owners; retain every captured store for later resets.
   reactionStores.forEach((store) => store.clearForTest());
 }

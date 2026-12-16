@@ -48,7 +48,6 @@ describe("renderDreamingToggleConfirmation", () => {
     const disabling = renderToggle({ enabling: false });
     expect(disabling.textContent).toContain("Turn off dreaming for all agents?");
     expect(disabling.textContent).toContain("not only this agent");
-    // Disabling is the destructive direction: it stops the sweep for every agent.
     expect(disabling.querySelector("button.btn.danger")).not.toBeNull();
     expect(renderToggle({ enabling: true }).querySelector("button.btn.danger")).toBeNull();
   });
@@ -63,10 +62,12 @@ describe("renderDreamingToggleConfirmation", () => {
     confirm?.click();
     await waitForSolid(() => expect(confirm?.textContent?.trim()).toBe("Saving…"));
     expect(confirm?.hasAttribute("disabled")).toBe(true);
+    expect(confirm?.getAttribute("aria-busy")).toBe("true");
     host.querySelector("openclaw-modal-dialog")?.dispatchEvent(new CustomEvent("modal-cancel"));
     expect(onCancel).not.toHaveBeenCalled();
     pending.resolve();
     await waitForSolid(() => expect(confirm?.hasAttribute("disabled")).toBe(false));
+    expect(confirm?.hasAttribute("aria-busy")).toBe(false);
     host.querySelector("openclaw-modal-dialog")?.dispatchEvent(new CustomEvent("modal-cancel"));
     expect(onCancel).toHaveBeenCalledOnce();
   });

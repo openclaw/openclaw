@@ -259,6 +259,16 @@ or a unique case-insensitive name; ambiguous names produce an error listing
 candidates. Without `--yes`, removal asks once in an interactive terminal;
 noninteractive removal requires `--yes`.
 
+For a saved Gateway at a Tailscale Serve address (`wss://<host>.<tailnet>.ts.net`),
+**Settings → Gateways** shows **Sign in with my Tailscale account**. When it is
+on, that Gateway's chat windows and Dashboard stop sending the saved token or
+password, and the Gateway admits you as your verified Tailscale user (the Mac
+must already be paired with that Gateway). If the Gateway refuses, the window
+shows its error; the app does not retry with the shared secret. The choice is
+saved per Gateway and survives Reconnect. To act as yourself on the Gateway that
+runs on this Mac, add this Mac's own Serve address as a saved Gateway and turn
+the setting on; the primary connection keeps using loopback.
+
 ### Secrets, profiles, and app launch
 
 On `primary set` and `gateway add`, pass secrets only with `--token-file`,

@@ -306,7 +306,7 @@ async function connect(action) {
     title: "One moment",
   } : {
     activity: "Checking local services…",
-    description: "Finding your gateway and preparing the Control UI.",
+    description: "Finding your gateway and preparing OpenClaw.",
     title: "Connecting to OpenClaw",
   });
   try {
@@ -482,7 +482,7 @@ async function connectRemoteGateway() {
   remoteConnectionPending = true;
   elements.remoteConnect.disabled = true;
   elements.setupContinue.disabled = true;
-  showRemoteFeedback("Preparing the remote dashboard…", false);
+  showRemoteFeedback("Preparing the remote Gateway…", false);
 
   try {
     await invoke("connect_remote_gateway", {
@@ -497,7 +497,7 @@ async function connectRemoteGateway() {
           : null,
       remotePort: isDirect ? null : remotePort,
     });
-    showRemoteFeedback("Opening the remote dashboard…", false);
+    showRemoteFeedback("Opening the remote Gateway…", false);
   } catch (error) {
     showRemoteFeedback(friendlyError(error), true);
   } finally {
@@ -748,6 +748,7 @@ await listen("updater://ready", ({ payload }) => {
 });
 await listen("updater://available-manual", ({ payload }) => {
   const availableUpdate = {
+    actionLabel: "Open download page",
     message: "Install the latest system package from the release page.",
     title: `Update available v${payload.version}`,
   };
@@ -755,10 +756,11 @@ await listen("updater://available-manual", ({ payload }) => {
     let result = availableUpdate;
     try {
       await invoke("open_release_page");
-    } catch (error) {
+    } catch {
       result = {
-        message: friendlyError(error),
-        title: "Could not open release page",
+        actionLabel: "Try again",
+        message: `In your browser, go to ${payload.releaseUrl}`,
+        title: "OpenClaw couldn’t open the release page",
       };
     }
     if (updateAction !== openDownloadPage || elements.updateBanner.classList.contains("hidden")) {
@@ -767,13 +769,11 @@ await listen("updater://available-manual", ({ payload }) => {
     renderUpdate({
       ...result,
       action: openDownloadPage,
-      actionLabel: "Open download page",
     });
   };
   renderUpdate({
     ...availableUpdate,
     action: openDownloadPage,
-    actionLabel: "Open download page",
   });
 });
 await listen("updater://error", ({ payload }) => {
@@ -815,7 +815,7 @@ if (mode === "connectionSettings") {
   render({
     activity: "Retrying every few seconds…",
     description:
-      "The gateway connection dropped. OpenClaw will restore the dashboard automatically.",
+      "The gateway connection dropped. OpenClaw will reconnect automatically.",
     eyebrow: "GATEWAY OFFLINE",
     title: "Reconnecting",
   });

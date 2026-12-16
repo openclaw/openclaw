@@ -14,6 +14,7 @@ type Catalog = {
   model: string | null;
   observedAt?: string;
   authType?: string;
+  redirectCatalog?: boolean;
   path?: string;
   routeKind: "unified" | "native" | "manifest";
   eligible: boolean;
@@ -69,7 +70,11 @@ async function withFixture(
       await withServer(
         (req, res) => {
           void (async () => {
-            if (req.url === "/v1/catalog") {
+            if (req.url === "/v1/catalog" && catalog.redirectCatalog) {
+              res.writeHead(307, { location: "/v1/redirected-catalog" }).end();
+              return;
+            }
+            if (req.url === "/v1/catalog" || req.url === "/v1/redirected-catalog") {
               catalogRequests.push(req.headers.authorization ?? "");
               const route =
                 catalog.route ??
@@ -398,7 +403,7 @@ describe("ClawRouter native speech", () => {
   });
 
   it("returns 24 kHz PCM through native telephony", async () => {
-    const silence = Buffer.alloc(4800); // 100 ms signed 16-bit mono at 24 kHz.
+    const silence = Buffer.alloc(4800);
     await withFixture(
       async ({ cfg, home, requests }) => {
         const result = await textToSpeechTelephony({
@@ -438,9 +443,9 @@ describe("ClawRouter native speech", () => {
         });
         const provider = speech(cfg);
         const storedCfg = withoutKey(cfg);
-        await expect(provider.synthesize({ ...request(), cfg: storedCfg })).resolves.toMatchObject({
-          audioBuffer: AUDIO,
-        });
+        await expect(
+          tts({ cfg: { ...storedCfg, tts: { ...storedCfg.tts, timeoutMs: 5000 } } }),
+        ).resolves.toMatchObject({ success: true, audioBuffer: AUDIO });
         await expect(
           provider.synthesize(
             request({ profileId: "clawrouter:speech", apiKey: "fixture-inline-must-not-win" }),
@@ -579,7 +584,6 @@ const GRADIUM_WAV = Buffer.from(
   "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA",
   "base64",
 );
-// Published PR454 synthetic transport fixture; not decoder/playback or live inference proof.
 const GRADIUM_OPUS = Buffer.from("OggS\0synthetic OpusHead transport fixture", "utf8");
 function respondGradium(res: ServerResponse, request: Request) {
   const body = (request.body.body ?? request.body) as Record<string, unknown>;
@@ -588,6 +592,54 @@ function respondGradium(res: ServerResponse, request: Request) {
 }
 
 describe("ClawRouter native Gradium speech", () => {
+  it.each([
+    ["native", {}, "YTpq7expH9539ERJ"],
+    ["manifest", {}, "YTpq7expH9539ERJ"],
+    ["native", { speakerVoiceId: "   " }, "YTpq7expH9539ERJ"],
+    ["manifest", { speakerVoiceId: " chosen ", voiceId: "legacy" }, "chosen"],
+  ] as const)("selects the Gradium voice for %s with %j", async (routeKind, selection, voiceId) => {
+    await withFixture(async (fixture) => {
+      const cfg = selectGradium(fixture);
+      fixture.catalog.routeKind = routeKind;
+      const result = await fixture.tts({
+        cfg: {
+          ...cfg,
+          tts: {
+            provider: "clawrouter",
+            providers: { clawrouter: { upstreamProvider: "gradium", ...selection } },
+          },
+        },
+      });
+      expect(result).toMatchObject({ success: true, audioBuffer: GRADIUM_WAV });
+      const body = {
+        text: "Hello from ClawRouter",
+        voice_id: voiceId,
+        only_audio: true,
+        output_format: "wav",
+        json_config: '{"padding_bonus":0}',
+      };
+      expect(fixture.requests.map((request) => request.body)).toEqual([
+        routeKind === "manifest" ? { body } : body,
+      ]);
+    }, respondGradium);
+  });
+
+  it("resets the OpenAI model and voice when Talk switches to Gradium", async () => {
+    await withFixture(async (fixture) => {
+      const cfg = selectGradium(fixture);
+      const provider = speech(cfg);
+      const providerConfig = provider.resolveTalkConfig!({
+        cfg,
+        baseTtsConfig: { providers: { clawrouter: { model: "openai/tts-1", voice: "nova" } } },
+        talkProviderConfig: { upstreamProvider: "gradium" },
+        timeoutMs: 5000,
+      });
+      await provider.synthesize({ ...fixture.request(providerConfig), cfg });
+      expect(fixture.requests[0]?.body.voice_id).toBe("YTpq7expH9539ERJ");
+      expect(fixture.requests[0]?.body).not.toHaveProperty("model");
+    }, respondGradium);
+  });
+
   it("returns native voice-note bytes but denies unqualified proxy telephony", async () => {
     await withFixture(async (fixture) => {
       const cfg = selectGradium(fixture);
@@ -667,15 +719,31 @@ describe("ClawRouter native Gradium speech", () => {
   );
 
   it.each([
-    { observedAt: "2000-01-01T00:00:00Z" },
-    { authType: "access" },
+    [{ observedAt: "2000-01-01T00:00:00Z" }, "check the OpenClaw and ClawRouter clocks"],
+    [{ authType: "access" }, "Configure a ClawRouter proxy key"],
+    [{ redirectCatalog: true }, "Check models.providers.clawrouter.baseUrl"],
+  ] as const)(
+    "explains how to recover from a rejected catalog through TTS (%j)",
+    async (patch, hint) => {
+      await withFixture(async (fixture) => {
+        const cfg = selectGradium(fixture);
+        Object.assign(fixture.catalog, patch);
+        const result = await fixture.tts({ cfg });
+        expect(result.success).toBe(false);
+        expect(result.error).toContain(hint);
+        expect(fixture.requests).toHaveLength(0);
+      }, respondGradium);
+    },
+  );
+
+  it.each([
     { eligible: false },
     { providerId: "openai" as const },
     { model: "unqualified" },
     { requestFormat: "unknown.speech" },
     { route: "https://foreign.example/speech" },
     { path: "/foreign/speech" },
-  ])("denies stale or foreign catalog offers through TTS (%j)", async (patch) => {
+  ])("denies ineligible or foreign catalog offers through TTS (%j)", async (patch) => {
     await withFixture(async (fixture) => {
       const cfg = selectGradium(fixture);
       Object.assign(fixture.catalog, patch);

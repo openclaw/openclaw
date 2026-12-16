@@ -127,7 +127,6 @@ function isToolPathScopedToCwd(rawPath: string, cwd: string): boolean {
   if (!candidate) {
     return false;
   }
-  // Parse every file-scheme spelling first; alternate URL forms otherwise look cwd-relative.
   if (/^file:/i.test(candidate)) {
     candidate = trySafeFileURLToPath(candidate) ?? "";
     if (!candidate) {
@@ -145,7 +144,6 @@ function isToolPathScopedToCwd(rawPath: string, cwd: string): boolean {
   return isPathInside(path.resolve(cwd), absolutePath);
 }
 
-/** Resolves the ACP approval class for one tool call, failing closed on spoofed tool identity. */
 export function classifyAcpToolApproval(params: {
   toolCall?: AcpApprovalToolCall;
   cwd: string;

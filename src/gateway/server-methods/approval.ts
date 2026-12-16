@@ -21,7 +21,8 @@ import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
-import { canAccessOperatorApproval } from "../operator-approval-authorization.js";
+import { revealParticipationApprovalDetail } from "../exec-approval-participation-detail.js";
+import { canResolveParticipationExecApproval } from "../exec-approval-participation.js";
 import { projectOperatorApprovalSnapshot } from "../operator-approval-snapshot.js";
 import {
   listTerminalOperatorApprovals,
@@ -35,8 +36,11 @@ import {
   type ExecApprovalIosPushDelivery,
   type PluginApprovalIosPushDelivery,
 } from "./approval-publication.js";
-import { prepareApprovalSessionAccess } from "./approval-record-lookup.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  prepareApprovalSessionAccess,
+  readOperatorApprovalRequestSource,
+} from "./approval-record-lookup.js";
+import { approvalReviewer, createApprovalRequestAuthority } from "./approval-request-authority.js";
 import { respondApprovalStorageUnavailable } from "./approval-shared.js";
 import { loadVisibleApproval } from "./approval-visible-record.js";
 import { respondError } from "./response.js";
@@ -60,7 +64,6 @@ function buildApprovalSnapshot(
   if (!snapshot || snapshot.status === "pending") {
     return snapshot;
   }
-  // Terminal attribution belongs to RPC readers; session events omit it.
   return {
     ...snapshot,
     source: {
@@ -133,6 +136,7 @@ async function applyApprovalDecision<TPayload>(params: {
   forceMalformedDeny: boolean;
   resolver: OperatorApprovalResolver;
   localResolvedBy: string | null;
+  operatorReview: { reviewerId?: string };
   grantExpiresAtMs?: number;
   guard: OperatorApprovalStoreGuard;
 }): Promise<ApplyApprovalDecisionResult<TPayload>> {
@@ -156,6 +160,7 @@ async function applyApprovalDecision<TPayload>(params: {
         "operator",
         {
           guard: params.guard,
+          operatorReview: params.operatorReview,
           ...(params.grantExpiresAtMs !== undefined
             ? { grantExpiresAtMs: params.grantExpiresAtMs }
             : {}),
@@ -221,13 +226,13 @@ export function createApprovalHandlers(
       using sessionAccess = await prepareApprovalSessionAccess({
         client,
         getCfg: context.getRuntimeConfig,
-        sources: history.records.map((record) => record.source),
+        sources: history.records.map(readOperatorApprovalRequestSource),
       });
       authority.assertCurrent();
       const cfg = context.getRuntimeConfig();
       const controlUiBasePath = normalizeControlUiBasePath(cfg.gateway?.controlUi?.basePath);
       const items = history.records.flatMap((record) => {
-        if (!sessionAccess.canAccess(record.source)) {
+        if (!sessionAccess.canAccess(readOperatorApprovalRequestSource(record))) {
           return [];
         }
         const snapshot = buildApprovalSnapshot(record, controlUiBasePath);
@@ -271,12 +276,38 @@ export function createApprovalHandlers(
       const controlUiBasePath = normalizeControlUiBasePath(
         context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
       );
-      const approval = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
-      if (!approval) {
+      const snapshot = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
+      if (!snapshot) {
         respondApprovalNotFound(respond);
         return;
       }
-      respond(true, { approval }, undefined);
+      const live = params.pluginApprovalManager.getLiveSnapshot(snapshot.id);
+      const creator = canResolveParticipationExecApproval(live, client);
+      const includeParticipation = rawParams.includeParticipation === true;
+      const approval =
+        creator === true
+          ? revealParticipationApprovalDetail(snapshot, live, includeParticipation)
+          : snapshot;
+      const reviewEvidence =
+        rawParams.includeReviewEvidence &&
+        creator !== false &&
+        approval.status === "pending" &&
+        approval.presentation.kind === "plugin"
+          ? live?.pluginReviewEvidence
+          : undefined;
+      respond(
+        true,
+        {
+          approval,
+          ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
+          ...(includeParticipation &&
+          live?.participation?.creatorOnly &&
+          approval.status === "pending"
+            ? { canDecide: creator === true }
+            : {}),
+        },
+        undefined,
+      );
     },
 
     "approval.resolve": async (options) => {
@@ -351,8 +382,6 @@ export function createApprovalHandlers(
         return;
       }
       if (record.status !== "pending") {
-        // Durable terminal state outlives the process-local waiter. Every later
-        // surface receives the same winner without re-opening execution rights.
         const controlUiBasePath = normalizeControlUiBasePath(
           context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
         );
@@ -380,16 +409,10 @@ export function createApprovalHandlers(
       const assertCurrent = () => {
         approvalGuard.assertCurrent();
         if (
-          client?.invalidated ||
-          !canAccessOperatorApproval({
-            client,
-            allowApprovalRuntime: true,
-            binding: { reviewerDeviceIds: record.reviewerDeviceIds },
-          }) ||
           (approvalGuard.family === "native-compatibility" && !readCurrent()) ||
           (resolveParams?.reviewer && (!liveRecord || !custody?.isCurrent(liveRecord)))
         ) {
-          throw new Error("approval resolver authority is no longer active");
+          throw new Error("The approval record changed. Look up the approval again.");
         }
       };
       let resolution: ApplyApprovalDecisionResult<ApprovalPayload>;
@@ -400,6 +423,7 @@ export function createApprovalHandlers(
           forceMalformedDeny,
           resolver,
           localResolvedBy,
+          operatorReview: approvalReviewer(client, Boolean(custody)),
           guard: { family: approvalGuard.family, assertCurrent },
           manager:
             record.kind === "exec"
@@ -407,8 +431,6 @@ export function createApprovalHandlers(
               : record.kind === "plugin"
                 ? params.pluginApprovalManager
                 : params.systemAgentApprovalManager!,
-          // Grant terms freeze at resolve; an explicit per-resolve
-          // override (custom operator UIs, CLI) beats the config default.
           ...(record.kind === "exec" &&
           requestedDecision === "allow-always" &&
           typeof resolveParams?.grantExpiresInDays === "number"
@@ -445,8 +467,6 @@ export function createApprovalHandlers(
       }
       respond(true, { applied: resolution.applied, approval }, undefined);
       if (resolution.applied && resolution.liveRecord) {
-        // SQLite CAS is canonical. Never make the winning surface wait for
-        // best-effort channel, push, or legacy-event reconciliation.
         void publishAppliedApprovalResolution({
           ...params,
           record: terminalRecord,

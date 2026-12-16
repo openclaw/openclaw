@@ -5,13 +5,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { publishedBackupRollback } from "./backup-rollback-summary.mjs";
-import { retirementCuts } from "./installed-recovery-observations.mjs";
 import { publishedNativeAssignments } from "./native-assignment-summary.mjs";
 import { assertPackageRecoveryEvidence } from "./package-activation-recovery.mjs";
 import { publishedPluginPolicy } from "./plugin-policy-summary.mjs";
 
-// Capture and snapshot validation stay plain Node. The host entrypoint owns
-// the redactor; neither candidate code nor raw fixture data owns uploads.
 const inputLimit = 256 * 1024;
 const indexLimit = 1024 * 1024;
 const outputLimit = 16 * 1024;
@@ -84,12 +81,41 @@ const nativePluginUiLogs = ["", "native-ui-opt-out/"]
     "native-ui-opt-out/update.err",
     "native-ui-opt-out/candidate-gateway.log",
   ]);
+const formerlyBundledDoctorLogs = [
+  "registry.log",
+  ...[
+    "published-package",
+    "before-validate",
+    "before-plugins",
+    "doctor-fix",
+    "after-plugins",
+    "after-inspect",
+    "after-validate",
+  ].flatMap((step) => [`${step}.out`, `${step}.err`]),
+].map((name) => `formerly-bundled-doctor-${name}`);
+
 const logNames = [
   "baseline-install.log",
   "baseline-companion.json",
+  "baseline-update.json",
+  "baseline-update.err",
+  "baseline-update.exit",
   "install.log",
   "update.json",
   "update.err",
+  ...["update.json", "recovery-update.json"].flatMap((name) =>
+    [
+      ".serving-before",
+      ".trial",
+      ".trial.after",
+      ".status",
+      ".settled",
+      ".probe",
+      ".probe.err",
+    ].map((suffix) => `${name}${suffix}`),
+  ),
+  "pending-activation-launcher.log",
+  "pending-activation.json",
   "update-noop.json",
   "update-noop.err",
   ...siblingRefusalLogs,
@@ -111,6 +137,7 @@ const logNames = [
   "doctor-lint.json",
   "doctor-lint.err",
   "formerly-bundled-doctor.log",
+  ...formerlyBundledDoctorLogs,
   "volume-doctor-budget.json",
   "baseline-doctor.log",
   "workshop-doctor-recovery.json",
@@ -190,78 +217,8 @@ const omissions = {};
 const installedRecoveryLabels = [
   "installed recovery",
   "installed recovery install",
-  "installed recovery stdout",
-  "installed recovery stderr",
   "installed recovery driver error",
-  "installed recovery checkpoint",
 ];
-
-function installedRecoveryCurrent(value, sanitize) {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  const names =
-    value.cut === null
-      ? ["next-update", "next-update-status"]
-      : [
-          "displacement",
-          "missing-status",
-          "repair",
-          "repeat-repair",
-          "retirement",
-          "resume-retirement",
-          "completed-status",
-          "archive-completed",
-        ];
-  if (
-    (value.cut !== null && !retirementCuts.includes(value.cut)) ||
-    !names.includes(value.name) ||
-    !["running", "completed", "rejected"].includes(value.state)
-  ) {
-    throw new Error();
-  }
-  const prefix = value.cut === null ? "" : `${value.cut}/`;
-  for (const [stream, extension] of [
-    ["stdout", "out"],
-    ["stderr", "err"],
-  ]) {
-    if (value[stream] !== `${prefix}${value.name}.${extension}`) {
-      throw new Error();
-    }
-  }
-  const current = {
-    cut: value.cut,
-    name: value.name,
-    state: value.state,
-    stdout: value.stdout,
-    stderr: value.stderr,
-  };
-  for (const field of ["startedAt", "elapsedMs"]) {
-    if (value[field] !== undefined) {
-      if (!Number.isSafeInteger(value[field]) || value[field] < 0) {
-        throw new Error();
-      }
-      current[field] = value[field];
-    }
-  }
-  if (value.state === "completed") {
-    if (
-      !Number.isInteger(value.status) ||
-      value.status < 0 ||
-      value.status > 255 ||
-      value.treeJoined !== true
-    ) {
-      throw new Error();
-    }
-    Object.assign(current, { status: value.status, treeJoined: true });
-  } else if (value.state === "rejected") {
-    if (typeof value.error !== "string") {
-      throw new Error();
-    }
-    current.error = sanitize(value.error, "installed recovery");
-  }
-  return current;
-}
 
 function installedRecoveryProjection(value, sanitize = (text) => text) {
   if (value?.availability !== "captured") {
@@ -273,48 +230,16 @@ function installedRecoveryProjection(value, sanitize = (text) => text) {
   ) {
     throw new Error();
   }
-  const current = installedRecoveryCurrent(value.current, sanitize);
-  const checkpoint = { availability: "unavailable" };
-  if (value.checkpoint?.availability === "captured") {
-    const observed = value.checkpoint;
-    const expectedCut =
-      current?.name === "displacement"
-        ? "displaced"
-        : current?.name === "retirement"
-          ? current.cut
-          : null;
-    if (
-      !expectedCut ||
-      observed.cut !== expectedCut ||
-      typeof observed.phase !== "string" ||
-      typeof observed.intent !== "string" ||
-      typeof observed.synced !== "boolean"
-    ) {
-      throw new Error();
-    }
-    Object.assign(checkpoint, {
-      availability: "captured",
-      cut: observed.cut,
-      phase: sanitize(observed.phase, "installed recovery checkpoint"),
-      intent: sanitize(observed.intent, "installed recovery checkpoint"),
-      synced: observed.synced,
-    });
-  }
   return {
     availability: "captured",
     runDirectory: value.runDirectory,
     status: value.status,
-    current,
-    checkpoint,
     driverError: {
       availability: value.driverError?.availability === "captured" ? "captured" : "unavailable",
     },
-    logs: Object.fromEntries(
-      ["install", "stdout", "stderr"].map((name) => [
-        name,
-        sanitize(value.logs?.[name] ?? null, `installed recovery ${name}`),
-      ]),
-    ),
+    logs: {
+      install: sanitize(value.logs?.install ?? null, "installed recovery install"),
+    },
   };
 }
 
@@ -332,15 +257,10 @@ function captureInstalledRecovery(artifactRoot, observationRoot) {
     ) {
       throw new Error();
     }
-    const current = installedRecoveryCurrent(summary.current, (text) => text);
-    const snapshot = {
+    return installedRecoveryProjection({
       availability: "captured",
       runDirectory: summary.runDirectory,
       status: summary.status,
-      current,
-      checkpoint: { availability: "unavailable" },
-      // Error snippets and encoded assertion values are not text-redactor input.
-      // Validate the owned private file, but publish only its availability.
       driverError: {
         availability: readOwned(observationRoot, "driver.err", "installed recovery driver error")
           ? "captured"
@@ -349,40 +269,7 @@ function captureInstalledRecovery(artifactRoot, observationRoot) {
       logs: {
         install: readOwned(observationRoot, "install.log", "installed recovery install"),
       },
-    };
-    if (current) {
-      for (const stream of ["stdout", "stderr"]) {
-        snapshot.logs[stream] = readOwned(
-          observationRoot,
-          current[stream],
-          `installed recovery ${stream}`,
-        );
-      }
-      if (current.name === "displacement" || current.name === "retirement") {
-        const relative = `${current.cut}/${current.name}.fault.json.observed`;
-        const raw = readOwned(observationRoot, relative, "installed recovery checkpoint");
-        if (raw !== null) {
-          try {
-            const observed = JSON.parse(raw);
-            const checkpoint = {
-              availability: "captured",
-              cut: observed.cut,
-              phase: observed.row?.phase,
-              intent: JSON.parse(observed.row?.intent_json).kind,
-              synced: observed.synced,
-            };
-            snapshot.checkpoint = installedRecoveryProjection({
-              ...snapshot,
-              checkpoint,
-            }).checkpoint;
-          } catch {
-            // A partially written checkpoint must not hide the command's captured logs.
-            omissions["installed recovery checkpoint"] = reasons[3];
-          }
-        }
-      }
-    }
-    return installedRecoveryProjection(snapshot);
+    });
   } catch {
     omissions["installed recovery"] = reasons[3];
     return { availability: "unavailable" };
@@ -436,7 +323,6 @@ function readOwned(root, relative, label, limit = inputLimit, binary = false) {
   try {
     const { fd, stat } = openOwned(root, relative);
     try {
-      // Never truncate before redaction, including a short read or growing log.
       const bytes = Buffer.alloc(limit + 1);
       const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
       if (length > limit || stat.size > limit) {
@@ -541,7 +427,6 @@ function postCoreResult(value, sanitize = (text) => text) {
   };
 }
 
-// Keep the assertion receipt independent of large Doctor output in update.json.
 export function recordSuccessfulUpdateCheck(artifactRoot, result) {
   if (!artifactRoot) {
     return;
@@ -554,9 +439,7 @@ export function recordSuccessfulUpdateCheck(artifactRoot, result) {
       { artifactRoot: fs.realpathSync(artifactRoot), ...successfulUpdateCheck(result) },
       inputLimit,
     );
-  } catch {
-    // Diagnostic failure must preserve the original assertion and exit status.
-  }
+  } catch {}
 }
 
 function successfulUpdateCheck(value, sanitize = (text) => text) {
@@ -613,8 +496,6 @@ export function readPostCoreSnapshot(artifactRoot) {
   return { childExitCode: snapshot.childExitCode, result: postCoreResult(snapshot.result) };
 }
 
-// The published updater discards unknown IPC fields and deletes the file after
-// its child exits. Observe the child's existing receipt without changing its lifetime.
 function readDoctorResult(
   project = doctorResult,
   resultPath = process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH,
@@ -634,7 +515,6 @@ function readDoctorResult(
     ) {
       return undefined;
     }
-    // Mirror only the temp owner's read boundary, never its mkdir/chmod behavior.
     const stat = fs.lstatSync(directory);
     if (
       !stat.isDirectory() ||
@@ -729,9 +609,7 @@ function readDoctorResults(root) {
   return pairs;
 }
 
-// Project only the existing Doctor IPC contract, never config changes or receipt payloads.
 function doctorIpcResult(value, sanitize = (text) => text) {
-  // Preserve Main's existing IPC status/fact-count/field limits before adding migration fields.
   doctorResult(value);
   return {
     status: value.status,
@@ -752,7 +630,6 @@ function captureDoctorIpc(artifactRoot, resultPath, exitCode) {
   if (!resultPath) {
     return;
   }
-  // Reuse Main's secure temp-owner boundary; do not add a broader parallel IPC reader.
   const result = readDoctorResult(doctorIpcResult, resultPath);
   if (!result) {
     return;
@@ -881,8 +758,6 @@ function projectMigrationSections(read, sanitize) {
   );
 }
 
-// A native read-only open can create missing WAL sidecars or require journal recovery.
-// This bootstrap observer never copies operator databases or imports a migrating runtime reader.
 function assertNativeSqliteObservationSafe(handles, label) {
   const database = handles.find(({ file }) =>
     file.endsWith(`${path.sep}state${path.sep}openclaw.sqlite`),
@@ -899,8 +774,6 @@ function assertNativeSqliteObservationSafe(handles, label) {
     throw new Error();
   }
   const has = (suffix) => handles.some(({ file }) => file === database.file + suffix);
-  // Even a complete WAL family can change SHM read marks. Preserve every source byte;
-  // richer inspection belongs to the existing artifact-preserving runtime owner, not a new dump.
   if (header[18] !== 1 || header[19] !== 1 || ["-wal", "-shm", "-journal"].some(has)) {
     omissions[label] = reasons[4];
     throw new Error();
@@ -932,8 +805,6 @@ function openObservationSources(handles, root, files, requireDatabase = false) {
 
 function assertObservationSourcesUnchanged(handles) {
   for (const { fd, stat, file } of handles) {
-    // SQLite readers update SHM read marks. Preserve identity checks without
-    // mistaking those cache timestamps for durable index mutations.
     const matches = file.endsWith("-shm") ? sameFileIdentity : unchangedFile;
     if (!matches(stat, fs.fstatSync(fd)) || !matches(stat, fs.lstatSync(file))) {
       throw new Error();
@@ -949,7 +820,6 @@ function readMigrationSessions(stateRoot) {
     assertNativeSqliteObservationSafe(handles, "migration-sessions");
     db = new DatabaseSync(handles[0].file, { readOnly: true });
     db.exec("BEGIN");
-    // Read only these two existing receipt owners. No runtime store imports or state bootstrap.
     const read = (table, predicate, columns, parameter) => {
       const lengths = boundedList(
         db
@@ -1157,7 +1027,6 @@ function readSessionMigration(stateRoot) {
     omissions["session migration"] = reasons[1];
     return snapshot;
   }
-  // Pick the latest owned run, never follow paths supplied by its manifest.
   const runs = names
     .filter((name) => /^session-sqlite-\d{1,16}-[0-9a-f]{8}\.json$/.test(name))
     .toSorted(
@@ -1248,8 +1117,6 @@ function armUpgradeProcessCapture() {
   try {
     let directory = path.dirname(fs.realpathSync(process.argv[1]));
     let version;
-    // CLI entrypoints live at the package root or in dist. Do not resolve the
-    // version again at exit: an old updater can have replaced its own files.
     for (let depth = 0; depth < 3; depth++) {
       try {
         const raw = readOwned(directory, "package.json", "process identity");
@@ -1290,9 +1157,7 @@ function armUpgradeProcessCapture() {
     process.once("exit", (exitCode) => {
       try {
         captureDoctorIpc(artifactRoot, doctorResultPath, exitCode);
-      } catch {
-        // The parent still owns consumption; observation must not alter Doctor exit.
-      }
+      } catch {}
       try {
         const result = identity.role === "doctor" ? readDoctorResult() : undefined;
         writeReport(
@@ -1302,13 +1167,9 @@ function armUpgradeProcessCapture() {
           { ...identity, event: "exited", exitCode, ...(result ? { doctorResult: result } : {}) },
           outputLimit,
         );
-      } catch {
-        // Missing exit evidence stays unknown; never alter the observed process.
-      }
+      } catch {}
     });
-  } catch {
-    // No argv, environment values, paths, or candidate-provided error text.
-  }
+  } catch {}
 }
 
 function armPostCoreCapture() {
@@ -1336,8 +1197,6 @@ function armPostCoreCapture() {
     if (fs.lstatSync(artifactRoot).isSymbolicLink()) {
       return;
     }
-    // The old parent can SIGTERM and delete this file without joining. No signal
-    // handler or keepalive: only a complete result at normal exit occupies the slot.
     process.once("exit", (code) => {
       try {
         const raw = readOwned(tmp, relative, "post-core");
@@ -1353,13 +1212,9 @@ function armPostCoreCapture() {
           { artifactRoot: fs.realpathSync(artifactRoot), childExitCode: code, result },
           inputLimit + 1024,
         );
-      } catch {
-        // Instrumentation must preserve stdout and the original process outcome.
-      }
+      } catch {}
     });
-  } catch {
-    // Missing/unsafe context is unavailable evidence, never product failure.
-  }
+  } catch {}
 }
 
 function unknownPluginIdentity() {
@@ -1375,8 +1230,6 @@ async function pluginIdentities(stateRoot, artifactRoot) {
   const unavailable = unknownPluginIdentity();
   const handles = [];
   try {
-    // The existing reader opens SQLite read-only. Fence every file it may read;
-    // disable its config fallback rather than consulting failed-state CLI/config.
     openObservationSources(handles, stateRoot, [
       ...sqliteObservationFiles,
       "plugins/installs.json",
@@ -1480,8 +1333,6 @@ async function pluginIdentities(stateRoot, artifactRoot) {
           matchesRecorded: null,
           observation: "no current artifact found",
         };
-        // Packaged resolver order from src/plugins/doctor-contract-artifact.ts:
-        // basename, JS before TS extension, then root before dist. Never import code.
         for (const basename of ["doctor-contract-api", "contract-api"]) {
           for (const extension of [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]) {
             for (const dir of ["", "dist"]) {
@@ -1572,10 +1423,6 @@ function writeReport(artifactRoot, directory, name, report, limit) {
   if (Buffer.byteLength(serialized) > limit) {
     throw new Error();
   }
-  // Root-managed containers must leave the private snapshot readable by the
-  // host runner. Its directory stays outside the workflow's upload roots.
-  // Publish the complete file exclusively; partial writes cannot take the
-  // post-core slot from a later CLI respawn with a complete result.
   const temporary = path.join(directory, `.${name}.${process.pid}.tmp`);
   const fd = fs.openSync(temporary, "wx", 0o644);
   try {
@@ -1690,7 +1537,6 @@ function capturePackageIntegrity(observationRoot) {
     }
     const baselineVersion = process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION;
     const processes = [];
-    // Only the fresh update invocation's baseline receipts can bind a log event.
     for (const name of boundedList(fs.readdirSync(ownedPath(observationRoot, "diagnostics")))) {
       const match = /^process-(\d+)-started\.json$/.exec(name);
       if (!match) {
@@ -1818,9 +1664,7 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
   report.doctorResults = [];
   try {
     report.doctorResults = readDoctorResults(observationRoot || artifactRoot);
-  } catch {
-    // Missing, interrupted, or mismatched observations remain unknown.
-  }
+  } catch {}
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   if (stateRoot && configPath) {
     const config = readOwned(stateRoot, path.relative(stateRoot, configPath), "config");
@@ -1846,7 +1690,6 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
       }),
     );
   }
-  // Never follow EnvironmentFile paths supplied by a service unit.
   const envFile = readOwned(stateRoot, "gateway.systemd.env", "service environment");
   if (envFile !== null) {
     report.service.environmentFileKeys = environmentKeys(
@@ -1977,10 +1820,8 @@ function publishedNativePluginUi(snapshot, sanitize) {
     explicitFalsePreserved: true,
     authenticatedAssetsServed: true,
     unauthenticatedAssetsDenied: true,
-    // Cold-start smoke proof; warm cached-asset policy enforcement has its own Gateway test.
     optedOutAssetsDenied: true,
     pluginSettingsPreserved: true,
-    // The fixture retains a state-directory sentinel, not a plugin storage-API round trip.
     operatorDataPreserved: true,
   };
 }
@@ -2090,7 +1931,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
       writerVersion: proof.interruption.writerVersion,
       candidateVersion: proof.candidate.version,
       candidateSha256: proof.candidate.tarballSha256,
-      nextVersion: proof.nextUpdate.installed.version,
+      nextVersion: proof.activation.serving.version,
       helperPreserved: true,
       retainedBytesPreserved: true,
       repeatRepairPassed: true,
@@ -2205,8 +2046,6 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
     ...(deferredSchemaDoctor ? { deferredSchemaDoctor } : {}),
     ...(packageActivationRecovery ? { packageActivationRecovery } : {}),
     timings,
-    // Preserve the full start/completion journal within the summary's input/output
-    // byte limits; generic collection counts reject valid long-running proofs.
     phases: snapshot.phases.map((event) => {
       if (
         !["started", "passed", "failed"].includes(event?.status) ||
@@ -2226,6 +2065,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         "recovery-update.json",
         ...(snapshot.scenario === "custom-plugin-siblings" ? siblingRefusalLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? backupRollbackLogs : []),
+        ...(snapshot.scenario === "legacy-operator-state" ? formerlyBundledDoctorLogs : []),
         ...(pluginPolicy ? pluginPolicyLogs : []),
         ...(nativeAssignments?.status === "not-applicable"
           ? ["native-assignment-eligibility.json"]
@@ -2286,9 +2126,8 @@ function failedUpdateContext(text, label) {
     return "";
   }
   try {
-    // Match the warning-prefixed updater JSON accepted by assertions.readUpdateJson.
     const result = JSON.parse(text.slice(text.indexOf("{")));
-    if (result?.status !== "error" || !Array.isArray(result.steps)) {
+    if (!["ok", "error"].includes(result?.status) || !Array.isArray(result.steps)) {
       return "";
     }
     const index = result.steps.findIndex(
@@ -2296,8 +2135,6 @@ function failedUpdateContext(text, label) {
         step &&
         typeof step.name === "string" &&
         !step.advisory &&
-        // Serialized UpdateStepResult follows infra/update-run-step.isFailedUpdateStep:
-        // physical process success does not erase a failed inspection.
         (step.exitCode !== 0 ||
           Boolean(step.failureFacts?.length || step.killed || step.outputLimitExceeded) ||
           (step.termination !== undefined && step.termination !== "exit")),
@@ -2327,7 +2164,6 @@ function failedUpdateContext(text, label) {
       .filter(Boolean)
       .join("\n");
   } catch {
-    // Incomplete or non-JSON output keeps the existing bounded log representation.
     return "";
   }
 }
@@ -2340,17 +2176,17 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     if (typeof text !== "string" || Buffer.byteLength(text) > inputLimit) {
       throw new Error();
     }
+    const logOutputLimit = label === "baseline-update.json" ? inputLimit : outputLimit;
     let redacted = redactSensitiveText(text, { mode: "tools" });
-    if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > outputLimit) {
+    if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > logOutputLimit) {
       const context = failedUpdateContext(text, label);
       if (context) {
-        // Keep execution order explicit; this is a diagnostic prelude, not reordered steps.
         redacted = `${redactSensitiveText(context, { mode: "tools" })}\n\nCaptured update output (original order):\n${redacted}`;
       }
     }
-    // Keep the latest startup/native events after redacting the whole input.
     const tail =
       label === "missing-load-path/baseline-gateway.log" ||
+      label === "pending-activation-launcher.log" ||
       label === "native-assignment-messages.jsonl";
     const lines = redacted.split(/(?<=\n)/u);
     if (tail) {
@@ -2359,216 +2195,15 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     let result = "";
     for (const line of lines) {
       const next = tail ? line + result : result + line;
-      if (Buffer.byteLength(JSON.stringify(next)) > outputLimit) {
-        omissions[label] = "redacted output truncated at a complete line (16 KiB)";
+      if (Buffer.byteLength(JSON.stringify(next)) > logOutputLimit) {
+        omissions[label] =
+          `redacted output truncated at a complete line (${logOutputLimit / 1024} KiB)`;
         break;
       }
       result = next;
     }
     return result;
   };
-}
-
-// The scheduler survives its lane's process-group kill. Read only that attempt's
-// mounted evidence after the scheduler joins the group and settles its producer.
-export function publishInstalledRecoveryDiagnostics(
-  artifactRoot,
-  destination,
-  redactSensitiveText,
-  { cut, exitStatus, timedOut, packageSha256 },
-) {
-  if (
-    !retirementCuts.includes(cut) ||
-    typeof timedOut !== "boolean" ||
-    !/^[a-f0-9]{64}$/.test(packageSha256) ||
-    (timedOut && exitStatus === 0)
-  ) {
-    throw new Error();
-  }
-  const coordinates = phaseResult(
-    timedOut ? "installed-recovery-timeout" : "installed-recovery",
-    exitStatus,
-    null,
-  );
-  for (const label of Object.keys(omissions)) {
-    delete omissions[label];
-  }
-  const sanitize = diagnosticSanitizer(redactSensitiveText, "failed");
-  const report = {
-    ...coordinates,
-    outcome: exitStatus === 0 ? "passed" : "failed",
-    capturedAt: new Date().toISOString(),
-    host: { processGroupJoined: true, timedOut },
-    cut,
-    packageSha256,
-    installedRecovery: { availability: "unavailable" },
-    completedCuts: [],
-    commands: [],
-    nextUpdate: null,
-    omissions,
-  };
-  try {
-    const summary = JSON.parse(
-      readOwned(artifactRoot, "installed-recovery.json", "installed recovery"),
-    );
-    if (
-      !/^installed-recovery-[A-Za-z0-9]+$/.test(summary?.runDirectory) ||
-      JSON.stringify(summary.selectedCuts) !== JSON.stringify([cut]) ||
-      (summary.artifactSha256 !== undefined && summary.artifactSha256 !== packageSha256)
-    ) {
-      throw new Error();
-    }
-    report.installedRecovery = installedRecoveryProjection(
-      captureInstalledRecovery(artifactRoot, ownedPath(artifactRoot, summary.runDirectory)),
-      sanitize,
-    );
-    if (report.installedRecovery.availability !== "captured") {
-      throw new Error();
-    }
-    if (
-      report.installedRecovery.current?.cut !== undefined &&
-      report.installedRecovery.current.cut !== null &&
-      report.installedRecovery.current.cut !== cut
-    ) {
-      throw new Error();
-    }
-    const commands = summary.commands ?? [];
-    if (!Array.isArray(commands) || commands.length > 10) {
-      throw new Error();
-    }
-    report.commands = commands.map((value) => {
-      const command = installedRecoveryCurrent(value, sanitize);
-      if (
-        !command ||
-        command.state !== "completed" ||
-        (command.cut !== null && command.cut !== cut) ||
-        command.startedAt === undefined ||
-        command.elapsedMs === undefined
-      ) {
-        throw new Error();
-      }
-      return command;
-    });
-    const rows = summary.rows ?? [];
-    if (!Array.isArray(rows) || rows.length > 1) {
-      throw new Error();
-    }
-    const operationId = (value) => {
-      if (
-        typeof value !== "string" ||
-        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
-      ) {
-        throw new Error();
-      }
-      return value;
-    };
-    report.completedCuts = rows.map((row) => {
-      if (
-        row.cut !== cut ||
-        row.originalHelperRepairs !== 2 ||
-        typeof row.installedVersion !== "string" ||
-        row.installedVersion.length > 128 ||
-        typeof row.interruptedPhase !== "string" ||
-        !/^[a-z-]{1,40}$/.test(row.interruptedPhase)
-      ) {
-        throw new Error();
-      }
-      const projected = {
-        cut,
-        operationId: operationId(row.operationId),
-        installedVersion: sanitize(row.installedVersion, "installed recovery"),
-        interruptedPhase: row.interruptedPhase,
-        originalHelperRepairs: 2,
-      };
-      for (const field of [
-        "missingCli",
-        "originalWriterJoined",
-        "completedViaIndependentHelper",
-        "packagePreserved",
-        "launchersPreserved",
-        "fullConfigPreserved",
-      ]) {
-        if (row[field] !== true) {
-          throw new Error();
-        }
-        projected[field] = true;
-      }
-      return projected;
-    });
-    if (summary.nextUpdate !== undefined) {
-      const next = summary.nextUpdate;
-      if (
-        next.exitCode !== 0 ||
-        next.status !== "complete" ||
-        next.receiptPhase !== "anchor-retired" ||
-        typeof next.installedVersion !== "string" ||
-        next.installedVersion.length > 128 ||
-        report.completedCuts.some((row) => row.operationId === next.operationId)
-      ) {
-        throw new Error();
-      }
-      report.nextUpdate = {
-        exitCode: 0,
-        status: "complete",
-        receiptPhase: "anchor-retired",
-        operationId: operationId(next.operationId),
-        installedVersion: sanitize(next.installedVersion, "installed recovery"),
-      };
-    }
-    if (
-      exitStatus === 0 &&
-      (summary.status !== "passed" ||
-        summary.artifactSha256 !== packageSha256 ||
-        report.completedCuts.length !== 1 ||
-        !report.nextUpdate ||
-        report.installedRecovery.current?.name !== "next-update-status" ||
-        report.installedRecovery.current.state !== "completed" ||
-        report.installedRecovery.current.status !== 0)
-    ) {
-      throw new Error();
-    }
-    if (exitStatus === 0) {
-      const expected = [
-        "displacement",
-        "missing-status",
-        "repair",
-        "repeat-repair",
-        "retirement",
-        ...(cut.startsWith("helper-") ? [] : ["resume-retirement"]),
-        "completed-status",
-        "archive-completed",
-        "next-update",
-        "next-update-status",
-      ];
-      if (
-        JSON.stringify(report.commands.map((command) => command.name)) !==
-          JSON.stringify(expected) ||
-        report.commands.some(
-          (command) =>
-            (command.status === 0) !== !["displacement", "retirement"].includes(command.name),
-        )
-      ) {
-        throw new Error();
-      }
-    }
-  } catch {
-    if (exitStatus === 0) {
-      throw new Error("Installed recovery success receipt is incomplete");
-    }
-    report.installedRecovery = { availability: "unavailable" };
-    report.completedCuts = [];
-    report.commands = [];
-    report.nextUpdate = null;
-    omissions["installed recovery"] = reasons[3];
-  }
-  writeReport(
-    artifactRoot,
-    destination,
-    exitStatus === 0 ? "summary.json" : "failure.json",
-    report,
-    publicLimit,
-  );
-  return exitStatus === 0 ? undefined : { phase: coordinates.phase, exitStatus, signal: null };
 }
 
 export function publishDiagnostics(
@@ -2615,8 +2250,6 @@ export function publishDiagnostics(
     config: {},
     omissions,
   };
-  // Re-project the allowlist: the container cannot add upload fields or supply
-  // arbitrary omission text. Redact every permitted free-text field on the host.
   for (const label of [
     ...logNames,
     "config",
@@ -2686,9 +2319,7 @@ export function publishDiagnostics(
     if (observations.length > 0) {
       report.doctorResults = { availability: "captured", observations };
     }
-  } catch {
-    // Do not promote a partial or unbound receipt into a reported Doctor outcome.
-  }
+  } catch {}
   report.pluginIdentity = unknownPluginIdentity();
   if (snapshot.pluginIdentity?.availability === "observed") {
     try {
@@ -2743,7 +2374,6 @@ export function publishDiagnostics(
       "Upgrade survivor diagnostics: some inputs omitted; see failure.json omissions.\n",
     );
   }
-  // Return only published failure coordinates; logs and configuration stay in the artifact.
   return {
     phase: sanitize(report.phase, "phase"),
     exitStatus: report.exitStatus,

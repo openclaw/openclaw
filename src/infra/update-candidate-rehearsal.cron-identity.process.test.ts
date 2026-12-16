@@ -146,7 +146,6 @@ it("leaves selector-less published requests unresolved through first private adm
     targetStateDir,
     candidateRoot: root,
     config: {},
-    // Published drivers sent neither selector, even for an external config.
     env: { HOME: root },
   });
   const result = await runFirstPrivateAdmission({

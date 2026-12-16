@@ -20,8 +20,6 @@ const run = (id: number, file: string, title: string, fields: object = {}) => ({
   ...fields,
 });
 const parentTitle = (file: string, parent = "900/2") => `${file} [${tag}] publish parent=${parent}`;
-// The failed parent mirrors 2026.11.5-beta.1: a later resume parent shares its
-// tooling tag and source, and the core child's Windows notify job failed.
 const parent = run(900, "openclaw-release-publish.yml", "OpenClaw Release Publish", {
   run_attempt: 2,
   actor: { login: "release-manager" },
@@ -117,5 +115,27 @@ describe("release:watch", () => {
       failedJobs: [{ runId: "904", name: "Notify Windows of published Gateway packages" }],
     });
     expect(runner.mock.calls.every(([bin, args]) => bin === "gh" && args.length === 2)).toBe(true);
+  });
+
+  it("tells the operator to approve pending gates in text output", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const runner = vi.fn(async (_bin: string, args: string[]) => ({
+      stdout: JSON.stringify(respond(args[1] ?? "")),
+      stderr: "",
+      exitCode: 0,
+    }));
+    const options = {
+      run: "900",
+      repo,
+      once: true,
+      json: false,
+      pollSeconds: 1,
+      timeoutSeconds: 60,
+    };
+    await expect(runReleaseWatch(options, runner)).resolves.toBe(1);
+    const lines = vi.mocked(console.log).mock.calls.map(([line]) => String(line));
+    expect(lines).toContain(
+      "next: approve pending gates now with pnpm release:approve or the pending_deployments API; only a fast-track publish run's initial npm-release gate waits for a human release manager.",
+    );
   });
 });

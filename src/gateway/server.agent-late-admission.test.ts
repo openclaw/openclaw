@@ -85,6 +85,7 @@ it("refuses provider execution when close overtakes acquired WS work during prep
         sessionKey: session.canonicalKey,
         sessionId: session.entry?.sessionId,
         agentId: "main",
+        storePath: session.readSource?.path,
       },
     ]);
     const drain = kernel.connectionWork.drain.bind(kernel.connectionWork);
@@ -93,7 +94,6 @@ it("refuses provider execution when close overtakes acquired WS work during prep
       drainEntered.resolve();
       return operation;
     });
-    // Exercise public per-Gateway close without a process-global restart fence.
     closing = harness.server.close({ reason: "gateway stopping", restartExpectedMs: null });
     await drainEntered.promise;
     releaseAdmission.resolve();

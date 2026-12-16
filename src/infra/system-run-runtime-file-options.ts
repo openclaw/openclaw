@@ -1,4 +1,3 @@
-/** Rejects runtime options whose file/cwd effects cannot fit one operand binding. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,

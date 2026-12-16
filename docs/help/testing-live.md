@@ -74,7 +74,6 @@ entry points at the page that now holds the content.
 - <a id="live%3A-apns-http%2F2-proxy-reachability" /><a id="live-apns-http/2-proxy-reachability" />[Live: APNs HTTP/2 proxy reachability](/help/testing-live/cli-backends#live-apns-http/2-proxy-reachability)
 - <a id="live%3A-acp-bind-smoke-(%2Facp-spawn-...---bind-here)" /><a id="live-acp-bind-smoke-/acp-spawn-bind-here" />[Live: ACP bind smoke](/help/testing-live/acp-and-codex#live-acp-bind-smoke-/acp-spawn-bind-here)
 - <a id="live%3A-codex-app-server-harness-smoke" /><a id="live-codex-app-server-harness-smoke" />[Live: Codex app-server harness smoke](/help/testing-live/acp-and-codex#live-codex-app-server-harness-smoke)
-- <a id="live%3A-openai-long-context" /><a id="live-openai-long-context" />[Live: OpenAI long context](/help/testing-live/long-context-and-matrix#live-openai-long-context)
 - <a id="long-context-hard-oracles" />[Long-context hard oracles](/help/testing-live/long-context-and-matrix#long-context-hard-oracles)
 - <a id="recommended-live-recipes" />[Recommended live recipes](/help/testing-live/long-context-and-matrix#recommended-live-recipes)
 - <a id="live%3A-model-matrix-(what-we-cover)" /><a id="live-model-matrix-what-we-cover" />[Live: model matrix (what we cover)](/help/testing-live/long-context-and-matrix#live-model-matrix-what-we-cover)

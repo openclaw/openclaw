@@ -27,6 +27,8 @@ import {
   NODE_WORKER_PROMPT_CONTEXT_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
+  NODE_WORKSPACE_RESULT_VERSION,
 } from "../../../../src/infra/node-runner-inventory.js";
 import {
   coerceNodeInvokeInputPayload,
@@ -85,7 +87,6 @@ export function createWireWorkspaceSettlementWaiter() {
           waiting.get(key)?.accept(session.placement);
         }
       } else {
-        // Preparation failures publish a refresh notice instead of a session snapshot.
         const entries = typeof key === "string" ? [waiting.get(key)] : waiting.values();
         for (const entry of entries) {
           void entry?.refresh();
@@ -115,7 +116,6 @@ export function createWireWorkspaceSettlementWaiter() {
           changed.reject(error);
         }
       };
-      // Register before the current read so fast reconciliation needs no later event.
       waiting.set(key, { accept, refresh });
       try {
         void refresh();
@@ -171,7 +171,6 @@ export async function createPublishedWireWorkspace(
   await fs.mkdir(path.join(source, "nested"));
   await fs.writeFile(path.join(source, "launch-wire.txt"), "local-install launch wire\n");
   await fs.writeFile(path.join(source, "nested", "tracked.txt"), "nested tracked input\n");
-  // These are committed fixture inputs, never executed during repository construction.
   for (const file of files) {
     const target = path.join(source, file.path);
     await fs.mkdir(path.dirname(target), { recursive: true });
@@ -426,9 +425,12 @@ type WireWorkerHostOptions = {
   >;
   bundlePrewarm?: boolean;
   workspaceQuiescence?: boolean;
+  publicationIntegration?: boolean;
   bundleRetention?: boolean;
   bundleStatus?: boolean;
   environmentSession?: boolean;
+  /** Existing folders this node consents to run sessions in; advertises device folders. */
+  deviceFolders?: readonly string[];
   onInvoke?: (frame: NodeInvokeRequestPayload) => void;
   beforeInvoke?: (frame: NodeInvokeRequestPayload, host: PairedNodeWorkerHost) => Promise<void>;
   afterInvoke?: (frame: NodeInvokeRequestPayload, host: PairedNodeWorkerHost) => Promise<void>;
@@ -456,8 +458,6 @@ export type PairedNodeWorkerHost = {
 export async function createPairedNodeWorkerHost(
   options: WireWorkerHostOptions,
 ): Promise<PairedNodeWorkerHost> {
-  // Publishing a Git workspace needs no node runtime. Load host dependencies
-  // only when this fixture actually owns a paired worker.
   const [
     { loadOrCreateDeviceIdentity },
     { handleInvoke },
@@ -483,8 +483,13 @@ export async function createPairedNodeWorkerHost(
     OPENCLAW_STATE_DIR: nodeStateDir,
     ...options.workerEnv,
   };
-  await fs.mkdir(nodeEnv.HOME, { recursive: true });
-  const workspace = new NodeWorkerWorkspaceRuntime({ root: nodeHostRoot, env: nodeEnv });
+  await fs.mkdir(options.root, { recursive: true, mode: 0o700 });
+  await fs.mkdir(nodeEnv.HOME, { recursive: true, mode: 0o700 });
+  const workspace = new NodeWorkerWorkspaceRuntime({
+    root: nodeHostRoot,
+    env: nodeEnv,
+    ...(options.deviceFolders ? { folders: options.deviceFolders } : {}),
+  });
   const bundleInstaller = new NodeWorkerBundleInstaller({ root: nodeHostRoot, env: nodeEnv });
   const nativeInferenceSnapshot = options.nodeConfig
     ? snapshotNodeWorkerNativeInference(options.nodeConfig, nodeEnv)
@@ -513,6 +518,13 @@ export async function createPairedNodeWorkerHost(
     workerHost: {
       enabled: true as const,
       capturedExecPolicy: true as const,
+      ...(options.publicationIntegration
+        ? {
+            workspaceResultVersion: NODE_WORKSPACE_RESULT_VERSION,
+            workspaceGitInspection: NODE_WORKSPACE_GIT_INSPECTION_VERSION,
+            publicationIntegration: 1 as const,
+          }
+        : {}),
       promptContext: NODE_WORKER_PROMPT_CONTEXT_VERSION,
       ...(environmentSession
         ? { environmentSession: NODE_WORKER_ENVIRONMENT_SESSION_VERSION }
@@ -525,6 +537,7 @@ export async function createPairedNodeWorkerHost(
       ...(options.bundleRetention ? { bundleRetention: NODE_WORKER_BUNDLE_RETENTION_VERSION } : {}),
       ...(options.bundleStatus ? { bundleStatus: NODE_WORKER_BUNDLE_STATUS_VERSION } : {}),
       ...(nativeInferenceSnapshot ? { nativeInference: NODE_WORKER_NATIVE_INFERENCE_VERSION } : {}),
+      ...(options.deviceFolders ? { deviceFolders: true as const } : {}),
     },
   });
 
@@ -619,7 +632,6 @@ export async function createPairedNodeWorkerHost(
             code === 4001 &&
             (reason === "device removed" || reason === "client invalidated: device-pair-removed")
           ) {
-            // Pairing removal ends this fixture's connection until an explicit connect().
             retireConnection();
             client?.stop();
             return;
@@ -687,7 +699,6 @@ export async function createPairedNodeWorkerHost(
         if (closing || client !== current || connection !== readiness) {
           throw new Error("paired worker node is disconnected");
         }
-        // Hello can be retired by close before an awakened publisher resumes.
         if (readiness.hello) {
           await current.request(NODE_RUNNER_INVENTORY_UPDATE_METHOD, inventory());
           return;
@@ -712,8 +723,6 @@ export async function createPairedNodeWorkerHost(
     },
     async waitForWorkersIdle() {
       await waitUntil(async () => {
-        // Refused launches have no receipt; completed turns may still own a process.
-        // The supervisor owns physical, admission, recovery and durable liveness.
         return capacity.available === capacity.total && !(await supervisor.hasActiveWork())
           ? true
           : undefined;
@@ -731,9 +740,7 @@ export async function createPairedNodeWorkerHost(
           if ((await fs.stat(candidate)).isDirectory()) {
             matches.push(candidate);
           }
-        } catch {
-          // This namespace does not own the proof bundle.
-        }
+        } catch {}
       }
       if (matches.length !== 1) {
         throw new Error(`expected one proof-owned installed bundle, found ${matches.length}`);

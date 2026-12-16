@@ -31,7 +31,6 @@ import type { SessionEntryWritePostimages } from "./session-entry-write-postimag
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
 import type { SessionEntry } from "./types.js";
 
-/** Display metadata and bounded full-entry facts share the writer's final persisted read. */
 export function prepareSessionEntryReplacementPublication(
   result: SessionEntryReplacementCommitted,
   database: OpenClawAgentDatabase,
@@ -52,7 +51,6 @@ export function prepareSessionEntryReplacementPublication(
     const postimage = options?.postimages?.get(key);
     let committed: ResolvedSessionEntryRow | undefined;
     if (!postimage) {
-      // Owners without a complete write receipt still acquire their final projection here.
       readCommitted ??= prepareExactSessionEntryRowReads(
         database,
         [...result.current.keys()].filter((currentKey) => !options?.postimages?.has(currentKey)),
@@ -75,6 +73,12 @@ export function prepareSessionEntryReplacementPublication(
     ) {
       throw new Error(`Session publication lost its committed membership: ${key}`);
     }
+    const memberAccess: Record<
+      string,
+      NonNullable<import("./session-membership-facts.types.js").SessionMember["access"]>
+    > = JSON.parse(
+      postimage?.sideTables.memberAccessJson ?? committed?.row.member_access_json ?? "{}",
+    );
     const committedEntry = postimage?.entry ?? committed?.entry;
     if (!committedEntry) {
       throw new Error(`Session publication lost its committed metadata: ${key}`);
@@ -104,6 +108,7 @@ export function prepareSessionEntryReplacementPublication(
               : { participantCount: projectedEntry.participantCount }),
           },
           projectedEntry.sessionId,
+          ...(Object.keys(memberAccess).length ? ([memberAccess] as const) : ([] as const)),
         ],
         hasBoard: postimage?.sideTables.hasBoard ?? committed?.row.board_present === 1,
         activitySummaryWatermark: readSessionActivitySummary(projectedEntry)
@@ -116,7 +121,6 @@ export function prepareSessionEntryReplacementPublication(
   const source = getAdmittedSqlSchemaFacts(database.db)
     ? captureSessionEntryPublicationSource(database.db, {
         ...readOpenClawAgentDatabaseIdentity(database),
-        // Actor receipts carry the complete postimage at the native writer revision.
         ...(!readSessionActorTransactionState(database)
           ? { revision: readSessionNodesGeneration(database.db) }
           : {}),
@@ -128,7 +132,6 @@ export function prepareSessionEntryReplacementPublication(
     (key) =>
       invalidated.has(key) ||
       options?.postimages?.get(key)?.changed !== false ||
-      // A final no-op must not hide an earlier replacement of the same key.
       !sqliteSessionEntriesEqual(result.previous.get(key), result.current.get(key)),
   );
   const publication: SessionEntryReplacementPublication = {
@@ -143,7 +146,6 @@ export function prepareSessionEntryReplacementPublication(
         ? [key]
         : [],
     ),
-    // Committed rows that keep their incarnation; generation readers need not wait for them.
     generationUnchangedKeys: [...current].flatMap(([key, entry]) => {
       const previous = result.previous.get(key);
       return !invalidated.has(key) &&
@@ -179,7 +181,6 @@ export function prepareSessionEntryReplacementPublication(
   return publication;
 }
 
-/** Keep every required receipt fact when its optional full snapshots exceed one bounded envelope. */
 export function boundSessionEntryReplacementPublication(
   publication: SessionEntryReplacementPublication,
   envelope: unknown = publication,

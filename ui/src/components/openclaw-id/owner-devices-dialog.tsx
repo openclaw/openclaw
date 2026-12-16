@@ -1,7 +1,3 @@
-// "Your devices" from the account menu (OCF-280): the claw's active owner
-// devices, who approved each one, which one is this browser, and Revoke for the
-// others. Revoking also removes the devices the revoked one approved; the dialog
-// names them first. Device keys are per claw, so a removal applies to this claw.
 import "./owner-devices-dialog.css";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import {
@@ -25,6 +21,7 @@ import type {
 } from "../../lib/openclaw-id/types.ts";
 import { openClawIdUiError, type OpenClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { IconButton } from "../solid/icon-button.tsx";
 import { Icon } from "../solid/icon.tsx";
@@ -37,12 +34,10 @@ registerEnglishCatalog(registerOpenClawIdEnglish);
 
 type Link = OpenClawIdPeopleLink;
 
-// Reads the owner-only link state (devices change after every revocation).
 async function readLink(client: GatewayBrowserClient): Promise<Link> {
   return (await client.request<{ link: Link }>("openclawId.people", {})).link;
 }
 
-// The owner key's display fingerprint, as printed on the recovery kit.
 async function ownerFingerprint(link: Link): Promise<string | null> {
   try {
     // SAFETY: fingerprint rejects a malformed key, which the catch below turns into null.
@@ -52,7 +47,6 @@ async function ownerFingerprint(link: Link): Promise<string | null> {
   }
 }
 
-/** One device row with an inline, explained Revoke. */
 function DeviceRow(props: {
   device: OpenClawIdOwnerDevice;
   isThisBrowser: boolean;
@@ -76,14 +70,16 @@ function DeviceRow(props: {
             devices: props.approved.map((device) => device.label).join(", "),
           })
         : t("openclawId.revokeOne", { device: props.device.label });
-    // Separate the final recovery sentence without rewriting localized copy or device names.
     const sentences = [
       ...new Intl.Segmenter(getLocale(), { granularity: "sentence" }).segment(message),
     ];
     const recoveryStart = sentences.at(-1)?.index ?? 0;
+    const node = props.device.nodePeerKey
+      ? [t("openclawId.revokeNode", { device: props.device.label })]
+      : [];
     return recoveryStart
-      ? [message.slice(0, recoveryStart), message.slice(recoveryStart)]
-      : [message];
+      ? [message.slice(0, recoveryStart), ...node, message.slice(recoveryStart)]
+      : [message, ...node];
   });
   return (
     <div
@@ -115,6 +111,9 @@ function DeviceRow(props: {
               : t("openclawId.approvedByRemoved")}
         </div>
       </div>
+      <Show when={props.device.nodePeerKey}>
+        <span class="chip">{t("openclawId.runsTools")}</span>
+      </Show>
       <Show when={props.isThisBrowser}>
         <span class="chip">{t("openclawId.thisBrowser")}</span>
       </Show>
@@ -161,12 +160,7 @@ function DeviceRow(props: {
   );
 }
 
-/**
- * Shows the claw's owner devices. Only an owner device (a browser holding its
- * key) can revoke; this browser can't revoke itself. Resolves when closed.
- */
 export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient }): Promise<void> {
-  // Closes when the feature turns off.
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
   return withPromiseModalHost<void>(lifetime, (modal) => {
     modal.render(() => {
@@ -174,6 +168,7 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
       const [ownPub, setOwnPub] = createSignal<string | null>(null);
       const [ownerFp, setOwnerFp] = createSignal<string | null>(null);
       const [localOperator, setLocalOperator] = createSignal(false);
+      const [remoteOwner, setRemoteOwner] = createSignal(false);
       const [busy, setBusy] = createSignal(false);
       const [confirming, setConfirming] = createSignal<string | null>(null);
       const [securityOpen, setSecurityOpen] = createSignal(false);
@@ -189,9 +184,9 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
             params.client.request<OpenClawIdStatusResult>("openclawId.status", {}),
           ]);
           setLocalOperator(status.channel === "local_operator" && next.linked);
+          setRemoteOwner(status.channel === "tunnel" && status.owner === true && next.linked);
           setOwnPub((await thisOwnerDevice(next).catch(() => undefined))?.devicePub ?? null);
           setOwnerFp(await ownerFingerprint(next));
-          // Only a fresh Gateway listing can start removal, including cascade removals.
           if (revocationPending && !modal.settled) {
             const remaining = new Set(next.ownerDevices?.map((device) => device.devicePub));
             await motion.collapse(
@@ -218,7 +213,9 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
           const statement = await signOwnerDeviceRevocation(current, device);
           await params.client.request("openclawId.authority", { action: "submit", statement });
         } catch (failure) {
-          setError(openClawIdUiError(failure, "remove"));
+          if (!modal.settled) {
+            showToast({ severity: "error", message: openClawIdUiError(failure, "remove").message });
+          }
         } finally {
           await refresh();
           revocationPending = false;
@@ -285,7 +282,6 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
                     confirming={confirming() === device().devicePub}
                     morph={motion.section}
                     registerElement={(element) => {
-                      // The keyed row owns this registration until it unmounts.
                       const initialDevicePub = device().devicePub;
                       rowElements.set(initialDevicePub, element);
                       return () => {
@@ -328,6 +324,13 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
                   {t("openclawId.securityDetails")}
                   <Icon name="chevronDown" />
                 </button>
+              </Show>
+              <Show when={remoteOwner()}>
+                <openclaw-modal-actions>
+                  <a class="btn primary" href="/_loader/?stay=1&view=approve">
+                    {t("openclawId.approveNewDevice")}
+                  </a>
+                </openclaw-modal-actions>
               </Show>
               <Show when={localOperator() && ownPub()}>
                 <openclaw-modal-actions>

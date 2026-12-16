@@ -6,18 +6,19 @@ import {
   isAgentHarnessSessionKeyOwnedBy,
   resolveMissingAgentHarnessSessionError,
 } from "../sessions/agent-harness-session-key.js";
+import type { ChatRef } from "../sessions/chat-ref.js";
 import {
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../sessions/model-overrides.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
 
-/** Validate lifecycle and execution choices before projecting any entry mutations. */
 export function validateSessionPatchAdmission(params: {
   cfg: OpenClawConfig;
   storeKey: string;
   patch: SessionsPatchParams;
   existingEntry?: SessionEntry;
+  deferredSelfSnooze?: ChatRef;
   authorizedAgentHarnessId?: string;
 }): ReturnType<typeof invalid> | undefined {
   const { cfg, storeKey, patch } = params;
@@ -44,7 +45,12 @@ export function validateSessionPatchAdmission(params: {
     if (!params.existingEntry?.sessionId) {
       return invalid(`session not found: ${storeKey}`);
     }
-    if (patch.expectedSessionId === undefined) {
+    const selectedChat =
+      params.deferredSelfSnooze?.sessionKey === storeKey &&
+      typeof patch.snoozedUntil === "number" &&
+      patch.archived === undefined &&
+      patch.sidebarRoot === undefined;
+    if (patch.expectedSessionId === undefined && !selectedChat) {
       return invalid(`expectedSessionId required for session lifecycle patch: ${storeKey}`);
     }
   }

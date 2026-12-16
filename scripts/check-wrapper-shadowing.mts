@@ -11,7 +11,7 @@ import {
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
-import { collectSourceFileContents } from "./lib/source-file-scan-cache.mts";
+import { mapSourceFileContents } from "./lib/source-file-scan-cache.mts";
 import { runAsScript } from "./lib/ts-guard-utils.mts";
 
 export type WrapperShadowingViolation = {
@@ -78,7 +78,6 @@ function resolveWrappedDefinition(
 
   const reachablePaths = new Set([importedPath]);
   const wrappedPaths = new Set<string>();
-  // Set iteration visits newly discovered modules once, including cyclic barrels.
   for (const modulePath of reachablePaths) {
     const moduleExports = modulesByPath.get(modulePath);
     if (!moduleExports) {
@@ -95,8 +94,6 @@ function resolveWrappedDefinition(
     const namedExports = moduleExports.namedReExports.filter(
       (reExport) => reExport.exportedName === exportName,
     );
-    // An explicit binding shadows stars, even when its renamed target is outside
-    // this same-name guard. Falling through would attribute a different function.
     const specifiers =
       namedExports.length > 0
         ? namedExports
@@ -115,12 +112,10 @@ function resolveWrappedDefinition(
   return wrapped ? { wrapped, ...(wrapped !== importedPath ? { via: importedPath } : {}) } : null;
 }
 
-/** Finds exported wrappers that shadow the same imported source symbol. */
 export function findWrapperShadowingViolations(modules: SourceModule[]) {
   using parser = createNativeTypeScriptParser();
   const modulesByPath = new Map<string, ModuleExports>();
   const sortedModules = modules.toSorted((left, right) => left.path.localeCompare(right.path));
-  // Reload native roots once per bounded batch, retaining only the export graph.
   const batchSize = 32;
   for (let offset = 0; offset < sortedModules.length; offset += batchSize) {
     const batch = sortedModules.slice(offset, offset + batchSize);
@@ -167,15 +162,16 @@ export function findWrapperShadowingViolations(modules: SourceModule[]) {
 }
 
 export async function collectRepositoryWrapperShadowing(repoRoot: string) {
-  const files = await collectSourceFileContents({
-    repoRoot,
-    scanRoots: ["src"],
-    scanExtensions: new Set([".ts", ".mts", ".js", ".mjs"]),
-    ignoredDirNames: new Set(["node_modules", "test", "__fixtures__"]),
-  });
-  const modules = files
-    .filter(({ relativeFile }) => !isExcludedWrapperShadowingSource(relativeFile))
-    .map(({ content, relativeFile }) => ({ content, path: relativeFile }));
+  const modules = await mapSourceFileContents(
+    {
+      repoRoot,
+      scanRoots: ["src"],
+      scanExtensions: new Set([".ts", ".mts", ".js", ".mjs"]),
+      ignoredDirNames: new Set(["node_modules", "test", "__fixtures__"]),
+    },
+    ({ content, relativeFile }) => ({ content, path: relativeFile }),
+    (relativeFile) => !isExcludedWrapperShadowingSource(relativeFile),
+  );
   return findWrapperShadowingViolations(modules);
 }
 

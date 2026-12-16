@@ -3,12 +3,12 @@ import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-en
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createRequestyOAuthAuthMethod } from "./oauth.js";
 import { applyRequestyConfig, REQUESTY_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { REQUESTY_LIVE_MODEL_DISCOVERY } from "./provider-catalog.js";
 import { isRequestyAnthropicModel, REQUESTY_PROVIDER_ID } from "./provider-models.js";
 
-// Requesty attributes traffic per client through these headers.
 const REQUESTY_ATTRIBUTION_HEADERS = {
   "HTTP-Referer": "https://openclaw.ai",
   "X-Title": "OpenClaw",
@@ -26,6 +26,7 @@ export default defineSingleProviderPluginEntry({
       defaultModel: REQUESTY_DEFAULT_MODEL_REF,
       applyConfig: applyRequestyConfig,
     },
+    extraAuth: [createRequestyOAuthAuthMethod()],
     catalog: {
       discoveryMode: "strict",
       liveModelDiscovery: REQUESTY_LIVE_MODEL_DISCOVERY,

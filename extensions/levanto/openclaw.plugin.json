@@ -12,6 +12,9 @@
   "providers": [
     "levanto"
   ],
+  "providerNames": {
+    "levanto": "Levanto Sage"
+  },
   "contracts": {
     "decisionProviders": [
       "levanto"
@@ -44,9 +47,6 @@
     }
   ],
   "modelCatalog": {
-    "discovery": {
-      "levanto": "runtime"
-    },
     "providers": {
       "levanto": {
         "baseUrl": "https://sage.levanto.ai",

@@ -112,9 +112,7 @@ describe("AppSidebar viewer presence", () => {
       expect(document.querySelector(".person-activity-hovercard h2")?.textContent).toBe("Ada"),
     );
     const card = document.querySelector<HTMLElement>(".person-activity-hovercard")!;
-    expect(card.querySelector(".person-activity-card__status")?.textContent?.trim()).toBe(
-      "Online · Active",
-    );
+    expect(card.querySelector(".person-activity-card__status")?.textContent?.trim()).toBe("Active");
     expect(personButton.getAttribute("aria-expanded")).toBe("true");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     card.querySelector<HTMLAnchorElement>("a")!.focus();
@@ -122,8 +120,6 @@ describe("AppSidebar viewer presence", () => {
     expect(document.querySelector(".person-activity-hovercard")).toBeNull();
     expect(document.activeElement).toBe(personButton);
     expect(personButton.getAttribute("aria-expanded")).toBe("false");
-    // A real chevron press lands outside the person button: it collapses the
-    // section and dismisses an open card through the outside-pointer handling.
     personButton.click();
     await vi.waitFor(() =>
       expect(document.querySelector(".person-activity-hovercard")).not.toBeNull(),
@@ -144,14 +140,13 @@ describe("AppSidebar viewer presence", () => {
     await activityReady;
     await settleLitElement(sidebar);
     const offlineCard = document.querySelector<HTMLElement>(".person-activity-hovercard")!;
-    expect(
-      offlineCard.querySelector(".person-activity-card__status--offline")?.textContent?.trim(),
-    ).toBe("Offline");
-    expect(offlineCard.querySelector("dl")).toBeNull();
+    expect(offlineCard.querySelector(".person-activity-card__status")?.textContent?.trim()).toBe(
+      "Offline",
+    );
     const recent = offlineCard.querySelector("section")!;
     expect(recent.querySelector("h3")?.textContent).toBe("Recent sessions");
     expect(recent.querySelector("a")?.getAttribute("href")).toBe(`/chat/main/${ownerId}`);
-    expect(offlineCard.querySelector("footer a")?.getAttribute("href")).toBe(
+    expect(offlineCard.querySelector(".person-activity-card__activity")?.getAttribute("href")).toBe(
       `/activity/${ownerId}`,
     );
     bobButton.click();
@@ -247,10 +242,13 @@ describe("AppSidebar viewer presence", () => {
     });
     expect(sidebar.querySelector('[data-online-user-id="self"]')).not.toBeNull();
 
+    expect(onNavigate).not.toHaveBeenCalled();
     await selectSidebarView(sidebar, "sessions");
     expect(sidebar.querySelectorAll(".sidebar-online__person")).toHaveLength(0);
     await selectSidebarView(sidebar, "online");
     expect(sidebar.querySelectorAll(".sidebar-online__person")).toHaveLength(4);
+    expect(onNavigate).toHaveBeenCalledWith("activity");
+    onNavigate.mockClear();
 
     const aliceRow = sidebar.querySelector<HTMLAnchorElement>('[data-online-user-id="alice"]')!;
     aliceRow.click();
@@ -319,7 +317,7 @@ describe("AppSidebar viewer presence", () => {
     const card = document.querySelector<HTMLElement>(".person-activity-hovercard")!;
     await vi.waitFor(() =>
       expect(card.querySelector(".person-activity-card__status")?.textContent?.trim()).toBe(
-        "Online for 1m · Active",
+        "Active",
       ),
     );
     const sessionLink = card.querySelector<HTMLAnchorElement>(".person-activity-card__session")!;
@@ -334,16 +332,14 @@ describe("AppSidebar viewer presence", () => {
     ).toBe("bob");
     expect(card.querySelector("h2")?.textContent).toBe("Alice");
     expect(document.activeElement).toBe(sessionLink);
-    expect(card.querySelector("time")?.getAttribute("datetime")).toBe(
-      new Date(alice.onlineSince).toISOString(),
+    expect(card.querySelector(".person-activity-card__status time")?.getAttribute("datetime")).toBe(
+      new Date(now - 600_000).toISOString(),
     );
     gateway.publishEvent("presence", { presence: [{ ...alice, watchedSessions: [] }, bob] });
     await settleLitElement(sidebar);
     expect([...card.querySelectorAll("h3")].map((heading) => heading.textContent)).toEqual([
       "Recent sessions",
     ]);
-    // The initially empty recent selection cannot admit a new link mid-open,
-    // even when it leaves Viewing now. Reopening takes a fresh selection.
     expect(card.querySelector(".person-activity-card__session")).toBeNull();
     expect(document.activeElement).toBe(button);
     button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -368,7 +364,6 @@ describe("AppSidebar viewer presence", () => {
     gateway.publishEvent("presence", {
       presence: [{ user: { id: "alice", name: "Alice" }, ts: now, lastActivityAt: now - 119_999 }],
     });
-    // Event admission may read activity too; advance the clock only in the queued render.
     vi.spyOn(presenceUsers, "presenceViewerActivity").mockImplementationOnce((user) => {
       const state = project(user);
       vi.setSystemTime(now + 2);
@@ -412,8 +407,7 @@ describe("AppSidebar viewer presence", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await settleLitElement(sidebar);
     expect(row.dataset.presenceActivity).toBe("idle");
-    expect(card.querySelector(".person-activity-card__status")?.textContent).toContain("Idle");
-    expect(card.textContent).toContain("Online for");
+    expect(card.querySelector(".person-activity-card__status")?.textContent).toContain("Idle for");
     gateway.publishEvent("presence", { presence: [{ ...person, lastActivityAt: Date.now() }] });
     await settleLitElement(sidebar);
     expect(row.dataset.presenceActivity).toBe("active");
@@ -435,7 +429,7 @@ describe("AppSidebar viewer presence", () => {
       const person = {
         ts: Date.now(),
         user: { id: "alice", identity: { type: "profile" as const, id: "alice" }, name: "Alice" },
-        onlineSince: Date.now() - 90_000,
+        lastActivityAt: Date.now() - 600_000,
       };
       gateway.publishEvent("presence", {
         presence: [person],
@@ -481,7 +475,6 @@ describe("AppSidebar viewer presence", () => {
       await vi.waitFor(() =>
         expect(document.querySelector(".person-activity-hovercard")).toBeNull(),
       );
-      // The hovercard waits one microtask before disposing a disconnected view.
       await Promise.resolve();
       expect(elapsed.isConnected).toBe(false);
       for (const interval of cardIntervals) {
@@ -491,7 +484,7 @@ describe("AppSidebar viewer presence", () => {
       expect(document.querySelector(".person-activity-hovercard")).toBeNull();
       if (reason === "remove") {
         expect(sidebar.querySelector(".sidebar-online__person")).toBeNull();
-        const returned = { ...person, ts: Date.now(), onlineSince: Date.now() };
+        const returned = { ...person, ts: Date.now(), lastActivityAt: Date.now() - 300_000 };
         gateway.publishEvent("presence", {
           presence: [{ ...person, reason: "disconnect" }, returned],
         });
@@ -502,7 +495,7 @@ describe("AppSidebar viewer presence", () => {
         await vi.waitFor(() =>
           expect(
             document.querySelector(".person-activity-hovercard time")?.getAttribute("datetime"),
-          ).toBe(new Date(returned.onlineSince).toISOString()),
+          ).toBe(new Date(returned.lastActivityAt).toISOString()),
         );
         expect(document.querySelector(".person-activity-hovercard h2")?.textContent).toBe("Alice");
       }

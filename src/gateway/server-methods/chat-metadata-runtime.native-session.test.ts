@@ -1,6 +1,7 @@
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { ModelChoice } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { AgentHarness, AgentHarnessLegacyImplementation } from "../../agents/harness/types.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -25,9 +26,7 @@ const nativeConfig = (): OpenClawConfig => ({
   agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } }, entries: { main: {} } },
 });
 function nativeRegistry(
-  harness: Partial<
-    ReturnType<typeof createEmptyPluginRegistry>["agentHarnesses"][number]["harness"]
-  >,
+  harness: Partial<AgentHarnessLegacyImplementation<AgentHarness>>,
   id = "test-native",
 ) {
   const registry = createEmptyPluginRegistry();
@@ -281,7 +280,6 @@ describe("gateway chat metadata native session ownership", () => {
     expect(hostModels[0]).toHaveProperty("available", false);
     expect(hostModels[1]).toHaveProperty("unavailableUntil", 123_456);
 
-    // The same pin can retain native model ownership while requiring host auth.
     ownership = { ...ownership, auth: "host" };
     expect((await harness.read(request)).models).toEqual(hostModels);
     ownership = { ...ownership, auth: "native" };

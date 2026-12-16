@@ -1,28 +1,30 @@
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
+import { isDangerousHostInheritedEnvVarName } from "../infra/host-env-security.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { killProcessTree } from "../process/kill-tree.js";
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
-import { spawnProcess } from "../process/spawn-utils.js";
+import { spawnPlacedAgentShell } from "../process/spawn-utils.js";
 import {
   captureShellSnapshotEnvironment,
+  isSafeShellSnapshotEnvironmentName,
   SAFE_ENV_NAMES,
   SECRET_ENV_PATTERN,
+  SHELL_SNAPSHOT_INPUT_ENV_NAMES,
 } from "./shell-snapshot-env.js";
 
 const SNAPSHOT_VERSION = 1;
 const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
 const SNAPSHOT_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
-// Bound process-wide cwd/env history while keeping recently used snapshots hot.
 const SNAPSHOT_CACHE_MAX_ENTRIES = 128;
 const CAPTURE_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_CAPTURE__";
 const ENV_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_ENV__";
@@ -30,7 +32,7 @@ const EXEC_SHELL_SNAPSHOT_ENV = "OPENCLAW_EXEC_SHELL_SNAPSHOT";
 const SNAPSHOT_SHELLS = new Set(["bash", "zsh"]);
 const SNAPSHOT_DISABLE_VALUES = new Set(["0", "false", "no", "off"]);
 const CAPTURE_ENV_NAMES = new Set([
-  ...SAFE_ENV_NAMES,
+  ...SHELL_SNAPSHOT_INPUT_ENV_NAMES,
   "HOME",
   "OPENCLAW_SHELL",
   "SHELL",
@@ -52,6 +54,7 @@ type ShellSnapshotWrapOptions = {
   shellArgs: string[];
   cwd: string;
   env: Record<string, string | undefined>;
+  shellPathBaseline?: string;
 };
 
 const snapshotCache = new LruCache<{ createdAtMs: number; promise: Promise<string | null> }>(
@@ -77,7 +80,7 @@ export async function maybeWrapCommandWithShellSnapshot(
       ? buildSnapshotWrappedCommand(
           opts.command,
           snapshotPath,
-          buildRuntimeEnvRestoreScript(opts.env),
+          buildRuntimeEnvRestoreScript(opts.env, opts.shellPathBaseline),
         )
       : opts.command;
   } catch {
@@ -111,8 +114,6 @@ async function getOrCreateShellSnapshot(opts: ShellSnapshotWrapOptions): Promise
 }
 
 function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
-  // Snapshot capture executes shell startup files before the approved command.
-  // Use process-owned roots/env only; per-call exec.env is model-controlled.
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -122,7 +123,8 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
         cwd: path.resolve(opts.cwd),
         home: getTrustedShellHome(),
         stateDir: resolveStateDir(process.env),
-        env: buildSafeEnvSignature(process.env),
+        env: buildSafeEnvSignature(buildTrustedSnapshotCaptureEnv(opts)),
+        shellPathBaseline: opts.shellPathBaseline,
         zdotdir: process.env.ZDOTDIR?.trim() || getTrustedShellHome(),
       }),
     )
@@ -161,7 +163,6 @@ async function createShellSnapshot(
   void cleanupPromise;
 
   const snapshotPath = path.join(snapshotDir, `${key}.sh`);
-  // Only validated captures are atomically published at this path.
   if (!forceRefresh && (await isFreshSnapshot(snapshotPath))) {
     return snapshotPath;
   }
@@ -200,7 +201,7 @@ async function validateSnapshot(
     shell: opts.shell,
     shellArgs: opts.shellArgs,
     cwd: opts.cwd,
-    env: buildTrustedSnapshotCaptureEnv(opts.env),
+    env: buildTrustedSnapshotCaptureEnv(opts),
     command: `. ${shQuote(snapshotPath)} >/dev/null 2>&1`,
     timeoutMs: 2_000,
   });
@@ -209,50 +210,55 @@ async function validateSnapshot(
 
 async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<string | null> {
   const shellName = path.basename(opts.shell);
-  return await withTempWorkspace(
-    {
-      rootDir: resolvePreferredOpenClawTmpDir(),
-      prefix: "openclaw-shell-snapshot-",
-      dirMode: 0o700,
-      mode: 0o600,
-    },
-    async (workspace) => {
-      const captureOutputPath = await workspace.writeText("snapshot.out", "");
-      const environmentArgv = [
-        process.execPath,
-        ...resolveRuntimeWorkerArgv(
-          resolveRuntimeProcessEntrypointUrl("shellSnapshotEnvironment"),
-          process.execPath,
-        ),
-      ];
-      const captureCommand = [
-        "{",
-        shellName === "zsh"
-          ? `if [ -r "\${ZDOTDIR:-$HOME}/.zshrc" ]; then . "\${ZDOTDIR:-$HOME}/.zshrc"; fi`
-          : ":",
-        `printf '\\n%s\\n' ${shQuote(CAPTURE_MARKER)}`,
-        shellName === "zsh" ? "alias -L 2>/dev/null || true" : "alias 2>/dev/null || true",
-        "(typeset -f 2>/dev/null || declare -f 2>/dev/null || true)",
-        `printf '\\n%s\\n' ${shQuote(ENV_MARKER)}`,
-        environmentArgv.map(shQuote).join(" "),
-        `} > ${shQuote(captureOutputPath)}`,
-      ].join("\n");
-
-      const exitCode = await runShell({
-        shell: opts.shell,
-        shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
-        cwd: opts.cwd,
-        env: buildTrustedSnapshotCaptureEnv(opts.env),
-        command: captureCommand,
-        timeoutMs: 5_000,
-      });
-      if (exitCode !== 0) {
-        return null;
-      }
-      const stdout = await fs.readFile(captureOutputPath, "utf8");
-      return buildSnapshotFile(stdout);
-    },
+  const directory = await fs.mkdtemp(
+    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-shell-snapshot-"),
   );
+  try {
+    await fs.chmod(directory, 0o700);
+    const captureOutputPath = path.join(directory, "snapshot.out");
+    await using output = await fs.open(
+      captureOutputPath,
+      constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    await output.chmod(0o600);
+    const environmentArgv = [
+      process.execPath,
+      ...resolveRuntimeWorkerArgv(
+        resolveRuntimeProcessEntrypointUrl("shellSnapshotEnvironment"),
+        process.execPath,
+      ),
+    ];
+    const captureCommand = [
+      "{",
+      shellName === "zsh"
+        ? `if [ -r "\${ZDOTDIR:-$HOME}/.zshrc" ]; then . "\${ZDOTDIR:-$HOME}/.zshrc"; fi`
+        : ":",
+      `printf '\\n%s\\n' ${shQuote(CAPTURE_MARKER)}`,
+      shellName === "zsh" ? "alias -L 2>/dev/null || true" : "alias 2>/dev/null || true",
+      "(typeset -f 2>/dev/null || declare -f 2>/dev/null || true)",
+      `printf '\\n%s\\n' ${shQuote(ENV_MARKER)}`,
+      environmentArgv.map(shQuote).join(" "),
+      `} > ${shQuote(captureOutputPath)}`,
+    ].join("\n");
+
+    const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
+    const exitCode = await runShell({
+      shell: opts.shell,
+      shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
+      cwd: opts.cwd,
+      env: captureEnv,
+      command: captureCommand,
+      timeoutMs: 5_000,
+    });
+    if (exitCode !== 0) {
+      return null;
+    }
+    const stdout = await output.readFile("utf8");
+    return buildSnapshotFile(stdout, opts.shellPathBaseline, captureEnv.PATH);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 }
 
 function buildSnapshotCaptureEnv(
@@ -266,19 +272,21 @@ function buildSnapshotCaptureEnv(
 }
 
 function buildTrustedSnapshotCaptureEnv(
-  runtimeEnv: Record<string, string | undefined>,
+  opts: ShellSnapshotWrapOptions,
 ): Record<string, string | undefined> {
   const env = buildSnapshotCaptureEnv(process.env);
   env.HOME = getTrustedShellHome();
-  // OPENCLAW_SHELL is injected by the exec runtime, so startup files can keep
-  // their documented exec-specific branches without trusting model input.
-  if (runtimeEnv.OPENCLAW_SHELL === "exec") {
+  if (opts.env.OPENCLAW_SHELL === "exec") {
     env.OPENCLAW_SHELL = "exec";
   }
   return env;
 }
 
-function buildSnapshotFile(stdout: string): string | null {
+function buildSnapshotFile(
+  stdout: string,
+  shellPathBaseline?: string,
+  capturePath?: string,
+): string | null {
   const captureIndex = stdout.indexOf(CAPTURE_MARKER);
   const envIndex = stdout.indexOf(ENV_MARKER);
   if (captureIndex === -1 || envIndex === -1 || envIndex <= captureIndex) {
@@ -294,7 +302,11 @@ function buildSnapshotFile(stdout: string): string | null {
   if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(shellState))) {
     return null;
   }
-  const exports = parseSafeEnvExports(stdout.slice(envIndex + ENV_MARKER.length).trim());
+  const exports = parseSafeEnvExports(
+    stdout.slice(envIndex + ENV_MARKER.length).trim(),
+    shellPathBaseline,
+    capturePath,
+  );
 
   return [
     "# OpenClaw exec shell snapshot. Generated; do not edit.",
@@ -308,21 +320,92 @@ function buildSnapshotFile(stdout: string): string | null {
     .join("\n");
 }
 
-function parseSafeEnvExports(envJson: string): string {
+function parseSafeEnvExports(
+  envJson: string,
+  shellPathBaseline?: string,
+  capturePath?: string,
+): string {
   const parsed = safeParseJsonRecord(envJson);
   if (!parsed) {
     return "";
   }
-  return Object.entries(captureShellSnapshotEnvironment(parsed))
+  const captured = captureShellSnapshotEnvironment(parsed);
+  if (captured.PATH !== undefined && shellPathBaseline !== undefined) {
+    captured.PATH = reconcileSnapshotPath(capturePath, captured.PATH, shellPathBaseline);
+  }
+  return Object.entries(captured)
     .toSorted(([a], [b]) => a.localeCompare(b))
     .map(([key, value]) => `export ${key}=${shQuote(value)}`)
     .join("\n");
 }
 
-function buildRuntimeEnvRestoreScript(env: Record<string, string | undefined>): string {
-  return [...SAFE_ENV_NAMES]
+function reconcileSnapshotPath(
+  capturePath: string | undefined,
+  capturedPath: string,
+  shellPathBaseline: string,
+): string {
+  if (capturedPath === capturePath) {
+    return shellPathBaseline;
+  }
+  const inherited = capturePath?.split(path.delimiter) ?? [];
+  const captured = capturedPath.split(path.delimiter);
+  const baseline = shellPathBaseline.split(path.delimiter);
+  const inheritedPaths = new Set(inherited);
+  const capturedPaths = new Set(captured);
+  const first = captured.findIndex((directory) => inheritedPaths.has(directory));
+  const last = captured.findLastIndex((directory) => inheritedPaths.has(directory));
+  const retained = inherited.filter((directory) => capturedPaths.has(directory));
+  if (
+    first >= 0 &&
+    inheritedPaths.size === inherited.length &&
+    last - first + 1 === retained.length &&
+    retained.every((directory, index) => captured[first + index] === directory)
+  ) {
+    const prefix = captured.slice(0, first);
+    const suffix = captured.slice(last + 1);
+    const overlaps = new Map<string, number>();
+    for (const directory of [...prefix, ...suffix]) {
+      overlaps.set(directory, (overlaps.get(directory) ?? 0) + 1);
+    }
+    const core = baseline.filter((directory) => {
+      if (inheritedPaths.has(directory) && !capturedPaths.has(directory)) {
+        return false;
+      }
+      const remaining = overlaps.get(directory) ?? 0;
+      if (remaining > 0) {
+        overlaps.set(directory, remaining - 1);
+        return false;
+      }
+      return true;
+    });
+    return [...prefix, ...core, ...suffix].join(path.delimiter);
+  }
+  const knownPaths = new Set([...inherited, ...captured]);
+  for (const directory of baseline) {
+    if (!knownPaths.has(directory)) {
+      captured.push(directory);
+      knownPaths.add(directory);
+    }
+  }
+  return captured.join(path.delimiter);
+}
+
+function buildRuntimeEnvRestoreScript(
+  env: Record<string, string | undefined>,
+  shellPathBaseline = process.env.PATH,
+): string {
+  return [...new Set([...Object.keys(process.env), ...Object.keys(env)])]
+    .filter(isSafeShellSnapshotEnvironmentName)
     .toSorted()
-    .filter((key) => env[key] !== process.env[key] && !SECRET_ENV_PATTERN.test(key))
+    .filter((key) => {
+      const inheritedValue =
+        key === "PATH"
+          ? shellPathBaseline
+          : !SHELL_SNAPSHOT_INPUT_ENV_NAMES.has(key) && isDangerousHostInheritedEnvVarName(key)
+            ? undefined
+            : process.env[key];
+      return env[key] !== inheritedValue;
+    })
     .map((key) =>
       typeof env[key] === "string" ? `export ${key}=${shQuote(env[key])}` : `unset ${key}`,
     )
@@ -337,8 +420,6 @@ function buildSnapshotWrappedCommand(
   return [
     `if [ -r ${shQuote(snapshotPath)} ]; then . ${shQuote(snapshotPath)}; fi`,
     runtimeEnvRestoreScript,
-    // Alias expansion happens while shells parse a command. Re-parse the user command
-    // after sourcing the snapshot so zsh/bash aliases captured from startup files work.
     `eval ${shQuote(command)}`,
   ]
     .filter((part) => part.trim().length > 0)
@@ -359,13 +440,18 @@ async function runShell(opts: {
 }): Promise<number | null> {
   return await new Promise((resolve) => {
     const child = withChildProcessOperation("shell.snapshot", () =>
-      spawnProcess(opts.shell, [...opts.shellArgs, opts.command], {
-        cwd: opts.cwd,
-        detached: process.platform !== "win32",
-        env: opts.env,
-        stdio: "ignore",
-        windowsHide: true,
-      }),
+      spawnPlacedAgentShell(
+        opts.shell,
+        [...opts.shellArgs, opts.command],
+        {
+          cwd: opts.cwd,
+          detached: process.platform !== "win32",
+          env: opts.env,
+          stdio: "ignore",
+          windowsHide: true,
+        },
+        undefined,
+      ),
     );
     let settled = false;
     const finish = (status: number | null) => {
@@ -377,7 +463,6 @@ async function runShell(opts: {
       if (child.pid) {
         killProcessTree(child.pid, { graceMs: 0, detached: true });
       } else {
-        // Broker admission can outlive the capture deadline; cancel the pending child too.
         child.kill("SIGKILL");
       }
       resolve(status);
@@ -394,8 +479,6 @@ async function runShell(opts: {
     child.on("error", () => {
       finish(null);
     });
-    // Resolve on shell exit rather than pipe close. Startup files can leave
-    // background descendants holding stdout, and capture must stay bounded.
     child.on("exit", (status) => {
       setTimeout(() => finish(status), 250);
     });
@@ -421,9 +504,7 @@ async function cleanupStaleSnapshots(snapshotDir: string): Promise<void> {
           if (stat.mtimeMs < cutoff) {
             await fs.rm(target, { force: true });
           }
-        } catch {
-          // Best-effort cache cleanup.
-        }
+        } catch {}
       }),
   );
 }

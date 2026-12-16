@@ -230,7 +230,7 @@ it.each([32, 44])(
     )!;
     const anchorKey = anchor.dataset.sessionKey;
     const anchorOffset = anchor.getBoundingClientRect().top - viewportTop;
-    sidebar.navigationView = "pages";
+    sidebar.navigationView = "automations";
     await settleRoster(sidebar);
     sidebar.navigationView = "sessions";
     await settleRoster(sidebar);
@@ -335,6 +335,9 @@ it.each(["chip", "roster"] as const)(
       context,
     } = await mountRoster(agents, roster.result!.sessions);
     const scroller = sizeSidebar(sidebar, 900);
+    if (mode === "roster") {
+      sidebar.sessionOrganizer.saveCollapsedSessionSections(new Set(["agent:main:recent"]));
+    }
     sidebar.sidebarAgentsMode = mode;
     await settleRoster(sidebar);
     const indicators = () => [

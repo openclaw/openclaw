@@ -7,8 +7,6 @@ export function resolveNodePackageBin(
   tool: string,
   requireFromPackage: ReturnType<typeof createRequire>,
 ): string {
-  // Hoisting can leave executable local shims pointing at removed packages.
-  // Resolve the declared bin from the caller's actual dependency scope instead.
   const manifestPath = requireFromPackage.resolve(`${tool}/package.json`);
   const { bin } = JSON.parse(readFileSync(manifestPath, "utf8")) as {
     bin: Record<string, string>;

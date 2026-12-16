@@ -14,7 +14,6 @@ import { createServiceGatewayKey } from "./service-gateway-key.js";
 import { createServiceRebind } from "./service-rebind.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
 
-// A re-bind starts only once the claw's registration at Discovery is settled.
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -34,7 +33,6 @@ describe("re-bind before the registration receipt is settled", () => {
       ok: false,
       code: "registration_unsettled",
     });
-    // Nothing was staged.
     expect(fs.readdirSync(path.join(claw.stateDir, "openclaw-id"))).toEqual(["gateway.key"]);
   });
 
@@ -91,7 +89,7 @@ describe("re-bind lifetime", () => {
         "ServerBinding",
         {
           ...claw.authority.current()!.binding!.body,
-          k_gw: stageGatewayKey(claw.stateDir),
+          k_gw: await stageGatewayKey(claw.stateDir),
           k_srv: nextEndpoint,
           binding_seq: 2,
         },
@@ -124,7 +122,7 @@ describe("re-bind lifetime", () => {
       "ServerBinding",
       {
         ...claw.authority.current()!.binding!.body,
-        k_gw: stageGatewayKey(claw.stateDir),
+        k_gw: await stageGatewayKey(claw.stateDir),
         k_srv: nextEndpoint,
         binding_seq: 2,
       },
@@ -159,7 +157,7 @@ describe("re-bind committed settlement", () => {
         "ServerBinding",
         {
           ...claw.authority.current()!.binding!.body,
-          k_gw: stageGatewayKey(claw.stateDir),
+          k_gw: await stageGatewayKey(claw.stateDir),
           k_srv: nextEndpoint,
           binding_seq: 2,
         },
@@ -229,7 +227,7 @@ it("reports a committed move when the real service records a tunnel startup fail
     "ServerBinding",
     {
       ...claw.authority.current()!.binding!.body,
-      k_gw: stageGatewayKey(claw.stateDir),
+      k_gw: await stageGatewayKey(claw.stateDir),
       k_srv: nextEndpoint,
       binding_seq: 2,
     },

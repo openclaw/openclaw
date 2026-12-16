@@ -22,8 +22,6 @@ export function assertAcpxSessionOwnerLocator(
   const resource = resolveAcpxSessionResource(target);
   const qualified = resource === target.sessionKey.trim().toLowerCase();
   const persisted = target.persistedHandle;
-  // A legacy raw key can spell the new resource digest. Existing resources need
-  // canonical locator evidence; their filename alone cannot prove ownership.
   if (
     !qualified &&
     (legacyBareSessionKeys?.has(target.sessionKey.trim().toLowerCase()) ||
@@ -45,7 +43,6 @@ export function assertAcpxSessionOwnerLocator(
   return resource;
 }
 
-/** Preserve physical oneshot record IDs and the upstream-encoded runtime handle. */
 export function toAcpxResourceInput<T extends { handle: AcpRuntimeHandle }>(input: T): T {
   const sessionKey = assertAcpxSessionOwnerLocator({
     ...input.handle,

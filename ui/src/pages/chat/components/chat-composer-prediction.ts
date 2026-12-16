@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createStore, onCleanup } from "solid-js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
+import { focusComposerInput, readComposerEditor } from "../../../lib/composer-input.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 
 export type ComposerPredictionSource = {
@@ -14,7 +15,6 @@ export type ComposerPredictionSource = {
   idle: boolean;
 };
 
-/** An unaccepted prediction is presentation only, never a draft or queued message. */
 export function createComposerPrediction(read: () => ComposerPredictionSource | null) {
   const [state, setState] = createStore<{ text: string | null }>({ text: null });
   let source: ComposerPredictionSource | null = null;
@@ -40,8 +40,6 @@ export function createComposerPrediction(read: () => ComposerPredictionSource | 
     }
     unsubscribe ??= next.gateway.subscribeEvents(handleEvent);
     if (!next.idle) {
-      // A final event may arrive just before the idle render; keep that pending anchor,
-      // but never retain a displayed or in-flight suggestion across a new run.
       setState((draft) => {
         if (draft.text !== null || request) {
           cancelRequest();
@@ -66,7 +64,6 @@ export function createComposerPrediction(read: () => ComposerPredictionSource | 
   function dismiss(): string | null {
     cancelRequest();
     let previous: string | null = null;
-    // Draft reads see earlier same-turn dismissals before the rendered store commits.
     setState((draft) => {
       previous = draft.text;
       draft.text = null;
@@ -87,8 +84,12 @@ export function createComposerPrediction(read: () => ComposerPredictionSource | 
     if (!target || !text) {
       return;
     }
-    target.focus({ preventScroll: true });
-    // Native insertion preserves the browser undo transaction, as with emoji insertion.
+    focusComposerInput(target, { preventScroll: true });
+    const editor = readComposerEditor(target);
+    if (editor) {
+      editor.replace(text, 0, 0);
+      return;
+    }
     if (!target.ownerDocument.execCommand?.("insertText", false, text)) {
       target.setRangeText(text, 0, 0, "end");
       target.dispatchEvent(
@@ -151,7 +152,6 @@ export function createComposerPrediction(read: () => ComposerPredictionSource | 
     dismiss();
     lastRunId = payload.runId;
     pendingRunId = payload.runId;
-    // A final event can precede the composer's idle render. That render calls sync again.
     sync(current);
   }
 
@@ -182,7 +182,6 @@ export function createComposerPrediction(read: () => ComposerPredictionSource | 
         draft.text = result.text?.trim() || null;
       });
     } catch {
-      // Best effort: an unavailable model or cancelled request leaves the ordinary composer intact.
     } finally {
       if (request === pending) {
         request = null;

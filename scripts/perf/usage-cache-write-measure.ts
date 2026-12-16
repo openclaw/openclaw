@@ -1,16 +1,3 @@
-/**
- * Usage-cache writer owner microbenchmark (not Gateway/SQLite throughput).
- * Run: node --expose-gc scripts/perf/usage-cache-write-measure.ts BASE_ROOT CANDIDATE_ROOT
- *   [ITERATIONS=3000] [PAIRS=5]
- * Extracts createCacheWriteSource/createCacheWriter verbatim from each revision.
- * A controlled in-memory admission wait holds writes, then a fake worker checks
- * every submitted byte. Real admission/persistence are covered by owner tests.
- * Cycles 40 session rollups with UTF-8 metadata and four daily partitions each.
- * Inputs are allocated before measurement and kept live, like host request data.
- * Counterbalanced unprofiled CPU passes are separate from allocation/survivor
- * sampling. Survivors follow three forced full GCs with writes still pending;
- * this measures retained copies, not production promotion rate. No tracing.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -63,7 +50,8 @@ let resolve;
 const gate = new Promise(done => { resolve = done; });
 export const release = () => resolve();
 async function runOpenClawAgentWorkerWrite(_options, run) { await gate; return run(); }
-const captureOpenClawAgentDatabasePreparationExecution = () => ({
+const toAgentExecutionConstraints = () => ({});
+const captureOpenClawAgentDatabaseExecutionAsync = async () => ({
   prepare: async () => {},
   runExisting: async (source, run) => {
     source.assertCurrent();

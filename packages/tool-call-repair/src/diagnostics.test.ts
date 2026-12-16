@@ -1,4 +1,3 @@
-// Tool-call shaped text tests cover detection of text that resembles tool calls.
 import { describe, expect, it } from "vitest";
 import { detectToolCallShapedText } from "./attempt.js";
 

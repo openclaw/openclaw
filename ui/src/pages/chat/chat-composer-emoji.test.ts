@@ -36,16 +36,13 @@ afterEach(async () => {
 });
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
-  // jsdom has no layout/ResizeObserver; real-browser tests cover placement and cleanup.
   vi.spyOn(textareaAnchor, "createTextareaTokenAnchor").mockReturnValue({
     updateNative() {},
     close() {},
   });
-  // jsdom has no editing engine. Exercise the browser command's input contract;
-  // native undo itself is covered by the real-browser composer suite.
   Object.defineProperty(document, "execCommand", {
     configurable: true,
-    value: vi.fn((_command: string, _ui: boolean, text: string) => {
+    value: (_command: string, _ui: boolean, text: string) => {
       const textarea = document.activeElement;
       if (!(textarea instanceof HTMLTextAreaElement)) {
         throw new Error("Expected focused composer");
@@ -53,7 +50,7 @@ beforeEach(() => {
       textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, "end");
       textarea.dispatchEvent(inputEvent(text));
       return true;
-    }),
+    },
   });
 });
 
@@ -180,6 +177,25 @@ it("discovers suggestions at the current draft and caret when cold data arrives"
   expect(f.menu()?.textContent).toContain(":heart:");
   expect(f.key("Tab").defaultPrevented).toBe(true);
   f.closed("New 🎧 suffix");
+});
+
+it.each([
+  { maxLength: 13, value: "Use :f here", caret: 6 },
+  { maxLength: 14, value: "Use 😮‍💨 here", caret: 9 },
+])("only accepts the complete catalog emoji with maxlength $maxLength", async (row) => {
+  const f = await fixture();
+  f.textarea.maxLength = row.maxLength;
+  f.input("Use :f here", 6);
+  await settleImports();
+  expect(f.menu()?.textContent).toContain(":face_exhaling:");
+  expect(f.key("Enter").defaultPrevented).toBe(true);
+  expect(f.draft()).toBe(row.value);
+  expect(f.textarea).toMatchObject({
+    value: row.value,
+    selectionStart: row.caret,
+    selectionEnd: row.caret,
+  });
+  expect(f.send).not.toHaveBeenCalled();
 });
 
 it.each(["blur", "detach"])("does not reopen cold suggestions after %s", async (retirement) => {

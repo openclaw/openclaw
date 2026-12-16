@@ -9,7 +9,6 @@ export async function installNativeEmbed(
   }, host);
 }
 
-// Mirror the native app's document-start flags and document-end chrome styling.
 export async function installNativeWebChrome(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const nativeWindow = window as Window & {
@@ -24,8 +23,6 @@ export async function installNativeWebChrome(page: Page): Promise<void> {
     const stamp = () => {
       document.documentElement.classList.add("openclaw-native-macos", "openclaw-native-web-chrome");
       document.documentElement.style.setProperty("--openclaw-native-titlebar-height", "40px");
-      // The app also pads both desktop navigation surfaces past AppKit's
-      // window controls (DashboardWindowController.installNativeChromeScript).
       const style = document.createElement("style");
       style.id = "openclaw-native-macos-chrome";
       style.textContent = `@media (min-width: 700px) {

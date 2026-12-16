@@ -18,7 +18,6 @@ export const MANUAL_GATEWAY_ENV_KEYS = [
   ...MANUAL_GATEWAY_BACKGROUND_ENV_KEYS,
 ] as const;
 
-/** Keeps manual RPC suites on the real core Gateway without unrelated startup work. */
 export function configureManualGatewayBackgroundEnv(tempHome: string): void {
   setTestEnvValue("OPENCLAW_SKIP_BROWSER_CONTROL_SERVER", "1");
   setTestEnvValue("OPENCLAW_SKIP_GMAIL_WATCHER", "1");

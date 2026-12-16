@@ -71,6 +71,25 @@ private final class DashboardWindowGestureSpy: NSWindow {
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardWindowSmokeTests {
+    @Test func `dashboard pane preserves the frame assigned by a docked inspector`() {
+        let webView = NSView()
+        let pane = BrowserProfileImportBannerView.makeDashboardPane(webView: webView)
+        pane.setFrameSize(NSSize(width: 1000, height: 700))
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == pane.bounds)
+
+        // WebKit changes the inspected view's frame when it docks at the bottom.
+        let dockedFrame = NSRect(x: 0, y: 230, width: 1000, height: 470)
+        webView.frame = dockedFrame
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == dockedFrame)
+
+        pane.setFrameSize(NSSize(width: 950, height: 650))
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == NSRect(x: 0, y: 230, width: 950, height: 420))
+    }
+
     @Test func `dashboard frame routes single click to drag and double click to zoom`() throws {
         let window = DashboardWindowGestureSpy(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
@@ -122,7 +141,7 @@ struct DashboardWindowSmokeTests {
             windowAutosaveName: windowAutosaveName,
             requestBrowserProfileImportOffer: { _ in false })
         defer { controller.closeDashboard() }
-        controller.show()
+        controller.show(url: url, auth: controller.auth)
         #expect(controller.window?.styleMask.contains(.titled) == true)
         #expect(controller.window?.styleMask.contains(.closable) == true)
         #expect(controller.window?.isRestorable == false)
@@ -138,6 +157,40 @@ struct DashboardWindowSmokeTests {
         #expect((controller.window?.frame.width ?? 0) >= DashboardWindowLayout.windowMinSize.width)
         #expect((controller.window?.frame.height ?? 0) >= DashboardWindowLayout.windowMinSize.height)
         #expect(controller.window?.frameAutosaveName == windowAutosaveName)
+        try await DashboardTestWait.document(controller)
+        let window = try #require(controller.window)
+        let greenButton = try #require(window.standardWindowButton(.zoomButton))
+        let readInset = """
+        parseFloat(document.documentElement.style.getPropertyValue('--openclaw-native-controls-inset')) || 0
+        """
+        try await TestWait.state("native titlebar clearance") {
+            try await (controller.webView.evaluateJavaScript(readInset) as? Double ?? 0) > 0
+        }
+        let compactInset = try #require(try await controller.webView.evaluateJavaScript(readInset) as? Double)
+        let compactEdge = controller.webView.convert(greenButton.bounds, from: greenButton).maxX
+        #expect(compactInset > compactEdge)
+
+        // AppKit's regular toolbar places the controls farther right. The live
+        // document must follow its geometry without changing the content gap.
+        window.toolbarStyle = .unified
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        window.update()
+        let regularEdge = controller.webView.convert(greenButton.bounds, from: greenButton).maxX
+        #expect(regularEdge > compactEdge)
+        try await TestWait.state("updated native titlebar clearance") {
+            guard let inset = try await controller.webView.evaluateJavaScript(readInset) as? Double
+            else { return false }
+            return abs((inset - compactInset) - (regularEdge - compactEdge)) < 0.1
+        }
+        // A replacement document needs the same inset even when native geometry
+        // has not changed since the previous publication.
+        controller.reloadDashboard()
+        try await DashboardTestWait.document(controller)
+        try await TestWait.state("reloaded native titlebar clearance") {
+            guard let inset = try await controller.webView.evaluateJavaScript(readInset) as? Double
+            else { return false }
+            return abs((inset - compactInset) - (regularEdge - compactEdge)) < 0.1
+        }
         controller.closeDashboard()
     }
 
@@ -269,7 +322,7 @@ struct DashboardWindowSmokeTests {
 
         // A terminal failure drops moment-bound intent instead of replaying it
         // after a later recovery reload.
-        controller.showFailure(title: "Dashboard unavailable", message: "offline")
+        controller.showFailure(title: "OpenClaw unavailable", message: "offline")
         #expect(controller._testPendingNativeCommands.isEmpty)
     }
 
@@ -772,7 +825,7 @@ extension DashboardWindowSmokeTests {
             message: "Delete 1 session?",
             host: "127.0.0.1")
 
-        #expect(alert.messageText == "OpenClaw Dashboard")
+        #expect(alert.messageText == "OpenClaw")
         #expect(alert.informativeText.contains("127.0.0.1 is asking:"))
         #expect(alert.informativeText.contains("Delete 1 session?"))
         #expect(alert.buttons.map(\.title) == ["OK", "Cancel"])
@@ -795,7 +848,7 @@ extension DashboardWindowSmokeTests {
             requestBrowserProfileImportOffer: { _ in false })
         defer { controller.closeDashboard() }
         controller.showFailure(
-            title: "Dashboard unavailable",
+            title: "OpenClaw unavailable",
             message: "Remote control tunnel failed",
             detail: "Reset the remote tunnel and try again.")
         #expect(controller.window?.isVisible == true)

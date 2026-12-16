@@ -18,7 +18,6 @@ import type { PluginManifestRegistry } from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { writeBundledRuntimeSidecarPathBaseline } from "./runtime-sidecar-paths-baseline.js";
 
-// llama-cpp starts for its enabled local_image tool factory, not a startup sidecar.
 const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS = ["llama-cpp", "memory-core", "xai"] as const;
 
 installGeneratedPluginTempRootCleanup();
@@ -143,7 +142,9 @@ describe("bundled plugin metadata", () => {
       ...EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS,
     ].toSorted((left, right) => left.localeCompare(right));
 
-    expect(expectedPluginIds).not.toContain("slack-huddles");
+    for (const id of ["google-meet", "teams-meetings", "zoom-meetings", "slack-huddles"]) {
+      expect(expectedPluginIds).not.toContain(id);
+    }
     expect(
       resolveGatewayStartupPluginPlanFromRegistry({
         config: {},

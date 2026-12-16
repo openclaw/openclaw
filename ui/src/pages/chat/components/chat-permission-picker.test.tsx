@@ -27,9 +27,12 @@ it("keeps locked modes unavailable and selects enabled numeric shortcuts with re
   const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
   await waitForSolid(() => expect(menu.matches(":popover-open")).toBe(true));
   expect(document.activeElement).toBe(trigger);
-  expect(
-    container.querySelector('[data-chat-permission-option="full"]')?.matches(":disabled"),
-  ).toBe(true);
+  await waitForSolid(() =>
+    expect(
+      container.querySelector('[data-chat-permission-option="full"]')?.matches(":disabled"),
+    ).toBe(true),
+  );
+  expect(document.activeElement).toBe(trigger);
   menu.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true, cancelable: true }));
   expect(onSelect).not.toHaveBeenCalled();
   expect(menu.matches(":popover-open")).toBe(true);
@@ -58,6 +61,7 @@ it("includes the documentation link in keyboard menu navigation", async () => {
   link.dispatchEvent(
     new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
   );
+  await vi.dynamicImportSettled();
   await waitForSolid(() =>
     expect(document.activeElement).toBe(
       container.querySelector('[data-chat-permission-option="default"]'),
@@ -212,4 +216,47 @@ it("preserves option content on unrelated refreshes while admitting permission c
   expect(
     container.querySelector('[data-chat-permission-option="full"]')?.matches(":disabled"),
   ).toBe(false);
+});
+
+it.each(["guarded", "read-only"] as const)(
+  "offers participants only tighter modes from %s",
+  async (mode) => {
+    const { container } = mountSolid(() => (
+      <ChatPermissionPicker participant mode={mode} canSelectFull onSelect={() => {}} />
+    ));
+    flush();
+    const trigger = container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!;
+    trigger.click();
+    await waitForSolid(() =>
+      expect(container.querySelector('[data-chat-permission-option="read-only"]')).not.toBeNull(),
+    );
+    expect(
+      [...container.querySelectorAll("[data-chat-permission-option]")].map((option) =>
+        option.getAttribute("data-chat-permission-option"),
+      ),
+    ).toEqual(mode === "guarded" ? ["read-only", "guarded"] : ["read-only"]);
+  },
+);
+
+it("shows the next-turn note only while the active run keeps its mode", async () => {
+  const [appliesNextTurn, setAppliesNextTurn] = createSignal(true);
+  const { container } = mountSolid(() => (
+    <ChatPermissionPicker
+      mode="guarded"
+      canSelectFull
+      appliesNextTurn={appliesNextTurn()}
+      onSelect={() => {}}
+    />
+  ));
+  flush();
+  container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!.click();
+  const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
+  await waitForSolid(() =>
+    expect(menu.querySelector("[data-chat-permission-next-turn]")?.textContent).toBe(
+      "Applies from the next turn.",
+    ),
+  );
+  setAppliesNextTurn(false);
+  flush();
+  expect(menu.querySelector("[data-chat-permission-next-turn]")).toBeNull();
 });

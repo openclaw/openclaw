@@ -7,8 +7,12 @@ import { createDeferred } from "./helpers/promise.js";
 
 const dashboardSource = readFileSync(new URL("../apps/linux/ui/main.js", import.meta.url), "utf8");
 const manualUpdateMessage = "Install the latest system package from the release page.";
+const manualUpdatePayload = {
+  version: "2026.9.10",
+  notes: null,
+  releaseUrl: "https://github.com/openclaw/openclaw/releases/latest",
+};
 type Payload = Record<string, unknown>;
-// Let cross-realm promise continuations finish rendering after settlement.
 const settle = (pending: Promise<unknown>) => pending.then(yieldToDashboard);
 
 function fakeElement() {
@@ -132,12 +136,16 @@ test("CLI recovery errors offer both retry and reinstall", async () => {
 });
 
 test.each([
-  ["updater://available", "Downloading in the background…"],
-  ["updater://available-manual", manualUpdateMessage],
-])("%s keeps release markup out of the status banner", async (event, message) => {
+  [
+    "updater://available",
+    { version: manualUpdatePayload.version },
+    "Downloading in the background…",
+  ],
+  ["updater://available-manual", manualUpdatePayload, manualUpdateMessage],
+] as const)("%s keeps release markup out of the status banner", async (event, payload, message) => {
   const h = await mountDashboard("?mode=missingCli");
   h.emit(event, {
-    version: "2026.9.10",
+    ...payload,
     notes: "<!-- openclaw-release-publication:docs-v1 -->\n## Changes\n\n- A release fix.",
   });
 
@@ -151,16 +159,22 @@ test("failed release-page opening retains a retry that clears the error on succe
   const h = await mountDashboard("?mode=missingCli", () =>
     ++attempts === 1 ? opening.promise : retry.promise,
   );
-  h.emit("updater://available-manual", { version: "2026.9.10" });
+  h.emit("updater://available-manual", manualUpdatePayload);
   assert.equal(h.text("#update-action"), "Open download page");
   h.click("#update-action");
   opening.reject(new Error("Browser unavailable"));
   await settle(opening.promise.catch(() => {}));
 
-  assert.equal(h.text("#update-title"), "Could not open release page");
-  assert.equal(h.text("#update-message"), "Browser unavailable");
+  assert.equal(h.text("#update-title"), "OpenClaw couldn’t open the release page");
+  assert.equal(
+    h.text("#update-message"),
+    `In your browser, go to ${manualUpdatePayload.releaseUrl}`,
+  );
+  assert.doesNotMatch(h.text("#update-message"), /Browser unavailable/);
+  assert.equal(h.hidden("#update-banner"), false);
   assert.equal(h.hidden("#update-action"), false);
-  assert.equal(h.text("#update-action"), "Open download page");
+  assert.equal(h.text("#update-action"), "Try again");
+  assert.equal(h.callsFor("open_release_page").length, 1);
   assert.equal(attempts, 1);
   h.click("#update-action");
   assert.equal(attempts, 2);
@@ -169,6 +183,8 @@ test("failed release-page opening retains a retry that clears the error on succe
   assert.equal(h.text("#update-title"), "Update available v2026.9.10");
   assert.equal(h.text("#update-message"), manualUpdateMessage);
   assert.equal(h.hidden("#update-banner"), false);
+  assert.equal(h.hidden("#update-action"), false);
+  assert.equal(h.text("#update-action"), "Open download page");
   assert.equal(h.callsFor("open_release_page").length, 2);
 });
 
@@ -179,7 +195,7 @@ test.each(
 )("late release-page $outcome preserves the newer $action intent", async ({ outcome, action }) => {
   const opening = createDeferred();
   const h = await mountDashboard("?mode=missingCli", () => opening.promise);
-  h.emit("updater://available-manual", { version: "2026.9.10" });
+  h.emit("updater://available-manual", manualUpdatePayload);
   h.click("#update-action");
   if (action === "ready") {
     h.emit("updater://ready", { version: "2026.9.11" });
@@ -193,6 +209,7 @@ test.each(
     opening.resolve();
   }
   await settle(opening.promise.catch(() => {}));
+  assert.equal(h.callsFor("open_release_page").length, 1);
   if (action === "ready") {
     assert.equal(h.text("#update-title"), "Update ready");
     assert.equal(h.text("#update-action"), "Restart to update");
@@ -230,7 +247,7 @@ test.each([
               : { phase: "remoteError" };
         }
         if (command === "close_connection_settings" && failure) {
-          throw new Error("The previous dashboard is unavailable. Try again.");
+          throw new Error("The previous page is unavailable. Try again.");
         }
         return [];
       },
@@ -245,7 +262,6 @@ test.each([
         h.click("#primary-action");
       }
       h.click("#edit-connection");
-      // Drain the actual click's promise continuations, without changing the handler.
       await yieldToDashboard();
       if (lateRetry) {
         retry.resolve({ phase: "remoteError" });
@@ -265,7 +281,7 @@ test.each([
     if (failure) {
       assert.equal(h.text("#title"), "Connection Settings");
       assert.equal(h.hidden(".setup-navigation"), false);
-      assert.match(h.text("#remote-feedback") ?? "", /previous dashboard is unavailable/);
+      assert.match(h.text("#remote-feedback") ?? "", /previous page is unavailable/);
     }
   },
 );

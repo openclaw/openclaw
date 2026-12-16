@@ -1,4 +1,3 @@
-// Covers shared legacy config rule detection helpers.
 import { afterEach, describe, expect, it } from "vitest";
 import { mapLegacyAudioTranscription } from "./legacy.shared.js";
 import { mergeMissing } from "./merge-missing.js";

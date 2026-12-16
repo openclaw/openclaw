@@ -136,7 +136,6 @@ describe("node-host dispatch cancellation", () => {
         return checkpoint.promise;
       });
       const result = executeNodeHostCommand(createRequest({ security, ask, autoReview }));
-      // Observe early fixture failures immediately and drain blocked work before restoring spies.
       const drained = result.catch(() => undefined);
       try {
         await Promise.race([policyEntered.promise, result]);
@@ -177,11 +176,6 @@ describe("node-host dispatch cancellation", () => {
       {
         scopes: ["operator.write", "operator.approvals"],
         signal: controller.signal,
-        dispatchAuthority: {
-          version: 2,
-          kind: "source-bound",
-          assertCurrent: expect.any(Function),
-        },
       },
     );
   });

@@ -118,7 +118,7 @@ The dispatch loop:
 1. Promotes dependency-ready children to `ready`.
 2. Blocks expired claims or timed-out worker runs.
 3. Selects a small batch of unclaimed ready cards.
-4. Claims each selected card for the dispatcher or assigned agent.
+4. Checks workspace and target-worker policy before claiming the card for the dispatcher or assigned agent.
 5. Starts a subagent worker run with bounded card context and the card claim token.
 6. Stores the worker run id, session key, execution status, and worker log on the card.
 
@@ -126,9 +126,28 @@ Idle scans leave ready-card history unchanged. Existing dispatch counters and
 timestamps remain as historical values; new launches use the card's launch,
 attempt, and execution history.
 
-Selection is conservative. One dispatch starts at most three workers by default. It skips archived or already-claimed cards. It starts only one card per owner or agent in a single pass. Cards already owned by active running or review work are left for a later dispatch. Pass `--max-starts <count>` with a positive integer to change the per-pass cap. The one-card-per-owner rule still applies, so the effective number of starts can be lower.
+Selection is conservative. One dispatch starts at most three workers by default. It skips archived or already-claimed cards. Each owner or agent may hold one active (running or claimed) card at a time, counted across boards; a board's `maxActivePerOwner` orchestration setting raises that limit for its cards (see [Worker selection](/plugins/workboard#worker-selection)). Cards over the limit are left for a later dispatch. Pass `--max-starts <count>` with a positive integer to change the per-pass cap. The per-owner limit still applies, so the effective number of starts can be lower.
 
-If worker start fails after a card is claimed, Workboard blocks that card and clears the claim. It records the failure in card execution and worker-log metadata. Failed starts stay visible instead of returning the card to the queue silently.
+If workspace or target-worker policy checks refuse a ready card before claim,
+the card stays `ready` and unclaimed, with its retry budget unchanged and no
+worker-log entry for the refusal. Look for the reason in that pass's text output
+or the JSON `startFailures` array. The Control UI summary shows the failure count
+and the first failure reason. A later pass can try the card again if ordering
+and capacity allow it.
+
+An unarchived card with an assigned agent can show the generic `stranded_ready`
+diagnostic after more than an hour unchanged in `ready`. It does not include
+the refusal reason.
+
+Use the reported reason to fix the target agent's sandbox or select an
+authorized workspace. See [Worker selection](/plugins/workboard#worker-selection)
+for recovery steps. To pause scheduled dispatch for the card, archive it in the
+Control UI and restore it after the fix.
+
+If a worker fails to start after claim, the dispatch output reports the reason
+in text or in the JSON `startFailures` array. If Workboard records the block,
+it clears the claim and saves the reason in the card comments. It does not add
+a separate worker-log entry for this failure.
 
 If the card's fixed worker session is archived, dispatch refuses before claiming
 the card, leaves its retry budget unchanged, and records recovery guidance in the
@@ -220,7 +239,7 @@ Check for at least one `ready` card without an active claim:
 openclaw workboard list --status ready
 ```
 
-Cards can also be skipped when the same owner already has running or review work. Move completed work to `done`, release stale claims through the Workboard tools, or run dispatch again after the active worker finishes.
+Cards can also be skipped when the same owner already holds as many active cards as the board allows. Move completed work to `done`, release stale claims through the Workboard tools, raise the board's `maxActivePerOwner`, or run dispatch again after the active worker finishes.
 
 ## Related
 

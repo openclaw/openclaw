@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
@@ -128,7 +128,7 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
     expect(await fs.stat(transcriptPath).catch(() => null)).not.toBeNull();
   } finally {
-    clearSessionQueues([sessionKey, sessionId]);
+    clearSessionQueues([sessionKey, sessionId], "reset");
     await Promise.allSettled([initialization, activeRun]);
   }
 });
@@ -174,10 +174,9 @@ it("rejects /new before interrupting a session whose saved Access is forbidden",
   bindSessionControllerTarget(operation, target);
   const abort = vi.spyOn(operation, "abort");
   const cfg = { session: { store: storePath }, agents: { defaults: { model: "openai/fixture" } } };
-  const operatorAuthority = createAdmittedRunOperatorAuthority({
+  const operatorAuthority = createTestOperatorAuthority({
     profileId: "limited-operator",
     scopes: ["operator.write"],
-    assertCurrent() {},
     rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
     modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/fixture"] } }),
   });
@@ -198,7 +197,7 @@ it("rejects /new before interrupting a session whose saved Access is forbidden",
         cfg,
         operatorAuthority,
       }),
-    ).rejects.toThrow("operator role cannot use this Access level");
+    ).rejects.toThrow("Your role doesn’t allow Daybreak Red");
     expect(abort).not.toHaveBeenCalled();
   } finally {
     operation.complete();

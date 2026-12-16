@@ -10,8 +10,11 @@ import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { buildMistralRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 
+const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildMistralRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
+  isProviderAuthProfileConfiguredAsync: async (lookup) => (await savedKey(lookup)) !== undefined,
+  resolveProviderAuthProfileApiKey: savedKey,
 });
 let cleanup: (() => Promise<void>) | undefined;
 const delta = (text: string) => ({ type: "transcription.text.delta", text });
@@ -41,6 +44,8 @@ async function createRealtimeServer(
   onPartial: (text: string) => void = vi.fn(),
 ) {
   const requests: URL[] = [];
+  const authorizations: unknown[] = [];
+  const sessionUpdates: unknown[] = [];
   const sockets: WebSocket[] = [];
   const closed = createDeferred<void>();
   const errorReceived = createDeferred<void>();
@@ -51,10 +56,12 @@ async function createRealtimeServer(
   wss.on("connection", (ws, request) => {
     const connectionIndex = sockets.push(ws) - 1;
     requests.push(new URL(request.url ?? "/", "http://127.0.0.1"));
+    authorizations.push(request.headers.authorization);
     ws.on("close", () => closed.resolve());
     ws.on("message", (data) => {
       const message = JSON.parse(rawDataToString(data, "utf8")) as { type?: unknown };
       if (message.type === "session.update") {
+        sessionUpdates.push(message);
         for (const event of eventsByConnection[connectionIndex] ?? []) {
           ws.send(JSON.stringify(event));
         }
@@ -80,6 +87,8 @@ async function createRealtimeServer(
   await session.connect();
   return {
     requests,
+    authorizations,
+    sessionUpdates,
     sockets,
     session,
     onPartial,
@@ -100,6 +109,7 @@ afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
   vi.unstubAllEnvs();
+  savedKey.mockReset();
 });
 
 it("normalizes nested provider config and connects with its URL parameters", async () => {
@@ -130,9 +140,60 @@ it("normalizes nested provider config and connects with its URL parameters", asy
   expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe("240");
 });
 
-it("requires an API key when creating sessions", () => {
+it.each([
+  [{}, "pcm_mulaw", 8000, "800"],
+  [{ encoding: "pcm_f32le" }, "pcm_f32le", 8000, "800"],
+  [{ sampleRate: 16000 }, "pcm_mulaw", 16000, "800"],
+  [{ delayMs: "120" }, "pcm_mulaw", 8000, "120"],
+  [{ encoding: "g711_ulaw", sample_rate: "8000" }, "pcm_mulaw", 8000, "800"],
+  [{ encoding: " LINEAR16 ", sample_rate: "24000" }, "pcm_s16le", 24000, "800"],
+  [{ encoding: "g711_alaw", target_streaming_delay_ms: "200" }, "pcm_alaw", 8000, "200"],
+  [
+    { encoding: "pcm_s32le", sampleRate: 48000, targetStreamingDelayMs: 0 },
+    "pcm_s32le",
+    48000,
+    "0",
+  ],
+  [{ encoding: " ", sampleRate: "16000Hz", delayMs: "late" }, "pcm_mulaw", 8000, "800"],
+] as const)("sends audio format and delay for %j", async (config, encoding, rate, delay) => {
+  const { sessionUpdates, requests, waitClosed } = await createRealtimeServer([[done()]], config);
+  await waitClosed();
+  expect(sessionUpdates).toEqual([
+    { type: "session.update", session: { audio_format: { encoding, sample_rate: rate } } },
+  ]);
+  expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe(delay);
+});
+
+it("rejects an unknown audio encoding before starting a session", () => {
+  expect(() => provider.createSession({ providerConfig: { encoding: " MP3 " } })).toThrow(
+    "Invalid Mistral realtime transcription encoding: mp3",
+  );
+});
+
+it.each([
+  ["a saved Mistral key", "", "", "Bearer saved-key"],
+  ["the Voice Call key before a saved one", "config-key", "", "Bearer config-key"],
+  ["MISTRAL_API_KEY before a saved one", "", "env-key", "Bearer env-key"],
+])("connects with %s", async (_name, apiKey, envKey, authorization) => {
+  vi.stubEnv("MISTRAL_API_KEY", envKey);
+  savedKey.mockResolvedValue("saved-key");
+  const readiness = { cfg: {}, providerConfig: { apiKey } };
+  expect(await provider.isConfiguredAsync?.(readiness)).toBe(authorization !== "Bearer saved-key");
+  expect(await provider.isConfiguredAsync?.({ ...readiness, selectedExplicitly: true })).toBe(true);
+  const { authorizations } = await createRealtimeServer([], { apiKey });
+  expect(authorizations).toEqual([authorization]);
+  const lookup = expect.objectContaining({ provider: "mistral", profileTypes: ["api_key"] });
+  expect(savedKey.mock.calls).toEqual(
+    authorization === "Bearer saved-key" ? [[lookup], [lookup]] : [],
+  );
+});
+
+it("requires an API key when connecting", async () => {
   vi.stubEnv("MISTRAL_API_KEY", "");
-  expect(() => provider.createSession({ providerConfig: {} })).toThrow("Mistral API key missing");
+  expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig: {} })).toBe(false);
+  const session = provider.createSession({ providerConfig: {} });
+  await expect(session.connect()).rejects.toThrow("Mistral API key missing");
+  session.close();
 });
 
 it.each<[string, Record<string, unknown>[], string[], string[]]>([
@@ -172,10 +233,8 @@ it.each<[string, string[], string[]]>([
   });
   vi.useFakeTimers();
   sockets.forEach((socket) => socket.terminate());
-  // The real close must arm the retry before its backoff clock advances.
   await vi.waitFor(() => expect(session.isConnected()).toBe(false));
   await vi.advanceTimersByTimeAsync(1_000);
-  // The replacement socket can close before its final transcript is delivered.
   await vi.waitFor(
     () => {
       expect(requests).toHaveLength(2);
@@ -222,7 +281,6 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
     },
   );
 
-  // Start the teardown deadline after overflow is reported, preserving the processing budget.
   await errorReceived;
   await waitClosed();
   expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message }));

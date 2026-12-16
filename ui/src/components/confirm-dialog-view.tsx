@@ -16,7 +16,6 @@ export function ConfirmDialogView(props: {
   options: ConfirmDialogViewOptions;
   finish(value: ConfirmDialogChoice): void;
 }) {
-  // A confirmation keeps the request it opened for until it settles.
   const initialOptions = untrack(() => props.options);
   let skipRequested = false;
   let cancelButton!: HTMLButtonElement;
@@ -34,7 +33,6 @@ export function ConfirmDialogView(props: {
           if (!(focused instanceof HTMLElement) || !actions.contains(focused)) {
             return;
           }
-          // Keyed DOM moves can blur the retained control; never replace newer user focus.
           queueMicrotask(() => {
             const doc = focused.ownerDocument;
             if (
@@ -98,6 +96,7 @@ export function ConfirmDialogView(props: {
 
   return (
     <openclaw-modal-dialog
+      class={initialOptions.compact ? "confirm-dialog--compact" : undefined}
       prop:initialFocus={() => cancelButton}
       label={initialOptions.title}
       description={initialOptions.message}
@@ -107,13 +106,15 @@ export function ConfirmDialogView(props: {
         <DialogHeader
           title={initialOptions.title}
           description={<p>{initialOptions.message}</p>}
-          onClose={() => props.finish(null)}
+          onClose={initialOptions.compact ? undefined : () => props.finish(null)}
         />
         {initialOptions.details ||
         initialOptions.requiredAcknowledgement ||
         initialOptions.skipPreference ? (
           <div class="oc-dialog__body">
-            {initialOptions.details ? (
+            {typeof initialOptions.details === "function" ? (
+              initialOptions.details()
+            ) : initialOptions.details ? (
               <div class="exec-approval-command mono">{initialOptions.details}</div>
             ) : undefined}
             {initialOptions.requiredAcknowledgement ? (

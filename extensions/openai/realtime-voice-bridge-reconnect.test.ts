@@ -1,4 +1,3 @@
-// Openai tests cover realtime voice provider plugin behavior.
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeEvent,

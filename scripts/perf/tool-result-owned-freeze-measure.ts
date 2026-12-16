@@ -1,15 +1,3 @@
-/**
- * Measure the four owned cache-TTL text projection paths on the checked-out revision.
- * Synthetic workload: 18 retained tool results, 6,000 characters each, plus three
- * later turns; restored text projections carry eight blocks per retained result.
- * Copy this unchanged file to scripts/perf/tool-result-owned-freeze-measure.ts on
- * both revisions. Run timing separately from allocation, counterbalancing revisions:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-owned-freeze-measure.ts timing 3000 base
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-owned-freeze-measure.ts allocation 3000 base
- * Repeat base/candidate, candidate/base at least twice. Allocation includes dead
- * objects; sampled CPU is intentionally omitted from allocation output. These are
- * owner costs, not a whole-Gateway throughput or latency claim.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -24,6 +12,7 @@ import {
 } from "../../src/agents/embedded-agent-runner/tool-result-truncation.js";
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 const totalRequests = Number(process.argv[3] ?? 3000);
@@ -121,12 +110,7 @@ for (const workload of workloads) {
   global.gc?.();
   const inspector = new Session();
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const loadBefore = os.loadavg();
   const cpuBefore = process.threadCpuUsage();

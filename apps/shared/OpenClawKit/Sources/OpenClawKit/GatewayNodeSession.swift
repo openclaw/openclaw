@@ -13,21 +13,16 @@ private struct NodeInvokeRequestPayload: Codable {
     var sessionKey: String?
 }
 
-/// Binds suspended work to one installed gateway channel generation.
-/// Callers use this lease so an actor hop cannot retarget a payload to a replacement gateway.
 public struct GatewayNodeSessionRoute: Sendable, Equatable {
     fileprivate let channelGeneration: UInt64
     fileprivate let admissionGeneration: UInt64
     fileprivate let socketGeneration: UInt64
 
-    /// Compare routes from the same GatewayNodeSession. Socket reconnects retain this context;
-    /// replacing its endpoint, credentials, or connection options creates a different context.
     public func hasSameConnectionContext(as other: GatewayNodeSessionRoute) -> Bool {
         self.channelGeneration == other.channelGeneration
     }
 }
 
-/// Owns a server-event stream until its caller is finished or canceled.
 public struct GatewayServerEventSubscription: Sendable {
     public let events: AsyncStream<EventFrame>
     private let continuation: AsyncStream<EventFrame>.Continuation
@@ -40,7 +35,6 @@ public struct GatewayServerEventSubscription: Sendable {
         self.continuation = continuation
     }
 
-    /// Finishes the stream and unregisters its Gateway subscriber.
     public func cancel() {
         self.continuation.finish()
     }
@@ -82,13 +76,12 @@ public actor GatewayNodeSession {
     private static let computerInvokeReceiptLimit = 256
     private var channel: GatewayChannelActor?
     private var activeURL: URL?
+    private var activeWorkerTransportURL: String?
     private var activeCredentials: GatewayNodeSessionCredentials?
     private var activeSessionIdentity: ObjectIdentifier?
     private var channelGeneration: UInt64 = 0
     private var admissionGeneration: UInt64 = 0
     private var activeTLSRouteMetadataProvider: GatewayTLSRouteMetadataProviding?
-    // A delayed push keeps its physical socket epoch. Once disconnect cleanup
-    // retires that epoch, it cannot adopt the replacement route's admission.
     private var socketGenerationState = GatewaySocketGenerationState()
     private var routeTeardownBarrier: Task<Void, Never>?
     private var lifecycleCallbackBarrier: LifecycleCallbackBarrier?
@@ -107,14 +100,11 @@ public actor GatewayNodeSession {
     private var serverMethods: Set<String>?
     private var serverCapabilities: Set<GatewayServerCapability>?
     private var operatorScopes: Set<String>?
+    private var multipleSessionSharingIdentities: Bool?
     var reactionAccess: GatewayReactionAccessFacts?
     private var attachmentLimits: GatewayAttachmentLimits?
     private var mainSessionKey: String?
     private var controlUiBasePath: String?
-    // `computer.act` is not safe to repeat after a response is lost. Keep recent
-    // in-flight/results on the long-lived node session so a channel reconnect can
-    // replay the receipt without posting input twice. App restart intentionally
-    // remains a wider durable-storage boundary.
     private var computerInvokeReceipts: [ComputerInvokeReceiptKey: ComputerInvokeReceipt] = [:]
     private var computerInvokeReceiptOrder: [ComputerInvokeReceiptKey] = []
     #if DEBUG
@@ -125,8 +115,8 @@ public actor GatewayNodeSession {
 
     private struct ServerEventSubscriber {
         let continuation: AsyncStream<EventFrame>.Continuation
-        /// Filters before buffering so unrelated traffic cannot evict awaited events.
         let matches: @Sendable (EventFrame) -> Bool
+        var droppedCount = 0
     }
 
     private var serverEventSubscribers: [UUID: ServerEventSubscriber] = [:]
@@ -138,8 +128,6 @@ public actor GatewayNodeSession {
         var waiters: Int
     }
 
-    /// Surface tokens belong to the shared session. A second rotation can invalidate
-    /// the URL returned to another chat before its web view has loaded it.
     private var pluginSurfaceRefreshes: [String: PluginSurfaceRefresh] = [:]
 
     private struct PluginSurfaceRefreshResponse: Decodable {
@@ -153,6 +141,7 @@ public actor GatewayNodeSession {
         credentials: GatewayNodeSessionCredentials,
         connectOptions: GatewayConnectOptions,
         sessionBox: WebSocketSessionBox?,
+        workerTransportURL: String? = nil,
         extraHeadersProvider: (@Sendable () async throws -> [String: String])? = nil,
         onConnected: @escaping @Sendable () async -> Void,
         onDisconnected: @escaping @Sendable (String) async -> Void,
@@ -163,18 +152,15 @@ public actor GatewayNodeSession {
     {
         let nextSessionIdentity = sessionBox.map { ObjectIdentifier($0.session) }
         let nextTLSRouteMetadataProvider = sessionBox?.session as? GatewayTLSRouteMetadataProviding
-        // Gateway owners are opaque byte identities, not Unicode-normalized strings.
         let ownerChanged = self.connectOptions?.deviceAuthGatewayID.map { Array($0.utf8) } !=
             connectOptions.deviceAuthGatewayID.map { Array($0.utf8) }
         let shouldReconnect = self.activeURL != url ||
+            self.activeWorkerTransportURL != workerTransportURL ||
             self.activeCredentials != credentials ||
             self.connectOptions != connectOptions || ownerChanged ||
             self.activeSessionIdentity != nextSessionIdentity ||
             self.channel == nil
 
-        // Replacing a route from its own lifecycle callback would either await
-        // itself or install ahead of its post-callback cleanup. Fail closed; the
-        // owner can retry after the callback returns.
         guard !shouldReconnect || !self.isExecutingLifecycleCallback()
         else { throw CancellationError() }
 
@@ -183,8 +169,6 @@ public actor GatewayNodeSession {
             let detached = self.detachChannel(resetConnectionHistory: false)
             channelGeneration = self.channelGeneration
             await detached.teardown?.value
-            // A newer connect or disconnect can run while teardown suspends. Never let the
-            // superseded call install its endpoint or credentials afterward.
             guard self.channelGeneration == channelGeneration else { throw CancellationError() }
             let channel = GatewayChannelActor(
                 url: url,
@@ -211,12 +195,10 @@ public actor GatewayNodeSession {
                         channelGeneration: channelGeneration,
                         socketGeneration: socketGeneration)
                 },
-                // Intentionally outside the shouldReconnect identity key: the channel re-reads
-                // the provider on every upgrade, so header edits ride the next reconnect
-                // without forcing a new channel.
                 extraHeadersProvider: extraHeadersProvider)
             self.channel = channel
             self.activeURL = url
+            self.activeWorkerTransportURL = workerTransportURL
             self.activeCredentials = credentials
             self.activeSessionIdentity = nextSessionIdentity
             self.activeTLSRouteMetadataProvider = nextTLSRouteMetadataProvider
@@ -238,9 +220,6 @@ public actor GatewayNodeSession {
             ])
         }
 
-        // Bind this connect attempt to the admission epoch that owns the socket.
-        // An in-place disconnect keeps the channel object/generation but advances
-        // admission, so a drained snapshot waiter must not report a stale connect.
         let expectedAdmissionGeneration = self.admissionGeneration
         try await channel.connect()
         guard self.channelGeneration == channelGeneration,
@@ -275,8 +254,6 @@ public actor GatewayNodeSession {
         }
         let channel = self.channel
         let onRouteInvalidated = channel == nil ? nil : self.onRouteInvalidated
-        // Invalidate and detach synchronously. Every later connect/disconnect then waits
-        // on the same serialized teardown before it can install another route.
         self.channel = nil
         self.clearActiveRoute()
         if resetConnectionHistory {
@@ -296,6 +273,7 @@ public actor GatewayNodeSession {
 
     private func clearActiveRoute() {
         self.activeURL = nil
+        self.activeWorkerTransportURL = nil
         self.activeCredentials = nil
         self.activeSessionIdentity = nil
         self.activeTLSRouteMetadataProvider = nil
@@ -320,9 +298,6 @@ public actor GatewayNodeSession {
         let activeInvokes = self.activeInvokes.cancel(admissionGeneration: admissionGeneration)
         let invalidationCallbackID = UUID()
         self.executingLifecycleCallbackIDs.insert(invalidationCallbackID)
-        // Stop the detached transport concurrently with owner cleanup. Input release
-        // must not wait on socket cancellation, but the old endpoint must not retain
-        // automatic reconnect ownership while lifecycle callbacks are suspended.
         #if DEBUG
         let beforeChannelShutdown = self.testBeforeChannelShutdown
         #endif
@@ -350,8 +325,6 @@ public actor GatewayNodeSession {
             await self.awaitActiveInvokes(activeInvokes)
             self.executingLifecycleCallbackIDs.remove(invalidationCallbackID)
         }
-        // Successor routes always wait for the full callback cleanup. Only the
-        // callback that initiated teardown receives the short, non-cyclic wait.
         self.routeTeardownBarrier = fullTeardown
         return isLifecycleReentry ? immediateTeardown : fullTeardown
     }
@@ -410,8 +383,6 @@ public actor GatewayNodeSession {
     @discardableResult
     public func refreshCanvasHostRoute(replacing observedURL: String?) async -> GatewayCanvasHostRoute? {
         _ = await self.refreshCanvasHostUrl(replacing: observedURL)
-        // Re-read after the refresh suspension. A reconnect may have installed
-        // both a replacement capability and a different certificate pin.
         return self.currentCanvasHostRoute()
     }
 
@@ -498,9 +469,6 @@ public actor GatewayNodeSession {
         guard var refresh = self.pluginSurfaceRefreshes[surface], refresh.id == refreshID else { return }
         refresh.waiters -= 1
         if refresh.waiters == 0 {
-            // The request itself has no deadline because callers may select different
-            // timeouts. The last waiter cancels locally; observedUrl makes any retry
-            // reuse an on-wire predecessor's rotation instead of invalidating it.
             self.pluginSurfaceRefreshes[surface] = nil
             refresh.task.cancel()
         } else {
@@ -535,8 +503,6 @@ public actor GatewayNodeSession {
         GatewayPluginSurfaceURL.resolveHTTPURL(raw: raw, against: self.activeURL)
     }
 
-    /// Setup-code clients know the endpoint path is a Gateway mount. Resolve only
-    /// against their captured route, never a replacement connection's namespace.
     public func resolveGatewayHTTPURL(
         _ raw: String,
         relativeToGatewayContextOf route: GatewayNodeSessionRoute) -> URL?
@@ -567,16 +533,17 @@ public actor GatewayNodeSession {
             socketGeneration: socketGeneration)
     }
 
-    /// Private app-worker context from the authenticated socket, never configured fallback routes.
     public func workerConnectionData(ifCurrentRoute route: GatewayNodeSessionRoute) async -> Data? {
         guard self.isCurrentRoute(route), let channel, let url = self.activeURL,
               let hello = self.workerHello else { return nil }
         let edge = await channel.currentWorkerEdgeCredentials()
         guard self.isCurrentRoute(route), self.channel === channel else { return nil }
         var connection: [String: Any] = [
-            "url": url.absoluteString,
+            "url": self.activeWorkerTransportURL ?? url.absoluteString,
             "protocol": hello.protocolVersion,
-            "capabilities": hello.capabilities.sorted(),
+            "capabilities": hello.capabilities.filter {
+                self.activeWorkerTransportURL == nil || $0 != "node-worker-portal-stream-v1"
+            }.sorted(),
         ]
         if let fingerprint = self.activeTLSRouteMetadataProvider?.effectiveTLSFingerprintSHA256 {
             connection["tlsFingerprint"] = fingerprint
@@ -585,8 +552,6 @@ public actor GatewayNodeSession {
         return try? JSONSerialization.data(withJSONObject: connection)
     }
 
-    /// HTTP readers reuse only credentials accepted by this physical socket.
-    /// Bootstrap enrollment credentials never authorize resource downloads.
     public func httpResourceAuthorization(ifCurrentRoute route: GatewayNodeSessionRoute) async -> (
         url: URL, bearer: String?, tlsFingerprint: String?)?
     {
@@ -598,8 +563,6 @@ public actor GatewayNodeSession {
 
     public func currentGatewayID(ifCurrentRoute route: GatewayNodeSessionRoute) -> String? {
         guard self.isCurrentRoute(route), self.channel != nil else { return nil }
-        // iOS operator routes normalize this to the effective stable ID before connect.
-        // Keep nil for unscoped clients rather than letting artifact HTTP bind to a guessed owner.
         return self.connectOptions?.deviceAuthGatewayID
     }
 
@@ -619,12 +582,14 @@ public actor GatewayNodeSession {
             .contains(method)
     }
 
+    public func hasMultipleSessionSharingIdentities(ifCurrentRoute route: GatewayNodeSessionRoute) -> Bool? {
+        self.currentRouteValue(self.multipleSessionSharingIdentities, ifCurrentRoute: route)
+    }
+
     public func currentOperatorScopes(ifCurrentRoute route: GatewayNodeSessionRoute) -> Set<String>? {
         self.currentRouteValue(self.operatorScopes, ifCurrentRoute: route)
     }
 
-    /// The released Control UI accepts only shared startup credentials. Return
-    /// them only when this exact live operator route selected them.
     public func controlUIDashboardLegacyCredentials(
         ifCurrentRoute route: GatewayNodeSessionRoute) async -> [String: String]?
     {
@@ -639,8 +604,6 @@ public actor GatewayNodeSession {
         return credentials
     }
 
-    /// Builds a native Dashboard challenge response from the current operator
-    /// socket. Route and scope checks bracket the channel's signing operation.
     public func controlUIDashboardAuthorization(
         ifCurrentRoute route: GatewayNodeSessionRoute,
         nonce: String,
@@ -716,9 +679,6 @@ public actor GatewayNodeSession {
         }
     }
 
-    /// Sends a node event on one captured socket and waits for the Gateway's
-    /// handled result. A nil result is a legacy acknowledgement without the
-    /// modern event contract, not proof that the event was applied.
     public func requestEventResult(
         event: String,
         payloadJSON: String?,
@@ -758,7 +718,47 @@ public actor GatewayNodeSession {
         params: [String: AnyCodable]?,
         timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
+    {
+        try await self.request(
+            ifCurrentRoute: expectedRoute,
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+        { channel in
+            if let expectedRoute {
+                return try await channel.request(
+                    method: method,
+                    params: params,
+                    timeoutMs: timeoutMs,
+                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
+                    reportSocketLoss: reportSocketLoss)
+            }
+            return try await channel.request(method: method, params: params, timeoutMs: timeoutMs)
+        }
+    }
+
+    public func request<Value: Decodable & Sendable>(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double = 15000,
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
+        as type: Value.Type) async throws -> Value
+    {
+        try await self.request(ifCurrentRoute: expectedRoute) { channel in
+            let data = try await channel.request(
+                method: method,
+                params: params,
+                timeoutMs: timeoutMs,
+                ifCurrentConnectionGeneration: expectedRoute?.socketGeneration,
+                responseFormat: .envelope)
+            return try await GatewayPayloadDecoding.decodeResponse(type, from: data)
+        }
+    }
+
+    private func request<Value: Sendable>(
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
+        distinguishPreDispatchRouteChange: Bool = false,
+        perform: @Sendable (GatewayChannelActor) async throws -> Value) async throws -> Value
     {
         if let expectedRoute, !self.isCurrentRoute(expectedRoute) {
             if distinguishPreDispatchRouteChange {
@@ -773,27 +773,22 @@ public actor GatewayNodeSession {
         }
 
         if let expectedRoute {
-            let result: Result<Data, Error>
+            let result: Result<Value, Error>
             do {
-                result = try await .success(channel.request(
-                    method: method,
-                    params: params,
-                    timeoutMs: timeoutMs,
-                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration))
+                result = try await .success(perform(channel))
+            } catch let loss as GatewayRequestSocketLost {
+                try Task.checkCancellation()
+                guard self.channel === channel else { throw CancellationError() }
+                throw loss
             } catch {
                 result = .failure(error)
             }
-            // A late error has the same route authority as a late payload.
-            // Revalidate before either outcome reaches a replacement owner.
             guard self.isCurrentRoute(expectedRoute), self.channel === channel else {
                 throw CancellationError()
             }
             return try result.get()
         }
-        return try await channel.request(
-            method: method,
-            params: params,
-            timeoutMs: timeoutMs)
+        return try await perform(channel)
     }
 
     public func subscribeServerEvents(bufferingNewest: Int = 200) -> AsyncStream<EventFrame> {
@@ -838,6 +833,8 @@ extension GatewayNodeSession {
         self.serverCapabilities = Set(
             GatewayServerCapability.allCases.filter { snapshot.supportsServerCapability($0) })
         self.operatorScopes = snapshot.advertisedOperatorScopes()
+        self.multipleSessionSharingIdentities =
+            snapshot.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool
         self.reactionAccess = GatewayReactionAccessFacts(hello: snapshot)
         self.attachmentLimits = snapshot.advertisedAttachmentLimits()
         self.mainSessionKey = snapshot.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue?.trimmedNonEmpty
@@ -879,6 +876,7 @@ extension GatewayNodeSession {
         self.serverMethods = nil
         self.serverCapabilities = nil
         self.operatorScopes = nil
+        self.multipleSessionSharingIdentities = nil
         self.reactionAccess = nil
         self.attachmentLimits = nil
         self.mainSessionKey = nil
@@ -893,29 +891,18 @@ extension GatewayNodeSession {
         guard self.channelGeneration == channelGeneration,
               self.socketGenerationState.retire(socketGeneration)
         else { return }
-        // The channel actor reconnects in place, so channelGeneration alone cannot
-        // distinguish delayed work decoded before this socket loss. Revoke those
-        // invoke leases before runtime cleanup; new events receive the fresh epoch.
         let invalidatedAdmissionGeneration = self.admissionGeneration
         self.admissionGeneration &+= 1
         let activeInvokes = self.activeInvokes.cancel(
             admissionGeneration: invalidatedAdmissionGeneration)
         let onRouteInvalidated = self.onRouteInvalidated
         let onDisconnected = self.onDisconnected
-        // The underlying channel can auto-reconnect; resetting state here ensures we surface a fresh
-        // onConnected callback once a new snapshot arrives after reconnect.
         self.resetConnectionState()
-        // Transport reconnect must not wait on owner callbacks that can suspend
-        // indefinitely. The lifecycle barrier still gates readiness and invokes.
         _ = self.enqueueLifecycleCallback(
             immediate: {
-                // Release held input before waiting for a connected callback that
-                // may already be suspended in owner code.
                 await onRouteInvalidated?()
             },
             final: {
-                // This cleanup runs after all older lifecycle callbacks, so they
-                // cannot resume later and restore a disconnected route.
                 await onDisconnected?(reason)
                 await self.awaitActiveInvokes(activeInvokes)
             })
@@ -924,8 +911,6 @@ extension GatewayNodeSession {
     private func notifyConnectedIfNeeded(admissionGeneration: UInt64) async {
         guard admissionGeneration == self.admissionGeneration else { return }
         if self.hasNotifiedConnected {
-            // The snapshot delivery task can enqueue the callback before connect()
-            // reaches this method. Join that callback so connect never returns early.
             let lifecycleCallback = self.lifecycleCallbackBarrier
             if !self.isExecutingLifecycleCallback() {
                 await lifecycleCallback?.task.value
@@ -940,8 +925,6 @@ extension GatewayNodeSession {
         self.hasEverConnected = true
         guard let onConnected = self.onConnected else { return }
         let lifecycleCallback = self.enqueueLifecycleCallback(final: onConnected)
-        // A lifecycle callback may deliberately disconnect or replace its route.
-        // Queue the successor callback behind it, but never make it await itself.
         if !self.isExecutingLifecycleCallback() {
             await lifecycleCallback.task.value
         }
@@ -970,12 +953,8 @@ extension GatewayNodeSession {
         observedURL: String?) async -> String?
     {
         do {
-            // Waiters own independent deadlines around this shared request. Zero
-            // leaves its lifetime unbounded; the last waiter cancels channel work.
             var params = ["surface": AnyCodable(surface)]
             if let observedURL {
-                // The gateway compares capability tokens, not hosts, because
-                // native clients rewrite loopback surface URLs for remote access.
                 params["observedUrl"] = AnyCodable(observedURL)
             }
             let data = try await channel.request(
@@ -1041,14 +1020,10 @@ extension GatewayNodeSession {
                 admissionGeneration: admissionGeneration,
                 socketGeneration: socketGeneration)
             let receiptScope = self.computerInvokeReceiptScope()
-            // Register before returning to receive: a following cancel must retire
-            // this request even while its detached timeout/receipt work is queued.
             let invokeID = self.activeInvokes.register(
                 requestID: request.id,
                 command: request.command,
                 admissionGeneration: admissionGeneration)
-            // GatewayChannel waits for push handling before it rearms receive. Run device work
-            // separately so a long invoke cannot starve heartbeats or later node requests.
             Task.detached { [weak self] in
                 await self?.handleInvokeRequest(
                     request: request,
@@ -1079,8 +1054,6 @@ extension GatewayNodeSession {
         guard self.isCurrentRoute(route),
               self.channel === channel
         else { return }
-        // Lifecycle cleanup gates owner readiness. Reject while it is suspended instead of
-        // holding the Gateway request until timeout; the replacement route stays fail-closed.
         if self.lifecycleCallbackBarrier != nil {
             self.logger.info("node invoke rejected during lifecycle transition id=\(request.id, privacy: .public)")
             await self.sendInvokeResult(
@@ -1119,8 +1092,6 @@ extension GatewayNodeSession {
             timeoutMs: request.timeoutMs,
             receiptScope: receiptScope,
             onInvoke: routeBoundInvoke)
-        // Invoke output belongs to the requesting channel. A target switch while the device
-        // command is running must discard it instead of disclosing it to the replacement.
         guard self.isCurrentRoute(route),
               self.channel === channel
         else { return }
@@ -1205,8 +1176,10 @@ extension GatewayNodeSession {
     }
 
     // periphery:ignore - package tests verify event stream filtering without a live gateway.
-    func _test_broadcastServerEvent(_ event: EventFrame) {
+    @discardableResult
+    func _test_broadcastServerEvent(_ event: EventFrame) -> [Int] {
         self.broadcastServerEvent(event)
+        return self.serverEventSubscribers.values.map(\.droppedCount).sorted()
     }
 
     #endif
@@ -1273,9 +1246,6 @@ extension GatewayNodeSession {
                 fingerprint: fingerprint,
                 response: response)
             if retryStaleJoinedReceipt, Self.isStaleRouteInvokeResponse(response) {
-                // A reconnect retry can join the old route's in-flight receipt.
-                // Once that receipt proves it never dispatched, retry exactly once
-                // with this request's route-bound invoke closure.
                 return await self.invokeWithComputerReceipt(
                     requestPayload: requestPayload,
                     request: request,
@@ -1360,7 +1330,6 @@ extension GatewayNodeSession {
             onInvoke: onInvoke)
     }
 
-    // Waits for recorded receipt joins without a test-side deadline.
     // periphery:ignore - package tests await receipt joining without exposing the receipt store.
     func waitForComputerReceiptJoinsForTesting(
         idempotencyKey: String,
@@ -1500,7 +1469,6 @@ extension GatewayNodeSession {
         }
         if let error = response.error {
             var fields: [String: Any] = ["code": error.code.rawValue, "message": error.message]
-            // v2026.10.2 closes this object to code/message; opt in through the current hello.
             if self.serverCapabilities?.contains(.nodePermissionErrors) == true, let details = error.details {
                 fields["details"] = ["capabilities": details.capabilities, "state": details.state.rawValue]
             }
@@ -1527,15 +1495,35 @@ extension GatewayNodeSession {
         return try self.decoder.decode([String: AnyCodable].self, from: Data(paramsJSON.utf8))
     }
 
+    public func deliverReplayedServerEvent(_ evt: EventFrame, ifCurrentRoute route: GatewayNodeSessionRoute) async {
+        guard await self.currentRoute() == route else { return }
+        self.broadcastServerEvent(evt)
+    }
+
     private func broadcastServerEvent(_ evt: EventFrame) {
         for (id, subscriber) in self.serverEventSubscribers where subscriber.matches(evt) {
-            if case .terminated = subscriber.continuation.yield(evt) {
-                self.serverEventSubscribers.removeValue(forKey: id)
+            switch subscriber.continuation.yield(evt) {
+            case .dropped:
+                if subscriber.droppedCount < Int.max {
+                    self.serverEventSubscribers[id]?.droppedCount += 1
+                }
+                if subscriber.droppedCount == 0 {
+                    self.logger.warning(
+                        "server event subscriber buffer overflow; further drops counted until termination")
+                }
+            case .terminated:
+                self.removeServerEventSubscriber(id)
+            case .enqueued:
+                break
+            @unknown default:
+                break
             }
         }
     }
 
     private func removeServerEventSubscriber(_ id: UUID) {
-        self.serverEventSubscribers.removeValue(forKey: id)
+        guard let subscriber = self.serverEventSubscribers.removeValue(forKey: id),
+              subscriber.droppedCount > 0 else { return }
+        self.logger.warning("server event subscriber ended; dropped=\(subscriber.droppedCount, privacy: .public)")
     }
 }

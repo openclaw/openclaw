@@ -1,4 +1,3 @@
-// Msteams tests cover attachments plugin behavior.
 import {
   useAttachmentTestTransport,
   type AttachmentTestTransport,
@@ -398,6 +397,57 @@ describe("msteams attachments", () => {
       expect(tokenProvider.getAccessToken).not.toHaveBeenCalled();
     });
 
+    describe("Graph token on sender-written URLs", () => {
+      const OTHER_CHAT_MESSAGES_URL = `https://${GRAPH_HOST}/v1.0/chats/19%3Aother%40thread.v2/messages`;
+      const INLINE_IMAGE_URL = `https://${GRAPH_HOST}/v1.0/chats/19%3Achat%40thread.v2/messages/171/hostedContents/aWQ9/$value`;
+      const graphOptions = { allowHosts: [GRAPH_HOST], authAllowHosts: [GRAPH_HOST] };
+
+      it.each([
+        [
+          "attachment contentUrl",
+          createContentUrlAttachments("application/octet-stream", OTHER_CHAT_MESSAGES_URL),
+        ],
+        ["inline image src", createHtmlImageAttachments([OTHER_CHAT_MESSAGES_URL])],
+      ])(
+        "sends no token to another chat's messages named by an %s",
+        async (_label, attachments) => {
+          const tokenProvider = createTokenProvider();
+          const fetchMock = createAuthAwareImageFetchMock({
+            unauthStatus: 401,
+            unauthBody: "unauthorized",
+          });
+
+          const media = await downloadAttachmentsWithFetch(attachments, fetchMock, {
+            ...graphOptions,
+            tokenProvider,
+          });
+
+          expect(media.some((item) => item.path)).toBe(false);
+          expect(tokenProvider.getAccessToken).not.toHaveBeenCalled();
+          expect(
+            fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization")),
+          ).toEqual([null]);
+        },
+      );
+
+      it("still sends the token to a message inline image", async () => {
+        const tokenProvider = createTokenProvider();
+        const fetchMock = createAuthAwareImageFetchMock({
+          unauthStatus: 401,
+          unauthBody: "unauthorized",
+        });
+
+        const media = await downloadAttachmentsWithFetch(
+          createHtmlImageAttachments([INLINE_IMAGE_URL]),
+          fetchMock,
+          { ...graphOptions, tokenProvider },
+        );
+
+        expectSingleMedia(media, { path: SAVED_PNG_PATH, kind: "image" });
+        expect(tokenProvider.getAccessToken).toHaveBeenCalledOnce();
+      });
+    });
+
     it("follows an authenticated redirect through guarded fetch", async () => {
       const redirectedUrl = createTestUrl("redirected.png");
       const tokenProvider = createTokenProvider();
@@ -571,7 +621,6 @@ describe("msteams attachments", () => {
 
         expectAttachmentMediaLength(media, 1);
         expect(media[0]?.path).toBe(SAVED_PDF_PATH);
-        // The only host that should be fetched is graph.microsoft.com.
         const calledUrls = (fetchMock.mock.calls as Array<[RequestInfo | URL, RequestInit?]>).map(
           ([input]) => resolveRequestUrl(input),
         );
@@ -579,16 +628,11 @@ describe("msteams attachments", () => {
         for (const url of calledUrls) {
           expect(url.startsWith(GRAPH_SHARES_URL_PREFIX)).toBe(true);
         }
-        // Graph scope token was acquired for the shares fetch.
         expect(tokenProvider.getAccessToken).toHaveBeenCalled();
       });
     });
 
     describe("error logging (issue #63396)", () => {
-      // Before this fix, fetch failures were swallowed by empty `catch {}`
-      // blocks, leaving operators with no signal that SharePoint downloads
-      // were silently failing on Node 24+. These tests pin the logger contract
-      // so the regression cannot return.
       it("invokes logger.warn when a remote media download fails", async () => {
         const logger = { warn: vi.fn(), error: vi.fn() };
         const fetchMock = vi.fn(async () => createTextResponse("server error", 500));
@@ -603,8 +647,6 @@ describe("msteams attachments", () => {
         expectAttachmentMediaLength(media, 1);
         expect(media[0]).toEqual({ kind: "image" });
 
-        // Migration inlines host + error into the message text — the structured
-        // meta object was being dropped by the logger formatter pre-migration.
         expect(logger.warn).toHaveBeenCalledWith(
           expect.stringMatching(/msteams attachment download failed.*host=.*error=.*HTTP 500/),
         );

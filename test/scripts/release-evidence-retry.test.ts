@@ -21,7 +21,7 @@ import {
   runReleaseCiGh,
   validateReleaseRunEvidence,
 } from "../../scripts/release-ci-summary.mjs";
-import { trustedMainNpmFixture } from "./release-ci-summary.test-support.js";
+import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 function readPluginArtifactMetadata() {
   const workflow = parse(readFileSync(".github/workflows/plugin-npm-release.yml", "utf8"));
@@ -118,7 +118,6 @@ describe("release evidence API reads", () => {
 
   it.each([
     { mode: "sync", failures: 1, network: false },
-    // Job-listing 5xx responses fall back to smaller pages instead (covered below).
     { mode: "async", failures: 1, network: true },
     { mode: "sync", failures: 4, network: false },
     { mode: "async", failures: 4, network: true },
@@ -163,9 +162,9 @@ describe("release evidence API reads", () => {
   );
 
   it("recovers strict child verification when GitHub 5xxs 100-job attempt pages", async () => {
-    const fixture = trustedMainNpmFixture("stable");
+    const fixture = candidatePublicationFixture({ candidateVersion: "2026.8.28" });
     const fixtureJobs = fixture.client.getRunAttemptJobs;
-    transport.read.mockImplementation((_bin: string, args: string[]) => {
+    transport.read.mockImplementation(async (_bin: string, args: string[]) => {
       const match =
         /^repos\/openclaw\/openclaw\/actions\/runs\/(\d+)\/attempts\/\d+\/jobs\?page=1&per_page=(\d+)$/u.exec(
           args[1] ?? "",
@@ -176,7 +175,7 @@ describe("release evidence API reads", () => {
       if (match[2] === "100") {
         throw Object.assign(new Error("gh failed"), { stderr: "gh: Server Error (HTTP 502)" });
       }
-      const jobs = fixtureJobs(match[1]!);
+      const jobs = await fixtureJobs(match[1]!);
       return JSON.stringify({ total_count: jobs.length, jobs });
     });
     const evidenceClient = createReleaseEvidenceClient("openclaw/openclaw");
@@ -184,20 +183,22 @@ describe("release evidence API reads", () => {
       {
         runId: fixture.runId,
         verifierSourceContent: readFileSync("scripts/release-ci-summary.mjs"),
-        verifierSourceSha: "c".repeat(40),
+        trustedWorkflowFullRef: fixture.publisherFullRef,
+        trustedWorkflowRef: fixture.publisherFullRef.slice("refs/tags/".length),
+        trustedWorkflowSha: fixture.p,
+        verifierSourceSha: fixture.p,
       },
       {
         ...fixture.client,
-        getRunAttemptJobs: (runId: string, runAttempt: number) =>
-          evidenceClient.getRunAttemptJobs(runId, runAttempt),
+        getRunAttemptJobs: (...args: Parameters<typeof evidenceClient.getRunAttemptJobs>) =>
+          evidenceClient.getRunAttemptJobs(...args),
       },
     );
-    expect(evidence.children).toHaveLength(6);
+    expect(evidence.children).toHaveLength(7);
     const pageSizes = transport.read.mock.calls.map((call) => call[1][1].split("per_page=")[1]);
-    // Children are read concurrently; each one reads 100 (502) then 50 exactly once.
-    expect(pageSizes.filter((size) => size === "100")).toHaveLength(6);
-    expect(pageSizes.filter((size) => size === "50")).toHaveLength(6);
-    expect(pageSizes).toHaveLength(12);
+    expect(pageSizes.filter((size) => size === "100")).toHaveLength(9);
+    expect(pageSizes.filter((size) => size === "50")).toHaveLength(9);
+    expect(pageSizes).toHaveLength(18);
     expect(transport.sleep).not.toHaveBeenCalled();
   });
 
@@ -226,7 +227,6 @@ describe("release evidence API reads", () => {
       } else {
         await expect(read).rejects.toThrow(result);
       }
-      // 100 and 50 each fail once; 30-job pages stop once 1,000 jobs are held (34 pages).
       expect(transport.read).toHaveBeenCalledTimes(2 + 34);
       expect(transport.sleep).not.toHaveBeenCalled();
     },

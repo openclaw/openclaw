@@ -1,4 +1,4 @@
-import type { FoldedItem, Turn } from "@muse-code/sdk";
+import type { FoldedItem, SessionFoldView, Turn } from "@muse-code/sdk";
 import {
   emitAgentHarnessAttemptEvent,
   makeZeroUsageSnapshot,
@@ -32,12 +32,12 @@ function assistantMessage(
 }
 
 export async function consumeTurn(
-  turn: Turn,
+  turn: Pick<Turn, "completed" | "deltas" | "items">,
   params: AgentHarnessAttemptParamsV2,
   record: (itemId: string, messages: AgentMessage[]) => Promise<void>,
+  itemFields: SessionFoldView["items"],
 ) {
   const items = new Map<string, FoldedItem>();
-  const streamed = new Map<string, string>();
   const emitted = new Map<string, number>();
   const settled = new Set<string>();
   const foregroundItems = new Set<string>();
@@ -74,11 +74,9 @@ export async function consumeTurn(
   const deltas = (async () => {
     for await (const delta of turn.deltas()) {
       const field = delta.field ?? "text";
-      const key = `${delta.itemId}:${field}`;
-      const value = (streamed.get(key) ?? "") + delta.delta;
-      streamed.set(key, value);
+      const value = itemFields.accumulated(delta.itemId, field);
       const item = items.get(delta.itemId);
-      if (item) {
+      if (item && value !== undefined) {
         await emitField(item, field, value);
       }
     }
@@ -98,9 +96,6 @@ export async function consumeTurn(
           finalizing = false;
         }
       }
-      // Post-answer reminder generation is Muse's background work, not another
-      // model response. A completed text item alone cannot establish this: it
-      // may be followed by foreground tools.
       if (
         first &&
         item.kind === "reminderChild" &&
@@ -113,10 +108,8 @@ export async function consumeTurn(
         finalizing = true;
       }
       if (first) {
-        for (const [key, value] of streamed) {
-          if (key.startsWith(`${item.itemId}:`)) {
-            await emitField(item, key.slice(item.itemId.length + 1), value);
-          }
+        for (const field of itemFields.accumulatedFields(item.itemId)) {
+          await emitField(item, field, itemFields.accumulated(item.itemId, field) ?? "");
         }
       }
       if (item.kind === "toolCall" && first) {
@@ -182,7 +175,6 @@ export async function consumeTurn(
         });
       } else if (item.kind === "agentMessage") {
         await emitField(item, "text", item.text ?? "");
-        // The completed item is authoritative; streamed deltas only drive live UI.
         visibleText += item.text ?? "";
         messages.push(assistantMessage(params, [{ type: "text", text: item.text ?? "" }]));
       } else if (item.kind === "reasoning") {

@@ -30,7 +30,6 @@ export async function probeMattermost(
   return await runChannelProbe(
     undefined,
     async ({ elapsedMs }) => {
-      // Guard-owned timeoutMs covers DNS/proxy preflight; init.signal alone does not.
       const resolvedTimeoutMs = timeoutMs > 0 ? resolveTimerTimeoutMs(timeoutMs, 2500) : undefined;
       const { response: res, release } = await fetchWithSsrFGuard({
         url,

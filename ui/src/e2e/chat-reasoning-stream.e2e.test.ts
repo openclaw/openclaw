@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { ChatState } from "../pages/chat/chat-state-contract.ts";
 import { rethrowWithControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { newChatPage } from "./chat-flow.test-support.ts";
+import { newChatPage, openAiAuthor } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -10,8 +10,6 @@ const suite = createControlUiE2eSuite({
   trackBrowserContexts: true,
 });
 
-// Adapted from leapdragon's tool-turn replay: live reasoning, tool events,
-// delayed session.message publication, then the text-only chat final.
 suite.define(() => {
   it.each(["on", "stream"])(
     "keeps each tool step's reasoning with /reasoning %s until history takes over",
@@ -80,6 +78,7 @@ suite.define(() => {
         const messageSeq = index + 2;
         const message = {
           role: "assistant",
+          ...openAiAuthor,
           content: [
             { type: "thinking", thinking: thoughts[index] },
             isFinal
@@ -92,7 +91,6 @@ suite.define(() => {
                 },
           ],
           stopReason: isFinal ? "stop" : "toolUse",
-          // Compatible providers can stamp the request before its first token.
           timestamp: 1_050 + index * 100,
           __openclaw: { id: messageId, seq: messageSeq, runId },
         };
@@ -129,7 +127,6 @@ suite.define(() => {
       for (const index of [0, 1]) {
         await thinking(index);
         await reasoning(index).waitFor();
-        // The earlier occurrence must survive before its durable row arrives.
         expect(await reasoning(0).count()).toBe(1);
         await tool(index, "start");
         await tool(index, "result");
@@ -162,14 +159,13 @@ suite.define(() => {
         await expect.poll(() => pane.locator(".chat-thinking").count()).toBe(visible ? 3 : 0);
       }
 
-      const rawDetails = pane.locator(".chat-activity-group__summary", {
-        hasText: "Raw details",
-      });
+      const toolSummary = pane.locator(
+        ".chat-activity-group:not(.chat-work-group) > .chat-activity-group__summary",
+      );
       for (const index of [0, 1, 2]) {
         await persist(index);
-        // Enabled persisted reasoning stays visible between tool steps.
         if (reasoningLevel === "on" && index === 1) {
-          await expect.poll(() => rawDetails.count()).toBe(0);
+          await expect.poll(() => toolSummary.count()).toBe(0);
         }
         await expect.poll(() => reasoning(index).count()).toBe(1);
         expect(await pane.locator(".chat-thinking").count()).toBe(3);
@@ -187,18 +183,18 @@ suite.define(() => {
       await expect.poll(() => worked.getAttribute("aria-expanded")).toBe("true");
       try {
         if (reasoningLevel === "on") {
-          await expect.poll(() => rawDetails.count()).toBe(0);
+          await expect.poll(() => toolSummary.count()).toBe(0);
           await expectStepOrder();
         } else {
-          await rawDetails.waitFor();
-          if ((await rawDetails.getAttribute("aria-expanded")) === "false") {
-            await rawDetails.click();
+          await toolSummary.waitFor();
+          if ((await toolSummary.getAttribute("aria-expanded")) === "false") {
+            await toolSummary.click();
           }
-          await expect.poll(() => rawDetails.getAttribute("aria-expanded")).toBe("true");
+          await expect.poll(() => toolSummary.getAttribute("aria-expanded")).toBe("true");
         }
       } catch (error) {
         await rethrowWithControlUiE2eFailureFacts(page, error, "reasoningFactsRead", () =>
-          rawDetails.evaluateAll((summaries) => {
+          toolSummary.evaluateAll((summaries) => {
             const paneElement = document.querySelector<HTMLElement & { state?: ChatState }>(
               'openclaw-chat-pane[aria-hidden="false"]',
             );

@@ -8,8 +8,11 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createToolingDependencyFixture } from "./tooling-dependencies.test-support.mts";
 
 vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  const actual = await importOriginal<
+    typeof import("node:child_process") & { default: typeof import("node:child_process") }
+  >();
+  const overrides = { spawnSync: vi.fn(actual.spawnSync) };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -138,7 +141,6 @@ console.log("fallback and local resolution OK");
     NODE_OPTIONS: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
     OPENCLAW_PR_LOCK_NOTIFY_FD: "",
-    // Configured modules directories select the link path instead of the fallback.
     PNPM_CONFIG_MODULES_DIR: undefined,
     pnpm_config_modules_dir: undefined,
     npm_config_modules_dir: undefined,

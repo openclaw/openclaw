@@ -23,7 +23,6 @@ async function openDirectory(target: string): Promise<FileHandle | undefined> {
   }
 }
 
-/** The unpublished destination is owned by preparation; source names may change at any time. */
 export async function copyProvisionedPathsLinux(
   sourceRoot: Root,
   destinationRoot: Root,
@@ -40,7 +39,6 @@ export async function copyProvisionedPathsLinux(
     }
     return undefined;
   }
-  // Retain procfs once; the helper probes its access and GNU cp before mutation.
   await using proc = await fs
     .open("/proc/self/fd", constants.O_RDONLY | constants.O_DIRECTORY)
     .catch(() => undefined);
@@ -92,7 +90,7 @@ export async function copyProvisionedPathsLinux(
   await using destinationRootHandle = await openRoot(destinationRoot);
   let command: ReturnType<typeof createProvisionCopyCommand> | undefined;
   const copied: string[] = [];
-  const batch: { path: string; target: string; fd: number; mode: number }[] = [];
+  const batch: { path: string; target: string; fd: number; mode: number; bytes: number }[] = [];
   const destinations = new Map<string, number>();
   let admitted = 0;
   const check = () => options.signal?.throwIfAborted();
@@ -121,10 +119,7 @@ export async function copyProvisionedPathsLinux(
       check();
       options.assertCurrent?.();
       check();
-      await command!.copy(
-        staging.fd,
-        batch.map((file) => file.fd),
-      );
+      await command!.copy(staging.fd, batch);
       check();
       options.assertCurrent?.();
       check();
@@ -185,7 +180,6 @@ export async function copyProvisionedPathsLinux(
           }
           let target = destinations.get(prefix);
           if (target === undefined) {
-            // Pending files outlive this recursive directory visit; pin its admitted parent.
             target = fsSync.openSync(
               `${descriptorPath(destination)}/.`,
               constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
@@ -197,6 +191,7 @@ export async function copyProvisionedPathsLinux(
             target: `/proc/self/fd/${target}/${name}`,
             fd,
             mode: stat.mode & 0o7777,
+            bytes: stat.size,
           });
           retained = true;
           admitted++;
@@ -238,7 +233,12 @@ export async function copyProvisionedPathsLinux(
     check();
     options.assertCurrent?.();
     check();
-    command = createProvisionCopyCommand(proc.fd, sourceRootHandle.fd, options.copyDetails);
+    command = createProvisionCopyCommand(
+      proc.fd,
+      sourceRootHandle.fd,
+      options.copyDetails,
+      sourceRoot.rootReal,
+    );
     const fallbackReason = await command.ready();
     if (fallbackReason) {
       if (options.copyDetails) {

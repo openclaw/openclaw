@@ -1,17 +1,16 @@
 import { formatErrorMessage } from "../../infra/errors.js";
-import { commandError, listGitWorktrees, requireGit, runGit } from "./git.js";
+import { withWorktreeMutationLease } from "./allocation.js";
+import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 function branchCleanupEnvironment() {
-  // Inherited repository/config overrides must not redirect destructive cleanup.
   return Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_")),
   );
 }
 
-/** Negative preflight only; a positive result still needs inventory under custody. */
 export async function hasUnregisteredManagedBranches(
   repoRoot: string,
   records: readonly ManagedWorktreeRecord[],
@@ -43,7 +42,6 @@ type WorktreeBranchCleanupResult = {
   }[];
 };
 
-/** Caller holds allocation custody, or the expiring record's mutation lease. */
 export async function collectOrphanWorktreeBranches(params: {
   env: NodeJS.ProcessEnv;
   repoRoot: string;
@@ -52,6 +50,14 @@ export async function collectOrphanWorktreeBranches(params: {
   signal?: AbortSignal;
   commitGuard: () => void;
 }): Promise<WorktreeBranchCleanupResult> {
+  return withWorktreeMutationLease({ ...params, id: `branches:${params.repoRoot}` }, (guard) =>
+    collectOrphanBranches({ ...params, ...guard }),
+  );
+}
+
+async function collectOrphanBranches(
+  params: Parameters<typeof collectOrphanWorktreeBranches>[0],
+): Promise<WorktreeBranchCleanupResult> {
   const { repoRoot, retiring } = params;
   const options: NonNullable<Parameters<typeof runGit>[2]> = {
     baseEnv: branchCleanupEnvironment(),
@@ -103,8 +109,6 @@ export async function collectOrphanWorktreeBranches(params: {
       `refs/openclaw/restores/exact-v1/${record.id}`,
     ]),
   );
-  // An unregistered recovery ref has no trustworthy branch mapping. Preserve the
-  // repository's candidates until its recovery owner reconciles that evidence.
   const unknownRecovery = entries.find(
     ([ref]) => ref!.startsWith("refs/openclaw/") && !recoveryRefs.has(ref),
   )?.[0];
@@ -136,16 +140,12 @@ export async function collectOrphanWorktreeBranches(params: {
     }
   }
   if (candidates.length > 0) {
-    options.refMutationDirectory = await requireGit(
+    options.refMutationDirectory = await requireGitPath(
       repoRoot,
       ["rev-parse", "--git-common-dir"],
       options,
     );
   }
-  // Native branch deletion checks linked worktrees once per command. Bound argv
-  // size without repeating that repository-wide inventory for every orphan.
-  // beforeRun revalidates this same live guard after ref-queue admission, directly
-  // before each native command; a prepared candidate list never grants authority.
   for (let offset = 0; offset < candidates.length; offset += 128) {
     const batch = candidates.slice(offset, offset + 128);
     const deleted = await runGit(repoRoot, ["branch", "-D", "--", ...batch], options);
@@ -153,8 +153,6 @@ export async function collectOrphanWorktreeBranches(params: {
       result.branches.push(...batch.map((branch) => ({ branch, outcome: "deleted" as const })));
       continue;
     }
-    // Git can delete some branches and fail others. Reconcile only this partial
-    // outcome, never report a successful deletion twice or hide a failed branch.
     const remaining = new Set(
       (
         await requireGit(

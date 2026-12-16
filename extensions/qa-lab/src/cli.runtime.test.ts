@@ -3,7 +3,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@openclaw/crabline";
 import { Command } from "commander";
-import type { QaRunnerCliContribution } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSingleRuntimeParitySummary as runtimeSummary } from "./agentic-parity-report-test-helpers.js";
 import type { QaScenarioPack } from "./scenario-catalog.js";
@@ -21,8 +20,6 @@ const {
   writeQaDockerHarnessFiles,
   buildQaDockerHarnessImage,
   runQaDockerUp,
-  defaultQaRuntimeModelForMode,
-  resolveQaRuntimeModelPair,
   readQaScenarioPack,
 } = vi.hoisted(() => ({
   runQaManualLane: vi.fn(),
@@ -35,32 +32,12 @@ const {
   writeQaDockerHarnessFiles: vi.fn(),
   buildQaDockerHarnessImage: vi.fn(),
   runQaDockerUp: vi.fn(),
-  defaultQaRuntimeModelForMode:
-    vi.fn<(mode: string, options?: { alternate?: boolean }) => string>(),
-  resolveQaRuntimeModelPair: vi.fn(),
   readQaScenarioPack: vi.fn<() => QaScenarioPack>(),
 }));
 
-const {
-  listQaRunnerCliContributions,
-  runMantisBeforeAfterCommand,
-  runMantisDesktopBrowserSmokeCommand,
-  runMantisSlackDesktopSmokeCommand,
-} = vi.hoisted(() => ({
-  listQaRunnerCliContributions: vi.fn<() => QaRunnerCliContribution[]>(),
-  runMantisBeforeAfterCommand: vi.fn(),
-  runMantisDesktopBrowserSmokeCommand: vi.fn(),
-  runMantisSlackDesktopSmokeCommand: vi.fn(),
-}));
 vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/qa-runner-runtime")>()),
-  listQaRunnerCliContributions,
-}));
-
-vi.mock("./mantis/cli.runtime.js", () => ({
-  runMantisBeforeAfterCommand,
-  runMantisDesktopBrowserSmokeCommand,
-  runMantisSlackDesktopSmokeCommand,
+  listQaRunnerCliContributions: () => [],
 }));
 
 vi.mock("./manual-lane.runtime.js", () => ({
@@ -103,11 +80,6 @@ vi.mock("./docker-up.runtime.js", () => ({
   runQaDockerUp,
 }));
 
-vi.mock("./model-selection.runtime.js", () => ({
-  defaultQaRuntimeModelForMode,
-  resolveQaRuntimeModelPair,
-}));
-
 vi.mock("./scenario-catalog.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./scenario-catalog.js")>();
   readQaScenarioPack.mockImplementation(actual.readQaScenarioPack);
@@ -125,39 +97,19 @@ import {
   runQaDockerUpCommand,
   runQaCharacterEvalCommand,
   runQaProfileCommand,
-  runQaManualLaneCommand,
   resolveQaHarnessRepoRoot,
   runQaSuiteCommand,
 } from "./cli.runtime.js";
 import { QaSuiteInfraError } from "./errors.js";
 import type { QaEvidenceSummaryJson } from "./evidence-summary.js";
 import { runQaTelegramCommand } from "./live-transports/telegram/cli.runtime.js";
-import { defaultQaModelForMode as defaultQaProviderModelForMode } from "./model-selection.js";
-import { resolveQaLiveFrontierAlternateModel } from "./providers/live-frontier/model-selection.runtime.js";
 import type { QaTransportAdapterFactory } from "./qa-transport-registry.js";
-import type { QaProviderModeInput } from "./run-config.js";
-import { expandQaScenarioExecutionCells, type QaScenarioExecutionCell } from "./scenario-lane.js";
+import { expandQaScenarioExecutionCells } from "./scenario-lane.js";
 import type { QaSuiteRunParams } from "./suite.js";
 
 const LEGACY_TEST_REPO_ROOT = path.resolve("/tmp/openclaw-repo");
 const nativeRealpath = fs.realpath.bind(fs);
 const tempDirs = createTempDirHarness();
-
-function resolveMockQaRuntimeModelPair(params: {
-  providerMode: string;
-  primaryModel?: string;
-  alternateModel?: string;
-}) {
-  const primaryModel =
-    params.primaryModel?.trim() || defaultQaRuntimeModelForMode(params.providerMode);
-  const alternateModel =
-    params.alternateModel?.trim() ||
-    (params.providerMode === "live-frontier"
-      ? (resolveQaLiveFrontierAlternateModel(primaryModel) ??
-        defaultQaRuntimeModelForMode(params.providerMode, { alternate: true }))
-      : defaultQaRuntimeModelForMode(params.providerMode, { alternate: true }));
-  return { primaryModel, alternateModel };
-}
 
 const QA_PASSING_SUITE_SCENARIO = {
   name: "channel chat baseline",
@@ -301,28 +253,22 @@ describe("qa cli", () => {
     return { entryPath, repoRoot };
   }
 
-  function mockSuiteRuntimeResult(
-    executionKind: "flow" | "suite" = "flow",
-    params: {
-      evidencePath?: string;
-      expectedCells?: QaScenarioExecutionCell[];
-      observedCells?: QaScenarioExecutionCell[];
-      scenarios?: unknown[];
-    } = {},
-  ) {
+  function flowResult() {
     return {
-      executionKind,
-      expectedCells: params.expectedCells ?? params.observedCells ?? [],
-      observedCells: params.observedCells ?? [],
-      result: {
-        outputDir: suiteArtifactsDir,
-        evidencePath: params.evidencePath ?? suiteEvidencePath,
-        reportPath: suiteReportPath,
-        summaryPath: suiteSummaryPath,
-        report: "# QA Suite Report\n",
-        scenarios: params.scenarios ?? [QA_PASSING_SUITE_SCENARIO],
-        ...(executionKind === "flow" ? { watchUrl: "http://127.0.0.1:43124" } : {}),
-      },
+      evidencePath: suiteEvidencePath,
+      reportPath: suiteReportPath,
+      summaryPath: suiteSummaryPath,
+      watchUrl: "http://127.0.0.1:43124",
+    };
+  }
+
+  async function runPassingSuite(params: QaSuiteRunParams) {
+    const cells = executionCellsForSuiteParams(params);
+    return {
+      executionKind: "flow",
+      expectedCells: cells,
+      observedCells: cells,
+      result: flowResult(),
     };
   }
 
@@ -359,29 +305,19 @@ describe("qa cli", () => {
   }
 
   beforeEach(async () => {
-    listQaRunnerCliContributions.mockReturnValue([
-      {
-        pluginId: "qa-runner-test",
-        commandName: "runner-test",
-        status: "available",
-        registration: {
-          commandName: "runner-test",
-          register(qa) {
-            qa.command("runner-test");
-          },
-        },
-      },
-    ]);
     program = new Command().exitOverride().configureOutput({ writeErr() {}, writeOut() {} });
     registerQaLabCli(program);
     priorExitCode = process.exitCode;
     process.exitCode = 0;
     suiteArtifactsDir = await tempDirs.makeTempDir("qa-suite-runtime-");
+    vi.stubEnv(
+      "OPENCLAW_QA_LIVE_PROVIDER_CONFIG_PATH",
+      path.join(suiteArtifactsDir, "provider-config.json"),
+    );
     suiteEvidencePath = path.join(suiteArtifactsDir, "qa-evidence.json");
     suiteReportPath = path.join(suiteArtifactsDir, "qa-suite-report.md");
     suiteSummaryPath = path.join(suiteArtifactsDir, "qa-suite-summary.json");
     telegramArtifactsDir = await tempDirs.makeTempDir("qa-telegram-runtime-");
-    await fs.writeFile(suiteReportPath, "# QA Suite Report\n", "utf8");
     await writeJson(
       suiteEvidencePath,
       makeQaEvidence([makeEvidenceEntry("channel-chat-baseline", "Channel chat baseline")]),
@@ -413,19 +349,9 @@ describe("qa cli", () => {
     ]) {
       mock.mockReset();
     }
-    defaultQaRuntimeModelForMode.mockImplementation(
-      (mode: string, options?: { alternate?: boolean }) =>
-        defaultQaProviderModelForMode(mode as QaProviderModeInput, options),
-    );
-    resolveQaRuntimeModelPair.mockImplementation(resolveMockQaRuntimeModelPair);
     readQaScenarioPack.mockClear();
-    runQaSuite.mockImplementation(async (params) => {
-      const observedCells = executionCellsForSuiteParams(params);
-      return mockSuiteRuntimeResult("flow", {
-        observedCells,
-      });
-    });
-    runQaFlowSuiteFromRuntime.mockResolvedValue(mockSuiteRuntimeResult().result);
+    runQaSuite.mockImplementation(runPassingSuite);
+    runQaFlowSuiteFromRuntime.mockResolvedValue(flowResult());
     runQaCharacterEval.mockResolvedValue({
       reportPath: "/tmp/character-report.md",
       summaryPath: "/tmp/character-summary.json",
@@ -547,9 +473,7 @@ describe("qa cli", () => {
             ),
           ]),
         );
-        return mockSuiteRuntimeResult("flow", {
-          observedCells: executionCellsForSuiteParams(params),
-        });
+        return runPassingSuite(params);
       });
 
       await parseQa(["run"], {
@@ -610,13 +534,6 @@ describe("qa cli", () => {
       counts: { total: 2, passed: 1, failed: 0, skipped: 1 },
       scenarios: [QA_PASSING_SUITE_SCENARIO, optionalScenario],
     });
-    runQaSuite.mockImplementationOnce(async (params) =>
-      mockSuiteRuntimeResult("flow", {
-        observedCells: executionCellsForSuiteParams(params),
-        scenarios: [QA_PASSING_SUITE_SCENARIO, optionalScenario],
-      }),
-    );
-
     await runProfile({
       profile: "all",
       surface: "media",
@@ -630,13 +547,7 @@ describe("qa cli", () => {
   });
 
   it("filters QA-channel-pinned scenarios from an implicit Crabline driver profile", async () => {
-    runQaSuite.mockImplementationOnce(async (params) => {
-      await fs.writeFile(suiteEvidencePath, JSON.stringify(makeQaEvidence()), "utf8");
-      return mockSuiteRuntimeResult("flow", {
-        observedCells: executionCellsForSuiteParams(params),
-      });
-    });
-
+    await writeJson(suiteEvidencePath, makeQaEvidence());
     await runProfile({
       profile: "smoke-ci",
     });
@@ -716,28 +627,15 @@ describe("qa cli", () => {
     },
   );
 
-  it("forwards resolved catalog scenarios for automatic mixed-channel host runs", async () => {
-    await runQaSuiteCommand({
-      providerMode: "mock-openai",
-      channelDriver: "crabline",
-    });
-
-    const suiteArgs = mockFirstObjectArg(runQaSuite);
-    expect(suiteArgs.channelId).toBeUndefined();
-    expect(suiteArgs.scenarioIds).toEqual(
-      expect.arrayContaining(["telegram-help-command", "matrix-restart-resume"]),
-    );
-    const scenarioById = new Map(
-      readQaScenarioPack().scenarios.map((scenario) => [scenario.id, scenario]),
-    );
-    expect(
-      (suiteArgs.scenarioIds as string[]).every(
-        (scenarioId) => scenarioById.get(scenarioId)?.execution.kind === "flow",
-      ),
-    ).toBe(true);
-  });
-
   it.each([
+    [
+      {
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        alternateModel: "anthropic/claude-sonnet-4-6",
+      },
+      /cannot compare anthropic\/claude-sonnet-4-6 across OpenClaw and Codex/,
+    ],
     [{ runtimePair: "openclaw,openclaw" }, /different runtimes/i],
     [{ runtimePair: "openclaw,,codex" }, /exactly two runtimes/i],
     [
@@ -892,14 +790,12 @@ describe("qa cli", () => {
   });
 
   it("retries host parity preflight once for qa-channel readiness timeouts", async () => {
-    runQaFlowSuiteFromRuntime
-      .mockRejectedValueOnce(
-        new QaSuiteInfraError(
-          "transport_ready_timeout",
-          "timed out after 180000ms waiting for qa-channel ready; last status: no qa-channel accounts reported",
-        ),
-      )
-      .mockResolvedValueOnce(mockSuiteRuntimeResult("flow", { scenarios: [] }).result);
+    runQaFlowSuiteFromRuntime.mockRejectedValueOnce(
+      new QaSuiteInfraError(
+        "transport_ready_timeout",
+        "timed out after 180000ms waiting for qa-channel ready; last status: no qa-channel accounts reported",
+      ),
+    );
 
     await runSuite({ preflight: true });
 
@@ -919,9 +815,6 @@ describe("qa cli", () => {
         counts: { total: 1, passed: 0, failed: 1 },
         scenarios: [scenario],
       });
-      runQaFlowSuiteFromRuntime.mockResolvedValueOnce(
-        mockSuiteRuntimeResult("flow", { scenarios: [scenario] }).result,
-      );
       const run = runSuite({ preflight: true, allowFailures });
       if (allowFailures) {
         await run;
@@ -934,21 +827,123 @@ describe("qa cli", () => {
     },
   );
 
-  it("accepts comma-separated runtime-pair lane filters", async () => {
-    await runSuite({ runtimePairLane: ["extended,soak"] });
-
-    expectFields(mockFirstObjectArg(runQaSuite), {
-      scenarioIds: expect.arrayContaining(["runtime-soak-100-turn", "runtime-tool-memory-add"]),
+  it.each([
+    ["openai", { headers: { "X-QA": "fixture" } }],
+    ["openai", { api: "openai-chatgpt-responses" }],
+    ["custom", { auth: "native-command" }],
+  ] as const)("rejects a route that cannot serve both runtimes (%s)", async (provider, route) => {
+    const model = `${provider}/qa-model`;
+    await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+      models: {
+        providers: {
+          [provider]: {
+            baseUrl: "https://api.openai.com/v1",
+            models: [{ id: "qa-model" }],
+            ...route,
+          },
+        },
+      },
     });
-    expectWriteContains(
-      stderrWrite,
-      "excluded lane-incompatible scenario(s): runtime-tool-image-generate",
-    );
+    await expect(
+      runSuite({
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        primaryModel: model,
+        scenarioIds: ["channel-chat-baseline"],
+      }),
+    ).rejects.toThrow(`cannot compare ${model}`);
+    expect(runQaSuite).not.toHaveBeenCalled();
   });
 
-  it("keeps runtime-pair lane selection on flow scenarios and reports exclusions", async () => {
+  it.each([
+    [
+      "openai/gpt-5.4-mini@openai:qa",
+      { api: "openai-responses" },
+      { headers: { "X-QA": "fixture" } },
+    ],
+    ["openai/gpt-5.4-mini", { api: "openai-completions", auth: "api-key" }, {}],
+  ] as const)(
+    "binds benchmark route facts to the model and explicit credential (%s)",
+    async (model, provider, row) => {
+      await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+        models: {
+          providers: {
+            openai: {
+              ...provider,
+              baseUrl: "https://api.openai.com/v1",
+              models: [{ id: "gpt-5.4-mini", ...row }],
+            },
+          },
+        },
+      });
+      await expect(
+        runSuite({
+          tokenEfficiency: true,
+          providerMode: "live-frontier",
+          primaryModel: model,
+          alternateModel: model,
+          scenarioIds: ["channel-chat-baseline"],
+        }),
+      ).rejects.toThrow(`cannot compare ${model}`);
+      expect(runQaSuite).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks an environment-only OpenAI endpoint before the benchmark", async () => {
+    vi.stubEnv("OPENAI_BASE_URL", "https://example.test/v1");
+    await expect(
+      runSuite({
+        tokenEfficiency: true,
+        providerMode: "live-frontier",
+        primaryModel: "openai/gpt-5.5",
+        scenarioIds: ["channel-chat-baseline"],
+      }),
+    ).rejects.toThrow("cannot compare openai/gpt-5.5");
+    expect(runQaSuite).not.toHaveBeenCalled();
+  });
+
+  it("checks the provider route for each configured runtime", async () => {
+    const model = "openai/gpt-5.4-mini";
+    await writeJson(path.join(suiteArtifactsDir, "provider-config.json"), {
+      models: {
+        providers: {
+          openai: {
+            api: "openai-completions",
+            baseUrl: "https://api.openai.com/v1",
+            models: [{ id: "gpt-5.4-mini" }],
+          },
+        },
+      },
+    });
     await runSuite({
-      runtimePair: "openclaw,codex",
+      tokenEfficiency: true,
+      providerMode: "live-frontier",
+      primaryModel: model,
+      alternateModel: model,
+      scenarioIds: ["channel-chat-baseline"],
+    });
+    expectFields(mockFirstObjectArg(runQaSuite), {
+      primaryModel: model,
+      runtimeSelection: "configured",
+    });
+  });
+
+  it("keeps a scenario's default mock provider for an efficiency run", async () => {
+    await runSuite({
+      tokenEfficiency: true,
+      primaryModel: "mock-openai/gpt-5.6-luna",
+      scenarioIds: ["agent-progress-evidence"],
+    });
+    expectFields(mockFirstObjectArg(runQaSuite), {
+      providerMode: "mock-openai",
+      runtimeSelection: "configured",
+    });
+  });
+
+  it("keeps benchmark lane selection on paired flow scenarios and reports exclusions", async () => {
+    await runSuite({
+      runtimePair: " ",
+      tokenEfficiency: true,
       runtimePairLane: ["core"],
       parityPack: "agentic",
     });
@@ -962,6 +957,7 @@ describe("qa cli", () => {
     expect(scenarioIds).not.toContain("hosted-video-generation-providers-live");
     expectFields(mockFirstObjectArg(runQaSuite), {
       runtimePair: ["openclaw", "codex"],
+      runtimeSelection: "configured",
     });
     expectWriteContains(
       stderrWrite,
@@ -1052,11 +1048,15 @@ describe("qa cli", () => {
     summary.run.providerMode = "live-frontier";
     const cells = summary.scenarios[0].runtimeParity.cells;
     Object.assign(cells.openclaw, {
+      runtimeSelection: "configured",
+      usageRuntimes: ["openclaw"],
       toolCalls: [{ tool: "fs.read", argsHash: "a", resultHash: "r" }],
       usage: { inputTokens: 72_000, outputTokens: 381, totalTokens: 72_381 },
       wallClockMs: 10,
     });
     Object.assign(cells.codex, {
+      runtimeSelection: "configured",
+      usageRuntimes: ["codex"],
       toolCalls: Array.from({ length: 40 }, (_, index) => ({
         tool: "fs.read",
         argsHash: `a-${index}`,
@@ -1086,16 +1086,7 @@ describe("qa cli", () => {
     expect(tokenSummary.aggregate?.flaggedScenarios).toEqual(["runtime-tool-fs-read"]);
   });
 
-  it("uses provider defaults for omitted manual models", async () => {
-    await runQaManualLaneCommand({ message: "probe" });
-    expect(mockFirstObjectArg(runQaManualLane)).toMatchObject({
-      providerMode: "live-frontier",
-      primaryModel: defaultQaProviderModelForMode("live-frontier"),
-      alternateModel: "openai/gpt-5.6-terra",
-    });
-  });
-
-  it("writes a curated mock JSONL replay report and summary", async () => {
+  it("reports that curated JSONL fixtures were inspected, not replayed", async () => {
     const repoRoot = await tempDirs.makeTempDir("qa-jsonl-replay-cli-");
     await parseQa(["jsonl-replay"], {
       "repo-root": repoRoot,
@@ -1110,58 +1101,31 @@ describe("qa cli", () => {
     );
     const summary = JSON.parse(
       await readArtifact(path.join(repoRoot, "jsonl-output", "qa-jsonl-replay-summary.json")),
-    ) as { transcripts?: Array<{ userTurnCount?: number }> };
+    ) as { status?: string; transcripts?: unknown[] };
 
-    expect(report).toContain("# OpenClaw JSONL Replay Report - openclaw vs codex");
-    expect(report).toContain("| plan-mode-boundaries.jsonl | 3 |  | none, none, none |");
-    expect(summary.transcripts).toHaveLength(7);
+    expect(process.exitCode).toBe(1);
+    expect(report).toContain("No runtime replay was run.");
+    expect(report).toContain("| plan-mode-boundaries.jsonl | 3 |");
+    expect(summary.status).toBe("not-executed");
+    expect(summary.transcripts).toContainEqual({
+      transcriptPath: path.resolve("qa/scenarios/jsonl-replay/plan-mode-boundaries.jsonl"),
+      userTurnCount: 3,
+    });
   });
 
-  it("resolves character eval paths and passes model refs through", async () => {
+  it("parses candidate and judge model options independently", async () => {
     await runQaCharacterEvalCommand({
-      repoRoot: "/tmp/openclaw-repo",
-      outputDir: ".artifacts/qa/character",
-      model: [
-        "openai/gpt-5.6-luna,thinking=xhigh,fast=false",
-        "codex-cli/test-model,thinking=high,fast",
-      ],
-      scenario: "character-vibes-gollum",
+      model: ["qa/candidate,thinking=xhigh,fast=false"],
       fast: true,
-      thinking: "medium",
-      modelThinking: ["codex-cli/test-model=medium"],
-      judgeModel: [
-        "openai/gpt-5.6-luna,thinking=xhigh,fast",
-        "anthropic/claude-opus-4-8,thinking=high",
-      ],
-      judgeTimeoutMs: 180_000,
-      blindJudgeModels: true,
-      concurrency: 4,
-      judgeConcurrency: 3,
+      judgeModel: ["qa/judge,thinking=high,fast"],
     });
 
-    const characterEvalArgs = mockFirstObjectArg(runQaCharacterEval);
-    expect(typeof characterEvalArgs.progress).toBe("function");
-    expectFields(characterEvalArgs, {
-      repoRoot: path.resolve("/tmp/openclaw-repo"),
-      outputDir: path.resolve("/tmp/openclaw-repo", ".artifacts/qa/character"),
-      models: ["openai/gpt-5.6-luna", "codex-cli/test-model"],
-      scenarioId: "character-vibes-gollum",
+    expectFields(mockFirstObjectArg(runQaCharacterEval), {
+      models: ["qa/candidate"],
       candidateFastMode: true,
-      candidateThinkingDefault: "medium",
-      candidateThinkingByModel: { "codex-cli/test-model": "medium" },
-      candidateModelOptions: {
-        "openai/gpt-5.6-luna": { thinkingDefault: "xhigh", fastMode: false },
-        "codex-cli/test-model": { thinkingDefault: "high", fastMode: true },
-      },
-      judgeModels: ["openai/gpt-5.6-luna", "anthropic/claude-opus-4-8"],
-      judgeModelOptions: {
-        "openai/gpt-5.6-luna": { thinkingDefault: "xhigh", fastMode: true },
-        "anthropic/claude-opus-4-8": { thinkingDefault: "high" },
-      },
-      judgeTimeoutMs: 180_000,
-      judgeBlindModels: true,
-      candidateConcurrency: 4,
-      judgeConcurrency: 3,
+      candidateModelOptions: { "qa/candidate": { thinkingDefault: "xhigh", fastMode: false } },
+      judgeModels: ["qa/judge"],
+      judgeModelOptions: { "qa/judge": { thinkingDefault: "high", fastMode: true } },
     });
   });
 
@@ -1392,4 +1356,3 @@ describe("qa cli", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

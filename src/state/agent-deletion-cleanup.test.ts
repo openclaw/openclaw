@@ -359,8 +359,9 @@ describe("agent deletion database cleanup authority", () => {
       expect(await f.purgeStore(deletion, {})).toBe(false);
       expect(() => fs.fstatSync(retainedAdmission.descriptor)).not.toThrow();
       try {
+        using close = vi.spyOn(fs, "closeSync");
         await closeDeletedAgentDatabases("worker", [f.target.path], deletion);
-        expect(() => fs.fstatSync(retainedAdmission.descriptor)).toThrow();
+        expect(close).toHaveBeenCalledWith(retainedAdmission.descriptor);
       } finally {
         await reviveAgentDatabases(["worker"]);
       }
@@ -414,7 +415,6 @@ describe("agent deletion database cleanup authority", () => {
           );
           inspectLateWrite.resolve();
           await lateWrite;
-          // Cross one event-loop turn so every completion continuation can run.
           await new Promise<void>((resolve) => {
             setImmediate(resolve);
           });
@@ -464,7 +464,6 @@ describe("agent deletion database cleanup authority", () => {
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(f.target.path);
       {
         using writer = openNodeSqliteDatabase(f.target.path);
-        // Unique index repair retains verification before the authority-bound mutation.
         writer.exec("DROP INDEX idx_agent_conversations_identity");
       }
       const operation = vi.fn(() => {});
@@ -473,7 +472,6 @@ describe("agent deletion database cleanup authority", () => {
         let rejected: Promise<unknown> | undefined;
         const running = deletion.runDatabaseCleanup(f.target, async () => {
           rejected = expect(withAgentDb(f.options, operation)).rejects.toThrow(/no longer/);
-          // A retained admission must not outlive a callback that did not await it.
           if (retire !== "settle") {
             await rejected;
           }
@@ -702,7 +700,6 @@ describe("agent deletion database cleanup authority", () => {
       const target = { agentId: "worker", path: path.join(alias, path.basename(f.target.path)) };
       const operation = vi.fn(async () => {});
       const running = deletion.runDatabaseCleanup(target, operation);
-      // Admission has yielded; changing the input object must not conceal a retargeted locator.
       fs.unlinkSync(alias);
       linkDirectory(path.dirname(other.target.path), alias);
       target.path = f.target.path;

@@ -24,9 +24,6 @@ async function cleanupStagedPackageInstall(stage: StagedPackageInstall): Promise
   const prefix = (await fs.realpath(stage.prefix).catch(ignoreMissingPath)) ?? null;
   const candidates = [stage.packageRoot];
   if (prefix && stage.native && stage.installTarget.pnpmIsolated) {
-    // Activation follows active hash links only. Disposal also removes unlinked
-    // install directories left by a failed pnpm 11+ invocation, without requiring
-    // a completed manifest or lockfile. Discovery errors must preserve the stage.
     const entries = await fs
       .readdir(stage.native.globalRoot, { withFileTypes: true })
       .catch((error: unknown) => ignoreMissingPath(error) ?? []);
@@ -61,12 +58,9 @@ async function cleanupStagedPackageInstall(stage: StagedPackageInstall): Promise
       }
     }
   }
-  // Missing/activated roots need no admission. Removing an external source link
-  // does not remove its payload or authorize changing its lifecycle markers.
   await discardPendingPackageLifecycle({ packageRoots: [...packageRoots], discard });
 }
 
-/** Dispose only after pending work is retired under its lifecycle generation. */
 export async function discardPackageUpdateStage(params: {
   stage: StagedPackageInstall;
   committed: boolean;
@@ -75,8 +69,6 @@ export async function discardPackageUpdateStage(params: {
     await cleanupStagedPackageInstall(params.stage);
     return null;
   } catch (error) {
-    // Only a refused disposable-prefix removal after a verified swap is harmless.
-    // Discovery, lifecycle ownership and release failures remain strict.
     if (params.committed && error instanceof PackageStageRemovalError) {
       const message = `${error.message}. Installation verification succeeded; inspect the retained stage before removing it manually.`;
       return {

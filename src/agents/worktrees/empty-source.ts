@@ -5,6 +5,7 @@ import { sha256Hex as sourceName } from "@openclaw/normalization-core/node-crypt
 import { resolveStateDir } from "../../config/state-dir.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
+import { withWorktreeMutationLease } from "./allocation.js";
 import { listGitWorktrees, requireGit, worktreePathExists } from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
@@ -66,7 +67,6 @@ async function validateSource(
   }
 }
 
-/** Only the session's immutable empty source permits adopting unrelated Git ancestry. */
 export async function isEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   ownerId: string;
@@ -89,7 +89,6 @@ export async function isEmptyWorktreeSource(params: {
   return true;
 }
 
-/** Called under the managed-worktree allocation lease, including source publication. */
 export async function ensureEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   ownerId: string;
@@ -99,7 +98,6 @@ export async function ensureEmptyWorktreeSource(params: {
   const { env, commitGuard } = params;
   const context = captureWorktreeRunEndContext(env);
   const sourceDirectory = sourceParent(context.environment);
-  // Isolate each session's Git metadata and configuration from other tasks.
   const gitOptions = sourceGitOptions(params);
   params.signal?.throwIfAborted();
   commitGuard();
@@ -166,13 +164,24 @@ export async function ensureEmptyWorktreeSource(params: {
   return sourceRoot;
 }
 
-/** Called under the allocation lease after failed creation or final snapshot expiry. */
 export async function removeUnusedEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   record: Pick<ManagedWorktreeRecord, "repoRoot" | "ownerKind" | "ownerId"> & { id?: string };
   signal?: AbortSignal;
   commitGuard: () => void;
 }): Promise<void> {
+  if (params.record.ownerKind !== "session" || !params.record.ownerId) {
+    return;
+  }
+  return withWorktreeMutationLease(
+    { ...params, id: `empty-source:${params.record.ownerId}`, waitBudget: { remainingMs: 0 } },
+    (guard) => removeUnusedSource({ ...params, ...guard }),
+  );
+}
+
+async function removeUnusedSource(
+  params: Parameters<typeof removeUnusedEmptyWorktreeSource>[0],
+): Promise<void> {
   const { env, record, commitGuard } = params;
   const context = captureWorktreeRunEndContext(env);
   const sourceDirectory = sourceParent(context.environment);

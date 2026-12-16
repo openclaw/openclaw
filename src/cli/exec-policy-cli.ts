@@ -26,6 +26,7 @@ import {
   type ExecTarget,
 } from "../infra/exec-approvals.js";
 import { defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   buildExecPolicyToolAccess,
@@ -96,7 +97,6 @@ async function runExecPolicyAction(
     await action();
   } catch (err) {
     const message = formatExecPolicyError(err);
-    // The root failure handler owns the JSON envelope; exiting here would leave stdout empty.
     if (opts.json) {
       rethrowExpectedCliError(err);
       const failure = new ExpectedCliError({
@@ -116,7 +116,6 @@ function sanitizeExecPolicyTableCell(value: string): string {
   return sanitizeExecApprovalDisplayText(sanitizeTerminalText(value));
 }
 
-/** Sanitize each cell line on its own so the table, not a value, supplies the line breaks. */
 function formatExecPolicyTableLines(...lines: string[]): string {
   return lines.map(sanitizeExecPolicyTableCell).join("\n");
 }
@@ -127,6 +126,7 @@ function sanitizeExecPolicyMessage(value: unknown): string {
 
 async function buildLocalExecPolicyShowPayload(
   options?: ExecPolicyShowOptions,
+  signal?: AbortSignal,
 ): Promise<ExecPolicyShowPayload> {
   const configSnapshot = await readConfigFileSnapshot();
   const approvalsSnapshot = await readExecApprovalsSnapshotAsync();
@@ -163,7 +163,7 @@ async function buildLocalExecPolicyShowPayload(
     return payload;
   }
   try {
-    payload.toolAccess = await buildExecPolicyToolAccess(config, options);
+    payload.toolAccess = await buildExecPolicyToolAccess(config, options, signal);
   } catch (error) {
     if (hasExplicitTarget || !(error instanceof AgentSelectionRequiredError)) {
       throw error;
@@ -383,9 +383,14 @@ export function registerExecPolicyCli(program: Command) {
       .option("--json", "Output as JSON", false),
   ).action(async (opts: ExecPolicyShowOptions, command: Command) => {
     await runExecPolicyAction(opts, async () => {
+      const signal = getAsyncWorkSignal();
       const payload = await buildLocalExecPolicyShowPayload(
         resolveGatewayRpcOptionsWithLocalPort(opts, command),
+        signal,
       );
+      if (signal?.aborted) {
+        return;
+      }
       if (opts.json) {
         defaultRuntime.writeJson(payload, 0);
         return;

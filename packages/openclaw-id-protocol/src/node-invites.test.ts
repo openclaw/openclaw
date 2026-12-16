@@ -12,7 +12,6 @@ import {
   nodeVerificationCode,
 } from "./node-invites.js";
 
-// Fixed cross-language vectors are the independent expected proof bytes, not a round-trip alone.
 describe("node join link and proof", () => {
   it("decodes the exact claw pin/routing fields and reproduces the HMAC vector", async () => {
     const link = parseNodeJoinLink(fixture.node_invite.link)!;
@@ -47,7 +46,6 @@ describe("node join link and proof", () => {
         caps: ["system"],
       },
     };
-    // Independently calculated using Python hashlib + sorted compact JSON.
     expect(await nodeVerificationCode(parts)).toBe("168017");
     expect(fixture.node_invite.verification_code).toBe("168017");
     for (const changed of [
@@ -59,6 +57,28 @@ describe("node join link and proof", () => {
     ]) {
       expect(await nodeVerificationCode(changed)).not.toBe("168017");
     }
+  });
+
+  it("carries an explicit Discovery origin only as a strict optional field", () => {
+    const valid = fixture.node_invite.link;
+    const decoded = parseNodeJoinLink(valid)!;
+    expect(decoded.discovery_url).toBeUndefined();
+    const withOrigin = buildNodeJoinLink({
+      ...decoded,
+      discovery_url: "https://discovery.example.test",
+    });
+    expect(parseNodeJoinLink(withOrigin)?.discovery_url).toBe("https://discovery.example.test");
+    for (const origin of [
+      "https://discovery.example.test/path",
+      "https://user@discovery.example.test",
+      "https://discovery.example.test/?q=1",
+      "http://discovery.example.test",
+    ]) {
+      expect(parseNodeJoinLink(`${valid}&d=${encodeURIComponent(origin)}`)).toBeNull();
+    }
+    expect(
+      parseNodeJoinLink(`${withOrigin}&d=${encodeURIComponent("https://other.example.test")}`),
+    ).toBeNull();
   });
 
   it("rejects ambiguous or secret-leaking links", () => {

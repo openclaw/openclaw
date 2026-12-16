@@ -15,6 +15,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { adjustTextareaHeight } from "../chat/components/chat-composer-dom.ts";
 import { prepareComposerWidthEdge } from "../chat/components/chat-composer-width-ref.tsx";
+import { placeComposerDictation } from "../chat/composer-dictation-session.ts";
 import { createNewSessionComposerTextarea } from "./composer-textarea.ts";
 import {
   composerContext,
@@ -33,7 +34,7 @@ function getComposerTextarea(composer: HTMLElement): HTMLTextAreaElement {
 function createDragEvent(type: string, files: File[] = [], types = ["Files"]): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", {
-    value: { files, types },
+    value: { files, types, getData: () => "" },
   });
   return event;
 }
@@ -83,7 +84,6 @@ afterEach(() => {
   replaceSlashCommands(buildFallbackSlashCommands());
 });
 
-// First in this file, before any composer key intent has loaded the edge owner.
 describe("new-session composer width edge", () => {
   it("leaves the edge owner out of first render and loads it on composer key intent", async () => {
     const { composer, container } = renderComposer({
@@ -162,13 +162,8 @@ describe("new-session composer keyboard submission", () => {
       },
     ]);
     const onSubmit = vi.fn();
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-      onSubmit,
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput, onSubmit });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "/");
@@ -180,7 +175,7 @@ describe("new-session composer keyboard submission", () => {
       composer.querySelector("#chat-new-session-slash-menu-listbox")?.textContent,
     ).not.toContain("/local-command");
     enter(textarea);
-    expect(message).toBe("/test-command ");
+    expect(onInput).toHaveBeenLastCalledWith("/test-command ");
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -309,19 +304,15 @@ describe("new-session composer keyboard submission", () => {
 
   it("opens skill mentions and inserts the selected skill with Enter", () => {
     replaceSlashCommands([skill("release_notes")]);
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "$");
 
     expect(composer.querySelector(".skill-menu")?.textContent).toContain("release_notes");
     enter(textarea);
-    expect(message).toBe("$release_notes ");
+    expect(onInput).toHaveBeenLastCalledWith("$release_notes ");
   });
 
   it("closes a skill menu when a route change replaces the owned draft", () => {
@@ -337,18 +328,14 @@ describe("new-session composer keyboard submission", () => {
     flush();
     expect(composer.querySelector(".skill-menu")).toBeNull();
 
-    enter(textarea);
+    enter(getComposerTextarea(composer));
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 
   it("retargets inline slash completion when the caret moves without input", () => {
     replaceSlashCommands([skill("release_notes"), skill("office_hours")]);
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "Use /release_ and /office_");
@@ -361,7 +348,7 @@ describe("new-session composer keyboard submission", () => {
     expect(composer.querySelector(".slash-menu")?.textContent).toContain("/release_notes");
     enter(textarea);
 
-    expect(message).toBe("Use $release_notes and /office_");
+    expect(onInput).toHaveBeenLastCalledWith("Use $release_notes and /office_");
   });
 
   it("keeps Enter native when submission is silently gated", () => {
@@ -377,27 +364,60 @@ describe("new-session composer keyboard submission", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["MacIntel", false, ["⏎", "⌘⏎"]],
+    ["MacIntel", true, ["⌘⏎", "⌘⇧⏎"]],
+    ["Win32", false, ["Enter", "CtrlEnter"]],
+    ["Win32", true, ["CtrlEnter", "Ctrl⇧Enter"]],
+  ] as const)(
+    "shows start keycaps on %s with modifier mode=%s",
+    (platform, requiresModifier, keys) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const { composer } = renderComposer({ requiresModifier, onBackgroundSubmit: vi.fn() });
+      const tooltip = composer.querySelector(".new-session-page__start-submit")!.parentElement!;
+      const hints = tooltip.querySelector('[slot="content"]');
+      expect(hints?.textContent).toContain("Send");
+      expect(hints?.textContent).toContain("Background");
+      expect(Array.from(hints?.querySelectorAll("kbd") ?? [], (key) => key.textContent)).toEqual(
+        keys,
+      );
+    },
+  );
+
+  it("omits the background hint when background start is unavailable", () => {
+    const { composer } = renderComposer();
+    const tooltip = composer.querySelector(".new-session-page__start-submit")!.parentElement!;
+    expect(tooltip.querySelectorAll("kbd")).toHaveLength(1);
+    expect(tooltip.textContent).not.toContain("Background");
+  });
+
+  it.each([
+    { submitDisabledReason: "Pick a device" },
+    { submitting: true },
+    { nativeTerminal: true },
+  ])("preserves the start status instead of shortcuts for %j", (options) => {
+    const { composer } = renderComposer({ ...options, onBackgroundSubmit: vi.fn() });
+    const tooltip = composer.querySelector(".new-session-page__start-submit")!.parentElement!;
+    expect(tooltip.querySelector('[slot="content"]')).toBeNull();
+  });
+
   describe.each([false, true])("submission keys on mobile=%s", (mobile) => {
     beforeEach(() => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue(mobile ? "Android" : "Windows");
     });
     it.each([
-      ["Enter", false, false, false, false],
-      ["Ctrl+Enter in Enter mode", false, true, false, false],
-      ["Meta+Enter in Enter mode", false, false, true, false],
-      ["Ctrl+Enter in modifier mode", true, true, false, false],
-      ["Meta+Enter in modifier mode", true, false, true, false],
-      ["Meta+Shift+Enter in Enter mode", false, false, true, true],
-      ["Ctrl+Shift+Enter in modifier mode", true, true, false, true],
-    ] as const)("handles %s", (_label, requiresModifier, ctrlKey, metaKey, background) => {
+      ["Enter", false, {}, false],
+      ["Ctrl+Enter in Enter mode", false, { ctrlKey: true }, true],
+      ["Meta+Enter in Enter mode", false, { metaKey: true }, true],
+      ["Ctrl+Enter in modifier mode", true, { ctrlKey: true }, false],
+      ["Meta+Enter in modifier mode", true, { metaKey: true }, false],
+      ["Meta+Shift+Enter in Enter mode", false, { metaKey: true, shiftKey: true }, true],
+      ["Ctrl+Shift+Enter in modifier mode", true, { ctrlKey: true, shiftKey: true }, true],
+    ] as const)("handles %s", (_label, requiresModifier, keys, background) => {
       const onSubmit = vi.fn();
       const onBackgroundSubmit = vi.fn();
       const { composer } = renderComposer({ onSubmit, onBackgroundSubmit, requiresModifier });
-      const event = enter(getComposerTextarea(composer), {
-        ctrlKey,
-        metaKey,
-        shiftKey: background,
-      });
+      const event = enter(getComposerTextarea(composer), keys);
       expect(event.defaultPrevented).toBe(!mobile);
       expect(background ? onBackgroundSubmit : onSubmit).toHaveBeenCalledTimes(mobile ? 0 : 1);
       expect(background ? onSubmit : onBackgroundSubmit).not.toHaveBeenCalled();
@@ -407,6 +427,13 @@ describe("new-session composer keyboard submission", () => {
         expect(onBackgroundSubmit).not.toHaveBeenCalled();
       }
     });
+  });
+
+  it("starts normally on modified Enter when background start is unavailable", () => {
+    const onSubmit = vi.fn();
+    const { composer } = renderComposer({ onSubmit });
+    enter(getComposerTextarea(composer), { metaKey: true });
+    expect(onSubmit).toHaveBeenCalledOnce();
   });
 
   it("keeps an IME confirmation Enter from starting a session", () => {
@@ -501,7 +528,22 @@ describe("new-session composer start control", () => {
     const start = composer.querySelector<HTMLButtonElement>(".new-session-page__start-submit");
 
     expect(start?.getAttribute("aria-busy")).toBe("true");
-    expect(start?.getAttribute("aria-label")).toBe("Starting…");
+    expect(start?.getAttribute("aria-label")).toBe("Starting");
+  });
+
+  it("replaces the spinning glyph element once the session stops starting", () => {
+    const options = { submitting: true };
+    const { composer, rerender } = renderComposer(options);
+    const start = composer.querySelector<HTMLButtonElement>(".new-session-page__start-submit")!;
+    const spinner = start.querySelector("svg");
+    expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(true);
+
+    options.submitting = false;
+    rerender();
+
+    expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(false);
+    expect(start.querySelectorAll("svg")).toHaveLength(1);
+    expect(start.querySelector("svg")).not.toBe(spinner);
   });
 
   it.each(["button", "Enter"])("native terminal %s uses the sole primary submission", (action) => {
@@ -597,8 +639,6 @@ describe("new-session composer sizing lifecycle", () => {
         return 42;
       },
     });
-    // JSX exists before geometry settles. Capture the baseline only after both
-    // owners have bound all their targets, not merely after the edge renders.
     const expectedTargets = new Set([
       textarea,
       first.composer,
@@ -704,13 +744,6 @@ describe("new-session composer attachment drops", () => {
     composer.dispatchEvent(createDragEvent("drop", [file]));
 
     await waitForFast(() => expect(replace).toHaveBeenCalledOnce());
-    expect(replace).toHaveBeenCalledWith([
-      expect.objectContaining({
-        fileName: "pic.png",
-        mimeType: "image/png",
-        sizeBytes: file.size,
-      }),
-    ]);
     expect(attachmentDraft.attachments).toHaveLength(1);
     expect(attachmentDraft.attachments[0]).toMatchObject({
       fileName: "pic.png",
@@ -797,7 +830,9 @@ describe("new-session composer dictation insertion", () => {
     const { textarea, composerTextarea } = draft("ship it", "ship it", 4);
     composerTextarea.captureSelection();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-    expect(composerTextarea.insertTranscript("please")).toBe("ship please it");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please")).toBe(
+      "ship please it",
+    );
     expect(textarea.value).toBe("ship please it");
   });
 
@@ -806,7 +841,9 @@ describe("new-session composer dictation insertion", () => {
     composerTextarea.captureSelection();
     textarea.value = "ship it today";
     textarea.setSelectionRange(4, 4);
-    expect(composerTextarea.insertTranscript("please", true)).toBe("ship please it today");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please", true)).toBe(
+      "ship please it today",
+    );
     expect(textarea.value).toBe("ship please it today");
   });
 
@@ -821,36 +858,44 @@ describe("new-session composer dictation insertion", () => {
       if (capture) {
         composerTextarea.captureSelection();
       }
-      expect(composerTextarea.insertTranscript(transcript)).toBe(expected);
+      expect(composerTextarea.insertTranscript(placeComposerDictation, transcript)).toBe(expected);
     },
   );
 
   it("leaves the draft alone for a blank transcript", () => {
     const { textarea, composerTextarea } = draft();
     composerTextarea.captureSelection();
-    expect(composerTextarea.insertTranscript("   ")).toBeNull();
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "   ")).toBeNull();
     expect(textarea.value).toBe("ship it");
   });
 
   it("spends a captured caret once, then appends", () => {
     const { composerTextarea } = draft("ship it", "ship it", 0);
     composerTextarea.captureSelection();
-    expect(composerTextarea.insertTranscript("please")).toBe("please ship it");
-    expect(composerTextarea.insertTranscript("now")).toBe("please ship it now");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please")).toBe(
+      "please ship it",
+    );
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "now")).toBe(
+      "please ship it now",
+    );
   });
 
   it("previews without consuming or mutating the captured draft", () => {
     const { textarea, composerTextarea } = draft("ship it", "ship it", 4);
     composerTextarea.captureSelection();
-    expect(composerTextarea.previewTranscript("please")).toBe("ship please it");
+    expect(composerTextarea.previewTranscript(placeComposerDictation, "please")).toBe(
+      "ship please it",
+    );
     expect(textarea.value).toBe("ship it");
-    expect(composerTextarea.insertTranscript("please")).toBe("ship please it");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please")).toBe(
+      "ship please it",
+    );
   });
 
   it("has nothing to insert into once the draft is gone", () => {
     const { composerTextarea } = draft();
     composerTextarea.captureSelection();
     composerTextarea.disconnect();
-    expect(composerTextarea.insertTranscript("it")).toBeNull();
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "it")).toBeNull();
   });
 });

@@ -1,9 +1,3 @@
-// Real built Gateway proof for committed pairing updates followed by sessions.catalog.list.
-// node --import ./scripts/tsx.mjs scripts/perf/session-catalog-pairing-measure.ts \
-//   --entry /checkout/dist/entry.js --state-dir /fresh/synthetic-state --port 41842 --operations 200
-// Run each revision with a new state directory. This single-client owner-flow proof is not a
-// sustained Gateway stress test. Raw Prometheus snapshots retain handler/stage CPU and GC metrics;
-// histogram percentile upper bounds are distinct from exact client wall-time percentiles.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -118,7 +112,6 @@ try {
       stateDir,
       "both",
     );
-    // Avoid measuring repeated optional identity misses in this pairing-publication workload.
     await identities.loadOrCreateDeviceIdentityAsync({ env: fixture.env });
   } finally {
     await database.closeOpenClawStateDatabaseAsync();
@@ -225,7 +218,6 @@ const hostLoad: { at: number; load: number[]; freeMemory: number }[] = [];
 const sampleHost = () =>
   hostLoad.push({ at: Date.now(), load: os.loadavg(), freeMemory: os.freemem() });
 async function scrape(name: string) {
-  // Completed phase events drain asynchronously; keep scrape latency outside measured requests.
   await delay(250);
   const response = await fetch(`http://127.0.0.1:${port}/api/diagnostics/prometheus`, {
     signal: AbortSignal.timeout(10_000),
@@ -248,9 +240,7 @@ try {
       if (response.ok) {
         break;
       }
-    } catch {
-      /* Startup has not opened the listener yet. */
-    }
+    } catch {}
     assert(Date.now() < deadline, "Gateway startup timed out; inspect gateway-child.log");
     await delay(250);
   }
@@ -302,7 +292,6 @@ try {
       ) {
         return { elapsedMs, firstResponseMs, requests, pendingResponses };
       }
-      // A prepared page may be pending while refresh runs. Keep the same query/cache identity.
       assert(elapsedMs < 60_000, "Catalog did not publish the committed node label");
       await delay(1);
     }

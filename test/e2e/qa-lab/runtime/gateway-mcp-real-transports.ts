@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
-// QA Lab producer proves Gateway and MCP scenarios across real process and protocol boundaries.
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -543,7 +542,6 @@ async function runGatewaySmokeProof(options: ProducerOptions): Promise<string> {
   try {
     const gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       useRepoCli: true,
       transportBaseUrl: "http://127.0.0.1",
       controlUiEnabled: false,
@@ -601,7 +599,6 @@ async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise
     };
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       useRepoCli: true,
       transportBaseUrl: "http://127.0.0.1",
       controlUiEnabled: false,

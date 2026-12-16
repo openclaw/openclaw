@@ -3,9 +3,12 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { getFileLockProcessStartTime, getProcessStartTime } from "../shared/pid-alive.js";
 import { isLiveStateRead } from "../state/artifact-preserving-state-reads.js";
-import { readAgentDatabaseLeaseProvenance } from "../state/openclaw-agent-db-lease-provenance.js";
+import {
+  prepareAgentDatabaseLeaseProvenance,
+  readAgentDatabaseLeaseProvenance,
+} from "../state/openclaw-agent-db-lease-provenance.js";
 import type { OpenClawStateSchemaReadAdmission } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
@@ -23,16 +26,22 @@ import {
 } from "../state/openclaw-state-db.paths.js";
 import { startOpenClawStateLeaseHeartbeat } from "../state/openclaw-state-lease-heartbeat.js";
 import {
+  patchOpenClawStateLeasePayloadInTransaction,
   releaseOpenClawStateLeaseInTransaction,
-  updateOpenClawStateLeasePayloadInTransaction,
 } from "../state/openclaw-state-lease-store.js";
 import { captureOpenClawStateReadSource } from "../state/openclaw-state-read-worker.js";
 import type { OpenClawStateReadOutcome } from "../state/openclaw-state-read.types.js";
-import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "../state/openclaw-state-worker-context.js";
+import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
+import { isTruthyEnvValue } from "./env.js";
 import {
   classifyGatewayOwnerProcessNamespace,
   describeGatewayLockHolder,
+  GATEWAY_OWNER_HEARTBEAT_MS,
   GatewayLockNamespaceError,
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
@@ -49,15 +58,19 @@ import { sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
 import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
 import { retainSnapshotTempDirectory } from "./sqlite-readonly-location-cleanup.js";
 import type { AsyncPreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
-import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { prepareSqliteReadOnlyLocationAwaited } from "./sqlite-snapshot-source.js";
 import {
   runSqliteImmediateTransactionSync,
   runSqliteSingleStatementSync,
 } from "./sqlite-transaction.js";
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
+import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "./startup-migration-checkpoint.js";
-import { readStateLeaseProcessOwnerStatus } from "./state-lease-process-owner.js";
+import {
+  readSameNamespaceProcessOwnerStatus,
+  readStateLeaseProcessOwnerStatus,
+} from "./state-lease-process-owner.js";
 
 const log = createSubsystemLogger("gateway");
 
@@ -66,6 +79,7 @@ export type GatewayOwnerLease = {
   previousOwner?: GatewayOwnerLeaseIdentity;
   ready: Promise<void>;
   markListening: () => void;
+  publishExternalRestartReceipt: () => Promise<void>;
   release: () => Promise<void>;
 };
 
@@ -73,12 +87,24 @@ function resolveStoppedGatewayOwnerLease(previous: GatewayOwnerLeaseIdentity | u
   if (!previous) {
     return undefined;
   }
-  if (previous.state === "dead") {
+  if (
+    previous.state === "dead" ||
+    (previous.processNamespace === undefined &&
+      typeof previous.expiresAt === "number" &&
+      previous.expiresAt <= Date.now() &&
+      !isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF) &&
+      !isStatePostgres() &&
+      (process.platform === "linux" ||
+        (process.platform === "win32" &&
+          previous.host === hostname() &&
+          readSameNamespaceProcessOwnerStatus(previous) === "dead")))
+  ) {
     return previous;
   }
   const namespace = classifyGatewayOwnerProcessNamespace(previous.processNamespace, {
     ownerHost: previous.host,
     machineIdentity: previous.machineIdentity,
+    readGatewayHeartbeat: () => previous.heartbeatAt,
   });
   if (namespace === "dead") {
     return previous;
@@ -91,7 +117,6 @@ function resolveStoppedGatewayOwnerLease(previous: GatewayOwnerLeaseIdentity | u
   );
 }
 
-/** Physical custody alone must not bypass a fresh, unverifiable lease. */
 export async function assertGatewayOwnerLeaseStopped(
   env: NodeJS.ProcessEnv,
   owner: StateDatabaseSchemaLease,
@@ -130,13 +155,11 @@ export async function assertGatewayOwnerLeaseStopped(
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> =>
     (closing ??= (async () => {
-      // Read failure belongs to the caller; cleanup must still retire its native task.
       await read?.catch(() => undefined);
       await transport.startClose();
       releaseSnapshot?.();
       releaseSnapshot = undefined;
       if (prepared) {
-        // Disposable cleanup warnings and retries belong to the snapshot owner.
         await prepared.cleanupAsync();
         prepared = undefined;
       }
@@ -155,7 +178,6 @@ export async function assertGatewayOwnerLeaseStopped(
     if (schemaMaintenance && !isStatePostgres() && !isLiveStateRead()) {
       prepared = await prepareSqliteReadOnlyLocationAwaited(pathname, {
         signal,
-        // Offline custody follows restored files; cached read admission can retain the old inode.
         expectedSourceIdentity: readDatabasePathIdentitySync(pathname),
         reuse: true,
       });
@@ -167,7 +189,6 @@ export async function assertGatewayOwnerLeaseStopped(
     read = transport.startRead(
       {
         context,
-        // Gateway credential preparation uses live reads; offline repair preserves artifacts.
         location: prepared?.location ?? pathname,
         snapshotRoot: prepared?.cleanupRoot,
         checkFreshAdmission: false,
@@ -217,7 +238,6 @@ export function readGatewayOwnerLease(
   params: {
     env?: NodeJS.ProcessEnv;
     port?: number;
-    /** Mutation admission must not inherit a discovery snapshot. */
     current?: boolean;
     openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;
   } = {},
@@ -227,7 +247,6 @@ export function readGatewayOwnerLease(
   if (!params.current && !params.openStateSchemaReadAdmission) {
     return withExistingOpenClawStateDatabaseReadOnly(operation, { env: params.env });
   }
-  // Reading the current lease needs no write authority, even when its owner is unknown.
   const allowNativeRead =
     !isStatePostgres() && !params.openStateSchemaReadAdmission && !isArtifactPreservingStateRead()
       ? true
@@ -239,7 +258,6 @@ export function readGatewayOwnerLease(
       params.openStateSchemaReadAdmission,
     );
   } catch (error) {
-    // SQLITE_READONLY_ROLLBACK needs private recovery; cleanup aggregates must still fail.
     if (!allowNativeRead || isLiveStateRead() || sqliteExtendedResultCode(error) !== 776) {
       throw error;
     }
@@ -247,7 +265,6 @@ export function readGatewayOwnerLease(
   }
 }
 
-/** Descriptive inspection awaits the existing read owner instead of blocking native lifecycle guards. */
 export async function readGatewayOwnerLeaseAsync(
   params: { env?: NodeJS.ProcessEnv; port?: number; signal?: AbortSignal } = {},
 ): Promise<GatewayOwnerLeaseIdentity | undefined> {
@@ -274,7 +291,6 @@ export async function readGatewayOwnerLeaseAsync(
     );
   const reply = await (live ? read(true) : withArtifactPreservingStateReads(read)).catch(
     (error: unknown) => {
-      // Only hot-journal recovery needs a private source; cleanup failures must still fail.
       if (!live || isLiveStateRead() || sqliteExtendedResultCode(error) !== 776) {
         throw error;
       }
@@ -290,7 +306,6 @@ export async function readGatewayOwnerLeaseAsync(
     : undefined;
 }
 
-/** Publish only while the caller holds the Gateway lifecycle coordinator. */
 export function acquireGatewayOwnerLease(params: {
   env?: NodeJS.ProcessEnv;
   port: number;
@@ -307,13 +322,13 @@ export function acquireGatewayOwnerLease(params: {
     host: hostname(),
     processNamespace: readGatewayLockProcessNamespace(),
     machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
-    // Retry the native self lookup with its full Windows budget before publication.
     startedAt:
       getFileLockProcessStartTime(process.pid, env) ??
       getFileLockProcessStartTime(process.pid, env),
   };
   const payload = {
     owner: processOwner,
+    pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
     port: params.port,
     mode: params.mode,
     supervisor: params.supervisor,
@@ -325,8 +340,6 @@ export function acquireGatewayOwnerLease(params: {
   ) =>
     withOpenClawStateStartupMigrationCheckpointDatabase(
       (db) =>
-        // Compound operations join the admitted owner's transaction; native
-        // checkpoint bootstrap still needs its own envelope here.
         db.isTransaction
           ? mutate(db)
           : operation === "release"
@@ -381,15 +394,13 @@ export function acquireGatewayOwnerLease(params: {
   let warned = false;
   const ready = (async () => {
     try {
-      // Start outside the write transaction so the worker never retains its lifecycle gate.
       heartbeat = startOpenClawStateLeaseHeartbeat({
         path: databasePath,
         identity,
         leaseMs: STARTUP_MIGRATION_LEASE_TTL_MS,
         acquiredAt: expiresAt - STARTUP_MIGRATION_LEASE_TTL_MS,
         expiresAt,
-        // Heartbeat age is diagnostic; process evidence, not age, governs recovery.
-        heartbeatMs: Math.floor(STARTUP_MIGRATION_LEASE_TTL_MS / 3),
+        heartbeatMs: GATEWAY_OWNER_HEARTBEAT_MS,
         ...(processOwner.startedAt === null
           ? { processOwner: { identity: processOwner, env: resolveDiagnosticProcessEnv(env) } }
           : {}),
@@ -404,7 +415,7 @@ export function acquireGatewayOwnerLease(params: {
       constructionFailure = { error };
       throw error;
     }
-    await heartbeat.ready;
+    await Promise.all([heartbeat.ready, prepareAgentDatabaseLeaseProvenance()]);
   })();
   let released = false;
   return {
@@ -414,38 +425,50 @@ export function acquireGatewayOwnerLease(params: {
     markListening() {
       mutateLease("listening", (db) => {
         custody?.assertCurrent();
-        // A heartbeat can repair an initially unavailable process start time.
-        const startedAt =
-          processOwner.startedAt ?? readGatewayOwnerLeaseFromDatabase(db)?.startedAt ?? null;
-        const updated = updateOpenClawStateLeasePayloadInTransaction(
-          db,
-          identity,
-          JSON.stringify({
-            ...payload,
-            owner: { ...processOwner, startedAt },
-            listeningAt: Date.now(),
-            // Listening follows startup admission. Peers trust this live owner of the exact file.
-            stateDatabaseProvenance: readAgentDatabaseLeaseProvenance(databasePath),
-          }),
-        );
+        const updated = patchOpenClawStateLeasePayloadInTransaction(db, identity, {
+          listeningAt: Date.now(),
+          stateDatabaseProvenance: readAgentDatabaseLeaseProvenance(databasePath),
+        });
         if (!updated) {
           throw new Error("Gateway owner changed before listening publication");
         }
       });
+    },
+    async publishExternalRestartReceipt() {
+      const context = captureOpenClawStateWorkerContext({ env, path: databasePath });
+      const assertOwner = await custody?.prepareAccess(context);
+      const assertCurrent = () => {
+        context.admission.assertCurrent();
+        assertOwner?.();
+      };
+      const input = { owner: identity.owner, externalRestartReceipt: randomUUID() };
+      const updated = await runOpenClawStateWorkerOperation(
+        context,
+        (scope) => scope.execute({ type: "restartLifecycle.publishExternalRestartReceipt", input }),
+        {
+          existingOnly: true,
+          signal: custody?.signal,
+          assertCurrent,
+          createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [databasePath]),
+        },
+      );
+      if (!updated) {
+        throw new Error("Gateway owner lease unavailable for external restart acknowledgement");
+      }
     },
     async release() {
       if (released) {
         return;
       }
       if (constructionFailure) {
-        // Construction did not return cleanup custody; keep the physical owner held.
         throw new Error("Gateway owner heartbeat cleanup could not be confirmed", {
           cause: constructionFailure.error,
         });
       }
       await heartbeat?.stop();
       try {
-        // Lost custody may join its worker, but cannot mutate the recorded lease.
+        const assertCurrent = await custody?.prepareAccess();
+        assertCurrent?.();
         if (!custody?.signal.aborted) {
           mutateLease("release", (db) => {
             releaseOpenClawStateLeaseInTransaction(db, identity);

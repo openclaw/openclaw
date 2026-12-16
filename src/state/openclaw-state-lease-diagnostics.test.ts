@@ -17,6 +17,10 @@ import {
   runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 import { acquireOpenClawStateLease } from "./openclaw-state-lease-acquisition.js";
+import {
+  createLeaseHeartbeatState,
+  leaseHeartbeatState,
+} from "./openclaw-state-lease-heartbeat-shared.js";
 import { releaseOpenClawStateLease } from "./openclaw-state-lease-storage.js";
 import {
   acquireOpenClawStateLeaseInTransaction,
@@ -84,12 +88,16 @@ function leaseFixture(beforeCommit = () => {}) {
     ({ db: connection }) => acquireOpenClawStateLeaseInTransaction(connection, identity, 30_000),
     { database, env },
   );
-  const admission = createSqliteWorkerOperationAdmission((request, grant) => {
-    if (request.stage === "commit") {
-      beforeCommit();
-    }
-    grant();
-  });
+  const observation = createLeaseHeartbeatState();
+  const admission = createSqliteWorkerOperationAdmission(
+    (request, grant) => {
+      if (request.stage === "commit") {
+        beforeCommit();
+      }
+      grant();
+    },
+    { kind: "state-lease-expiry", identity, observation: observation.buffer },
+  );
   vi.spyOn(Atomics, "wait").mockImplementation(() => {
     admission.service();
     return "ok";
@@ -106,8 +114,46 @@ function leaseFixture(beforeCommit = () => {}) {
         ),
       ),
     );
-  return { env, database, db, identity, admission, release };
+  return { env, database, db, identity, admission, release, observation };
 }
+
+it.each(["transaction", "commit"] as const)(
+  "rolls back lease renewal when the host stalls at %s admission",
+  async (delayedStage) => {
+    const { env, database, identity, admission, observation } = leaseFixture();
+    using peer = new DatabaseSync(database.path);
+    peer.exec("PRAGMA busy_timeout=0");
+    let now = process.hrtime.bigint();
+    vi.spyOn(process.hrtime, "bigint").mockImplementation(() => now);
+    admission.observeRequests(({ stage }) => {
+      if (stage === delayedStage) {
+        now += 1_000_000_000n;
+      }
+    });
+    const renew = () =>
+      runWithSqliteWorkerStateContext({ environment: env }, () =>
+        withSqliteWorkerOperationAdmission(admission, () =>
+          executeOpenClawStateLeaseCommand(
+            {
+              type: "stateLease.renew",
+              input: { identity, operationLabel: "state.lease", leaseMs: 60_000 },
+            },
+            database,
+          ),
+        ),
+      );
+    try {
+      const original = readOpenClawStateLease(peer, identity);
+      expect(renew).toThrow(expect.objectContaining({ code: "admission-timeout" }));
+      peer.exec("BEGIN IMMEDIATE; COMMIT");
+      expect(readOpenClawStateLease(peer, identity)).toEqual(original);
+      expect(observation[leaseHeartbeatState.expiresAt]).toBe(0n);
+    } finally {
+      await admission.finish();
+      await closeOpenClawStateDatabaseAsync();
+    }
+  },
+);
 
 it.each(["native", "existing", "worker"] as const)(
   "keeps %s lease try-locks quiet without hiding ordinary transaction contention",
@@ -144,7 +190,7 @@ it.each(["native", "existing", "worker"] as const)(
       release();
       expect(readOpenClawStateLease(peer, identity)).toBeUndefined();
     } finally {
-      admission.finish();
+      await admission.finish();
       peer.close();
       await closeOpenClawStateDatabaseAsync();
     }
@@ -196,7 +242,7 @@ it.each([
       }
       expect(readOpenClawStateLease(db, identity)?.owner).toBe(expectedOwner);
     } finally {
-      admission.finish();
+      await admission.finish();
       await closeOpenClawStateDatabaseAsync();
     }
   },

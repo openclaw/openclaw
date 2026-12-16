@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneCodegenTransform } from "../../scripts/lib/bun-standalone-codegen.mjs";
@@ -21,16 +21,20 @@ const program = {
 };
 
 describe("standalone fixed code generation", () => {
-  it.skipIf(process.platform === "win32").each(["//#region", "//"])(
+  it.skipIf(process.platform === "win32").each(["//#region", "//", "//!"])(
     "captures remaining static programs (%s)",
     (label) => {
+      const marker = label === "//!" ? label : `${label} `;
       const root = fs.realpathSync(dirs.make("standalone-capture-"));
       const runtimeRoot = path.join(root, "runtime");
       const dist = path.join(runtimeRoot, "dist");
       fs.mkdirSync(path.join(dist, "worker"), { recursive: true });
       const sources = [
         ["staged-inputs", "src/media/staged-inputs.ts"],
-        ["workspace-manifest", "src/gateway/worker-environments/workspace-path-exclusions.ts"],
+        [
+          "workspace-path-exclusions",
+          "src/gateway/worker-environments/workspace-path-exclusions.ts",
+        ],
         ["workspace-hash-memo", "src/gateway/worker-environments/workspace-hash-memo.ts"],
         ["workspace-seed-retention", "src/worker/workspace-seed-retention.ts"],
       ].map(([name, owner], index) => {
@@ -38,7 +42,7 @@ describe("standalone fixed code generation", () => {
         fs.writeFileSync(
           filename,
           `import { compileFunction } from "node:vm";
-${label} ${owner}
+${marker}${owner}
 const SOURCE${index} = "const offset = ${index + 1};";
 export const run = compileFunction(\`\${SOURCE${index}}\nreturn value + offset + ${index};\`, ["value"]);`,
         );
@@ -46,7 +50,7 @@ export const run = compileFunction(\`\${SOURCE${index}}\nreturn value + offset +
       });
       fs.writeFileSync(
         path.join(dist, "workspace-manifest-script.runtime-fixture.mjs"),
-        `${label} src/gateway/worker-environments/workspace-manifest-script.runtime.ts\nexport function run() { return 99; }\n`,
+        `${marker}src/gateway/worker-environments/workspace-manifest-script.runtime.ts\nexport function run() { return 99; }\n`,
       );
       const receiver = path.join(dist, "worker/workspace-rsync-receiver.mjs");
       fs.writeFileSync(
@@ -54,7 +58,7 @@ export const run = compileFunction(\`\${SOURCE${index}}\nreturn value + offset +
         `import { compileFunction } from "node:vm";
 const REMOTE_WORKSPACE_ACCEPTED_RSYNC_RECEIVER_JS = "return 41;";
 const REMOTE_WORKSPACE_RSYNC_RECEIVER_JS = "return 42;";
-${label} src/worker/workspace-rsync-receiver.ts
+${marker}src/worker/workspace-rsync-receiver.ts
 export const select = (accepted) => compileFunction(accepted ? REMOTE_WORKSPACE_ACCEPTED_RSYNC_RECEIVER_JS : REMOTE_WORKSPACE_RSYNC_RECEIVER_JS, ["require"]);`,
       );
       const driver = path.join(root, "capture.mjs");
@@ -169,6 +173,49 @@ export const dynamic = (source) => compileFunction(source, []);`;
     } else {
       expect(() => vm.runInNewContext(`'use strict'; ${result.contents}`, { Error })).toThrow();
     }
+  });
+
+  it.each([false, true])(
+    "keeps LinkeDOM style access while avoiding Bun AOT's computed self getter crash (%s)",
+    async (aot) => {
+      const filename = fileURLToPath(import.meta.resolve("linkedom/worker"));
+      const source = fs.readFileSync(filename, "utf8");
+      const { contents } = createStandaloneCodegenTransform({
+        programs: [],
+        parse,
+        aot,
+        programModule: undefined,
+      }).transform({ filename, contents: source });
+      expect(/get\s*\[PRIVATE\]/.test(contents)).toBe(!aot);
+
+      const copy = path.join(dirs.make("standalone-linkedom-"), "worker.mjs");
+      fs.writeFileSync(copy, contents);
+      const { parseHTML } = await import(pathToFileURL(copy).href);
+      const { document } = parseHTML('<p style="color: red">text</p>');
+      const { style } = document.querySelector("p");
+      style.setProperty("margin", "1px");
+      style.removeProperty("color");
+      expect(style.getPropertyValue("margin")).toBe("1px");
+      expect([...style]).toEqual(["margin"]);
+      expect(document.querySelector("p").outerHTML).toBe('<p style="margin:1px">text</p>');
+    },
+  );
+
+  it("installs rewritten self getters before static fields read them", () => {
+    const { contents } = createStandaloneCodegenTransform({
+      programs: [],
+      parse,
+      aot: true,
+      programModule: undefined,
+    }).transform({
+      filename: "singleton.mjs",
+      contents: `const SELF = Symbol("self");
+class Singleton { static instance = new Singleton(); self = this[SELF]; get [SELF]() { return this; } }`,
+    });
+    expect(contents).not.toContain("get [SELF]");
+    expect(vm.runInNewContext(`${contents}; Singleton.instance.self === Singleton.instance`)).toBe(
+      true,
+    );
   });
 
   it("only disables TypeBox acceleration in AOT mode", () => {

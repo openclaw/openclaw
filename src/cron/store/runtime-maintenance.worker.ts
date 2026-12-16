@@ -20,7 +20,6 @@ import {
   repairCronRuntimeAuthorityRows,
 } from "./runtime-authority-store.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
-import { mutateCronRuntimeRowsInDatabase } from "./runtime-rows.kernel.js";
 import type {
   CronRuntimeMutationContracts,
   CronRuntimeWorkerOperations,
@@ -30,8 +29,6 @@ export function maintainCronRunHistoryInWorker(
   database: OpenClawStateDatabase,
   input: { snapshot: CronRuntimeMutationContracts["cron.maintainHistory"]["snapshot"] },
 ): CronRuntimeWorkerOperations["cron.maintainHistory"]["output"] {
-  // Planning facts decide this sweep; retained payloads load below only for runs it reconciles,
-  // so a large history is never materialized whole in the heap-limited worker.
   const records = readCronRunRecordsInDatabase(database.db, undefined, undefined, {
     planningOnly: true,
   });
@@ -70,11 +67,6 @@ export function maintainCronRunHistoryInWorker(
   );
 }
 
-/**
- * Reconciliation copies the reconciled row's own payload, or that of its recovery candidate, which
- * shares the row's exact job and run identity. Load full payloads for exactly those rows, by task
- * id, and replan on them; every other row keeps its planning projection.
- */
 function planWithReconciliationPayloads(
   db: EngineConnection,
   records: readonly CronRunRecord[],
@@ -160,6 +152,7 @@ export function scheduleUnownedCronJobsInWorker(
           outcome.changed = true;
         }
       }
+      loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs: outcome.jobs });
       return { outcome };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
@@ -201,40 +194,5 @@ export function recordCronFailureAlertOutcomeInWorker(
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
     { operationLabel: "cron.failure-alert-outcome" },
-  );
-}
-
-export function recordCronFailureRepairSettlementInWorker(
-  database: OpenClawStateDatabase,
-  input: CronRuntimeWorkerOperations["cron.recordFailureRepairSettlement"]["input"],
-): CronRuntimeWorkerOperations["cron.recordFailureRepairSettlement"]["output"] {
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const committed = mutateCronRuntimeRowsInDatabase<
-        CronRuntimeMutationContracts["cron.recordFailureRepairSettlement"]["outcome"]
-      >({
-        database: db,
-        storeKey: input.storeKey,
-        jobIds: new Set([input.jobId]),
-        mutate({ jobs }) {
-          const job = jobs.get(input.jobId);
-          const repair = job?.state.failureAlertIncident?.repair;
-          if (
-            !job ||
-            !repair ||
-            repair.alerted ||
-            repair.atMs !== input.repairAtMs ||
-            job.state.lastFailureNotificationId !== input.repairId
-          ) {
-            return { value: {} };
-          }
-          repair.settledAtMs = input.settledAtMs;
-          return { upsertJobIds: [job.id], value: { job } };
-        },
-      });
-      return { outcome: committed.value };
-    },
-    { database, path: database.path, env: getSqliteWorkerStateContext().environment },
-    { operationLabel: "cron.failure-repair-settlement" },
   );
 }

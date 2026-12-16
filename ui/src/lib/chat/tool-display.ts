@@ -1,11 +1,12 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import SHARED_TOOL_DISPLAY_JSON from "../../../../apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" with { type: "json" };
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   resolveToolDetailForArgs,
   type ToolDisplaySpec,
 } from "../../../../src/agents/tool-display-common.js";
+import { TOOL_DISPLAY_CONFIG } from "../../../../src/agents/tool-display-detail-config.js";
 import type { ToolDetailMode } from "../../../../src/agents/tool-display-exec.js";
+import { shortenHomePath } from "../path-display.ts";
 import { resolveToolDisplayIdentity } from "./tool-display-identity.ts";
 
 type ToolDisplay = {
@@ -15,15 +16,8 @@ type ToolDisplay = {
   detail?: string;
 };
 
-const FALLBACK = SHARED_TOOL_DISPLAY_JSON.fallback;
-const TOOL_MAP: Record<string, ToolDisplaySpec> = SHARED_TOOL_DISPLAY_JSON.tools;
-
-function shortenHomeInString(input: string): string {
-  // Browser-safe home shortening: avoid importing Node-only helpers (keeps Vite builds working in Docker/CI).
-  return input
-    .replace(/^\/(?:Users|home)\/[^/]+(\/|$)/, "~$1")
-    .replace(/^[A-Za-z]:\\Users\\[^\\]+(\\|$)/i, "~$1");
-}
+const FALLBACK = TOOL_DISPLAY_CONFIG.fallback;
+const TOOL_MAP: Record<string, ToolDisplaySpec> = TOOL_DISPLAY_CONFIG.tools;
 
 export function resolveToolDisplay(params: {
   name?: string;
@@ -45,7 +39,7 @@ export function resolveToolDisplay(params: {
   });
 
   if (detail) {
-    detail = shortenHomeInString(detail);
+    detail = shortenHomePath(detail);
   }
 
   return {

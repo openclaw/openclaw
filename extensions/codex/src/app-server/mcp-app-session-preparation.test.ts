@@ -9,14 +9,18 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
   start: vi.fn(),
   bundle: vi.fn(),
+  warn: vi.fn(),
   assert: vi.fn(),
   request: vi.fn(),
   ensure: vi.fn(),
   retain: vi.fn(),
   rollback: vi.fn(),
 }));
-vi.mock("openclaw/plugin-sdk/agent-harness-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
   loadCodexBundleMcpThreadConfig: mocks.bundle,
+  embeddedAgentLog: { warn: mocks.warn },
+  formatErrorMessage: (error: unknown) => String(error),
 }));
 // mock-isolation: Thread preparation supplies a fixed user-MCP patch without live runtime setup.
 vi.mock("openclaw/plugin-sdk/codex-mcp-projection", () => ({
@@ -58,24 +62,29 @@ vi.mock("./shared-client.js", () => ({
 vi.mock("./thread-lifecycle-run.js", () => ({ startOrResumeThread: mocks.start }));
 vi.mock("./session-binding.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-binding.js")>()),
-  sessionBindingIdentity: () => ({ sessionId: "session" }),
+  sessionBindingIdentity: (input: { sessionId: string }) => ({
+    kind: "session",
+    agentId: "main",
+    sessionId: input.sessionId,
+  }),
   resolveCodexSessionBinding: async () => ({
     binding: undefined,
     authority: { assertLegacyCurrent: mocks.assert },
     release: vi.fn(),
   }),
 }));
+// mock-isolation: Subscription retention is observed without a live app-server runtime.
 vi.mock("./thread-ownership.js", () => ({
-  isSameCodexAppServerThreadOwner: () => true,
   retainCodexAppServerBindingSubscription: mocks.retain,
   rollbackCodexAppServerBindingSubscription: mocks.rollback,
 }));
+let session = 0;
 function fixture() {
   const preparation: AgentHarnessSessionPreparationV1 = {
     version: 1,
     purpose: "mcp-app",
     params: {
-      sessionId: "session",
+      sessionId: `session-${++session}`,
       sessionKey: "agent:main:app",
       runId: "session-preparation",
       workspaceDir: "/workspace",
@@ -102,14 +111,9 @@ function fixture() {
     },
     run: async (operation) => operation(),
   };
-  const read = () => (mocks.start.mock.calls.length > 0 ? thread : undefined);
   return {
     preparation,
-    bindingStore: {
-      read,
-      readAsync: async () => read(),
-      withLease: async (_identity: unknown, operation: () => Promise<unknown>) => operation(),
-    } as unknown as CodexAppServerBindingStore,
+    bindingStore: {} as CodexAppServerBindingStore,
     assertCurrent: mocks.assert,
   };
 }
@@ -120,6 +124,8 @@ beforeEach(() => {
     request: mocks.request,
     getServerVersion: () => "1",
     getRuntimeIdentity: () => undefined,
+    addCloseHandler: () => () => undefined,
+    addNotificationHandler: () => () => undefined,
   });
   mocks.bundle.mockResolvedValue({
     configPatch: { mcp_servers: { demo: { command: "fixture" } } },
@@ -154,7 +160,7 @@ describe("cold native MCP App session preparation", () => {
   });
   it("rolls back an unretained cold subscription", async () => {
     mocks.retain.mockResolvedValue(false);
-    await expect(prepareCodexMcpAppSession(fixture())).rejects.toThrow("ownership changed");
+    await expect(prepareCodexMcpAppSession(fixture())).rejects.toThrow("could not be retained");
     expect(mocks.rollback).toHaveBeenCalledWith(expect.anything(), "native-thread", false);
   });
   it.each(["non-JSON configuration", "revoked authority"])(

@@ -46,7 +46,6 @@ type ActiveRequest = {
   holdForHumanInput: () => () => void;
 };
 
-/** Typed adaptation only. The containing session owns connection, admission and cleanup. */
 export function createNativeMcpClientBridge(params: {
   client: Client;
   transport: Transport;
@@ -84,7 +83,6 @@ export function createNativeMcpClientBridge(params: {
   };
 
   const callbackOwner = () => {
-    // Legacy callbacks have no portable parent id. Never guess between callers.
     if (active.size !== 1) {
       throw new ProtocolError(
         ProtocolErrorCode.InvalidRequest,
@@ -116,7 +114,6 @@ export function createNativeMcpClientBridge(params: {
   if (params.context.capabilities.roots) {
     const roots = params.context.roots;
     client.setRequestHandler("roots/list", (_request, extra) => {
-      // Roots belong to this capability context even when no operation is active.
       params.signal.throwIfAborted();
       assertOpen();
       extra.mcpReq.signal.throwIfAborted();
@@ -163,7 +160,6 @@ export function createNativeMcpClientBridge(params: {
     }
     for (const view of targets) {
       try {
-        // Retirement revokes authority first; its terminal fact still reaches borrowers.
         if (event.kind !== "closed") {
           view.assertCurrent();
         }
@@ -184,7 +180,6 @@ export function createNativeMcpClientBridge(params: {
       return;
     }
     if (value.method === "notifications/elicitation/complete") {
-      // URL completion can arrive after the initiating request, or during another view's work.
       const owner = urlElicitations.get(value.params.elicitationId);
       urlElicitations.delete(value.params.elicitationId);
       if (owner) {
@@ -253,7 +248,6 @@ export function createNativeMcpClientBridge(params: {
             let retirement: Promise<void> | undefined;
             const onAbort = () => {
               if (client.getProtocolEra() === "legacy") {
-                // Cancelled legacy work can still emit callbacks with no portable parent id.
                 retirement ??= params.retire();
                 void retirement.catch(() => undefined);
               }
@@ -372,11 +366,10 @@ export function createNativeMcpClientBridge(params: {
         ),
       callTool: async (input, options) => {
         if (params.transportType === "stdio") {
-          // Keep dispatch-time catalog validation through every continuation.
           const validateResult = params.validatorForCall(input.name);
           return flow("tools/call", input, CallToolResultSchema, options, validateResult);
         }
-        // The SDK lacks a manual-result callTool overload; HTTP retains its header mirroring.
+        params.validatorForCall(input.name);
         return {
           kind: "complete",
           result: await run(options, (request) => client.callTool(input, request)),
@@ -394,7 +387,6 @@ export function createNativeMcpClientBridge(params: {
     };
     return {
       protocol,
-      // Bind operation callbacks before initialization starts.
       initialize: <T>(runInitialize: () => Promise<T>) =>
         run({ signal: viewSignal, assertCurrent: view.assertCurrent }, runInitialize),
       async detach() {

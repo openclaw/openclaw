@@ -53,8 +53,8 @@ describe("google provider plugin hooks", () => {
         modelId: "gemini-3.1-pro-preview",
       } as never),
     ).toEqual({
+      preserveSignedThinkingBeforeCompaction: true,
       sanitizeMode: "full",
-      appendOnlyRuntimeContext: false,
       sanitizeToolCallIds: true,
       toolCallIdMode: "strict",
       sanitizeThoughtSignatures: {
@@ -143,7 +143,6 @@ describe("google provider plugin hooks", () => {
 
   it("resolves Google Vertex ADC auth evidence to the config marker", () => {
     const lifetime = createFixtureLifetime();
-    // Join the whole body before removing ADC inputs, including after a test timeout.
     onTestFinished(() => lifetime.cleanup());
     return lifetime.run(async () => {
       const tempDir = lifetime.createTempDir("openclaw-google-vertex-config-key-");
@@ -188,7 +187,6 @@ describe("google provider plugin hooks", () => {
 
   it("prefers relocated Google Cloud SDK ADC over the home fallback", () => {
     const lifetime = createFixtureLifetime();
-    // Join the whole body before removing ADC inputs, including after a test timeout.
     onTestFinished(() => lifetime.cleanup());
     return lifetime.run(async () => {
       const tempDir = lifetime.createTempDir("openclaw-google-vertex-cloud-sdk-");
@@ -370,7 +368,7 @@ describe("google provider plugin hooks", () => {
       modelId: "gemini-2.5-flash",
     } as never);
 
-    expect(gemini3Profile?.levels).toEqual(levels(["off", "low", "adaptive", "high"]));
+    expect(gemini3Profile?.levels).toEqual(levels(["off", "low", "medium", "adaptive", "high"]));
     expect(gemini25Profile?.levels).toEqual(
       levels(["off", "minimal", "low", "medium", "adaptive", "high"]),
     );

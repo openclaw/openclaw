@@ -4,7 +4,10 @@ import type {
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { buildOpenAICompatibleLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
+import {
+  resolveMergedModelProviderConfig,
+  type ProviderCatalogContext,
+} from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -30,7 +33,6 @@ function createBasetenThinkingWrapper(
 ): ProviderWrapStreamFnContext["streamFn"] {
   const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
-    // Standalone completions use dispatch aliases; the source API owns wire policy.
     if (model.provider !== "baseten" || (ctx.sourceApi ?? model.api) !== "openai-completions") {
       return underlying(model, context, options);
     }
@@ -55,7 +57,6 @@ function createBasetenThinkingWrapper(
       options?.reasoning ??
       (ctx.thinkingLevel === "adaptive" ? "max" : ctx.thinkingLevel) ??
       (optIn ? "off" : undefined);
-    // Resolve before serialization so scalar effort agrees with the opt-in toggle.
     return streamWithPayloadPatch(
       underlying,
       model,
@@ -67,14 +68,11 @@ function createBasetenThinkingWrapper(
           normalizedModelId === "deepseek-ai/deepseek-v4-pro" ||
           normalizedModelId === "deepseek-ai/deepseek-v4-pro-0813"
         ) {
-          // DeepSeek defaults on; only explicit off may remove required replay metadata.
           normalizeOpenAICompatibleReasoningReplay(payload, {
             thinkingEnabled: thinkingLevel !== "off",
             stripAssistantMessagesOnly: true,
             replaceNullReasoningContent: true,
           });
-          // The current Pro endpoint requires this envelope whenever scalar effort is present,
-          // and rejects an enabled envelope next to effort "none".
           if (
             normalizedModelId === "deepseek-ai/deepseek-v4-pro-0813" &&
             payload.reasoning_effort !== undefined
@@ -141,16 +139,25 @@ export default defineSingleProviderPluginEntry({
         if (!apiKey) {
           return null;
         }
+        const configuredBaseUrl = resolveMergedModelProviderConfig(
+          ctx.config,
+          PROVIDER_ID,
+        )?.baseUrl?.trim();
+        const providerConfig = {
+          ...buildStaticBasetenProvider(),
+          ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
+        };
         if (!discoveryApiKey) {
-          return { provider: { ...buildStaticBasetenProvider(), apiKey } };
+          return { provider: { ...providerConfig, apiKey } };
         }
         return await buildOpenAICompatibleLiveProviderCatalog({
           discoveryMode: "strict",
           providerId: PROVIDER_ID,
-          providerConfig: buildStaticBasetenProvider(),
+          providerConfig,
           apiKey,
           discoveryApiKey,
           profileId,
+          signal: ctx.signal,
           modelDiscovery: {
             timeoutMs: 10_000,
             ttlMs: 5 * 60 * 1000,

@@ -60,8 +60,6 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
           : undefined,
     };
   };
-  // A review token is useful only alongside the complete capability review.
-  // Keep the publication outcome, but omit oversized details as a whole.
   return jsonResult({
     ok: payload.ok !== false,
     restartRequired: typeof restartRequired === "boolean" ? restartRequired : undefined,
@@ -127,11 +125,9 @@ export function createPluginsTool(options?: {
   sessionId?: string;
   runId?: string;
   onYield?: SessionsYieldCallback;
-  senderIsOwner?: boolean;
 }): AnyAgentTool {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   let operation = options?.runId ? findSessionControllerOperationByRunId(options.runId) : undefined;
-  // Callers without a run ID capture only a unique current owner, never a later replacement.
   if (options?.runId === undefined && options?.sessionId) {
     const current = resolveReplyRunForCurrentSessionId(options.sessionId);
     operation = current.kind === "one" ? current.operation : undefined;
@@ -267,12 +263,14 @@ export function createPluginsTool(options?: {
         const matching = inventory.plugins.filter(
           (plugin) =>
             !query ||
-            [plugin.id, plugin.name, plugin.description].some((value) =>
+            [plugin.id, plugin.packageName, plugin.name, plugin.description].some((value) =>
               value?.toLowerCase().normalize("NFC").includes(query),
             ),
         );
         return pluginsToolResult({
-          plugins: matching.slice(0, 20).map(({ id, state, version }) => ({ id, state, version })),
+          plugins: matching
+            .slice(0, 20)
+            .map(({ id, packageName, state, version }) => ({ id, packageName, state, version })),
           matching: matching.length,
           omitted: Math.max(0, matching.length - 20),
           mutationAllowed: inventory.mutationAllowed,

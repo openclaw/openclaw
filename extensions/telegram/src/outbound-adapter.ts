@@ -42,10 +42,11 @@ type ResolveTelegramSendFn = (deps?: OutboundSendDeps) => Promise<TelegramSendFn
 type LoadTelegramSendModuleFn = () => Promise<TelegramSendModule>;
 
 type TelegramPayloadData = {
-  /** Copied recaps disable native link detection and previews. */
   linkPreview?: boolean;
   buttons?: TelegramInlineButtons;
   quoteText?: string;
+  quotePosition?: number;
+  quoteEntities?: unknown[];
   messageEffectId?: string;
   reaction?: { emoji?: unknown; replyToId?: unknown; replyToCurrent?: unknown };
 };
@@ -69,7 +70,6 @@ type CreateTelegramOutboundAdapterOptions = Pick<
   | "beforeDeliverPayload"
   | "shouldSuppressLocalPayloadPrompt"
   | "shouldTreatDeliveredTextAsVisible"
-  | "targetsMatchForReplySuppression"
   | "preferFinalAssistantVisibleText"
 > & {
   resolveSend?: ResolveTelegramSendFn;
@@ -188,28 +188,36 @@ export async function sendTelegramPayloadMessages(params: {
   payload: ReplyPayload;
   baseOpts: Omit<NonNullable<TelegramSendOpts>, "buttons" | "mediaUrl" | "mediaUrls" | "quoteText">;
 }): Promise<Awaited<ReturnType<TelegramSendFn>>> {
+  const richMessages = resolveTelegramRichMessages({
+    cfg: params.baseOpts.cfg,
+    accountId: params.baseOpts.accountId,
+    htmlTextMode: params.baseOpts.textMode === "html",
+  });
   const payload = canonicalizeTelegramPresentationPayload(params.payload, {
     allowWebAppButtons: parseTelegramTarget(params.to).chatType === "direct",
-    richTables: resolveTelegramRichMessages({
-      cfg: params.baseOpts.cfg,
-      accountId: params.baseOpts.accountId,
-      htmlTextMode: params.baseOpts.textMode === "html",
-    }),
+    richTables: richMessages,
+    htmlText: params.baseOpts.textMode === "html",
   });
   const telegramData = payload.channelData?.telegram as TelegramPayloadData | undefined;
-  const quoteText =
-    typeof telegramData?.quoteText === "string" ? telegramData.quoteText : undefined;
+  const quote = {
+    quoteText: typeof telegramData?.quoteText === "string" ? telegramData.quoteText : undefined,
+    quotePosition: telegramData?.quotePosition,
+    quoteEntities: telegramData?.quoteEntities,
+  };
   const messageEffectId =
     typeof telegramData?.messageEffectId === "string" ? telegramData.messageEffectId : undefined;
   const reactionEmoji =
     typeof telegramData?.reaction?.emoji === "string" ? telegramData.reaction.emoji : undefined;
   const text = resolveTelegramInteractiveTextFallback(payload) ?? "";
   const mediaUrls = resolveSendableOutboundReplyParts(payload).mediaUrls;
-  const buttons = resolveTelegramInlineButtons({
-    buttons: telegramData?.buttons,
-    presentation: payload.presentation,
-    interactive: payload.interactive,
-  });
+  const buttons = resolveTelegramInlineButtons(
+    {
+      buttons: telegramData?.buttons,
+      presentation: payload.presentation,
+      interactive: payload.interactive,
+    },
+    { supportsDisabled: richMessages },
+  );
   const replyToMessageId = parseStrictPositiveInteger(
     telegramData?.reaction?.replyToId ?? params.baseOpts.replyToMessageId,
   );
@@ -223,7 +231,7 @@ export async function sendTelegramPayloadMessages(params: {
   const payloadOpts = {
     ...params.baseOpts,
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
-    quoteText,
+    ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
     ...(payload.videoAsNote === true ? { asVideoNote: true } : {}),
@@ -238,9 +246,6 @@ export async function sendTelegramPayloadMessages(params: {
       throw new Error("Telegram location sends cannot be combined with media or reactions.");
     }
     if (text.trim()) {
-      // Cross-context policy can add a required origin marker to an otherwise
-      // standalone location. Persist it as a separate send without stealing
-      // the location's native reply, quote, or buttons.
       await params.send(params.to, text, {
         ...params.baseOpts,
         replyToMessageId: undefined,
@@ -252,7 +257,7 @@ export async function sendTelegramPayloadMessages(params: {
       ...params.baseOpts,
       ...projectionOptions,
       buttons,
-      quoteText,
+      ...quote,
       ...(messageEffectId ? { messageEffectId } : {}),
     });
   }
@@ -341,17 +346,11 @@ export function createTelegramOutboundAdapter(
   return {
     deliveryMode: "direct",
     sendPayloadGroupsMedia: true,
-    // Telegram splits parsed content; raw Markdown cuts lose code ownership.
     chunker: null,
     extractMarkdownImages: true,
     textChunkLimit: TELEGRAM_TEXT_CHUNK_LIMIT,
     preserveMarkdownDetails: ({ cfg, accountId }) =>
       resolveTelegramRichMessages({ cfg, accountId }),
-    // Default Telegram delivery reparses this result as Markdown; use its bold
-    // and strike delimiters. Rich accounts must keep the agent's HTML islands
-    // (<details>, <tg-math-block>, checkbox lists) intact — the blocks emitter
-    // owns them and keeps unsupported tags visibly literal, so tag-stripping
-    // here would silently flatten the advertised rich contract.
     sanitizeText: ({ text, cfg, accountId }) =>
       cfg && resolveTelegramRichMessages({ cfg, accountId })
         ? sanitizeAssistantVisibleText(text)
@@ -359,7 +358,6 @@ export function createTelegramOutboundAdapter(
     shouldSuppressLocalPayloadPrompt: options.shouldSuppressLocalPayloadPrompt,
     beforeDeliverPayload: options.beforeDeliverPayload,
     shouldTreatDeliveredTextAsVisible: options.shouldTreatDeliveredTextAsVisible,
-    targetsMatchForReplySuppression: options.targetsMatchForReplySuppression,
     preferFinalAssistantVisibleText: options.preferFinalAssistantVisibleText,
     normalizePayload: ({ payload }) => normalizeTelegramMetadataOnlyPayload(payload),
     normalizePayloadBatch: ({ payloads }) => normalizeTelegramFallbackPayloadBatch(payloads),
@@ -396,6 +394,7 @@ export function createTelegramOutboundAdapter(
             accountId: ctx.accountId,
             htmlTextMode: ctx.formatting?.parseMode === "HTML",
           }),
+          htmlText: ctx.formatting?.parseMode === "HTML",
         },
       ),
     afterDeliverPayload: ({ cfg, target, payload, results }) => {

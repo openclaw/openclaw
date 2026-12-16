@@ -17,10 +17,6 @@ function readNextCursor(value: unknown): string | undefined {
   return value;
 }
 
-/**
- * Native archive includes the spawned subtree. Enumerate that same subtree first so an
- * OpenClaw-owned descendant cannot be stopped as an undocumented side effect.
- */
 export async function assertCodexArchiveDescendantsUnowned(params: {
   bindingStore: CodexAppServerBindingStore;
   threadId: string;
@@ -34,7 +30,6 @@ export async function assertCodexArchiveDescendantsUnowned(params: {
 
   const seenThreadIds = new Set<string>([ancestorThreadId]);
   let pageIndex = 0;
-  // Native archive also stops archived descendants resumed through collaboration.
   for (const archived of [false, true]) {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;

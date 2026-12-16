@@ -7,7 +7,6 @@ import { webKitHostWindow } from "./native-webkit-bridge.ts";
 
 export function showUnsupportedBrowser(): void {
   registerLoginEnglish();
-  // Native DOM keeps browser guidance independent of the runtime it rejected.
   const surface = document.createElement("main");
   surface.className = "unsupported-browser";
   surface.setAttribute("aria-labelledby", "unsupported-browser-title");
@@ -70,7 +69,6 @@ export function showUnsupportedBrowser(): void {
     });
   }
   document.body.replaceChildren(surface);
-  // This terminal screen is rendered; the static mount watchdog must not reload it.
   window.dispatchEvent(new Event("openclaw-control-ui-rendered"));
   surface.focus();
 }

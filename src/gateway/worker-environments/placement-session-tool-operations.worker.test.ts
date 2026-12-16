@@ -145,7 +145,6 @@ it("reports an uncertain admission to teardown instead of waiting for an unowned
   verifyCorruption();
   expect(turn.authorized()).toBe(false);
   await expect(turn.close()).rejects.toThrow("restart recovery is required");
-  // Fixture recovery settles the exact retained row; production retains it for restart recovery.
   await turn.abandon();
 });
 

@@ -15,7 +15,6 @@ import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { createFixtureLifetime } from "./helpers/fixture-lifetime.js";
 import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
 
-// Node version fixtures must enter Node admission even when Vitest runs under Bun.
 const testNodeExecPath = resolveTestNodeExecPath();
 
 async function expectAbsent(file: string) {
@@ -93,7 +92,6 @@ async function settleLauncherFixture(
   launcher: ReturnType<typeof spawn>,
 ): Promise<void> {
   await fixtures.verifyCleanup(async () => {
-    // The detached fixture owns the respawn group even before a PID file is ready.
     if (inspectManagedProcessGroup(launcher, { errorPolicy: "alive-on-eperm" }) !== "dead") {
       terminateManagedChild(launcher, "SIGKILL", { processGroupFallback: "never" });
     }
@@ -398,6 +396,10 @@ describe("openclaw launcher", () => {
         import { syncBuiltinESMExports } from "node:module";
         if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") {
           Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(params.version ?? "20.0.0")} });
+          if (process.versions.node.startsWith("18.")) {
+            Reflect.deleteProperty(Array.prototype, "toSorted");
+            Reflect.deleteProperty(process, "getBuiltinModule");
+          }
           if (process.versions.node.startsWith("20.")) {
             const getBuiltinModule = process.getBuiltinModule;
             process.getBuiltinModule = (id) => id === "node:sqlite" ? undefined : getBuiltinModule(id);
@@ -463,6 +465,33 @@ describe("openclaw launcher", () => {
         );
       return { root, home, nodePath, installLog, run };
     }
+
+    it.each(["cached", "node", "lts/*"])(
+      "recovers or prints upgrade guidance without newer array methods (%s)",
+      async (source) => {
+        const cached = source === "cached";
+        const fixture = await prepareRecovery({
+          version: "18.20.8",
+          tty: false,
+          cached,
+        });
+        if (!cached) {
+          const aliases = path.join(fixture.home, ".nvm", "alias");
+          await fs.mkdir(path.join(aliases, "lts"), { recursive: true });
+          await fs.writeFile(path.join(aliases, "default"), `${source}\n`);
+        }
+        await writePackage("1.2.3-test");
+        const result = fixture.run("", ["--version"], { GIT_COMMIT: "", OPENCLAW_CONTAINER: "" });
+        if (cached) {
+          expectOutput(result, "OpenClaw 1.2.3-test\n");
+          expect(result.stderr).toContain("cached OpenClaw runtime");
+        } else {
+          expectOutput(result, "", 1);
+          expect(result.stderr).toContain("nvm install 26");
+        }
+        await expectAbsent(fixture.installLog);
+      },
+    );
 
     it.each([
       { compileCache: false, args: ["status", "--json"] },
@@ -626,7 +655,6 @@ describe("openclaw launcher", () => {
 
     it("fails without another prompt when a retried command still has an unsupported runtime", async () => {
       const fixture = await prepareRecovery({ cached: true });
-      // This preload runs even in the recovery child, unlike the ordinary fixture preload.
       const incompatible = path.join(fixture.root, "always-incompatible.mjs");
       await fs.writeFile(
         incompatible,
@@ -693,8 +721,6 @@ describe("openclaw launcher", () => {
       [
         "Object.defineProperty(process.versions, 'bun', { value: '1.3.14' });",
         "Object.defineProperty(process.versions, 'node', { value: '24.3.0' });",
-        // Old Bun has no node:sqlite; the launcher feature-probes instead of
-        // trusting the runtime label, so the mock must hide Node's builtin.
         "const realGetBuiltinModule = process.getBuiltinModule.bind(process);",
         "process.getBuiltinModule = (id) =>",
         "  id === 'node:sqlite' || id === 'sqlite' ? undefined : realGetBuiltinModule(id);",
@@ -754,8 +780,6 @@ describe("openclaw launcher", () => {
       await writeEntry("process.stdout.write('bun entry ran\\n');\n");
 
       const bunBin = process.env.BUN_BIN ?? "bun";
-      // Bun >=1.4 (Rust rewrite) ships node:sqlite and may run the CLI; older
-      // Buns must be rejected before the entry loads.
       const probe = spawnSync(
         bunBin,
         ["-e", "process.exit(process.getBuiltinModule?.('node:sqlite') ? 0 : 1)"],
@@ -1245,7 +1269,6 @@ describe("openclaw launcher", () => {
     const cacheModule = path.join(root, "node-compile-cache.mjs");
     const completedPath = path.join(root, "completed");
     const original = await fs.readFile(cacheModule, "utf8");
-    // The maintenance child cannot prune until its launching CLI has exited.
     await fs.writeFile(
       cacheModule,
       `
@@ -1304,8 +1327,6 @@ describe("openclaw launcher", () => {
       );
       expect(result.error).toBeUndefined();
       expectOutput(result, "command-completed");
-      // The detached child can finish during spawnSync; filesystem notifications
-      // may be lost while this process is blocked, so observe its persisted result.
       expect(await waitForJsonFile<string>(completedPath, 5000)).toBe("done");
       await expectAbsent(bytecode);
       expect((await fs.stat(path.join(cache, "openclaw"))).mtimeMs).toBeGreaterThan(0);
@@ -1315,9 +1336,7 @@ describe("openclaw launcher", () => {
         if (pid) {
           try {
             process.kill(Number(pid));
-          } catch {
-            /* Already exited. */
-          }
+          } catch {}
         }
       }
     }
@@ -1339,8 +1358,6 @@ describe("openclaw launcher", () => {
     if (mode === "source") {
       await addGitMarker();
     }
-    // Separate compiled copies exercise the same cross-chunk boundary as runtime
-    // entry/worker consumers, without reading or seeding a private owner slot.
     for (const [entryPoint, name, exportName] of [
       ["src/infra/node-compile-cache-env.ts", "cache-a.mjs", "resolveNodeCompileCacheEnv"],
       ["src/infra/node-compile-cache-env.ts", "cache-b.mjs", "resolveNodeCompileCacheEnv"],
@@ -1446,8 +1463,6 @@ describe("openclaw launcher", () => {
               : mode === "inherited" || mode === "inherited-windows"
                 ? path.join(tmpRoot, "inherited")
                 : undefined,
-          // This negative control must retain its foreign first enable in the same
-          // Node instance; all ordinary launch modes scrub inherited sentinels.
           OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: mode === "foreign" ? "1" : undefined,
           OPENCLAW_COMPILE_CACHE_DISABLED_RESPAWNED: undefined,
         },

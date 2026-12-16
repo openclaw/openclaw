@@ -1,4 +1,3 @@
-import { loadGetReplyFromConfigRuntime } from "../auto-reply/reply/dispatch-from-config.runtime-loaders.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type InternalHookSelection, resolveInternalHookSelection } from "../hooks/configured.js";
@@ -44,7 +43,6 @@ async function hasGatewayStartupInternalHookListeners(): Promise<boolean> {
   return hasInternalHookListeners("gateway", "startup");
 }
 
-/** Start post-ready sidecars such as channels, hooks, plugin services, and cleanup tasks. */
 export async function startGatewaySidecars(params: {
   scheduler: GatewayScheduler;
   cfg: OpenClawConfig;
@@ -142,12 +140,9 @@ export async function startGatewaySidecars(params: {
 
   const skipChannels = isChannelStartupSuppressedByEnvironment();
   const getModelRuntimeConfig = params.getModelRuntimeConfig ?? (() => params.cfg);
-  // Join independent preparation even after a failure so startup cleanup retains every import.
   const prepared = await Promise.allSettled([
     internalHooks,
     (async () => {
-      // Agent RPC remains available when transports are disabled. Publish configured/static facts
-      // before accepting work; live provider catalogs remain advisory.
       await measureStartup(params.startupTrace, "sidecars.model-runtime", () =>
         withPluginRuntimeRegistryScope(params.pluginRegistry, () =>
           publishConfiguredModelRuntimeSnapshots({
@@ -168,11 +163,6 @@ export async function startGatewaySidecars(params: {
         ),
       );
     })(),
-    // Readiness owns process-stable request imports so the first turn and connection do not.
-    measureStartup(params.startupTrace, "sidecars.reply-runtime", async () => {
-      const { prewarmConfigDrivenReplyRuntime } = await loadGetReplyFromConfigRuntime();
-      await prewarmConfigDrivenReplyRuntime();
-    }),
     measureStartup(
       params.startupTrace,
       "sidecars.connection-runtime",
@@ -186,8 +176,6 @@ export async function startGatewaySidecars(params: {
   await measureStartup(params.startupTrace, "sidecars.chat-metadata", async () => {
     await params.refreshChatMetadata?.();
   });
-  // Accounts prepare independently; the startup owner releases their existing
-  // start gate after retained inputs acquire ordinary queue custody.
   void params
     .trackStartupWork(() =>
       measureStartup(params.startupTrace, "sidecars.channels", async () => {
@@ -206,7 +194,6 @@ export async function startGatewaySidecars(params: {
     )
     .catch((err: unknown) => params.logChannels.error(`channel startup failed: ${String(err)}`));
 
-  // The startup producer is joined on shutdown; services publish their own cleanup handle.
   await measureStartup(params.startupTrace, "sidecars.plugin-services", async () => {
     try {
       const { startPluginServices } = await import("../plugins/services.js");
@@ -237,10 +224,6 @@ export async function startGatewaySidecars(params: {
       subsystem: "internal-startup-hook",
       status: "scheduled",
     });
-    // Run startup hooks after sidecar startup has yielded once so gateway bind
-    // and channel startup are not delayed by hook handlers.
-    // This timer belongs to the current gateway generation; registration lets
-    // close cancel it before a replacement generation starts in the same process.
     postReadySidecars.push(
       scheduleGatewayGenerationTimer({
         scheduler: params.scheduler,
@@ -303,8 +286,6 @@ export async function startGatewaySidecars(params: {
     });
   }
 
-  // Native catalogs are advisory, so readiness does not wait; a turn arriving first joins this
-  // acquisition instead of starting its own.
   scheduleSidecar({
     name: "sidecars.native-model-catalog",
     run: async (isStopped) => {
@@ -369,7 +350,7 @@ export async function startGatewaySidecars(params: {
       name: "sidecars.gmail-model",
       run: async (isStopped) => {
         const [
-          { DEFAULT_MODEL, DEFAULT_PROVIDER },
+          { DEFAULT_PROVIDER },
           { loadPreparedModelCatalogOwnerSnapshot },
           { getModelRefStatus, resolveConfiguredModelRef, resolveHooksGmailModel },
         ] = await Promise.all([
@@ -385,12 +366,10 @@ export async function startGatewaySidecars(params: {
           defaultProvider: DEFAULT_PROVIDER,
         });
         if (hooksModelRef) {
-          const { provider: resolvedDefaultProvider, model: defaultModel } =
-            resolveConfiguredModelRef({
-              cfg: params.cfg,
-              defaultProvider: DEFAULT_PROVIDER,
-              defaultModel: DEFAULT_MODEL,
-            });
+          const defaultModel = resolveConfiguredModelRef({
+            cfg: params.cfg,
+            defaultProvider: DEFAULT_PROVIDER,
+          });
           const catalog = (
             await loadPreparedModelCatalogOwnerSnapshot({ config: params.cfg, readOnly: true })
           ).modelCatalog.entries;
@@ -401,8 +380,8 @@ export async function startGatewaySidecars(params: {
             cfg: params.cfg,
             catalog,
             ref: hooksModelRef,
-            defaultProvider: resolvedDefaultProvider,
-            defaultModel: { provider: resolvedDefaultProvider, model: defaultModel },
+            defaultProvider: defaultModel?.provider ?? DEFAULT_PROVIDER,
+            defaultModel,
           });
           if (!status.allowed) {
             params.logHooks.warn(
@@ -419,8 +398,6 @@ export async function startGatewaySidecars(params: {
     });
   }
 
-  // These handles schedule later tasks but do not yield after creation. Transfer
-  // ownership in the same turn so close cannot seal between creation and publication.
   params.onPostReadySidecars(...postReadySidecars);
   return postReadySidecars.length;
 }

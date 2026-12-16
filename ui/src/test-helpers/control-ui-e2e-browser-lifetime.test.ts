@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Prove shared browser ownership through real Playwright connections and Vitest projects.
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -137,10 +136,15 @@ export default defineConfig({
 });
 `,
       );
+      const suppressCrashCore =
+        process.platform === "linux" &&
+        !/^Max core file size\s+\S+\s+0\s/mu.test(await fs.readFile("/proc/self/limits", "utf8"));
       let joined = false;
       try {
         const result = await runVitestShutdownCommand({
+          bin: suppressCrashCore ? "prlimit" : process.execPath,
           args: [
+            ...(suppressCrashCore ? ["--core=1:1", "--", process.execPath] : []),
             path.join(path.dirname(require.resolve("vitest/package.json")), "vitest.mjs"),
             "run",
             "--root",

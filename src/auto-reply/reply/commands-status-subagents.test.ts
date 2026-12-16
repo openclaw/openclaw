@@ -23,7 +23,7 @@ function seed(
   task: string,
   childSessionKey: string,
   startedAt: number,
-  fields: Partial<Parameters<typeof seedSubagentRunForReadTest>[0]> = {},
+  fields: Partial<Parameters<typeof seedSubagentRunForReadTest>[0]>,
 ) {
   seedSubagentRunForReadTest({
     runId,

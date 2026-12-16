@@ -4,28 +4,25 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { Icon } from "./icon.tsx";
 import { Popover, type PopoverHandle } from "./popover.tsx";
 
-/** The section's "?": longer explanations stay one click away instead of filling the page. */
 export function SettingsSectionHelp(props: { id: string; section: string; children: JSX.Element }) {
   const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
   let popover!: PopoverHandle;
   const label = () => t("common.helpFor", { section: props.section });
   return (
     <span class="settings-section__docs">
-      <openclaw-tooltip prop:content={label()}>
-        <button
-          ref={setTrigger}
-          type="button"
-          class="settings-section__help-button"
-          aria-label={label()}
-          aria-controls={props.id}
-          aria-haspopup="dialog"
-          onClick={() => popover.overlay.request(!popover.overlay.open)}
-        >
-          <span aria-hidden="true">
-            <Icon name="circleQuestionMark" />
-          </span>
-        </button>
-      </openclaw-tooltip>
+      <button
+        ref={setTrigger}
+        type="button"
+        class="settings-section__help-button"
+        aria-label={label()}
+        aria-controls={props.id}
+        aria-haspopup="dialog"
+        onClick={() => popover.overlay.request(!popover.overlay.open)}
+      >
+        <span aria-hidden="true">
+          <Icon name="circleQuestionMark" />
+        </span>
+      </button>
       <Show when={trigger()}>
         {(anchor) => (
           <Popover

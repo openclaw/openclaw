@@ -85,13 +85,10 @@ function graphInputs(root: string, configuration: GraphConfiguration, env: NodeJ
       ]),
     };
   } catch {
-    // Unknown graph inputs must not discard otherwise usable exact-run observations.
     return null;
   }
 }
 
-// The reporter supplies native callbacks, not lines that tests can print to stdout.
-// This is an optional exchange artifact; failure must not change the test outcome.
 export function createCiTestObservationCapture(options: {
   repositoryRoot: string;
   cacheDirectory: string;
@@ -100,10 +97,18 @@ export function createCiTestObservationCapture(options: {
   graphConfiguration?: GraphConfiguration;
   env?: NodeJS.ProcessEnv;
 }) {
-  // Test code may change process.env; retain the invocation's original identity.
   const env = { ...(options.env ?? process.env) };
   const directory = env.OPENCLAW_VITEST_OBSERVATION_DIR;
   if (!directory) {
+    return undefined;
+  }
+  const auditOnly = env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY === "1";
+  const auditConfig = env.OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG;
+  if (
+    auditOnly &&
+    auditConfig &&
+    options.configFiles[0] !== path.resolve(options.repositoryRoot, auditConfig)
+  ) {
     return undefined;
   }
   const startedAt = new Date().toISOString();
@@ -118,7 +123,7 @@ export function createCiTestObservationCapture(options: {
         observations: ReturnType<typeof collectTestObservations>;
         graphInputs: ReturnType<typeof graphInputs>;
         launchInputs: ReturnType<typeof readCiTestLaunchInputs>;
-        decision: ReturnType<typeof captureAdaptiveGraphDecision>;
+        decision: ReturnType<typeof captureAdaptiveGraphDecision> | undefined;
       }
     | undefined;
   const warn = () => console.warn("[adaptive-ci] observation export unavailable; tests unchanged");
@@ -185,29 +190,30 @@ export function createCiTestObservationCapture(options: {
             recordedAt,
             observations,
             launchInputs,
-            graphInputs: options.graphConfiguration
-              ? graphInputs(root, options.graphConfiguration, env)
-              : null,
-            decision: captureAdaptiveGraphDecision({
-              repositoryRoot: root,
-              observations,
-              env,
-              recordedAt,
-            }),
+            graphInputs:
+              !auditOnly && options.graphConfiguration
+                ? graphInputs(root, options.graphConfiguration, env)
+                : null,
+            decision: auditOnly
+              ? undefined
+              : captureAdaptiveGraphDecision({
+                  repositoryRoot: root,
+                  observations,
+                  env,
+                  recordedAt,
+                }),
           };
         }
         if (!preExecution) {
           throw new Error("Observation completion without inventory");
         }
         let dependencies: unknown = null;
-        if (kind === "run") {
+        if (kind === "run" && !auditOnly) {
           try {
             dependencies = JSON.parse(
               readBounded(path.join(options.cacheDirectory, "dependencies.json")),
             );
-          } catch {
-            // Missing native records are a data gap, never an empty impact set.
-          }
+          } catch {}
         }
         const observations =
           kind === "inventory"
@@ -230,7 +236,6 @@ export function createCiTestObservationCapture(options: {
             exportedAt: new Date().toISOString(),
           },
           preExecution,
-          // Excludes serialization/write, native recording, and cache misses.
           capturePreparationMs: captureMs + preparedAt - started,
           observations,
         };
@@ -243,7 +248,6 @@ export function createCiTestObservationCapture(options: {
           });
         }
         if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          // Native indexes can expand far beyond their on-disk size. Keep outcomes usable.
           for (const invocation of observations.invocations) {
             for (const file of invocation.files) {
               file.dependencies = null;

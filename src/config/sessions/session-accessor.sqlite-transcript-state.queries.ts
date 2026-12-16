@@ -42,7 +42,6 @@ export function selectTranscriptSessionRoot(
     scope.sessionKey,
     ...foldedSessionKeyAliasCandidates(normalizeStoreSessionKey(scope.sessionKey)),
   ]);
-  // The seed preserves window ownership even when its logical node is absent.
   return db
     .selectFrom(db.selectNoFrom((eb) => eb.val(scope.sessionId).as("session_id")).as("target"))
     .leftJoin("session_windows as window", "window.session_id", "target.session_id")
@@ -127,7 +126,6 @@ export function selectTranscriptAppendState(
     ]);
 }
 
-/** The append-state read can carry this same latest-identity probe under its writer lock. */
 export function selectTranscriptAppendParentIdentity(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -145,7 +143,12 @@ export function selectTranscriptAppendParentIdentity(
       ).as("event_json"),
     ])
     .where("ti.session_id", "=", sessionId)
-    .orderBy("ti.seq", "desc")
+    .where("ti.seq", "=", (eb) =>
+      eb
+        .selectFrom("transcript_event_identities")
+        .select((inner) => inner.fn.max<number>("seq").as("seq"))
+        .where("session_id", "=", sessionId),
+    )
     .limit(1);
 }
 

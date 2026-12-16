@@ -136,6 +136,7 @@ function harness(failCommit = false) {
     }),
   };
   const hook: NonNullable<AgentHarness["withSessionDeletion"]> = async (params, run) => {
+    expect(params.sessionKey).toBe(sessionKey);
     params.assertCurrent();
     return run(mutation);
   };
@@ -220,10 +221,11 @@ describe("memory lifecycle production acquisition", () => {
     async (failCommit) => {
       const owner = await fixture();
       const externalOwner = harness(failCommit);
+      const requested = sessionKey.toUpperCase();
       const remove = () =>
         deleteSessionEntryLifecycle({
           ...scope,
-          target,
+          target: { canonicalKey: requested, storeKeys: [requested] },
           archiveTranscript: false,
           expectedSessionId: "session-1",
         });
@@ -265,7 +267,12 @@ describe("memory lifecycle production acquisition", () => {
     ).resolves.toMatchObject({ status: "created", editorText: "Question" });
     expect(externalOwner.companion.present).toBe(false);
     expect(externalOwner.mutation.commit).toHaveBeenCalledOnce();
-    expect(owner.readSession(sessionKey, authority)?.entry?.sessionId).not.toBe("session-1");
+    expect(owner.readSession(sessionKey, authority)?.entry).toMatchObject({
+      sessionId: "session-1",
+    });
+    expect(owner.readSession(sessionKey, authority)?.entry?.lifecycleRevision).not.toBe(
+      "revision-1",
+    );
     expect(external.prepareReceipt).not.toHaveBeenCalled();
   });
 });
