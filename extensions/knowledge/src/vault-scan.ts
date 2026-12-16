@@ -17,7 +17,6 @@ import {
 } from "./evidence-files.js";
 import { readText, parseYaml, safeRoot } from "./files.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
-import { carryLinkExtraction } from "./markdown-links.js";
 import { linkTargets, mergeProblem } from "./merge.js";
 import {
   approvedRecall,
@@ -114,7 +113,7 @@ export function cachePublishedRecords(
   const files = (cache.files ??= new Map());
   for (const record of records) {
     const stamp = verified.get(record.path);
-    if (!stamp || !settledStamp(stamp)) {
+    if (!stamp) {
       continue;
     }
     const sources = recordSourceDependencies(record, (p) => descriptorBytes[p]!);
@@ -128,7 +127,7 @@ export function cachePublishedRecords(
     if (descriptors.size === Object.keys(sources).length) {
       files.set(record.path, {
         validated: record.valid,
-        stamp,
+        stamp: settledStamp(stamp) ? stamp : null,
         descriptors,
         record: { ...record, metadata: freeze(record.metadata) },
       });
@@ -337,24 +336,21 @@ export class VaultScanner {
       this.cache.preview = undefined;
       const record = overlay.record;
       const hit = this.cache.entry;
-      if (
-        !record ||
-        overlay.records?.length ||
-        Object.keys(overlay.artifacts).length ||
-        !hit ||
-        hit.installed
-      ) {
-        return catalogWithLinks((await this.load(overlay)).data, false);
-      }
       const tree = this.treeStamp();
-      const verified = tree && tree.stamp === hit.tree && this.verifyDirectories(tree);
-      const { data, evidence } = await this.load(overlay, verified ? tree : undefined);
+      const verified = tree && this.verifyDirectories(tree) ? tree : undefined;
+      const { data, evidence } = await this.load(overlay, verified);
       if (
+        record &&
+        !overlay.records?.length &&
+        !Object.keys(overlay.artifacts).length &&
+        hit &&
+        !hit.installed &&
         verified &&
+        verified.stamp === hit.tree &&
         evidence.stamps.size === hit.evidence.size &&
         [...evidence.stamps].every(([file, stamp]) => hit.evidence.get(file) === stamp)
       ) {
-        this.cache.preview = { record, tree, data, evidence };
+        this.cache.preview = { record, tree: verified, data, evidence };
       }
       return catalogWithLinks(data, false);
     }
@@ -603,7 +599,24 @@ export class VaultScanner {
             known = parsed?.get(file);
           const knownSourcesCurrent =
             known &&
-            [...known.descriptors].every(([p, s]) => settledStamp(s) && descriptorStamp(p) === s);
+            [...known.descriptors].every(([p, s]) => {
+              if (overlay?.artifacts[p] !== undefined || descriptorStamp(p) !== s) {
+                return false;
+              }
+              if (settledStamp(s)) {
+                return true;
+              }
+              if (!known.record) {
+                return false;
+              }
+              try {
+                return (
+                  digest(readSourceDescriptor(this.root, p)) === path.posix.basename(p, ".json")
+                );
+              } catch {
+                return false;
+              }
+            });
           if (known && known.stamp === stamp && settledStamp(stamp) && knownSourcesCurrent) {
             for (const [p, s] of known.descriptors) {
               evidence.stamps.set(p, s);
@@ -649,6 +662,15 @@ export class VaultScanner {
             continue;
           }
           try {
+            if (known?.record?.raw === raw && knownSourcesCurrent) {
+              for (const [p, s] of known.descriptors) {
+                descriptors.set(p, s);
+                evidence.stamps.set(p, s);
+              }
+              remember({ record: known.record });
+              records.push({ ...known.record });
+              continue;
+            }
             const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
             if (!match) {
               throw new Error("Expected a closed YAML frontmatter block");
@@ -693,9 +715,6 @@ export class VaultScanner {
               raw,
               hash: digest(raw),
             };
-            if (known?.record?.raw === raw && knownSourcesCurrent) {
-              carryLinkExtraction(known.record, record);
-            }
             if (!overlay?.artifacts[file]) {
               remember({ record: { ...record } });
             }

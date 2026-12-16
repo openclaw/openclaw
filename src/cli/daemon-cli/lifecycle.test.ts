@@ -276,6 +276,16 @@ describe("runDaemonRestart health checks", () => {
     vi.restoreAllMocks();
   });
 
+  it("refuses an explicit legacy profile name before uninstalling a Gateway", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    process.env.OPENCLAW_PROFILE = "work";
+    process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-work.service";
+    await expect(runDaemonUninstall({ json: true })).rejects.toMatchObject({
+      humanOutput: expect.stringContaining("cannot override OPENCLAW_SYSTEMD_UNIT"),
+    });
+    expect(runServiceUninstall).not.toHaveBeenCalled();
+  });
+
   it("re-bootstraps an installed LaunchAgent when start finds it not loaded", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     recoverInstalledLaunchAgent.mockResolvedValue({

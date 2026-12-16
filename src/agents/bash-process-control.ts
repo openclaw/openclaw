@@ -4,6 +4,7 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   type ExecRequestIdentity,
+  type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -183,6 +184,50 @@ export async function drainAgentExecProcesses(
   );
 }
 
+export async function stopTaskExecProcesses(
+  matches: (session: ProcessSession) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  const selected = new WeakSet<ProcessSession>();
+  const scan = async (): Promise<void> => {
+    const sessions = listExecSessionsForCancellation().filter(
+      (session) =>
+        !selected.has(session) &&
+        !session.exited &&
+        !session.pendingSubagentTask &&
+        matches(session),
+    );
+    if (sessions.length === 0) {
+      return;
+    }
+    const settled = await Promise.allSettled(
+      sessions.map(async (session) => {
+        selected.add(session);
+        const finish = async () => {
+          if (session.exited || session.processActivity?.resultSettled) {
+            await waitForExecSession(session);
+          } else if (matches(session)) {
+            await drainExecSessions([session], assertCurrent, "Task");
+          }
+        };
+        if (session.durable && !session.processActivity?.resultSettled) {
+          await session.durable.observe(async () => {
+            await finish();
+            await scan();
+          });
+        }
+        await finish();
+      }),
+    );
+    await scan();
+    const failure = settled.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
+  };
+  await scan();
+}
+
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
@@ -203,7 +248,7 @@ export async function stopSessionExecProcesses(
 }
 
 export function captureExecRequestCancellation(
-  target: ExecRequestIdentity,
+  target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
 ) {

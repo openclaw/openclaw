@@ -59,19 +59,19 @@ suite.define(() => {
           watchedSessions: [keys[i % 2]],
         }));
         await gateway.emitGatewayEvent("presence", { presence: entries });
-        const watched = card.locator(".activity-feed__viewing [data-activity-session]");
+        const watched = page.locator("[data-activity-session] .activity-feed__session-viewing");
         await expectBrowser(watched).toHaveCount(2);
         const capture = (name: string) => captureUiProof(suite, page, "activity-presence", name);
         await capture("mobile-collapsed.png");
-        const summary = card.locator(".activity-feed__connection-summary");
-        await expectBrowser(summary).toHaveText("Mac · Web app");
-        const details = card.locator("details");
-        await expectBrowser(details).not.toHaveAttribute("open", "");
-        await expectBrowser(details.locator("summary")).toHaveText("Connection details · 4");
-        await details.locator("summary").tap();
-        await expectBrowser(details).toHaveAttribute("open", "");
-        await expectBrowser(details.locator(".activity-feed__connection")).toHaveCount(1);
-        await expectBrowser(details).toContainText(/4 connections[\s\S]*2001:db8::7/);
+        const trigger = card.locator(".activity-profile__presence-trigger");
+        await expectBrowser(trigger).toHaveAttribute("aria-expanded", "false");
+        await trigger.tap();
+        const details = page.locator(".activity-profile__connections");
+        await expectBrowser(details).toHaveAttribute("aria-label", "Connection details · 4");
+        await expectBrowser(details.locator(".activity-profile__connection")).toHaveCount(1);
+        await expectBrowser(details).toContainText(
+          /Mac · Web app[\s\S]*4 connections[\s\S]*2001:db8::7/,
+        );
         await capture("mobile-expanded.png");
         await gateway.emitGatewayEvent("presence", {
           presence: [
@@ -79,18 +79,17 @@ suite.define(() => {
             { ...entries[3], deviceFamily: "iPhone", platform: "iOS", ip: "203.0.113.9" },
           ],
         });
-        await expectBrowser(details.locator(".activity-feed__connection")).toHaveCount(2);
+        await expectBrowser(details.locator(".activity-profile__connection")).toHaveCount(2);
         await expectBrowser(details).toContainText(/3 connections[\s\S]*1 connection/);
-        await expectBrowser(summary).toContainText("iPhone");
-        await expectBrowser(details).toHaveAttribute("open", "");
-        await details.locator("summary").tap();
+        await expectBrowser(details).toContainText("iPhone");
         await capture("mobile-mixed.png");
+        await page.keyboard.press("Escape");
         await page.setViewportSize({ width: 1280, height: 900 });
         await page.emulateMedia({ colorScheme: "dark" });
         await capture("desktop-mixed.png");
         await gateway.emitGatewayEvent("presence", { presence: [] });
-        await expectBrowser(card).toContainText("Disconnected");
-        await expectBrowser(card.locator("details")).toHaveCount(0);
+        await expectBrowser(card).toContainText("Offline");
+        await expectBrowser(card.locator(".activity-profile__presence-trigger")).toHaveCount(0);
       },
     );
   });

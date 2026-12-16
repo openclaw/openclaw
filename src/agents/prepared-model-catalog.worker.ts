@@ -269,14 +269,18 @@ async function runCatalogRequest(
     );
     const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
     const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
+    const requestedRefs = exactAgentFacts.providerIds.map(normalizeProviderId);
     const coveredRefs = prepared.staticProviderIds;
-    const uncoveredOAuthScope =
-      mayNeedOAuthOwner &&
-      exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .some((ref) => ownedProviderIds.has(ref) && !coveredRefs.has(ref));
-    const needsPlan =
-      uncoveredOAuthScope || discoveryPluginIds.some((id) => !plannedPluginIds.has(id));
+    const uncoveredOAuthRefs = mayNeedOAuthOwner
+      ? new Set(requestedRefs.filter((ref) => !coveredRefs.has(ref)))
+      : undefined;
+    const needsPlan = discoveryPluginIds.some(
+      (id) =>
+        !plannedPluginIds.has(id) ||
+        (uncoveredOAuthRefs &&
+          !registeredPluginIds.has(id) &&
+          discoveryScope?.get(id)?.some((ref) => uncoveredOAuthRefs.has(ref))),
+    );
     const discoveryPlan = !needsPlan
       ? undefined
       : await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
@@ -355,9 +359,7 @@ async function runCatalogRequest(
     await beginDiscovery();
     const staticProviderIds = new Set([
       ...staticOwner.staticProviderIds,
-      ...exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .filter((id) => ownedProviderIds.has(id)),
+      ...requestedRefs.filter((id) => ownedProviderIds.has(id)),
     ]);
     if (
       !catalogGeneration.preparedStaticProviderCatalog ||

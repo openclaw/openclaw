@@ -15,6 +15,7 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  pendingFirstRunWelcome: undefined,
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
   localWorkspaceHandoff: undefined,
@@ -35,6 +36,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "pendingFirstRunWelcome",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
   "localWorkspaceHandoff",
@@ -89,6 +91,8 @@ function stripPrivateSessionEntryFields(
       throw new TypeError("Invalid public cron continuation");
     }
     delete projected.delegatedOperatorSource;
+    // Conversation content for the next request, not session metadata.
+    delete projected.idleSummary;
     delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);

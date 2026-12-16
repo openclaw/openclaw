@@ -147,6 +147,14 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
   return created;
 }
 
+export function resolveWorkspaceSkillMountTargets(
+  params: WorkspaceSkillMountParams,
+): ReadOnlyWorkspaceSkillMount[] {
+  return resolveReadOnlyWorkspaceSkillMountCandidates(params).map(
+    ({ hostPath, containerPath }) => ({ hostPath, containerPath }),
+  );
+}
+
 export function resolveReadOnlyWorkspaceSkillMounts(
   params: WorkspaceSkillMountParams,
 ): ReadOnlyWorkspaceSkillMount[] {

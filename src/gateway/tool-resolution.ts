@@ -25,6 +25,7 @@ import { bindHostSkillCatalog } from "../agents/harness/host-skills.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
+import { resolveCapturedOpenClawToolsFsPolicy } from "../agents/openclaw-tools.fs-policy.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
   createSwarmCollectorWriteAuthority,
@@ -112,6 +113,8 @@ export async function resolveGatewayScopedTools(
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
     sessionEventSourcePolicy?: SessionEventSourcePolicy;
+    sessionEventSteerEligible?: true;
+    sessionEventSteerNarrowed?: true;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     allowGatewaySubagentBinding?: boolean;
     allowMediaInvokeCommands?: boolean;
@@ -364,6 +367,15 @@ export async function resolveGatewayScopedTools(
   let messageToolAvailable = true;
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
+    fsPolicy: resolveCapturedOpenClawToolsFsPolicy(
+      {
+        config: params.cfg,
+        agentSessionKey: params.sessionKey,
+        sessionPermissionPolicy,
+        pluginExecutionAuthority: sessionControlAuthority,
+      },
+      sessionAgentId,
+    ),
     ...(params.toolsAllow &&
     (!sandboxed || sandbox) &&
     isToolExecutionAllowed(params.toolsAllow, "skills_read")
@@ -560,6 +572,8 @@ export async function resolveGatewayScopedTools(
           sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+          sessionEventSteerEligible: params.sessionEventSteerEligible,
+          ...(params.sessionEventSteerNarrowed ? { sessionEventSteerNarrowed: () => true } : {}),
           agentId: policyAgentId,
           sessionKey: runtimePolicySessionKey,
           runSessionKey: params.sessionKey,

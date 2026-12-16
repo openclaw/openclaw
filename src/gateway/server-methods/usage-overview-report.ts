@@ -24,6 +24,7 @@ import type {
   UsageOverviewOptions,
   UsageOverviewSlice,
 } from "../../shared/usage-types.js";
+import { withUsageRowAttribution } from "./usage-row-attribution.js";
 
 export type UsageOverviewUsage = {
   packed: UsageOverviewPackedUsage[];
@@ -210,7 +211,9 @@ export function withVisibleUsageOverviewRows(
     }
   }
   const restore = (row: SessionUsageEntry): SessionUsageEntry =>
-    Object.assign({}, byKey.get(usageOverviewRowKey(row)) ?? row, { usage: row.usage });
+    withUsageRowAttribution(
+      Object.assign({}, byKey.get(usageOverviewRowKey(row)) ?? row, { usage: row.usage }),
+    );
   slice.sessions = slice.sessions.map(restore);
   slice.overview.selectedRows = slice.overview.selectedRows.map(restore);
   return slice;

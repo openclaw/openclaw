@@ -618,7 +618,6 @@ describe("retained receipt recovery operator", () => {
     f.client.verifyQualificationAdmission
       .mockImplementationOnce(admission)
       .mockImplementationOnce(async () => {
-        // Another observer can reconcile while the original command still checks admission.
         expect(await reconcileReceiptRecovery(f.path, f.client)).toMatchObject(prepared);
         throw new Error("HTTP 503");
       });

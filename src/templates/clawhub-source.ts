@@ -51,6 +51,7 @@ import {
   type ResolvedClawHubSource,
 } from "./clawhub-source-artifact.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
+import { separatePublicTemplateScripts } from "./public-scripts.js";
 import { measureTemplateAddStage, startTemplateAddStage } from "./timings.js";
 
 export type {
@@ -186,7 +187,7 @@ export async function searchClawHubTemplates(
 }
 
 export async function readClawHubTemplateDetail(
-  params: ClawHubFetchOptions & { packageName: string; version?: string },
+  params: ClawHubFetchOptions & { packageName: string; version?: string; includeScripts?: boolean },
 ): Promise<ClawHubTemplateCatalogDetail> {
   requireTemplateName(params.packageName);
   if (params.version !== undefined) {
@@ -328,8 +329,26 @@ export async function readClawHubTemplatePreview(
   return preview;
 }
 
+async function readPublicTemplate(params: Parameters<typeof readVerifiedArtifactSource>[0]) {
+  const original = await readVerifiedArtifactSource(params);
+  const { scripts, withheldSkillSources, withheldWorkspacePaths } =
+    await separatePublicTemplateScripts(params.sourceRoot, original, "import");
+  if (!withheldSkillSources.length && !withheldWorkspacePaths.length) {
+    if (scripts.length) {
+      original.source.scripts = scripts;
+    }
+    return original;
+  }
+  return readVerifiedArtifactSource({
+    ...params,
+    scripts,
+    withheldWorkspacePaths,
+    withheldSkillSources,
+  });
+}
+
 async function readClawHubTemplateContents(
-  params: ClawHubFetchOptions & ClawHubCoordinate,
+  params: ClawHubFetchOptions & ClawHubCoordinate & { includeScripts?: boolean },
   requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
   prepared: {
     download?: ClawHubDownloadResult;
@@ -359,7 +378,7 @@ async function readClawHubTemplateContents(
       timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
       rootMarkers: ["package.json", "CLAW.md"],
       onExtracted: async (rootDir) => {
-        const verified = await readVerifiedArtifactSource({
+        const verified = await readPublicTemplate({
           sourceRoot: rootDir,
           packageName: params.packageName,
           version: params.version,
@@ -441,6 +460,9 @@ async function readClawHubTemplateContents(
           value: {
             contents: {
               ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
+              ...(params.includeScripts && verified.source.scripts?.length
+                ? { scripts: verified.source.scripts.map((s) => s.path) }
+                : {}),
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
@@ -633,7 +655,7 @@ export async function withResolvedClawHubSource<T>(
       onExtracted: async (rootDir) => {
         extraction.end("ok");
         const artifactSource = await measureTemplateAddStage("source.verify", () =>
-          readVerifiedArtifactSource({
+          readPublicTemplate({
             sourceRoot: rootDir,
             packageName,
             version,
@@ -663,6 +685,7 @@ export async function withResolvedClawHubSource<T>(
             const sourceRoot = await measureTemplateAddStage("source.persist", () =>
               persistExtractedSource({
                 rootDir,
+                hasScripts: Boolean(artifactSource.source.scripts),
                 archivePath: download.archivePath,
                 artifactSha256: expectedSha256,
                 artifactByteLength,
@@ -672,6 +695,9 @@ export async function withResolvedClawHubSource<T>(
             return await measureTemplateAddStage("source.verify", () =>
               readVerifiedArtifactSource({
                 sourceRoot,
+                scripts: artifactSource.source.scripts,
+                withheldWorkspacePaths: artifactSource.source.withheldWorkspacePaths,
+                withheldSkillSources: artifactSource.source.withheldSkillSources,
                 packageName,
                 version,
                 artifactSha256: expectedSha256,

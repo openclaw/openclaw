@@ -221,9 +221,6 @@ export function createSessionObserverLifecycle(params: {
       const state: SessionObserverState = {
         ...createSessionActivityNoteState(),
         ...dormant,
-        ...(dormant.lastPreambleHeadline
-          ? { lastPublishedPreambleHeadline: dormant.lastPreambleHeadline }
-          : {}),
         lastActivityAt: event.ts,
         lastRunAt: Date.now(),
         lastDigestNoteSequence: 0,

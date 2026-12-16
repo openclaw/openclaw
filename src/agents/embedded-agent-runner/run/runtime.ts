@@ -149,6 +149,10 @@ export async function prepareEmbeddedRunRuntime(
         ) {
           return;
         }
+        const preparedModelProfile = initialSnapshot.preparedModelProfile;
+        if (!preparedModelProfile) {
+          throw new Error("Connection recovery requires the admitted transport model profile.");
+        }
         const ownerInput = {
           config: publication.config,
           agentId: publication.agentId ?? params.agentId,
@@ -196,7 +200,7 @@ export async function prepareEmbeddedRunRuntime(
                     modelId: initial.modelId,
                     api: initialSnapshot.effectiveModel.api,
                     harnessId: initialSnapshot.agentHarness.id,
-                    preparedModelProfile: initialSnapshot.preparedModelProfile,
+                    preparedModelProfile,
                   },
                   preparedModelRuntime: fresh,
                   runParams: {

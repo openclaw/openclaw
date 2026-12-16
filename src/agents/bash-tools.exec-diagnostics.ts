@@ -1,5 +1,28 @@
 import { emitDiagnosticEventWithTrustedTraceContext } from "../infra/diagnostic-events.js";
+import type { DiagnosticToolAwaiting } from "../sessions/session-controller.watchdog.types.js";
+import type { ProcessSession } from "./bash-process-registry.js";
 import type { ExecProcessOutcome } from "./bash-tools.exec-output.js";
+
+type ExecAwaiting = Extract<DiagnosticToolAwaiting, { kind: "exec" }>;
+
+export function readExecAwaiting(
+  session: ProcessSession,
+  deadlineSource: ExecAwaiting["deadlineSource"],
+  cancelling: boolean,
+  hasProcessTool: boolean,
+): ExecAwaiting[] {
+  const activity = session.processActivity;
+  if (!activity) {
+    return [{ kind: "exec", phase: "preparing", deadlineSource }];
+  }
+  const phase =
+    activity.resultSettled || session.finalizing || session.cancellationRequested || cancelling
+      ? "settling"
+      : "running";
+  return [
+    { kind: "exec", phase, deadlineSource, ...(hasProcessTool ? { sessionId: session.id } : {}) },
+  ];
+}
 
 export function emitExecProcessCompleted(params: {
   command: string;

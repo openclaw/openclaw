@@ -57,9 +57,16 @@ export function bindMessageInjectionV2(
   const assertFinalCurrent = legacy
     ? createLegacyMessageInjectionAuthority(assertCurrent, legacy.assertQueueCurrent)
     : assertCurrent;
+  const resolveOptions = (options: Parameters<typeof guarded.queueMessage>[1]) => {
+    const context = options?.currentInboundContext;
+    return context?.consumeForSubmission && !guarded.supportsDeferredContext
+      ? { ...options, currentInboundContext: context.consumeForSubmission() }
+      : options;
+  };
   return {
     prepareQueueMessage: legacy?.prepareQueueMessage,
-    queueMessage: (text, options) => {
+    queueMessage: (text, input) => {
+      const options = resolveOptions(input);
       if (getPreparation && guarded.queueMessageAsync) {
         return guarded.queueMessageAsync(text, options, getPreparation(), authorityKind);
       }
@@ -76,7 +83,7 @@ export function bindMessageInjectionV2(
         ? (text, options) =>
             guarded.claimPendingUserInputAnswerAsync!(
               text,
-              options,
+              resolveOptions(options),
               getPreparation(),
               authorityKind,
             )
@@ -89,7 +96,7 @@ export function bindMessageInjectionV2(
               });
               return guarded.claimPendingUserInputAnswer!(
                 text,
-                options,
+                resolveOptions(options),
                 assertCurrent,
                 authorityKind,
               );

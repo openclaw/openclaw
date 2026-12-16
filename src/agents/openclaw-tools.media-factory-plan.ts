@@ -20,6 +20,7 @@ import {
   expandShippedCoreToolPolicyNames,
   readToolAllowlistIntersection,
 } from "./tool-policy.js";
+import { resolveCatalogVisionDefaultModel } from "./tools/image-tool.helpers.js";
 import {
   hasSnapshotCapabilityAvailability,
   hasSnapshotCapabilityProviderAvailability,
@@ -144,66 +145,75 @@ export function resolveImageToolFactoryAvailable(
       snapshot,
       authStore: params.authStore,
       preparedProviders,
+      catalogVisionProvider: resolveCatalogVisionDefaultModel(
+        params.config,
+        params.preparedModelRuntime,
+      )?.provider,
     })
   );
 }
 
-function hasConfiguredVisionModelAuthSignal(params: {
+type VisionProviderAuthParams = {
   config?: OpenClawConfig;
   snapshot: Pick<PluginMetadataSnapshot, "index" | "plugins">;
   authStore?: AuthProfileStore;
   preparedProviders?: NonNullable<
     PreparedModelRuntimeSnapshot["mediaCapabilityProviders"]
   >["mediaUnderstandingProviders"];
-}): boolean {
-  const providers = params.config?.models?.providers;
-  if (!providers) {
+};
+
+function hasConfiguredVisionModelAuthSignal(
+  params: VisionProviderAuthParams & { catalogVisionProvider?: string },
+): boolean {
+  const providerIds = Object.entries(params.config?.models?.providers ?? {})
+    .filter(([, providerConfig]) =>
+      providerConfig?.models?.some((model) => model.input?.includes("image")),
+    )
+    .map(([providerId]) => providerId);
+  if (params.catalogVisionProvider) {
+    providerIds.push(params.catalogVisionProvider);
+  }
+  return providerIds.some((providerId) => hasVisionProviderAuthSignal(providerId, params));
+}
+
+function hasVisionProviderAuthSignal(
+  providerId: string,
+  params: VisionProviderAuthParams,
+): boolean {
+  const profileIds = params.authStore ? listProfilesForProvider(params.authStore, providerId) : [];
+  const hasDirectProfile = profileIds.some(
+    (profileId) => params.authStore?.profiles[profileId]?.type === "api_key",
+  );
+  const hasEnv = hasSnapshotProviderEnvAvailability({
+    snapshot: params.snapshot,
+    providerId,
+    config: params.config,
+  });
+  const needsPreparedCodex =
+    normalizeMediaProviderId(providerId) === "openai" &&
+    profileIds.length > 0 &&
+    !hasDirectProfile &&
+    !hasEnv;
+  if (
+    needsPreparedCodex &&
+    params.preparedProviders !== undefined &&
+    !findCapabilityProviderById({
+      providers: params.preparedProviders,
+      providerId: "codex",
+      normalizeProviderId: normalizeMediaProviderId,
+    })?.capabilities?.includes("image")
+  ) {
     return false;
   }
-  for (const [providerId, providerConfig] of Object.entries(providers)) {
-    if (!providerConfig?.models?.some((model) => model.input?.includes("image"))) {
-      continue;
-    }
-    const profileIds = params.authStore
-      ? listProfilesForProvider(params.authStore, providerId)
-      : [];
-    const hasDirectProfile = profileIds.some(
-      (profileId) => params.authStore?.profiles[profileId]?.type === "api_key",
-    );
-    const hasEnv = hasSnapshotProviderEnvAvailability({
-      snapshot: params.snapshot,
-      providerId,
-      config: params.config,
-    });
-    const needsPreparedCodex =
-      normalizeMediaProviderId(providerId) === "openai" &&
-      profileIds.length > 0 &&
-      !hasDirectProfile &&
-      !hasEnv;
-    if (
-      needsPreparedCodex &&
-      params.preparedProviders !== undefined &&
-      !findCapabilityProviderById({
-        providers: params.preparedProviders,
-        providerId: "codex",
-        normalizeProviderId: normalizeMediaProviderId,
-      })?.capabilities?.includes("image")
-    ) {
-      continue;
-    }
-    if (
-      profileIds.length > 0 ||
-      hasEnv ||
-      resolveUsableCustomProviderApiKey({
-        cfg: params.config,
-        provider: providerId,
-        authStore: params.authStore,
-      })
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return Boolean(
+    profileIds.length > 0 ||
+    hasEnv ||
+    resolveUsableCustomProviderApiKey({
+      cfg: params.config,
+      provider: providerId,
+      authStore: params.authStore,
+    }),
+  );
 }
 
 export function createBuiltInToolFactoryPolicyMatcher(params: {

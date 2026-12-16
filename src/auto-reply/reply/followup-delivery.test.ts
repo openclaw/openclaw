@@ -721,6 +721,61 @@ describe("resolveFollowupDeliveryDecision", () => {
 });
 
 describe("deliverFollowupDecision", () => {
+  it("hands a queued WebChat media reply to its source owner with the committed message id", async () => {
+    const source = vi.fn(async () => {});
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "webchat";
+    turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source };
+    const reply = setReplyPayloadMetadata(
+      { text: "Here are both renders.", mediaUrls: ["/work/a.png", "/work/b.png"] },
+      { assistantTranscriptSource: { committedMessageId: "committed-1" } },
+    );
+    const execution = createSettledExecution();
+    const decision = await decide(turn, execution, createAccounting([reply]));
+    expect(decision.kind).toBe("deliver");
+    if (decision.kind !== "deliver") {
+      return;
+    }
+    expect(getReplyPayloadMetadata(decision.payloads[0] ?? {})?.assistantTranscriptSource).toEqual({
+      committedMessageId: "committed-1",
+    });
+    const delivered = await deliverDecision({ turn, decision, runId: turn.runId });
+    expect(source).not.toHaveBeenCalled();
+    const payloads = expectDefined(delivered.payloads, "queued payloads");
+    expect(payloads.map((payload) => payload.mediaUrls)).toEqual([["/work/a.png", "/work/b.png"]]);
+    expect(getReplyPayloadMetadata(payloads[0] ?? {})?.assistantTranscriptSource).toEqual({
+      committedMessageId: "committed-1",
+    });
+  });
+
+  it.each([true, false])(
+    "tags queued tool progress for its source owner without rewriting it (owns completion: %s)",
+    async (ownsCompletion) => {
+      const source = Object.assign(
+        vi.fn(async () => {}),
+        { ownsCompletion: () => ownsCompletion },
+      );
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = "webchat";
+      turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source };
+      const payloads = [{ text: "run_command (completed): ok" }];
+      await deliverDecision({
+        turn,
+        defaults: createDefaults(vi.fn()),
+        runId: "queued-run",
+        kind: "tool",
+        decision: { kind: "deliver", payloads },
+      });
+      expect(source).toHaveBeenCalledExactlyOnceWith({
+        kind: "queued-followup",
+        runId: "queued-run",
+        originatingChannel: "webchat",
+        payloads,
+        completion: { kind: "progress", toolResult: true },
+      });
+    },
+  );
+
   it("retains the event source delivery owner through progress and final settlement", async () => {
     const source = vi.fn(async () => {});
     const laterDispatcher = vi.fn(async () => {});

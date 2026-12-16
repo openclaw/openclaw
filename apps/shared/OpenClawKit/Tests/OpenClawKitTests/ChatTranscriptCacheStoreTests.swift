@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import OpenClawKit
+import os
 import SQLite3
 import Testing
 @testable import OpenClawChatUI
@@ -82,6 +83,18 @@ private struct CacheMessageRowProbe: Sendable {
     let position: Int
     let idempotencyKey: String?
     let payloadJSON: String
+}
+
+private final class TranscriptDecodeWork: NSObject, NSCacheDelegate, Sendable {
+    let counts = OSAllocatedUnfairLock(initialState: (decoded: 0, evicted: 0))
+
+    var requiredDecodes: ClosedRange<Int> {
+        self.counts.withLock { ($0.decoded - $0.evicted)...$0.decoded }
+    }
+
+    func cache(_: NSCache<AnyObject, AnyObject>, willEvictObject _: Any) {
+        self.counts.withLock { $0.evicted += 1 }
+    }
 }
 
 private final class OutboxReadCounter: @unchecked Sendable {
@@ -272,6 +285,53 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
                     atPath: directory.appendingPathComponent(filename).path + suffix))
             }
         }
+    }
+
+    @Test func `workspace conflict cache bounds`() {
+        func cached(
+            _ paths: [String],
+            ref: String = "refs/openclaw/worker-results/calendar") -> ChatWorkspaceConflict?
+        {
+            let message = OpenClawChatMessage(
+                role: "custom",
+                content: [],
+                timestamp: nil,
+                details: AnyCodable([
+                    "paths": AnyCodable(paths.map(AnyCodable.init)),
+                    "stagedResultRef": AnyCodable(ref),
+                ]),
+                customType: ChatWorkspaceConflict.customType)
+            return ChatWorkspaceConflict(OpenClawChatSQLiteTranscriptCache.cacheableMessage(message))
+        }
+
+        let paths = (0..<256).map { "src/\($0)" }
+        #expect(cached(paths)?.paths == paths)
+        #expect(cached(paths + ["extra"]) == nil)
+        let limit = String(repeating: "é", count: 16384)
+        #expect(cached([limit])?.paths == [limit])
+        #expect(cached([limit + "x"]) == nil)
+        #expect(cached(["file"], ref: String(repeating: "x", count: 1025)) == nil)
+    }
+
+    @Test func `workspace conflict survives reopening SQLite`() async throws {
+        let json = """
+        {"role":"custom","customType":"cloud-workspace-conflict","content":"Cloud result applied.",
+         "details":{"paths":["a/index.ts","b/index.ts","c","d","e"],"totalCount":8,
+                    "stagedResultRef":"refs/openclaw/worker-results/calendar","extra":"not cached"}}
+        """
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        await store.storeTestTranscript(sessionKey: "main", messages: [message])
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let messages = await reopened.store(gatewayID: "gw-a").loadTranscript(sessionKey: "main")
+        let cached = try #require(messages.first)
+        let conflict = try #require(ChatWorkspaceConflict(cached))
+        #expect(conflict.paths == ["a/index.ts", "b/index.ts", "c", "d", "e"])
+        #expect(conflict.totalCount == 8)
+        #expect(conflict.stagedResultRef == "refs/openclaw/worker-results/calendar")
+        #expect(cached.details?.dictionaryValue?["extra"] == nil)
     }
 
     @Test func `transcript and sessions round trip as row JSON`() async throws {
@@ -563,6 +623,47 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try Data(contentsOf: stateURL) == bytes)
     }
 
+    @Test func `returning to a chat decodes only changed or evicted messages`() async throws {
+        let writer = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? writer.close() }
+        let other = writer.store(gatewayID: "gw-a")
+        let work = TranscriptDecodeWork()
+        databases.decodedTranscriptMessages.entries.delegate = work
+        databases.cacheDecoder.keyDecodingStrategy = .custom { path in
+            let key = path[path.count - 1]
+            if path.count == 1, key.stringValue == "role" {
+                work.counts.withLock { $0.decoded += 1 }
+            }
+            return key
+        }
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let edit = cacheMessage(role: "assistant", text: "other", timestamp: 1)
+        let last = cacheMessage(role: "user", text: "last", timestamp: 2, idempotencyKey: "turn:user")
+        await store.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.storeTestTranscript(sessionKey: "b", messages: [last])
+        let initial = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(initial) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(2))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "b")) == ["last"])
+        #expect(work.requiredDecodes.contains(3))
+        let repeated = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(repeated) == ["first", "last"])
+        #expect(Set(initial.map(\.id)).isDisjoint(with: repeated.map(\.id)))
+        #expect(work.requiredDecodes.contains(3))
+
+        await other.storeTestTranscript(sessionKey: "a", messages: [edit, last])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["other", "last"])
+        #expect(work.requiredDecodes.contains(4))
+        await other.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "a", agentID: nil, message: last, canonicalMessageIdempotencyKey: "turn:user")
+        #expect(work.requiredDecodes.contains(5))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(5))
+        await other.storeTestTranscript(sessionKey: "a", messages: [])
+        #expect(await store.loadTranscript(sessionKey: "a").isEmpty)
+    }
+
     @Test func `transcripts are scoped by gateway and agent in one cache`() async {
         let storeA = databases.store(gatewayID: "gw-a")
         let storeB = databases.store(gatewayID: "gw-b")
@@ -831,6 +932,22 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await databases.cacheQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_agent_sessions WHERE payload_json = 'not-json'")
         } == 0)
+    }
+
+    @Test(arguments: [0.0, 2.0])
+    func `a late confirmation leaves existing positions intact in a partial window`(timestamp: Double) async throws {
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let last = cacheMessage(role: "assistant", text: "last", timestamp: 3)
+        await store.storeTestTranscript(sessionKey: "main", messages: [first, last])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        let key = "ack:user"
+        let ack = cacheMessage(role: "user", text: "late", timestamp: timestamp, idempotencyKey: key)
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "main", agentID: nil, message: ack, canonicalMessageIdempotencyKey: key)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        let expected = timestamp == 0 ? ["late", "first", "last"] : ["first", "late", "last"]
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == expected)
     }
 
     @Test func `canonical merge preserves newer cache rows`() async {

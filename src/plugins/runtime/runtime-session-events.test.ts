@@ -84,6 +84,13 @@ describe("plugin session-event boundary", () => {
     });
   });
 
+  it("rejects internal presentation for an unbound event", () => {
+    expect(() =>
+      system().enqueueSessionEvent("Check result", { ...address, presentation: "internal" }),
+    ).toThrow("captured existing session");
+    expect(host.enqueue).not.toHaveBeenCalled();
+  });
+
   it("redeems handles across runtime copies and rejects copied handles", async () => {
     const expectedTarget = await captureTarget();
     vi.resetModules();

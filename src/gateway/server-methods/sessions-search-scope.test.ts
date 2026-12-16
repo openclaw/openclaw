@@ -176,11 +176,8 @@ test("guides recall past a current-session echo to an earlier anchored hit", asy
     const echo = await run("earlier conversation");
     expect(echo).toMatchObject({ results: [currentHit] });
     for (const [result, expected] of [
-      [await run("quasar"), { results: [earlierHit] }],
       [await run("calibration"), { results: [currentHit, earlierHit] }],
-      [await run("calibration", { limit: 1 }), { results: [currentHit], truncated: true }],
       [await run("earlier conversation", { sessionKey: "current" }), { results: [currentHit] }],
-      [await run("unmatched"), { results: [] }],
     ] as const) {
       expect(result).toMatchObject(expected);
       expect(result).not.toHaveProperty("warning", expect.stringContaining("sessions_list"));

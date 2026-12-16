@@ -12,6 +12,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
@@ -67,6 +68,7 @@ import {
   inspectStateDatabaseSchema,
   type StateSchemaInspectionInput,
 } from "./openclaw-state-schema-preflight.js";
+import { rememberStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 export type {
   IncompatibleOpenClawDatabase,
@@ -369,6 +371,9 @@ export async function preflightOpenClawDatabaseSchemas(
           inspection.schemas.indeterminate.length === 0 &&
           !inspection.schemas.pendingMigrations?.length
         ) {
+          if (inspection.startupVerification) {
+            rememberStateStartupVerification(inspection.startupVerification);
+          }
           startup.recordStateSchemaPreparation(options.env);
         }
         if (options.scope === "state" || !inspection.deletionJournal) {
@@ -616,10 +621,16 @@ export async function preflightOpenClawDatabaseSchemas(
           }
         }
         recordPreparedSchemaHeader?.(schemaInspection);
-        if (schemaInspection.readReady) {
+        const journalPreparationPending =
+          options.requireStartupMigrationReadiness &&
+          !getDatabaseEngineInput("agent") &&
+          resolvePathJournalPolicy(realAgentPath) === "rollback";
+        if (schemaInspection.readReady && !journalPreparationPending) {
           (inspection.readReadyAgentPaths ??= []).push(realAgentPath);
         }
-        return schemaInspection.preparationPending ? "defer" : undefined;
+        return schemaInspection.preparationPending || journalPreparationPending
+          ? "defer"
+          : undefined;
       } catch (error) {
         if (options.signal?.aborted) {
           throw error;

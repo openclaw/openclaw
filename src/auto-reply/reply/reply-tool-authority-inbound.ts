@@ -16,6 +16,7 @@ import {
 import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
@@ -48,6 +49,7 @@ import { shouldUseFromAsSenderFallback } from "../sender-identity.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import {
   MessageInjectionAuthorityError,
+  MessageInjectionPolicyMismatchError,
   MessageInjectionRequesterMismatchError,
 } from "./message-injection-authority.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -68,6 +70,8 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId,
   channelOwner,
   inputChannel,
+  wakeRequesterOrigin,
+  wakeSteerEligible,
 }: {
   snapshot: ReplyToolAuthorityInput;
   caller: ReplyToolAuthorityCaller | undefined;
@@ -75,6 +79,8 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId: string | undefined;
   channelOwner: ReturnType<typeof getCommandOwnerAuthority>;
   inputChannel: string | undefined;
+  wakeRequesterOrigin?: RequesterOrigin;
+  wakeSteerEligible?: true;
 }): Pick<
   ReplyToolAuthorityCallerBinding,
   "continuationKind" | "allowPendingUserInputAnswer" | "assertCurrent"
@@ -87,6 +93,10 @@ export function captureReplyToolAuthorityContinuation({
     caller.caller.sessionKey?.trim() === snapshot.run.sessionKey?.trim()
       ? caller
       : undefined;
+  const isSubagentCompletion = isSubagentCompletionTurn(snapshot);
+  if (continuation && isSubagentCompletion && (snapshot.disableTools || snapshot.toolsAllow)) {
+    throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
+  }
   const incomingProfile = continuation && readTransferredRequesterProfile(continuation.caller);
   const provenance = snapshot.run.inputProvenance;
   const backgroundOwner =
@@ -140,13 +150,16 @@ export function captureReplyToolAuthorityContinuation({
       return () => assertIssuedOperatorAuthority(shared);
     })();
   const ingressChannel = continuation && readReplyInputChannel(continuation.caller);
-  const origin = snapshot.run.requesterOrigin;
+  const origin = wakeRequesterOrigin ?? snapshot.run.requesterOrigin;
+  const completionPrincipalKey = wakeRequesterOrigin
+    ? resolveRequesterPrincipalKey({ requesterOrigin: wakeRequesterOrigin })
+    : requesterPrincipalKey;
   const completionRequester =
     continuation &&
     ingressChannel &&
     !snapshot.disableTools &&
-    !snapshot.toolsAllow &&
-    isSubagentCompletionTurn(snapshot) &&
+    !snapshot.run.scheduledToolPolicy &&
+    (isSubagentCompletion || (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {
@@ -162,8 +175,8 @@ export function captureReplyToolAuthorityContinuation({
         : snapshot,
       { ...continuation.caller, messageProvider: ingressChannel },
     ) &&
-    requesterPrincipalKey &&
-    requesterPrincipalKey ===
+    completionPrincipalKey &&
+    completionPrincipalKey ===
       resolveRequesterPrincipalKey({
         ...continuation.caller,
         messageChannel: continuation.caller.originatingChannel,
@@ -212,6 +225,7 @@ export function projectReplyToolAuthorityInput(
   caller: ReplyToolAuthorityCaller | undefined,
   requesterPrincipalKey: string | undefined,
   preserveIncumbentAuthority = false,
+  hasWakeRequesterOrigin = false,
 ): ReplyToolAuthorityInput {
   const continuation = caller && "kind" in caller ? caller : undefined;
   const participant: ReplyToolAuthorityOverlay | ReplyToolAuthorityRequester | undefined =
@@ -233,6 +247,7 @@ export function projectReplyToolAuthorityInput(
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
     !isSubagentCompletionTurn(snapshot) &&
+    !hasWakeRequesterOrigin &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&

@@ -460,6 +460,7 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   inventory?: PluginDoctorStateMigrationInventory;
   inspectPluginIds?: readonly string[];
   inspectDisabled?: boolean;
+  inspectBeforeMaintenance?: boolean;
   beforeCompletion?: (
     completedPluginIds: readonly string[],
     assertCurrent: () => void,
@@ -469,13 +470,8 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   const stateDir = resolveStateDir(env);
   const input = { config, env, stateDir, oauthDir: resolveOAuthDir(env, stateDir) };
   const inspectDisabled = Boolean(params.inspectPluginIds && params.inspectDisabled);
-  const run = async (
-    repairAuthority?: PluginDoctorRepairAuthority,
-    certifyCompletion = true,
-  ): Promise<MigrationMessages> => {
-    const warnings: string[] = [];
-    repairAuthority?.assertCurrent();
-    const collected = await collectPluginDoctorStateMigrationPlans(input, {
+  const collect = (warnings: string[], repairAuthority?: PluginDoctorRepairAuthority) =>
+    collectPluginDoctorStateMigrationPlans(input, {
       includeDoctorOnly: true,
       phase: "after-session-repair",
       repairAuthority,
@@ -485,6 +481,13 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
       pluginIds: params.inspectPluginIds,
       includeDisabled: !repairAuthority && inspectDisabled,
     });
+  const run = async (
+    repairAuthority?: PluginDoctorRepairAuthority,
+    certifyCompletion = true,
+  ): Promise<MigrationMessages> => {
+    const warnings: string[] = [];
+    repairAuthority?.assertCurrent();
+    const collected = await collect(warnings, repairAuthority);
     if (!repairAuthority && !params.inspectPluginIds) {
       if (collected.plans.length > 0) {
         warnings.push(
@@ -567,6 +570,23 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   maintenance.assertCurrent();
   let expectedPending = readDeferredPluginMigrations({ env: params.env });
   const certifyCompletion = expectedPending.length > 0 || params.beforeCompletion !== undefined;
+  if (params.inspectBeforeMaintenance && !certifyCompletion) {
+    const warnings: string[] = [];
+    const inspection = await collect(warnings);
+    maintenance.assertCurrent();
+    if (
+      inspection.plans.length === 0 &&
+      warnings.length === 0 &&
+      inspection.unavailablePlugins.size === 0
+    ) {
+      return {
+        changes: [],
+        warnings,
+        notices: inspection.notices,
+        ...pluginInspectionFacts(inspection),
+      };
+    }
+  }
   const assertCompletionCurrent = () => {
     maintenance.assertCurrent();
     assertDeferredPluginMigrationsCurrent({ env: params.env, expectedPending });

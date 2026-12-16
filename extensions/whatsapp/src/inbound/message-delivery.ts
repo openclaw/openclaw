@@ -79,6 +79,7 @@ type WhatsAppMessageDeliveryOptions = {
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
   onMessage: (msg: WebInboundCallbackMessage) => Promise<void>;
+  receiveGroupRevokes?: boolean;
   mediaMaxMb?: number;
   sendReadReceipts?: boolean;
   debounceMs?: number;
@@ -177,7 +178,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         channel: "whatsapp",
         overrideMs: options.debounceMs,
       }),
-    onMessage: options.onMessage,
+    onMessage: async (msg) => {
+      if (msg.event.revision !== "revoke" || options.receiveGroupRevokes) {
+        await options.onMessage(msg);
+      }
+    },
     shouldDebounce: options.shouldDebounce,
     markRead: maybeMarkInboundAsRead,
     onPendingWorkChanged: publishPendingWorkState,
@@ -285,8 +290,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
+      msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
+      revoke: inbound.revision?.message === null,
       mediaMaxMb: options.mediaMaxMb,
       authDir: options.authDir,
     });
@@ -372,11 +378,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     ).flatMap(([label, type, payload]) =>
       payload ? [{ label, source: "whatsapp", type, payload }] : [],
     );
+    const revision = inbound.revision
+      ? inbound.revision.message === null
+        ? "revoke"
+        : "edit"
+      : undefined;
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.groupEdit?.id ?? inbound.id,
-        ...(inbound.groupEdit ? { isEdit: true } : {}),
+        id: inbound.revision?.id ?? inbound.id,
+        revision,
+        ...(revision === "edit" ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -426,7 +438,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inbound.groupEdit) {
+    if (inbound.revision) {
       inboundMessage.wasMentioned =
         mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
     } else if (inbound.id) {
