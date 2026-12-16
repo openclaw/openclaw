@@ -1638,7 +1638,8 @@ the new release stays pending and the next Gateway run selects it. A service tha
 source checkout (the first update to releases) gets a definition that starts the launcher, written
 without starting or restarting the Gateway, so its next start selects the release too. Only if that
 write fails does the update record an owed `service-definition` step. The trial ends once the
-Gateway on the new release is ready.
+Gateway on the new release is ready. If an update is killed while it prepares a release, its
+`.staging-*` directory stays under `releases/`; the first Gateway start after 24 hours removes it.
 
 The launcher knows only its own state directory. A Gateway run for another profile started
 through the same `openclaw` on PATH (`openclaw --profile work gateway`) also counts as a start of
@@ -2182,10 +2183,8 @@ a plain directory; the next update converts it again.
 
 A successful update removes an unselected release only when no open update run
 names it, no running Gateway holds its lease under `releases/.leases`, and
-neither the release nor the link changed in the last 24 hours. The same cleanup
-also runs when the Gateway starts, and it removes staging directories that an
-interrupted update left under `releases/` once they are 24 hours old. `openclaw
-update status` lists the active and retained releases.
+neither the release nor the link changed in the last 24 hours. `openclaw update
+status` lists the active and retained releases.
 
 A matching installed version skips core replacement but still converges plugins. Core updates also
 refresh core-command completion; full plugin-command completion rebuilds remain explicit

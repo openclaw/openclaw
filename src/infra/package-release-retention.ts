@@ -28,10 +28,12 @@ export type PackageReleaseEntry = PackageReleaseIdentity & {
   leased: boolean;
 };
 
+type ReleaseLayout = Pick<PackageReleaseSlot, "slot" | "prefix">;
+
 const isInternalEntry = (id: string) => id.startsWith(".") && !id.startsWith(".staging-");
 const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR);
 
-function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
+function packageRootsIn(releasePrefix: string, selected: ReleaseLayout): string[] {
   return [
     ...new Set([
       path.join(releasePrefix, path.relative(selected.prefix, selected.slot)),
@@ -102,7 +104,7 @@ async function removeReleaseContainer(
   releasePrefix: string,
   originalPrefix: string,
   doomed: string,
-  selected: PackageReleaseSlot,
+  selected: ReleaseLayout,
   container: BigIntStats,
 ): Promise<string[]> {
   const warnings: string[] = [];
@@ -305,10 +307,15 @@ export async function collectPackageReleases(params: {
 }): Promise<{ removed: string[]; warnings: string[] }> {
   const warnings: string[] = [];
   const removed: string[] = [];
-  const selected = readPackageReleaseSlotSync(params.slot);
-  if (!selected || selected.prefix !== params.prefix) {
+  const link = readPackageReleaseSlotSync(params.slot);
+  const prefix = await fs.realpath(params.prefix).catch(ignoreMissingPath);
+  if (!prefix || (link && link.prefix !== prefix)) {
     return { removed, warnings };
   }
+  const selected = link ?? {
+    prefix,
+    slot: path.resolve(prefix, path.relative(params.prefix, params.slot)),
+  };
   const now = params.now ?? Date.now();
   let openRuns: UpdateRunRecord[];
   try {
@@ -328,10 +335,15 @@ export async function collectPackageReleases(params: {
     };
   }
   const kept = new Set(
-    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].map((root) => path.resolve(root)),
+    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].flatMap((root) => [
+      path.resolve(root),
+      path.resolve(prefix, path.relative(params.prefix, root)),
+    ]),
   );
-  const releasesDir = releasesDirOf(selected.prefix);
-  const ids = await fs.readdir(releasesDir);
+  const releasesDir = releasesDirOf(prefix);
+  const ids = ((await fs.readdir(releasesDir).catch(ignoreMissingPath)) ?? []).filter(
+    (id) => link || /^\.(?:collecting-\.)?staging-/u.test(id),
+  );
   for (const leftover of ids.filter((id) => id.startsWith(".collecting-"))) {
     const releasePrefix = path.join(releasesDir, leftover);
     const id = /^\.collecting-(.+)-[a-f0-9]+$/u.exec(leftover)?.[1];
@@ -353,7 +365,7 @@ export async function collectPackageReleases(params: {
     }
   }
   for (const id of ids) {
-    if (isInternalEntry(id) || id === selected.releaseId) {
+    if (isInternalEntry(id) || id === link?.releaseId) {
       continue;
     }
     const releasePrefix = path.join(releasesDir, id);
