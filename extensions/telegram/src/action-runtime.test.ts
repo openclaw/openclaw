@@ -39,7 +39,11 @@ import {
 import { loadBindingsFromStore, persistBindingMutation } from "./thread-bindings-persistence.js";
 import { createTelegramThreadBindingManager } from "./thread-bindings.js";
 import { prepareTelegramThreadListing } from "./thread-directory.js";
-import { readDeletedTelegramTopics } from "./topic-discovery-state.js";
+import {
+  openTelegramTopicProgress,
+  readDeletedTelegramTopics,
+  telegramTopicDeletionKey,
+} from "./topic-discovery-state.js";
 import {
   getTopicMetadata,
   resolveTelegramDirectTopicNameCacheScope,
@@ -290,6 +294,16 @@ describe("Telegram registered action authority and input contracts", () => {
       await expect(invoke("thread-delete", { ...deletion, ...change }, admin)).rejects.toThrow();
     }
     expect(requests).toEqual([]);
+  });
+
+  it("reads every deletion page for the requested forum only", async () => {
+    const store = openTelegramTopicProgress();
+    const ids = Array.from({ length: 257 }, (_, index) => index + 2);
+    for (const id of ids) {
+      await store.register(telegramTopicDeletionKey("default", "-1001", id), true);
+    }
+    await store.register(telegramTopicDeletionKey("default", "-1002", 800), true);
+    expect(await readDeletedTelegramTopics("default", "-1001")).toEqual(new Set(ids));
   });
 
   it("checks Telegram deletion rights, preserves an uncertain outcome and records a confirmed deletion once", async () => {

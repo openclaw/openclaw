@@ -31,10 +31,10 @@ export async function readDeletedTelegramTopics(accountId: string, chatId: strin
     });
     for (const { key } of page) {
       ids.add(Number(key.slice(prefix.length)));
+      cursor = key;
     }
     if (page.length < limit) {
       return ids;
     }
-    cursor = page[page.length - 1].key;
   }
 }
