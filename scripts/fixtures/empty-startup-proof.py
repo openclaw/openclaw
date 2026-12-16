@@ -36,33 +36,40 @@ def verify():
             assert git("rev-parse", f"{revision}:{path}") == blob
     for pair in MANIFEST["changes"]:
         assert git("diff", "--name-only", pair["before"], pair["after"]).splitlines() == pair["paths"]
-    # The only differences between the two parents are the enumerated Codex
-    # source/test files. All dependency, workspace, setup and toolchain inputs
-    # are therefore identical; each candidate changes only its listed owners/tests.
+    # Only the named scheduler owner and regression files change across these
+    # revisions; dependency, workspace, setup and toolchain inputs are identical.
     OUT.mkdir(mode=0o700)
     (OUT / "source.json").write_text(json.dumps(MANIFEST, sort_keys=True) + "\n")
     (OUT / "results.json").write_text("{}\n")
-    select(MANIFEST["cases"]["digest-green"]["revision"])
+    select(MANIFEST["cases"]["cron-green"]["revision"])
     print("SOURCE_BOUND: exact revisions, changed paths and one shared dependency input tree")
 
 
-def baseline_matches(report, title, signature):
-    if report.get("success") is not False or report.get("numFailedTests") != 1:
+def baseline_matches(report, expected):
+    if report.get("success") is not False or report.get("numFailedTests") != len(expected):
         return False
     files = report.get("testResults", [])
     if len(files) != 1 or files[0].get("message"):
         return False
     failed = [test for test in files[0].get("assertionResults", []) if test.get("status") == "failed"]
-    if len(failed) != 1 or failed[0].get("title") != title:
+    if len(failed) != len(expected) or {test.get("title") for test in failed} != set(expected):
         return False
-    message = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", "\n".join(failed[0].get("failureMessages", [])))
-    if signature == "map-once":
-        return bool(
-            re.search(r"not (?:to )?be called", message)
-            and re.search(r"(?:called\s+1\s+times|Number of calls:\s*1)", message)
-            and re.search(r"loader-load-context\.test\.ts:38:\d+", message)
-        )
-    return "Test timed out in 15000ms" in message
+    for test in failed:
+        message = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", "\n".join(test.get("failureMessages", [])))
+        reason = expected[test["title"]]
+        if reason not in message or "Test timed out" in message:
+            return False
+        if reason == "the stopped generation was published as started":
+            if "expected true to be false" not in message:
+                return False
+        elif reason == "the stopped scheduler kept its adopted receipt active":
+            if "to deeply equal []" not in message:
+                return False
+        else:
+            comparison = re.search(r"expected (\d+) to be greater than (\d+)", message)
+            if not comparison or int(comparison[1]) > int(comparison[2]):
+                return False
+    return True
 
 
 def run_case(name):
@@ -72,7 +79,7 @@ def run_case(name):
     assert subprocess.check_output(["pnpm", "--version"], text=True).strip() == "12.15.0"
     command = ["node", "scripts/run-vitest.mjs", *case["files"], *case.get("args", []), "--maxWorkers=1"]
     recorded_command = command.copy()
-    if "signature" in case:
+    if "failures" in case:
         command += ["--reporter=json", f"--outputFile={OUT / (name + '.json')}"]
     else:
         command += ["--reporter=verbose"]
@@ -82,11 +89,11 @@ def run_case(name):
     text = log.read_text(errors="replace")
     print("\n".join(line[:700] for line in text.splitlines()[-100:]))
     record = {"revision": case["revision"], "exitCode": result.returncode, "command": recorded_command, "node": "24.22.1", "pnpm": "12.15.0"}
-    if "signature" in case:
+    if "failures" in case:
         try:
             report = json.loads((OUT / (name + ".json")).read_text())
             record.update({key: report[key] for key in ("numTotalTests", "numPassedTests", "numFailedTests", "numPendingTests")})
-            record["expectedFailure"] = result.returncode not in (0, 124, 137) and baseline_matches(report, case["title"], case["signature"])
+            record["expectedFailure"] = result.returncode not in (0, 124, 137) and baseline_matches(report, case["failures"])
             # Only the public assertion diagnostics are printed, never an environment dump.
             for file in report.get("testResults", []):
                 for test in file.get("assertionResults", []):

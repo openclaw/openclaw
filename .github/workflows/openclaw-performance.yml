@@ -1,5 +1,5 @@
 name: OpenClaw Performance
-run-name: Empty startup owners — independent red and green proof
+run-name: Cron stop during reattachment — independent red and green proof
 
 on:
   workflow_dispatch:
@@ -9,8 +9,8 @@ permissions:
 
 jobs:
   empty-startup-proof:
-    name: Verify empty catalog and cron owners
-    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/empty-startup-pair-proof-20261217' && github.run_attempt == 1
+    name: Verify cron stop and reattachment
+    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/cron-stop-reattachment-proof-20261217' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -40,35 +40,20 @@ jobs:
           cache-mode: "off"
           frozen-lockfile: "true"
 
-      - name: Reproduce the empty catalog digest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        shell: bash
-        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" digest-red
-
-      - name: Test the fixed catalog owners
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        shell: bash
-        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" digest-green
-
-      - name: Reproduce the retained empty cron worker
+      - name: Reproduce replacement success and failure after stop
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-red
 
-      - name: Reproduce refused cron lease recovery
+      - name: Reproduce accepted work stranded before launch
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
-        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-refusal-red
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-adopted-red
 
-      - name: Test the fixed cron owners
+      - name: Verify stop isolation and live restart with timed delivery
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-green
-
-      - name: Check catalog formatting independently
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        shell: bash
-        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" format digest
 
       - name: Check cron formatting independently
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -79,7 +64,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: empty-startup-proof-${{ github.run_id }}
+          name: cron-stop-proof-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/empty-startup-proof/source.json
             ${{ runner.temp }}/empty-startup-proof/results.json

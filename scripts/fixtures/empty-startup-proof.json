@@ -1,183 +1,112 @@
 {
   "schema": 1,
   "refs": {
-    "refs/heads/bench/empty-inspection-red-20261217": "bf43bd149ce7590de08f7701601e54ffeaea8fb6",
-    "refs/heads/fix/empty-plugin-inspection-manifest-digest-20261217": "a48049bf86f0f8c4d4232d066f7e3bca3be06696",
-    "refs/heads/fix/cron-empty-scheduler-lease-20261217": "d1179f83d66e752c19ff6ca6a0b6e841d754e3b0"
+    "refs/heads/fix/cron-empty-scheduler-lease-20261217": "6e35afe5d26fc9f965a3b3d3f8b49625340abcd5"
   },
   "blobs": {
-    "40a5e729e049c275df7b81fe3ef6b9a6dd9a1329": {
-      "src/plugins/loader-load-context.test.ts": "56f218efab3bc1358035a545a32d0f3247780230",
-      "src/plugins/loader-load-context.ts": "512677c25094eb32a970d79236849cdcfefe7aaa",
-      "src/plugins/loader-runtime-core.ts": "ac9e49fc4466d9147c25e811874dd0f593c5657c"
+    "100c8a2c1db104868a983cd4ed3aa28add349d83": {
+      "src/cron/service/ops-lifecycle.start-arm.test.ts": "74cff2ea3e53511e3916b78fa6e54d8e1484f3ba",
+      "src/cron/service/scheduler-actor.ts": "0c44ee9b92a90d0f8307e1425e92cea690bc2e46",
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "79c1780b01a31d414668be3c20bfaf7d1d4c190a",
+      "src/cron/service/scheduler-native-loss.test.ts": "a4524c3f6693ffbef58e15344557778fc08453bd"
     },
-    "bf43bd149ce7590de08f7701601e54ffeaea8fb6": {
-      "src/plugins/loader-load-context.test.ts": "7b9c10e09559bd65e3e03c6ee5bd246cf53c90bb",
-      "src/plugins/loader-load-context.ts": "512677c25094eb32a970d79236849cdcfefe7aaa",
-      "src/plugins/loader-runtime-core.ts": "ac9e49fc4466d9147c25e811874dd0f593c5657c"
+    "e3f5f0050978ef45585849a1378dfdd4f2b44e81": {
+      "src/cron/service/ops-lifecycle.start-arm.test.ts": "0521a22ce0425db43fad1b325482d132762ad0e6",
+      "src/cron/service/scheduler-actor.ts": "0c44ee9b92a90d0f8307e1425e92cea690bc2e46",
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "79c1780b01a31d414668be3c20bfaf7d1d4c190a",
+      "src/cron/service/scheduler-native-loss.test.ts": "a4524c3f6693ffbef58e15344557778fc08453bd"
     },
-    "a48049bf86f0f8c4d4232d066f7e3bca3be06696": {
-      "src/plugins/loader-load-context.test.ts": "595dfcd2b3a4cee17e74374a6e75c310dc52da67",
-      "src/plugins/loader-load-context.ts": "398f6259df8fe0ec8874e1e6c2a0554851cfd8a1",
-      "src/plugins/loader-runtime-core.ts": "a6ca7d88a561d3a5976be1bf30213454778826e8"
+    "f00a4a0667753089fa27197aa20afdb5acad2b1a": {
+      "src/cron/service/ops-lifecycle.start-arm.test.ts": "0521a22ce0425db43fad1b325482d132762ad0e6",
+      "src/cron/service/scheduler-actor.ts": "a815a43301d3953dc013d547efee6319f271c0e6",
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "79c1780b01a31d414668be3c20bfaf7d1d4c190a",
+      "src/cron/service/scheduler-native-loss.test.ts": "a4524c3f6693ffbef58e15344557778fc08453bd"
     },
-    "be76f332ad5b0af2cba3f67208dc5d976a2fb389": {
-      "src/cron/service/ops-lifecycle.start-arm.test.ts": "3bab32699fdb5e5b92ac0385ac152de559fb3656",
-      "src/cron/service/scheduler-actor.ts": "f3a7a58c588001ff09afd7c18e54b8b6d4b17af6",
-      "src/cron/store/scheduler-actor.types.ts": "cff79c9b7e2553547e9afc402b0e228761c863df",
-      "src/cron/store/scheduler-actor.worker.test.ts": "2ab13866d1fffdc0ab537a4683ce52256a7f9287",
-      "src/cron/store/scheduler-actor.worker.ts": "1f1bd1bac9579700b0e66c17f45862d3b892ce93"
+    "7542710b9182741fc7590fbf3ca29e1ab70291d1": {
+      "src/cron/service/ops-lifecycle.start-arm.test.ts": "0521a22ce0425db43fad1b325482d132762ad0e6",
+      "src/cron/service/scheduler-actor.ts": "a815a43301d3953dc013d547efee6319f271c0e6",
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "85fb8adcf334af0b15910408404c4338bace28d9",
+      "src/cron/service/scheduler-native-loss.test.ts": "a4524c3f6693ffbef58e15344557778fc08453bd"
     },
-    "51b2e28aa1ea3e467accf90f8b25d36027e422df": {
-      "src/cron/service/ops-lifecycle.start-arm.test.ts": "9d2e611bf1430e43d3b534e4c80862d62e712522",
-      "src/cron/service/scheduler-actor.ts": "f3a7a58c588001ff09afd7c18e54b8b6d4b17af6",
-      "src/cron/store/scheduler-actor.types.ts": "cff79c9b7e2553547e9afc402b0e228761c863df",
-      "src/cron/store/scheduler-actor.worker.test.ts": "2ab13866d1fffdc0ab537a4683ce52256a7f9287",
-      "src/cron/store/scheduler-actor.worker.ts": "1f1bd1bac9579700b0e66c17f45862d3b892ce93"
-    },
-    "e7b00c6dc1e2f994c205e1e1d31e7fa36b7b0d49": {
-      "src/cron/service/ops-lifecycle.start-arm.test.ts": "2711986506e5d0a1b698a0357add4e0123fc90d9",
-      "src/cron/service/scheduler-actor.ts": "d5a4efaad1bd9ecac249a6c28c67d57285e04b03",
-      "src/cron/store/scheduler-actor.types.ts": "4fb3e675355aad94a3348053c03dd7104560fa71",
-      "src/cron/store/scheduler-actor.worker.test.ts": "cf6674633e988b7ec8a2f7875694d00023028fde",
-      "src/cron/store/scheduler-actor.worker.ts": "203f994cae140800dbf6b423db7ef02c79918edb"
-    },
-    "1f810c4bd2b6cf4f1d41703ed9dd18840cf5bcca": {
-      "src/cron/service/ops-lifecycle.start-arm.test.ts": "e4d1978d04db32e96e6fd01ee26a50c6727cd636",
-      "src/cron/service/scheduler-actor.ts": "d5a4efaad1bd9ecac249a6c28c67d57285e04b03",
-      "src/cron/store/scheduler-actor.types.ts": "4fb3e675355aad94a3348053c03dd7104560fa71",
-      "src/cron/store/scheduler-actor.worker.test.ts": "cf6674633e988b7ec8a2f7875694d00023028fde",
-      "src/cron/store/scheduler-actor.worker.ts": "203f994cae140800dbf6b423db7ef02c79918edb"
-    },
-    "d1179f83d66e752c19ff6ca6a0b6e841d754e3b0": {
-      "src/cron/service/ops-lifecycle.start-arm.test.ts": "e4d1978d04db32e96e6fd01ee26a50c6727cd636",
-      "src/cron/service/scheduler-actor.ts": "e517c7d953262e5d7738ecac5fb9f8463b623893",
-      "src/cron/store/scheduler-actor.types.ts": "4fb3e675355aad94a3348053c03dd7104560fa71",
-      "src/cron/store/scheduler-actor.worker.test.ts": "cf6674633e988b7ec8a2f7875694d00023028fde",
-      "src/cron/store/scheduler-actor.worker.ts": "203f994cae140800dbf6b423db7ef02c79918edb"
+    "6e35afe5d26fc9f965a3b3d3f8b49625340abcd5": {
+      "src/cron/service/ops-lifecycle.start-arm.test.ts": "0521a22ce0425db43fad1b325482d132762ad0e6",
+      "src/cron/service/scheduler-actor.ts": "2c1fe6bb72360f9fcae5f5a58d3d77d6dfa179ff",
+      "src/cron/service/scheduler-recovery-settlement.test.ts": "85fb8adcf334af0b15910408404c4338bace28d9",
+      "src/cron/service/scheduler-native-loss.test.ts": "a4524c3f6693ffbef58e15344557778fc08453bd"
     }
   },
   "changes": [
     {
-      "before": "40a5e729e049c275df7b81fe3ef6b9a6dd9a1329",
-      "after": "bf43bd149ce7590de08f7701601e54ffeaea8fb6",
-      "paths": [
-        "src/plugins/loader-load-context.test.ts"
-      ]
-    },
-    {
-      "before": "40a5e729e049c275df7b81fe3ef6b9a6dd9a1329",
-      "after": "a48049bf86f0f8c4d4232d066f7e3bca3be06696",
-      "paths": [
-        "src/plugins/loader-load-context.test.ts",
-        "src/plugins/loader-load-context.ts",
-        "src/plugins/loader-runtime-core.ts"
-      ]
-    },
-    {
-      "before": "be76f332ad5b0af2cba3f67208dc5d976a2fb389",
-      "after": "51b2e28aa1ea3e467accf90f8b25d36027e422df",
+      "before": "100c8a2c1db104868a983cd4ed3aa28add349d83",
+      "after": "e3f5f0050978ef45585849a1378dfdd4f2b44e81",
       "paths": [
         "src/cron/service/ops-lifecycle.start-arm.test.ts"
       ]
     },
     {
-      "before": "51b2e28aa1ea3e467accf90f8b25d36027e422df",
-      "after": "e7b00c6dc1e2f994c205e1e1d31e7fa36b7b0d49",
-      "paths": [
-        "src/cron/service/ops-lifecycle.start-arm.test.ts",
-        "src/cron/service/scheduler-actor.ts",
-        "src/cron/store/scheduler-actor.types.ts",
-        "src/cron/store/scheduler-actor.worker.test.ts",
-        "src/cron/store/scheduler-actor.worker.ts"
-      ]
-    },
-    {
-      "before": "e7b00c6dc1e2f994c205e1e1d31e7fa36b7b0d49",
-      "after": "1f810c4bd2b6cf4f1d41703ed9dd18840cf5bcca",
-      "paths": [
-        "src/cron/service/ops-lifecycle.start-arm.test.ts"
-      ]
-    },
-    {
-      "before": "1f810c4bd2b6cf4f1d41703ed9dd18840cf5bcca",
-      "after": "d1179f83d66e752c19ff6ca6a0b6e841d754e3b0",
+      "before": "e3f5f0050978ef45585849a1378dfdd4f2b44e81",
+      "after": "f00a4a0667753089fa27197aa20afdb5acad2b1a",
       "paths": [
         "src/cron/service/scheduler-actor.ts"
       ]
     },
     {
-      "before": "40a5e729e049c275df7b81fe3ef6b9a6dd9a1329",
-      "after": "be76f332ad5b0af2cba3f67208dc5d976a2fb389",
+      "before": "f00a4a0667753089fa27197aa20afdb5acad2b1a",
+      "after": "7542710b9182741fc7590fbf3ca29e1ab70291d1",
       "paths": [
-        "extensions/codex/src/app-server/run-attempt-cleanup.ts",
-        "extensions/codex/src/app-server/run-attempt.transcript-retention.test.ts"
+        "src/cron/service/scheduler-recovery-settlement.test.ts"
+      ]
+    },
+    {
+      "before": "7542710b9182741fc7590fbf3ca29e1ab70291d1",
+      "after": "6e35afe5d26fc9f965a3b3d3f8b49625340abcd5",
+      "paths": [
+        "src/cron/service/scheduler-actor.ts"
       ]
     }
   ],
   "cases": {
-    "digest-red": {
-      "revision": "bf43bd149ce7590de08f7701601e54ffeaea8fb6",
-      "files": [
-        "src/plugins/loader-load-context.test.ts"
-      ],
-      "title": "binds and retires an empty inspection without walking the manifest for a cache key",
-      "signature": "map-once"
-    },
-    "digest-green": {
-      "revision": "a48049bf86f0f8c4d4232d066f7e3bca3be06696",
-      "files": [
-        "src/plugins/loader-load-context.test.ts",
-        "src/plugins/loader.registration-context.test.ts"
-      ]
-    },
     "cron-red": {
-      "revision": "51b2e28aa1ea3e467accf90f8b25d36027e422df",
+      "revision": "e3f5f0050978ef45585849a1378dfdd4f2b44e81",
       "files": [
         "src/cron/service/ops-lifecycle.start-arm.test.ts"
       ],
       "args": [
         "-t",
-        "retires an empty enabled"
+        "restarts and delivers a timed job after stopping while the replacement lease"
       ],
-      "title": "retires an empty enabled scheduler's worker and delivers the first provisioned job once",
-      "signature": "timeout"
+      "failures": {
+        "restarts and delivers a timed job after stopping while the replacement lease opens": "the stopped generation was published as started",
+        "restarts and delivers a timed job after stopping while the replacement lease rejects": "restart reused a disposed scheduler connection"
+      }
     },
-    "cron-refusal-red": {
-      "revision": "1f810c4bd2b6cf4f1d41703ed9dd18840cf5bcca",
+    "cron-adopted-red": {
+      "revision": "7542710b9182741fc7590fbf3ca29e1ab70291d1",
       "files": [
-        "src/cron/service/ops-lifecycle.start-arm.test.ts"
+        "src/cron/service/scheduler-recovery-settlement.test.ts"
       ],
       "args": [
         "-t",
-        "first lease admission fails: true"
+        "stop-before-launch"
       ],
-      "title": "retires an empty enabled scheduler's worker and delivers the first provisioned job once (first lease admission fails: true)",
-      "signature": "timeout"
+      "failures": {
+        "keeps accepted replacement work under custody: stop-before-launch": "the stopped scheduler kept its adopted receipt active"
+      }
     },
     "cron-green": {
-      "revision": "d1179f83d66e752c19ff6ca6a0b6e841d754e3b0",
+      "revision": "6e35afe5d26fc9f965a3b3d3f8b49625340abcd5",
       "files": [
         "src/cron/service/ops-lifecycle.start-arm.test.ts",
-        "src/cron/store/scheduler-actor.worker.test.ts",
-        "src/cron/service.provisioning.test.ts",
-        "src/cron/service/scheduler-native-loss.test.ts",
-        "src/cron/service/scheduler-recovery-settlement.test.ts"
+        "src/cron/service/scheduler-recovery-settlement.test.ts",
+        "src/cron/service/scheduler-native-loss.test.ts"
       ]
     }
   },
   "format": {
-    "digest": [
-      "src/plugins/loader-load-context.test.ts",
-      "src/plugins/loader-load-context.ts",
-      "src/plugins/loader-runtime-core.ts"
-    ],
     "cron": [
       "src/cron/service/ops-lifecycle.start-arm.test.ts",
       "src/cron/service/scheduler-actor.ts",
-      "src/cron/store/scheduler-actor.types.ts",
-      "src/cron/store/scheduler-actor.worker.test.ts",
-      "src/cron/store/scheduler-actor.worker.ts"
+      "src/cron/service/scheduler-recovery-settlement.test.ts"
     ]
   }
 }
