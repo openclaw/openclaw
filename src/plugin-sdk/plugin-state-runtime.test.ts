@@ -11,7 +11,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const failure = () => {
   throw new Error("unavailable");
 };
-const runtime = (warn = vi.fn()) => ({ logging: { getChildLogger: () => ({ warn }) } }) as never;
+const runtime = () => ({ logging: { getChildLogger: () => ({ warn: () => undefined }) } }) as never;
 const bindings = ["test-plugin", "state-cache", "persistent state failed"] as const;
 const reporter = (
   getRuntime: Parameters<typeof createPluginStateErrorReporter>[0],
