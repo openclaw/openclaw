@@ -129,8 +129,12 @@ function composeAnnouncement(
   let used = 0;
   const room = () => ANNOUNCEMENT_MAX_CHARS - used - (parts.length ? 1 : 0);
   const add = (text: string) => {
+    if (!text) {
+      return false;
+    }
     used += text.length + (parts.length ? 1 : 0);
     parts.push(text);
+    return true;
   };
   if (failures.length) {
     add(truncateUtf16Safe(failures.join(" "), ANNOUNCEMENT_MAX_CHARS));
@@ -138,16 +142,12 @@ function composeAnnouncement(
   const reserve = prose ? Math.min(prose.length, CAPTION_RESERVE_CHARS) + 1 : 0;
   for (const label of labels) {
     const cue = truncateUtf16Safe(label, ATTACHMENT_CUE_MAX_CHARS);
-    if (cue.length + reserve <= room()) {
-      add(cue);
+    if (cue.length + reserve <= room() && add(cue)) {
       spokenAttachments.push(label);
     }
   }
-  const proseFits = Boolean(prose) && room() > 0;
-  if (proseFits) {
-    add(truncateUtf16Safe(prose, room()));
-  }
-  return { text: parts.join(" "), spokenAttachments, spokenProse: proseFits };
+  const proseSpoken = Boolean(prose) && add(truncateUtf16Safe(prose, Math.max(room(), 0)));
+  return { text: parts.join(" "), spokenAttachments, spokenProse: proseSpoken };
 }
 
 type MessageAnnouncement = Omit<AnnouncementPart, "key">;

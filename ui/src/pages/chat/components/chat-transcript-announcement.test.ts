@@ -156,4 +156,15 @@ describe("TranscriptAnnouncementState", () => {
     state.sync(reply("reply", "Here they are."), true);
     expect(state.current?.text).toBe("Here they are.");
   });
+
+  it("keeps a caption pending when truncation leaves no text of it", () => {
+    const state = opened();
+    const failure = `${"x".repeat(483)}.pdf: Not sent.`;
+    expect(failure.length).toBe(498);
+    const caption = "🦞 Your report is ready.";
+    state.sync({ reply: { key: "reply", text: caption, failures: [failure] }, messages: [] }, true);
+    expect(state.current?.text).toBe(failure);
+    state.sync(reply("reply", caption), true);
+    expect(state.current?.text).toBe(caption);
+  });
 });
