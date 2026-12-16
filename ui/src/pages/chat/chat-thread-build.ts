@@ -23,8 +23,10 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { promptTokens } from "./chat-context-growth.ts";
 import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
   buildCompactionActivityItem,
@@ -236,6 +238,8 @@ export function buildChatItems(
     transitions = [];
     handoffs.clear();
   };
+  // Prompt size of the latest reply, which an idle return's first reply is compared against.
+  let lastPrompt: number | undefined;
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -250,12 +254,19 @@ export function buildChatItems(
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
         handoffs.set("idle", handoff);
+        const after = record ? promptTokens(record) : undefined;
         items.push({
           kind: "notice",
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: t("chat.systemNotice.contextHandoffDetail", { omitted: String(handoff.omitted) }),
+          label:
+            lastPrompt !== undefined && after !== undefined && after < lastPrompt
+              ? t("chat.systemNotice.idleCompactedTokens", {
+                  before: formatCompactTokenCount(lastPrompt),
+                  after: formatCompactTokenCount(after),
+                })
+              : t("chat.systemNotice.idleCompacted"),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
@@ -274,6 +285,9 @@ export function buildChatItems(
             text: "",
           });
         }
+      }
+      if (record?.role === "assistant") {
+        lastPrompt = promptTokens(record) ?? lastPrompt;
       }
     }
     for (const card of automation?.cards.get(msg) ?? []) {

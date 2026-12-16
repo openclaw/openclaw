@@ -225,10 +225,25 @@ describe("model fallback transcript dividers", () => {
           kind: "notice",
           key: expect.stringContaining("notice:context-handoff:"),
           icon: "arrowLeftRight",
-          label: "Earlier messages omitted: 20 · Full history still saved",
+          label: "Idle compacted",
         }),
       ]);
       expect(items[0]).not.toHaveProperty("modelChange");
+    });
+
+    it("shows the prompt shrinking from the last reply to the cold return", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        userTurn(2000),
+        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({ label: "Idle compacted · 182.4k → 24.1k tokens" }),
+      ]);
     });
 
     it("labels the change into the model whose request was served a recorded view", () => {
