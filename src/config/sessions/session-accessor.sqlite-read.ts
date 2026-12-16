@@ -58,7 +58,7 @@ import type {
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
 import {
-  isDroppedAssistantHistoryMessage,
+  isActivityHistoryPredecessor,
   isVisibleHistoryNonMessageEvent,
 } from "./session-history-visibility.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -647,7 +647,7 @@ export function findLatestTranscriptHistoryEventInDatabase(
       // SAFETY: TranscriptEvent payloads carry their message when they are message rows.
       const message = readTranscriptEventMessage(event);
       if (message !== undefined) {
-        return !isDroppedAssistantHistoryMessage(message);
+        return isActivityHistoryPredecessor(message);
       }
       const record = asOptionalRecord(event);
       return record !== undefined && isVisibleHistoryNonMessageEvent(record);

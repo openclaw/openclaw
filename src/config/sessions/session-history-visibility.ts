@@ -14,6 +14,7 @@ import { stripEnvelopeFromMessage } from "../../chat/display-envelope.js";
 import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
+import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   projectAssistantDisplayContent,
@@ -170,7 +171,7 @@ function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): b
   ) {
     return true;
   }
-  if ((readPersistedMediaFacts(message) ?? []).some(isMeaningfulMediaFact)) {
+  if (hasTranscriptMediaFacts(message)) {
     return true;
   }
   return Boolean(
@@ -249,6 +250,15 @@ export function isDroppedAssistantHistoryMessage(message: Record<string, unknown
   );
 }
 
+export function isActivityHistoryPredecessor(message: Record<string, unknown>): boolean {
+  return (
+    !isDroppedAssistantHistoryMessage(message) &&
+    (message.stopReason !== "error" ||
+      !isPureStreamErrorFallbackAssistantMessage(projectAssistantDisplayContent(message)) ||
+      Boolean(readSessionTranscriptRunId(message)))
+  );
+}
+
 export type RoleContentMessage = {
   role: string;
   content?: unknown;
@@ -270,6 +280,57 @@ export function hasAssistantNonTextContent(message: unknown, includeReasoning = 
         (includeReasoning || !isAssistantInternalReasoningContentType(entry.type))
       );
     })
+  );
+}
+
+export function extractAssistantTextForSilentCheck(message: unknown): string | undefined {
+  const entry = readObjectRecord(message);
+  if (entry?.role !== "assistant") {
+    return undefined;
+  }
+  if (typeof entry.text === "string") {
+    return entry.text;
+  }
+  if (typeof entry.content === "string") {
+    return entry.content;
+  }
+  if (!Array.isArray(entry.content) || entry.content.length === 0) {
+    return undefined;
+  }
+
+  const texts: string[] = [];
+  for (const block of entry.content) {
+    const typed = readObjectRecord(block);
+    if (!typed) {
+      return undefined;
+    }
+    if (isAssistantInternalReasoningContentType(typed.type)) {
+      continue;
+    }
+    if (!isAssistantTextContentBlockType(typed.type) || typeof typed.text !== "string") {
+      return undefined;
+    }
+    texts.push(typed.text);
+  }
+  return texts.length > 0 ? texts.join("\n") : undefined;
+}
+
+export function hasTranscriptMediaFacts(message: Record<string, unknown>): boolean {
+  return (readPersistedMediaFacts(message) ?? []).some(isMeaningfulMediaFact);
+}
+
+export function isPureStreamErrorFallbackAssistantMessage(
+  message: Record<string, unknown>,
+): boolean {
+  if (message.role !== "assistant" || message.stopReason !== "error") {
+    return false;
+  }
+  const text = extractAssistantTextForSilentCheck(message);
+  return (
+    text !== undefined &&
+    text.trim() === STREAM_ERROR_FALLBACK_TEXT &&
+    !hasAssistantNonTextContent(message) &&
+    !hasTranscriptMediaFacts(message)
   );
 }
 

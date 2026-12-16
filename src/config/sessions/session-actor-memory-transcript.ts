@@ -23,7 +23,7 @@ import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
 import {
-  isDroppedAssistantHistoryMessage,
+  isActivityHistoryPredecessor,
   isVisibleHistoryNonMessageEvent,
   needsTranscriptActivityPredecessor,
 } from "./session-history-visibility.js";
@@ -391,7 +391,7 @@ export function createSessionActorMemoryTranscript(options: {
                   isRecord(event) &&
                   ((event.type === "message" &&
                     isRecord(event.message) &&
-                    !isDroppedAssistantHistoryMessage(event.message)) ||
+                    isActivityHistoryPredecessor(event.message)) ||
                     isVisibleHistoryNonMessageEvent(event)),
               )?.entry;
               if (isRecord(predecessor) && isRecord(predecessor.message)) {

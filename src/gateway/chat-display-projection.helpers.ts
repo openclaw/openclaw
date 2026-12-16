@@ -11,12 +11,13 @@ import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   asRoleContentMessage,
+  extractAssistantTextForSilentCheck,
   hasAssistantNonTextContent,
+  hasTranscriptMediaFacts,
   isAssistantInternalReasoningContentType,
   isDisplayHeartbeatAcknowledgement,
   isProjectedForwardedMessage,
 } from "../config/sessions/session-history-visibility.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import {
   INTER_SESSION_PROMPT_PREFIX_BASE,
@@ -42,7 +43,9 @@ import {
 
 export {
   asRoleContentMessage,
+  extractAssistantTextForSilentCheck,
   hasAssistantNonTextContent,
+  hasTranscriptMediaFacts,
   isAssistantInternalReasoningContentType,
   isProjectedForwardedMessage,
   isDisplayHeartbeatAcknowledgement,
@@ -210,38 +213,6 @@ export function truncateChatHistoryText(
   };
 }
 
-export function extractAssistantTextForSilentCheck(message: unknown): string | undefined {
-  const entry = readObjectRecord(message);
-  if (entry?.role !== "assistant") {
-    return undefined;
-  }
-  if (typeof entry.text === "string") {
-    return entry.text;
-  }
-  if (typeof entry.content === "string") {
-    return entry.content;
-  }
-  if (!Array.isArray(entry.content) || entry.content.length === 0) {
-    return undefined;
-  }
-
-  const texts: string[] = [];
-  for (const block of entry.content) {
-    const typed = readObjectRecord(block);
-    if (!typed) {
-      return undefined;
-    }
-    if (isAssistantInternalReasoningContentType(typed.type)) {
-      continue;
-    }
-    if (!isAssistantTextContentType(typed.type) || typeof typed.text !== "string") {
-      return undefined;
-    }
-    texts.push(typed.text);
-  }
-  return texts.length > 0 ? texts.join("\n") : undefined;
-}
-
 export function hasAssistantDisplayableNonTextContent(message: unknown): boolean {
   return hasAssistantNonTextContent(message, false);
 }
@@ -267,10 +238,6 @@ function isEmptyTextOnlyContent(content: unknown): boolean {
     }
   }
   return true;
-}
-
-export function hasTranscriptMediaFacts(message: Record<string, unknown>): boolean {
-  return (readPersistedMediaFacts(message) ?? []).some(isMeaningfulMediaFact);
 }
 
 export function extractProjectedText(content: unknown): string {

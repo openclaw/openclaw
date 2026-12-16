@@ -239,10 +239,11 @@ it.each([
     advances: false,
   },
   {
-    label: "counts a distinct post after an empty completed assistant row as unread activity",
-    boundary: "empty-assistant",
-    duplicate: false,
-    advances: true,
+    label: "keeps a duplicate out of unread activity after a recovered stream error placeholder",
+    boundary: "stream-error",
+    duplicate: true,
+    advances: false,
+    history: ["Report received"],
   },
   {
     label: "keeps a duplicate out of unread activity after a saved message-tool mirror",
@@ -347,13 +348,16 @@ it.each([
           }),
         ).toBe(true);
       }
-      if (boundary === "empty-assistant") {
+      if (boundary === "empty-assistant" || boundary === "stream-error") {
+        const failed = boundary === "stream-error";
+        const content = failed
+          ? [{ type: "text", text: "[assistant turn failed before producing content]" }]
+          : [];
         await appendTranscriptMessage(fixture, {
-          eventId: "acp-empty-assistant",
           message: {
             role: "assistant",
-            content: [],
-            stopReason: "stop",
+            content,
+            stopReason: failed ? "error" : "stop",
             timestamp: settled,
           },
         });
@@ -398,13 +402,9 @@ it.each([
         expect(entry?.lastActivityAt).toBe(settled);
       }
       if (history) {
-        const events = await loadTranscriptEvents(fixture);
-        const messages = events.flatMap((event) =>
-          typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
-        );
-        const visibleMessages = messages.map((storedMessage) => {
-          const record = asOptionalRecord(storedMessage);
-          return record ? projectAssistantDisplayContent(record) : storedMessage;
+        const visibleMessages = (await loadTranscriptEvents(fixture)).flatMap((event) => {
+          const record = asOptionalRecord(asOptionalRecord(event)?.message);
+          return record ? [projectAssistantDisplayContent(record)] : [];
         });
         expect(projectChatDisplayMessages(visibleMessages)).toMatchObject(
           history.map((expectedText) => ({ content: [{ type: "text", text: expectedText }] })),

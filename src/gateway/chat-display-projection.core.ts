@@ -11,7 +11,10 @@ import { mapChatDisplayMessages } from "../chat/display-map.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { projectPreservedCatalogMessageForDisplay } from "../chat/session-catalog-display.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
-import { isDroppedCompletedAssistantHistoryMessage } from "../config/sessions/session-history-visibility.js";
+import {
+  isDroppedCompletedAssistantHistoryMessage,
+  isPureStreamErrorFallbackAssistantMessage,
+} from "../config/sessions/session-history-visibility.js";
 import {
   projectAgentHistoryActivity,
   type AgentHistoryActivity,
@@ -45,7 +48,6 @@ import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   extractAssistantTextForSilentCheck,
   hasAssistantDisplayableNonTextContent,
-  hasAssistantNonTextContent,
   hasTranscriptMediaFacts,
   isAssistantTextContentType,
   isAssistantInternalReasoningContentType,
@@ -269,19 +271,6 @@ function sanitizeAssistantErrorDisplayMessage(
   delete next.errorMessage;
   delete next.errorType;
   return next;
-}
-
-function isPureStreamErrorFallbackAssistantMessage(message: Record<string, unknown>): boolean {
-  if (message.role !== "assistant" || message.stopReason !== "error") {
-    return false;
-  }
-  const text = extractAssistantTextForSilentCheck(message);
-  return (
-    text !== undefined &&
-    text.trim() === STREAM_ERROR_FALLBACK_TEXT &&
-    !hasAssistantNonTextContent(message) &&
-    !hasTranscriptMediaFacts(message)
-  );
 }
 
 function hasVisibleAssistantDisplayContent(message: Record<string, unknown>): boolean {
