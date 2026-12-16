@@ -86,6 +86,7 @@ export const AgentEntryBaseSchema = z.strictObject({
   recommendedPrompts: RecommendedPromptsSchema.optional(),
   workspace: z.string().optional(),
   workspaceFileMode: WorkspaceFileModeSchema.optional(),
+  memoryProvenance: z.enum(["enforce", "off"]).optional(),
   cwd: z.string().optional(),
   agentDir: z.string().optional(),
   model: AgentModelSchema.optional(),
