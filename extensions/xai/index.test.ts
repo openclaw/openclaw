@@ -301,6 +301,97 @@ describe("xai provider plugin", () => {
     },
   );
 
+  const sourceSymbol = Symbol("profile");
+  const profileDefaults = {
+    models: [
+      { id: "grok-4.3", compat: { defaultThinkingLevel: "high", [sourceSymbol]: true } },
+      { id: "grok-4.7", compat: { defaultThinkingLevel: "low", [sourceSymbol]: true } },
+      { id: "absent", compat: { defaultThinkingLevel: "low", [sourceSymbol]: true } },
+    ],
+  } as const;
+
+  it.each(["api_key", "oauth", "token"] as const)(
+    "applies exact admitted defaults outside the %s catalog cache",
+    async (mode) => {
+      const subscription = mode !== "api_key";
+      if (mode === "oauth") {
+        mockXaiRuntimeOAuth();
+      }
+      const baseUrl = subscription ? proxyUrl : apiUrl;
+      const ctx = catalogContext(
+        { apiKey: "catalog-fixture", discoveryApiKey: "catalog-fixture", mode, source: "profile" },
+        { models: { providers: { xai: { baseUrl, models: [] } } } },
+      );
+      const fetchMock = stubXaiModels(
+        { id: "grok-4.3", api_backend: "responses" },
+        { id: "grok-4.3-preview", api_backend: "responses" },
+        {
+          id: "grok-4.7",
+          api_backend: "responses",
+          supports_reasoning_effort: true,
+          reasoning_efforts: ["low", "medium", "high", "xhigh"],
+        },
+      );
+      for (const enabled of [true, false]) {
+        const request = { ...ctx, manifestModelDefaults: enabled ? profileDefaults : undefined };
+        for (const hook of [registeredProvider.staticCatalog, registeredProvider.catalog]) {
+          const result = await hook?.run(request);
+          assert(result && "provider" in result);
+          const { provider } = result;
+          expect(provider.baseUrl).toBe(baseUrl);
+          const live = hook === registeredProvider.catalog;
+          const account = live && subscription;
+          const ids = provider.models.map((row) => row.id);
+          expect(ids).not.toContain("absent");
+          if (live) {
+            expect(ids).toContain("grok-4.3-preview");
+          }
+          const marked = provider.models.filter((row) =>
+            Reflect.has(row.compat ?? {}, sourceSymbol),
+          );
+          expect(marked.map((row) => row.id).toSorted()).toEqual(
+            !enabled ? [] : account ? ["grok-4.3"] : ["grok-4.3", "grok-4.7"],
+          );
+          const compat = (id: string) => provider.models.find((row) => row.id === id)?.compat;
+          expect(compat("grok-4.3")?.defaultThinkingLevel).toBe(enabled ? "high" : "low");
+          const frontier = compat("grok-4.7");
+          if (account) {
+            expect(frontier?.supportedReasoningEfforts).toEqual(["low", "medium", "high", "xhigh"]);
+            expect(frontier).not.toHaveProperty("defaultThinkingLevel");
+            expect(frontier).not.toHaveProperty("thinkingLevels");
+          } else {
+            expect(frontier?.defaultThinkingLevel).toBe(enabled ? "low" : "high");
+          }
+        }
+      }
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps ambiguous subscription rows unmarked (listed first %s)",
+    async (first) => {
+      mockXaiRuntimeOAuth();
+      const model = { id: "grok-4.7", api_backend: "responses" };
+      const listed = {
+        ...model,
+        supports_reasoning_effort: true,
+        reasoning_efforts: ["low", "medium"],
+      };
+      stubXaiModels(...(first ? [listed, model] : [model, listed]));
+      const result = await registeredProvider.catalog?.run({
+        ...catalogContext({ apiKey: undefined, mode: "oauth", source: "profile" }),
+        manifestModelDefaults: profileDefaults,
+      });
+      assert(result && "provider" in result);
+      const levels = result.provider.models.map(({ compat }) => {
+        expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(false);
+        return compat?.defaultThinkingLevel;
+      });
+      expect(levels).toStrictEqual(first ? [undefined, "high"] : ["high", undefined]);
+    },
+  );
+
   it("lets a known subscription model's listed efforts replace its bundled profile", async () => {
     mockXaiRuntimeOAuth();
     stubXaiModels({

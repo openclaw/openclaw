@@ -194,6 +194,7 @@ export function selectSessionEntries(
           partition.activityFacetRevision
         : (params.invited && partition.invitedRevision) || partition.revision;
     retainCurrentSessionListPartitions(params.retained!, partitions, revisionFor);
+    const unread = params.opts.unreadAgentsOnly ? new Set<string>() : undefined;
     const pages: SessionEntryPair[][] = [];
     const ownerPages: SessionEntryPair[][] = [];
     const owners = new Map<string, SessionListFilteredEntries["ownerFacet"][number]>();
@@ -242,6 +243,9 @@ export function selectSessionEntries(
       }
       mergePeople(part);
       if (!profile) {
+        for (const id of part.unreadAgentIds ?? []) {
+          unread?.add(id);
+        }
         countParts?.push(part);
         pages.push(part.entries);
         ownerPages.push(part.ownerEntries);
@@ -259,6 +263,7 @@ export function selectSessionEntries(
       ownerEntries: mergeSessionEntryPages(ownerPages, ownerLimit, params.opts.sortBy, rank),
       totalCount,
       ownerFacet: sortSessionOwnerFacet(owners),
+      ...(unread ? { unreadAgentIds: [...unread].toSorted() } : {}),
       ...(countParts ? mergeSessionListOwnerCounts(countParts) : {}),
       ...(facet
         ? {
@@ -388,6 +393,7 @@ function buildSessionsListResult(
     nextOffset: list.nextOffset,
     hasMore: list.hasMore,
     owners: list.ownerFacet,
+    ...(list.unreadAgentIds ? { unreadAgentIds: list.unreadAgentIds } : {}),
     ...(list.ownerSessionCounts ? { ownerSessionCounts: list.ownerSessionCounts } : {}),
     involvingProfileId: list.involvingProfileId,
     ...(list.activityExpiresAt !== undefined ? { activityExpiresAt: list.activityExpiresAt } : {}),
@@ -592,7 +598,7 @@ export function prepareProjectedSessionList(params: {
     ordered: true,
     ignoreSharedPins,
     candidateSessionIdsOrKeys: opts.activeOnly
-      ? projectRun?.candidateSessionIdsOrKeys()
+      ? presentation.workingCandidateSessionIdsOrKeys()
       : undefined,
   });
   const identity = gatewayClientSessionCreator(client ?? null)?.id;
@@ -702,7 +708,7 @@ export function prepareProjectedSessionList(params: {
             return (
               visible !== false &&
               (opts.hasBoard === undefined || row.hasBoard === opts.hasBoard) &&
-              (!opts.activeOnly || Boolean(presentation.active(prepared.getTarget(key)!)?.active))
+              (!opts.activeOnly || presentation.working(prepared.getTarget(key)!))
             );
           },
   };

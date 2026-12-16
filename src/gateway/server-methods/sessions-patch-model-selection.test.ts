@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveModelFallbackOptions } from "../../auto-reply/reply/agent-runner-run-params.js";
@@ -17,6 +18,7 @@ import {
   clearFollowupQueue,
   getExistingFollowupQueue,
 } from "../../auto-reply/reply/queue/state.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import { prepareReplyAgentTurn } from "../../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as replyAdmission from "../../auto-reply/reply/reply-turn-admission.js";
 import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-turn-admission.types.js";
@@ -296,9 +298,10 @@ it.each([false, true])(
 function enqueue(
   state: OpenClawTestState,
   prompt: string,
-  overrides: Partial<FollowupRun["run"]> = {},
+  overrides: Partial<InternalFollowupRun["run"]> = {},
+  storePath?: string,
 ) {
-  const queued: FollowupRun = {
+  const queued: InternalFollowupRun = {
     prompt,
     enqueuedAt: 1,
     run: {
@@ -317,7 +320,17 @@ function enqueue(
       ...overrides,
     },
   };
-  expect(enqueueFollowupRun(sessionKey, queued, { mode: "followup", debounceMs: 0 })).toBe(true);
+  expect(
+    enqueueFollowupRun(
+      sessionKey,
+      queued,
+      { mode: "followup", debounceMs: 0 },
+      undefined,
+      undefined,
+      true,
+      { storePath },
+    ),
+  ).toBe(true);
   return queued;
 }
 
@@ -329,6 +342,40 @@ async function completeQueuedTurn(queued: FollowupRun, turn?: AdmittedFollowupTu
     await claim.settlement.promise;
   }
 }
+
+it("patches only the queued profile belonging to the selected store", () =>
+  withState(async (state) => {
+    await seedSession();
+    const profile = prepareCandidateModelProfile({
+      provider: "fixture",
+      modelId: "x",
+      wireModelId: "x",
+      runtime: "openclaw",
+    });
+    const other = enqueue(
+      state,
+      "foreign",
+      {
+        preparedModelProfile: profile,
+      },
+      path.join(state.sessionsDir(), "other", "sessions.json"),
+    );
+    const chosen = enqueue(state, "primary", { preparedModelProfile: profile });
+    try {
+      expect(chosen.controllerInput?.mailbox).not.toBe(other.controllerInput?.mailbox);
+      await patchSuccessfully(modelY);
+      expect(chosen.run).toMatchObject(selectionY);
+      expect(chosen.run.preparedModelProfile).toBeUndefined();
+      expect(other.run).toMatchObject(selectionX);
+      expect(other.run.preparedModelProfile).toBe(profile);
+    } finally {
+      const inputs = [chosen, other].flatMap((source) => source.controllerInput ?? []);
+      for (const input of inputs) {
+        sessionMailbox.retireSessionControllerInput(input);
+      }
+      await Promise.all(inputs.map((input) => input.settlement.promise));
+    }
+  }));
 
 it.each(["standard", null] as const)(
   "refreshes queued Access to %s without changing admitted turns",

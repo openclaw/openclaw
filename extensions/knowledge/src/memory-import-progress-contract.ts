@@ -83,6 +83,7 @@ export const MemoryImportProgressOutput = Type.Object({
   nextAction: Type.Optional(Type.String()),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
+  unresolvedDate: Type.Optional(Type.Literal(true)),
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
   unchanged: Type.Optional(Type.Literal(true)),
   nextCursor: Type.Optional(MemoryImportPath),

@@ -7,6 +7,7 @@ import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
+  hasSessionUsageIndex,
   hasSessionUsageTables,
   type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
@@ -515,7 +516,9 @@ export function readSessionUsageGroupedRowsInDatabase(
       range.select("quarter_time").where("quarter_time", operator, bound).limit(1),
     ).rows.length > 0;
   const seekSources =
-    filter !== "in" && (outside("<", params.startMs) || outside(">", params.endMs));
+    filter !== "in" &&
+    !hasSessionUsageIndex(db, "session_usage_models_by_time") &&
+    (outside("<", params.startMs) || outside(">", params.endMs));
   return {
     quarters: executeSqliteQuerySync(
       db,
