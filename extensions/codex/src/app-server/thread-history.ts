@@ -51,30 +51,34 @@ export class CodexThreadHistory {
     return { timeoutMs };
   }
 
-  async readThread(readLegacyTurns = true): Promise<CodexThread> {
-    const read = async (includeTurns: boolean) => {
-      const { thread } = await this.client.request(
-        "thread/read",
-        { threadId: this.threadId, includeTurns },
-        this.options(),
-      );
+  async readThread(
+    options: {
+      metadataOnly?: boolean;
+      onLegacyReadFailure?: (error: unknown) => void;
+    } = {},
+  ): Promise<CodexThread> {
+    const read = (includeTurns: boolean) =>
+      this.client.request("thread/read", { threadId: this.threadId, includeTurns }, this.options());
+    const verify = (thread: CodexThread) => {
       if (thread?.id !== this.threadId) {
         throw new Error("Codex history returned a different thread");
       }
       return thread;
     };
-    const thread = await read(false);
-    if (!readLegacyTurns || thread.historyMode === "paginated" || thread.turns?.length) {
+    const thread = verify((await read(false)).thread);
+    if (options.metadataOnly || thread.historyMode === "paginated" || thread.turns?.length) {
       return thread;
     }
-    try {
-      return await read(true);
-    } catch (error) {
-      if (isMissingCodexParentThreadError(error)) {
-        return thread;
+    const full = await read(true).catch((error: unknown) => {
+      if (!isMissingCodexParentThreadError(error)) {
+        if (!options.onLegacyReadFailure) {
+          throw error;
+        }
+        options.onLegacyReadFailure(error);
       }
-      throw error;
-    }
+      return { thread };
+    });
+    return verify(full.thread);
   }
 
   async turns(
@@ -89,17 +93,29 @@ export class CodexThreadHistory {
     const turns: CodexTurn[] = [];
     const seen = new Set<string>();
     for await (const data of pages((cursor) =>
-      this.client.request(
-        "thread/turns/list",
-        {
-          threadId: this.threadId,
-          itemsView: "notLoaded",
-          sortDirection: "desc",
-          limit: PAGE_SIZE,
-          ...(cursor ? { cursor } : {}),
-        },
-        this.options(),
-      ),
+      this.client
+        .request(
+          "thread/turns/list",
+          {
+            threadId: this.threadId,
+            itemsView: "notLoaded",
+            sortDirection: "desc",
+            limit: PAGE_SIZE,
+            ...(cursor ? { cursor } : {}),
+          },
+          this.options(),
+        )
+        .catch((error: unknown) => {
+          if (
+            !cursor &&
+            !needFirst &&
+            missing.size === 0 &&
+            thread.status?.type === "systemError"
+          ) {
+            return { data: [] };
+          }
+          throw error;
+        }),
     )) {
       for (const turn of data) {
         if (

@@ -531,6 +531,49 @@ describe("CodexNativeSubagentMonitor", () => {
     },
   );
 
+  it.each(["unavailable", "inProgress"])(
+    "observes a paginated system error without a notification when the turn remains %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const client = createClient();
+      try {
+        const { thread } = threadRead({ threadStatus: "systemError", status: "failed" });
+        client.setThreadRead("child-thread", {
+          thread: { ...thread, historyMode: "paginated", turns: [] },
+        });
+        client.setThreadTurns("child-thread", new Error("Turn list unavailable"));
+        const runtime = createRuntime();
+        const releaseClient = vi.fn();
+        const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
+          retainClient: () => releaseClient,
+        });
+        await registerDetachedChild(client, monitor);
+        await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+        if (outcome === "inProgress") {
+          client.setThreadTurns("child-thread", {
+            data: [{ id: "current-turn", status: "inProgress", items: [] }],
+          });
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        if (outcome === "inProgress") {
+          expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+          expect(releaseClient).not.toHaveBeenCalled();
+        } else {
+          expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+          expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+            expect.objectContaining({ status: "failed", statusLabel: "system_error" }),
+          );
+          expect(releaseClient).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        client.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("delivers a bounded system-error fallback when live turn history stays unavailable", async () => {
     vi.useFakeTimers();
     try {

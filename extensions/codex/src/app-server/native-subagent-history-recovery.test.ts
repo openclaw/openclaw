@@ -164,6 +164,29 @@ describe("native child history", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects a different legacy child even when the metadata matched the saved parent", async () => {
+    const { owner } = recovery(async (_method, params) => ({
+      thread: (params as { includeTurns: boolean }).includeTurns
+        ? { ...thread, id: "foreign" }
+        : thread,
+    }));
+    await expect(
+      owner.read(assignment, { resumeInterrupted: false, restoreParentThreadId: "parent" }),
+    ).rejects.toThrow("different thread");
+  });
+
+  it("requires a verified successor even when the child reports a system error", async () => {
+    const { owner } = recovery(async (method) => {
+      if (method === "thread/read") {
+        return { thread: { ...thread, historyMode: "paginated", status: { type: "systemError" } } };
+      }
+      throw new Error("Turns unavailable");
+    });
+    await expect(
+      owner.read(assignment, { ...options, restoreParentThreadId: "parent" }),
+    ).rejects.toThrow("Turns unavailable");
+  });
+
   it("uses the legacy read for a peer without a history mode", async () => {
     const { owner, request } = recovery(async (_method, params) => ({
       thread: (params as { includeTurns: boolean }).includeTurns

@@ -226,6 +226,38 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("retains a verified legacy assignment when full history times out during restore", async () => {
+    const f = await detachedAssignment();
+    const client = createClient();
+    const history = finalHistory("child-turn", "Recovered from legacy history");
+    let attempts = 0;
+    client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+      if (!includeTurns) {
+        return { thread: { ...history.thread, turns: [] } };
+      }
+      if (++attempts === 1) {
+        throw new Error("Full history timed out");
+      }
+      return history;
+    });
+    const parent = await f.register(client);
+    try {
+      await parent.ready;
+      expect(attempts).toBe(1);
+      expect(parent.listPendingChildren()).toHaveLength(1);
+      expect(f.deliver).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(attempts).toBe(2);
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([completion]) => completion.result)).toEqual([
+        "Recovered from legacy history",
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
+
   it("restores healthy siblings while one child's second page is unavailable", async () => {
     const f = await fixture();
     const client = createClient();

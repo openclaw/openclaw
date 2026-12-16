@@ -64,7 +64,13 @@ export class CodexNativeSubagentHistoryRecovery {
       this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
     );
     const recordedOnly = recordedCompletion && !assignment.nativeTurnId && !predecessorNativeTurnId;
-    const thread = await history.readThread(!recordedOnly || pendingTurnIds.size > 0);
+    const thread = await history.readThread({
+      metadataOnly: Boolean(recordedOnly && !pendingTurnIds.size),
+      onLegacyReadFailure:
+        restoreParentThreadId && !predecessorNativeTurnId
+          ? (error) => logRecoveryFailure(childThreadId, error)
+          : undefined,
+    });
     const parentThreadId = readThreadParentThreadId(thread);
     if (recordedOnly && !pendingTurnIds.size) {
       return withoutTurn(thread, recordedCompletion);
