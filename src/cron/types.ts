@@ -17,6 +17,7 @@ import type { SessionCreatedActor } from "../config/sessions/session-entry-prove
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
 import type { HookExternalContentSource } from "../security/external-content.js";
+import type { AutomationChecks } from "./automation-result.js";
 import type { CronCompletionStatus } from "./completion-status.js";
 import type {
   PluginCommandSchedule,
@@ -194,6 +195,7 @@ export type CronRunOutcome = {
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
   result?: AutomationResult;
+  checks?: AutomationChecks;
   replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
   sessionId?: string;
   sessionKey?: string;
@@ -218,6 +220,7 @@ export type CronRunDeliveryResult = {
 };
 
 export type CronTriggerEvalOutcome = {
+  checks?: AutomationChecks;
   fired: boolean;
   stateChanged: boolean;
   state?: unknown;
@@ -310,6 +313,15 @@ export type CronJobState = Omit<
   runSlotWaitProvider?: string;
   extraRunSlotReceiptId?: string;
   runningScheduleChangeId?: string;
+  checkFailures?: {
+    id: string;
+    reports: number;
+    notice?: {
+      notificationId: string;
+      alertedAtMs?: number;
+      delivery?: CronFailureNotificationDelivery["status"];
+    };
+  }[];
   failureAlertIncident?: {
     signature?: string;
     scope: "run" | "trigger";
@@ -335,7 +347,13 @@ export type CronTriggerFailureCode =
   | "tool_budget_exceeded";
 
 export type CronTriggerEvaluationResult =
-  | { kind: "evaluated"; fire: boolean; message?: string; state?: unknown }
+  | {
+      kind: "evaluated";
+      fire: boolean;
+      message?: string;
+      state?: unknown;
+      checks?: AutomationChecks;
+    }
   | { kind: "error"; code: CronTriggerFailureCode; error: string };
 
 export type CronJob = CronJobBase<
@@ -436,6 +454,7 @@ type CronJobStateInput = Partial<
     | "runSlotWaitProvider"
     | "extraRunSlotReceiptId"
     | "runningScheduleChangeId"
+    | "checkFailures"
     | "pluginCommandRuns"
     | "pluginCommandBinding"
   >

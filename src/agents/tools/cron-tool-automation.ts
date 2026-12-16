@@ -181,11 +181,13 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               "record_result is only available inside the currently running automation",
             );
           }
-          const outcome = params.outcome;
-          const result = recordResult({
-            outcome,
-            ...(params.summary !== undefined ? { summary: params.summary } : {}),
-          });
+          const result = recordResult(
+            {
+              outcome: params.outcome,
+              ...(params.summary !== undefined ? { summary: params.summary } : {}),
+            },
+            params.checks,
+          );
           return jsonResult({ ok: true, ...result });
         }
         case "next_check": {

@@ -3,6 +3,7 @@ import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
 import {
+  alertCallArg,
   createTelegramDelivery,
   expectAlertTextContaining,
   setupFailureAlertSuite,
@@ -211,6 +212,78 @@ describe("CronService failure repair", () => {
       expectNotifications(f, 2, 2);
     }),
   );
+
+  it(
+    "repairs a broken check without failing useful work or rearming on a manual success",
+    repairCase(async (f) => {
+      const job = await f.addJob("monitor", { ...owned, agentId: "main" });
+      const partial = {
+        status: "ok" as const,
+        result: { outcome: "done" as const, summary: "Processed new items" },
+        delivered: true,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      };
+      f.runIsolatedAgentJob.mockResolvedValue(partial);
+      await f.cron.run(job.id, "force");
+      expect(f.cron.getJob(job.id)?.state).toMatchObject({
+        lastRunStatus: "ok",
+        consecutiveErrors: 0,
+        lastDelivered: true,
+        lastMeaningfulResult: partial.result,
+      });
+      expect(f.runCronFailureRepair.mock.calls[0]?.[0]).toMatchObject({
+        sessionKey: ownerSessionKey,
+        message: expect.stringMatching(/<prompt-data>[\s\S]*replies: Reader stopped/),
+      });
+      f.runIsolatedAgentJob.mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", verified: true }],
+      });
+      await f.cron.run(job.id, "force");
+      f.runIsolatedAgentJob.mockResolvedValueOnce({
+        ...partial,
+        checks: [...partial.checks, { id: "attachments", requestRepair: "Missing files" }],
+      });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 2, 1);
+      expectAlertTextContaining(f.sendCronFailureAlert, "replies");
+      const next = f.runCronFailureRepair.mock.calls[1]?.[0]?.message;
+      expect(next).toContain("attachments: Missing files");
+      expect(next).not.toContain("replies: Reader stopped");
+      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+      });
+      expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+        expect.stringContaining("replies"),
+        expect.anything(),
+      );
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 2, 2, 1);
+    }),
+  );
+
+  it("rearms only the check verified by a scheduled run", () => {
+    const failed = { id: "replies", requestRepair: "Reader stopped" };
+    const run = (job: Partial<CronJob>, checks: Parameters<typeof applyJobResult>[2]["checks"]) =>
+      applyError(job, { status: "ok", delivered: true, checks });
+    const first = run({ failureAlert: { after: 2 } }, [failed]);
+    expect(first.deferredNotifications).toEqual([]);
+    const second = run(first.job, [failed]);
+    expect(second.deferredNotifications.map((entry) => entry.kind)).toEqual(["failure-repair"]);
+    const verified = run(structuredClone(second.job), [{ id: "replies", verified: true }]);
+    expect(verified.job.state.lastFailureNotificationId).toBeUndefined();
+    const healthy = run(second.job, [{ id: "posts", verified: true }]);
+    const repeated = run(healthy.job, [failed]);
+    expect(repeated.deferredNotifications.map((entry) => entry.kind)).toEqual(["failure-alert"]);
+    const recovered = run(repeated.job, [{ id: "replies", verified: true }]);
+    const next = run(recovered.job, [failed]);
+    expect(next.deferredNotifications).toEqual([]);
+    expect(run(next.job, [failed]).deferredNotifications.map((entry) => entry.kind)).toEqual([
+      "failure-repair",
+    ]);
+  });
 
   it(
     "sends the plain alert when the owner turn cannot start",

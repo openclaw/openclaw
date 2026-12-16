@@ -17,6 +17,7 @@ import type {
   CronTriggerEvalOutcome,
 } from "../types.js";
 import {
+  finalizeAutomationChecks,
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
@@ -88,7 +89,10 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
+    Pick<
+      CronRunFinalizationOutcome,
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+    >,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -98,6 +102,8 @@ export function applyJobResult(
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
+    triggerOwnership?: CronTriggerOwnership;
+    manualRun?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
 ): boolean {
@@ -288,6 +294,20 @@ export function applyJobResult(
         pendingTransientRetry,
         previousAlertNotDelivered,
         replay: opts.replay,
+        deferredNotifications: opts.deferredNotifications,
+      });
+    }
+    if (
+      result.status === "ok" &&
+      completionStatus === "succeeded" &&
+      !opts.replay &&
+      opts.triggerOwnership !== "stale"
+    ) {
+      finalizeAutomationChecks(state, job, {
+        checks: result.checks,
+        triggerChecks: result.triggerEval?.checks,
+        scheduled: !opts.manualRun && ownsSchedule,
+        runAtMs: result.startedAt,
         deferredNotifications: opts.deferredNotifications,
       });
     }
@@ -744,6 +764,14 @@ export function applyOutcomeToAuthoritativeJob(
         deferredNotifications: opts.deferredNotifications,
       },
     );
+    if (triggerOwnership === "current") {
+      finalizeAutomationChecks(state, job, {
+        triggerChecks: result.triggerEval.checks,
+        scheduled: !opts.request && scheduleOwnership === "current",
+        runAtMs: result.startedAt,
+        deferredNotifications: opts.deferredNotifications,
+      });
+    }
     if (!opts.request) {
       job.state.startupCatchupAtMs = undefined;
     }
@@ -766,6 +794,8 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
+    triggerOwnership,
+    manualRun: Boolean(opts.request),
     deferredNotifications: opts.deferredNotifications,
   });
   if (scheduleOwnership === "current" && job.schedule.kind === "at") {

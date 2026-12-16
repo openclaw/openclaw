@@ -50,6 +50,7 @@ export type SessionEventOutcome = {
       | "replyDisposition"
       | "diagnostics"
       | "result"
+      | "checks"
       | "errorClassification"
       | "failureNotificationDetail"
       | "rateLimitResetAt"

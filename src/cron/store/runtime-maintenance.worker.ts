@@ -184,13 +184,23 @@ export function recordCronFailureAlertOutcomeInWorker(
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
         job.state.lastFailureNotificationId === input.notificationId &&
         job.state.lastFailureNotificationDeliveryStatus === "unknown";
-      if (job && row && ownsCycle) {
+      let settledCheck = false;
+      for (const { notice } of job?.state.checkFailures ?? []) {
+        if (notice && notice.notificationId === input.notificationId && !notice.delivery) {
+          notice.delivery = input.outcome.status;
+          settledCheck = true;
+        }
+      }
+      if (job && ownsCycle) {
         job.state.lastFailureNotificationDelivered = input.outcome.delivered;
         job.state.lastFailureNotificationDeliveryStatus = input.outcome.status;
         job.state.lastFailureNotificationDeliveryError = input.outcome.error;
-        updateCronRuntimeRow(db, input.storeKey, job);
       }
-      return { outcome: { job: ownsCycle ? job : undefined } };
+      if (job && row && (ownsCycle || settledCheck)) {
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
+      return { outcome: {} };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
     { operationLabel: "cron.failure-alert-outcome" },

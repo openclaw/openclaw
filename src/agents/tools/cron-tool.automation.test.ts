@@ -122,8 +122,10 @@ describe("automation invocation tools", () => {
 
   it("accepts one concise structured result without dispatching another turn", async () => {
     const { invocation, tool } = createInvocation();
+    const checks = [{ id: "replies", requestRepair: "Reader stopped" }];
     await expect(
       tool.execute("result", {
+        checks,
         action: "record_result",
         outcome: "no_change",
         summary: "  Nothing new.  ",
@@ -132,8 +134,10 @@ describe("automation invocation tools", () => {
       details: { ok: true, outcome: "no_change", summary: "Nothing new." },
     });
     expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
+    expect(invocation.checks).toEqual(checks);
     await expect(
       tool.execute("repeat", {
+        checks,
         action: "record_result",
         outcome: "no_change",
         summary: "Nothing new.",
@@ -144,8 +148,9 @@ describe("automation invocation tools", () => {
     await expect(
       tool.execute("duplicate", {
         action: "record_result",
-        outcome: "done",
-        summary: "Changed my mind.",
+        outcome: "no_change",
+        summary: "Nothing new.",
+        checks: [{ id: "replies", verified: true }],
       }),
     ).rejects.toThrow("record_result already accepted");
     expect(callGatewayMock).not.toHaveBeenCalled();

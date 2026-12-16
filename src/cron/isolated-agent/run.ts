@@ -557,7 +557,11 @@ async function runCronIsolatedAgentTurnInTrace(
                 }
               }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
-              const withEvidence = { ...finalized, scriptEvidence: evidence?.evidence() };
+              const withEvidence = {
+                ...finalized,
+                checks: finalized.result ? automationRun?.checks : undefined,
+                scriptEvidence: evidence?.evidence(),
+              };
               return finalized.status !== "ok" || delayMs === undefined
                 ? withEvidence
                 : { ...withEvidence, nextCheck: { delayMs } };

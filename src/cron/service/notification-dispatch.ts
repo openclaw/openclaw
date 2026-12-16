@@ -61,7 +61,11 @@ async function requestFailureRepair(
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
     const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
-    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+    if (
+      current &&
+      current.lastFailureNotificationId !== cycle.notificationId &&
+      !current.checkFailures?.some(({ notice }) => notice?.notificationId === cycle.notificationId)
+    ) {
       return;
     }
     await dispatchCronNotification(state, {
