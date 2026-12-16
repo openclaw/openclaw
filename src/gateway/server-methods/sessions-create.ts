@@ -126,7 +126,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (uploadError) {
       return respond(false, undefined, uploadError);
     }
-    const p = structuredClone(params);
+    const { message: initialMessage, task, ...creationParams } = params;
+    const p = structuredClone(creationParams);
     const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
@@ -253,7 +254,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const initialTurn = resolveSessionCreateInitialTurn(p);
+    const initialTurn = resolveSessionCreateInitialTurn({
+      attachments: p.attachments,
+      message: initialMessage,
+      task,
+      widgetPrompt: p.widgetPrompt,
+    });
     if (!initialTurn) {
       respondError(
         respond,
