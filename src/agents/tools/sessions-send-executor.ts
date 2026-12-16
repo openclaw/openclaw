@@ -254,8 +254,7 @@ export async function executeSessionsSend(
       sessionKey,
     );
   }
-  const resolutionAccess = createSessionVisibilityRowChecker({
-    action: "send",
+  const visibilityContext = {
     defaultAgentId: resolveSessionToolTargetAgentId({
       cfg,
       targetSessionKey: resolvedSession.key,
@@ -267,6 +266,10 @@ export async function executeSessionsSend(
     mainSessionKey,
     visibility: sessionVisibility,
     a2aPolicy,
+  };
+  const resolutionAccess = createSessionVisibilityRowChecker({
+    ...visibilityContext,
+    action: "send",
   }).check({ key: resolvedSession.key });
   const visibleSession = await resolveVisibleSessionReference({
     action: "send",
@@ -662,9 +665,12 @@ export async function executeSessionsSend(
           ? undefined
           : requesterSessionEntry?.modelSelectionLocked
             ? "locked"
-            : (requesterAgentId !== targetAgentId && sessionVisibility !== "all") ||
-                !assertToolAllowed ||
-                !assertionSucceeds(() => assertToolAllowed("sessions_history"))
+            : !assertToolAllowed ||
+                !assertionSucceeds(() => assertToolAllowed("sessions_history")) ||
+                !createSessionVisibilityRowChecker({
+                  ...visibilityContext,
+                  action: "history",
+                }).check({ key: resolvedKey, agentId: targetAgentId }).allowed
               ? "history"
               : undefined;
         const replyContext = prepareSessionsSendReplyContext({
