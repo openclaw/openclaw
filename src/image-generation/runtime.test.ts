@@ -118,6 +118,49 @@ describe("image-generation runtime", () => {
     ]);
   });
 
+  it("keeps an explicit ratio distinct from a discarded size on fallback", async () => {
+    let primary: ImageGenerationRequest | undefined;
+    providers = [
+      createProvider("canvas", {
+        capabilitiesByModel: {
+          precise: {
+            ...geometryCapabilities(undefined, { supportsSize: true, supportsAspectRatio: true }),
+            output: { formats: ["webp"] },
+          },
+        },
+        async generateImage(req) {
+          primary = req;
+          throw new Error("incompatible geometry");
+        },
+      }),
+      createProvider("ratio", {
+        capabilities: geometryCapabilities(
+          { aspectRatios: ["16:9", "9:16"] },
+          { supportsSize: false, supportsAspectRatio: true },
+        ),
+      }),
+    ];
+    const hints = { size: "1280x720", aspectRatio: "9:16", outputFormat: "webp" } as const;
+    const result = await runGenerateImage({
+      cfg: imageConfig("canvas/precise", ["ratio/image"]),
+      autoProviderFallback: false,
+      ...hints,
+    });
+    expect(primary).toMatchObject(hints);
+    expect(seenRequest).toMatchObject({
+      provider: "ratio",
+      size: undefined,
+      aspectRatio: "9:16",
+      outputFormat: undefined,
+    });
+    expect(result.normalization?.aspectRatio?.derivedFrom).toBeUndefined();
+    expect(result.metadata).not.toHaveProperty("aspectRatioDerivedFromSize");
+    expect(result.ignoredOverrides).toEqual([
+      { key: "size", value: "1280x720" },
+      { key: "outputFormat", value: "webp" },
+    ]);
+  });
+
   it("applies inferred resolution only to compatible fallback candidates", async () => {
     const seenResolutions: Array<string | undefined> = [];
     let unavailableProvider = "";
