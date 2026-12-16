@@ -1471,6 +1471,7 @@ against the current SQLite owners before the import can rename profiles.
     | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                  | `tts.provider: "microsoft"` / `tts.providers.microsoft`                    |
     | `tools.exec.security` + `tools.exec.ask`                                                         | `tools.exec.mode`                                                            |
     | `session.idleMinutes`                                                                            | `session.reset.idleMinutes`                                                  |
+    | `threadBindings.spawnSubagentSessions` and `threadBindings.spawnAcpSessions` | Doctor keeps an explicit `spawnSessions` at each session, channel or account scope. Otherwise it uses the supplied booleans. Any `false` wins, including when the flags disagree. |
     | `messages.responsePrefix` with explicit channel blocks                                           | copied to configured channel/account `responsePrefix`; global fallback retained for implicit/custom channels |
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
@@ -1512,6 +1513,7 @@ against the current SQLite owners before the import can rename profiles.
     | `cron.failureDestination`                                                                        | destination fields on `cron.failureAlert`                                     |
     | `gateway.controlUi.chatMessageMaxWidth`, presentation-only `ui.prefs` keys                       | removed (text scale, chat width, and live sidebar activity are browser-local) |
     | `agents.list`                                                                                    | keyed `agents.entries`                                                        |
+    | `bindings[].match.peer.kind: "dm"` | `"direct"` for route and ACP bindings. Only the exact lowercase value changes. Existing `"direct"` and `"group"` matches keep their peer IDs. |
     | top-level `defaultModel`                                                                         | `agents.defaults.model`                                                      |
     | `session.maintenance.pruneDays`, `session.resetByType.dm`                                        | `session.maintenance.pruneAfter`, `session.resetByType.direct`               |
     | top-level `tui`                                                                                  | removed (the TUI footer uses the compact default)                            |
