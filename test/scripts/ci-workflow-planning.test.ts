@@ -14574,6 +14574,10 @@ describe("shared test-source check execution", () => {
       ],
       graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
     },
+    {
+      changedPaths: ["scripts/lib/ci-test-native-bun-qualification.json"],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
   ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
@@ -14593,6 +14597,10 @@ describe("shared test-source check execution", () => {
     const guardTasks = (candidates: { task: string }[]) =>
       candidates.filter(({ task }) => !["prod-types", "test-types", "lint"].includes(task));
     expect(guardTasks(rows)).toEqual(guardTasks(input.checkMatrix.include));
+    if (changedPaths.includes("scripts/lib/ci-test-native-bun-qualification.json")) {
+      expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix").include).toEqual([]);
+      expect(rows.some(({ task }: { task: string }) => task === "prod-types")).toBe(false);
+    }
     expect(manifest.outputs.run_baseline_ratchets).toBe("true");
     expect(manifest.outputs.run_pr_madge_import_cycles).toBe("true");
     expect(manifest.outputs.run_pr_kysely_guardrails).toBe("true");
@@ -14615,6 +14623,8 @@ describe("shared test-source check execution", () => {
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
     ["scripts/lib/planner.d.mts"],
+    ["scripts/lib/unowned.json"],
+    ["scripts/lib/ci-test-native-bun-qualification.json", "tsconfig.json"],
     ["scripts/lib/planner.mts", "tsconfig.json"],
     ["scripts/lib/planner.mjs"],
     ["scripts/lib/planner.mts"],
@@ -14644,12 +14654,11 @@ describe("shared test-source check execution", () => {
     ).toBe(true);
   });
 
-  it("preserves full checks when full extension lint is forced", () => {
-    const manifest = runManifest(
-      ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
-      undefined,
-      true,
-    );
+  it.each([
+    ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
+    ["scripts/lib/ci-test-native-bun-qualification.json"],
+  ])("preserves full checks when full extension lint is forced for %j", (...changedPaths) => {
+    const manifest = runManifest(changedPaths, undefined, true);
     expect(manifest.status, manifest.output).toBe(0);
     const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
     expect(input.preserveFullChecks).toBe(true);
