@@ -197,9 +197,20 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         JSON.stringify([rootInput, { role: "user", content: "Inspect the notebook" }]),
       );
     }
+    const stoppedImages = await Promise.all(
+      [png, createSolidPngBuffer(1, 1, { r: 0, g: 255, b: 0 })].map(async (bytes) => ({
+        bytes,
+        saved: await saveMediaBuffer(bytes, "image/png"),
+      })),
+    );
+    const stoppedMedia = (index: number) => ({
+      media: [{ kind: "image", url: `media://inbound/${stoppedImages[index]!.saved.id}` }],
+      mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+    });
     await append(32.25, {
       ...makeUserMessage("Stopped question", 32_250),
       idempotencyKey: "stopped-32.5:user",
+      __openclaw: stoppedMedia(0),
     });
     await append(32.375, {
       ...makeUserMessage("Use South instead", 32_375),
@@ -211,6 +222,11 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       idempotencyKey: "correction-2:user",
       __openclaw: { steerTargetRunId: "stopped-32.5" },
     });
+    await append(32.45, {
+      ...makeUserMessage("", 32_450),
+      idempotencyKey: "correction-image:user",
+      __openclaw: { ...stoppedMedia(1), steerTargetRunId: "stopped-32.5" },
+    });
     await gatewayRow(32.5, "Stopped partial", true);
     expect(await preserved({ cliSessionBinding: forkBinding })).toContain(
       JSON.stringify([
@@ -220,6 +236,40 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         { role: "assistant", content: `Stopped partial\n${STOPPED_PARTIAL_MODEL_TAG}` },
       ]),
     );
+    const stopped = await load({
+      cliSessionBinding: forkBinding,
+      forkImageInput: { workspaceDir: dir },
+    });
+    expect(stopped.forkImages).toEqual(
+      stoppedImages.map(({ bytes }) => ({
+        type: "image",
+        data: bytes.toString("base64"),
+        mimeType: "image/png",
+      })),
+    );
+    expect(stopped.resumeContext).toContain(
+      JSON.stringify([
+        { role: "user", content: "Stopped question", images: [1] },
+        { role: "user", content: "Use South instead" },
+        { role: "user", content: "Keep the revised region in the title too" },
+        { role: "user", content: "[Image attachment]", images: [2] },
+        { role: "assistant", content: `Stopped partial\n${STOPPED_PARTIAL_MODEL_TAG}` },
+      ]),
+    );
+    const screened = await load({
+      cliSessionBinding: forkBinding,
+      forkImageInput: { workspaceDir: dir },
+      forkRequesterUserEntryId: task.messageId,
+      liveForkRequester: {
+        runId: "child-run",
+        opening: stopped.forkReplay && {
+          ...stopped.forkReplay,
+          sourceSessionId: forkBinding.sessionId,
+        },
+        sentImages: [],
+      },
+    });
+    expect(screened.forkImages).toBeUndefined();
     const opening = await append(33, {
       ...makeUserMessage("Use the confirmed guidance", 33_000),
       idempotencyKey: "channel-user:v1:spawning-input",
