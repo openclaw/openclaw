@@ -13,6 +13,8 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import * as activeThinkingPolicy from "../../plugins/provider-thinking-active.js";
 import { prepareModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import type { FinalizedTemplateContext as TemplateContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import { createSessionEntry } from "./directive-handling.mixed-inline.test-helpers.js";
@@ -114,6 +116,7 @@ async function resolveModelDirective(params: {
   authorized?: boolean;
   cfg?: OpenClawConfig;
   surface?: string;
+  isGroup?: boolean;
   agentCfg?: Parameters<typeof resolveReplyDirectives>[0]["agentCfg"];
   opts?: Parameters<typeof resolveReplyDirectives>[0]["opts"];
 }) {
@@ -160,6 +163,7 @@ async function resolveModelDirective(params: {
             Surface: surface,
           }),
           cfg,
+          isGroup: params.isGroup ?? false,
           agentCfg: params.agentCfg ?? {},
           opts: params.opts,
           sessionCtx,
@@ -201,6 +205,33 @@ describe("reply directive resolution", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("keeps group directive detection aligned with the reply consumer", async () => {
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      const body = "/etc/openclaw /think high";
+      const cfg: OpenClawConfig = {
+        commands: { text: true },
+        agents: { entries: { main: { groupChat: { mentionPatterns: ["think"] } } } },
+      };
+      const { result } = await resolveModelDirective({
+        body,
+        cfg,
+        surface: "telegram",
+        isGroup: true,
+      });
+      expect(continued(result).directives).toMatchObject({
+        hasThinkDirective: true,
+        thinkLevel: "high",
+      });
+      expect(
+        await hasExecutableCommand(body, cfg, {
+          channel: "telegram",
+          agentId: "main",
+          groupContext: { Provider: "telegram" },
+        }),
+      ).toBe(true);
+    });
   });
 
   it.each([false, true])(

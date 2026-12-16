@@ -78,8 +78,8 @@ export async function hasExecutableCommand(
   ) {
     return true;
   }
-  const parsed = directives.parseInlineSessionDirectives(body, {
-    modelAliases: aliases.listCommandModelAliases(cfg, options.agentId, body),
+  const parsed = directives.parseInlineSessionDirectives(raw, {
+    modelAliases: aliases.listCommandModelAliases(cfg, options.agentId, raw),
   });
   return (
     directives.hasSessionDirectives(parsed) ||
