@@ -66,6 +66,10 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 type PreparedBootstrap = Awaited<ReturnType<typeof prepareEmbeddedAttemptBootstrap>>;
 type PromptTools = NonNullable<Parameters<typeof buildConfiguredAgentSystemPrompt>[0]["tools"]>;
 
+function buildPermissionNotice(mode: EmbeddedRunAttemptParams["permissionMode"]): string {
+  return `## Workspace permissions\nThe current workspace permission mode is ${mode ?? "configured defaults"}. Continue the current task with these tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`;
+}
+
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
   modelProfile?: PreparedModelProfile;
@@ -458,6 +462,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);
+  const systemPromptText = params.isRawModelRun
+    ? attemptSystemPrompt.systemPrompt
+    : `${attemptSystemPrompt.systemPrompt}\n\n${buildPermissionNotice(attempt.permissionMode)}`;
   let currentTurnEnvironment = attemptSystemPrompt.turnEnvironment;
   assertPreparationCurrent();
   phases.mark("attempt.system-prompt.report");
@@ -477,7 +484,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       warning: params.bootstrap.bootstrapPromptWarning,
     }),
     sandbox: params.setup.sandboxReport,
-    systemPrompt: attemptSystemPrompt.systemPrompt,
+    systemPrompt: systemPromptText,
     injectedWorkspaceFiles: params.bootstrap.bootstrapInjectionStats,
     skillsPrompt: attemptSystemPrompt.skillsPrompt,
     tools: params.effectiveTools,
@@ -506,7 +513,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
     projectMemoryBudget,
-    systemPromptText: attemptSystemPrompt.systemPrompt,
+    systemPromptText,
     registerSystemPromptTransform: (transform: (prompt: string) => string) => {
       transforms.push(transform);
     },
@@ -594,9 +601,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           ...promptInputs,
           embeddedSystemPrompt,
         });
-        const permissionNotice = permissionChanged
-          ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
-          : undefined;
+        const permissionNotice = buildPermissionNotice(mode);
         const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
@@ -610,7 +615,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             (prompt, transform) => transform(prompt),
             nextSystemPrompt.systemPrompt,
           );
-          const systemPrompt = permissionNotice ? `${composed}\n\n${permissionNotice}` : composed;
+          const systemPrompt = `${composed}\n\n${permissionNotice}`;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({

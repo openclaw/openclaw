@@ -727,6 +727,21 @@ describe("buildAttemptSystemPrompt", () => {
     expect(JSON.stringify(payload.system).match(/openclaw:attempt:/g)).toHaveLength(2);
   });
 
+  it("renders current permission guidance on independent turns", async () => {
+    for (const permissionMode of ["workspace", "guarded", undefined] as const) {
+      const options = { attemptOverrides: { permissionMode } };
+      const { prepared } = await preparePermissionPrompt(options);
+      expect(prepared.systemPromptText).toContain(
+        `permission mode is ${permissionMode ?? "configured defaults"}`,
+      );
+      expect(JSON.stringify(prepared.runtimeContextFragments)).not.toContain(
+        "## Workspace permissions",
+      );
+      const unchanged = await preparePermissionPrompt(options);
+      expect(unchanged.prepared.systemPromptText).toBe(prepared.systemPromptText);
+    }
+  });
+
   it("replaces an intermediate permission prompt after later changes", async () => {
     const fixture = await preparePermissionPrompt();
     const { attempt, capabilityToolNames, prepared, read, refreshSystemPrompt, write } = fixture;
@@ -761,11 +776,11 @@ describe("buildAttemptSystemPrompt", () => {
         "Hook prefix",
         "Hook suffix",
         "Current runtime addition",
-        "permissions to read-only",
+        "permission mode is read-only",
       ],
-      ["- write:", "- exec:", "## Exec Approvals", "permissions to workspace"],
+      ["- write:", "- exec:", "## Exec Approvals", "permission mode is workspace"],
     );
-    expect(refreshed.match(/## Permission change/g)).toHaveLength(1);
+    expect(refreshed.match(/## Workspace permissions/g)).toHaveLength(1);
     expect(await refreshSystemPrompt(refreshed, [read])).toBe(refreshed);
   });
 
@@ -781,22 +796,22 @@ describe("buildAttemptSystemPrompt", () => {
 
     expectText(
       refreshed,
-      ["Use the deliberate hook override.", "permissions to read-only"],
-      ["## Tooling", "permissions to workspace"],
+      ["Use the deliberate hook override.", "permission mode is read-only"],
+      ["## Tooling", "permission mode is workspace"],
     );
-    expect(refreshed.match(/## Permission change/g)).toHaveLength(1);
+    expect(refreshed.match(/## Workspace permissions/g)).toHaveLength(1);
   });
 
   it("keeps an appended permission notice out of the relocatable region", async () => {
     const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
     const refreshed = await refreshSystemPrompt(prepared.systemPromptText, [read]);
-    expect(refreshed).toContain("## Permission change");
+    expect(refreshed).toContain("## Workspace permissions");
 
     const split = splitSystemPromptRelocatableBoundary(refreshed);
 
     expect(split?.relocatable).toContain("Runtime:");
-    expect(split?.relocatable).not.toContain("## Permission change");
-    expect(split?.remainingPrompt).toContain("## Permission change");
+    expect(split?.relocatable).not.toContain("## Workspace permissions");
+    expect(split?.remainingPrompt).toContain("## Workspace permissions");
     expect(stripSystemPromptCacheBoundary(refreshed)).not.toContain(
       "OPENCLAW-RELOCATABLE-BOUNDARY",
     );
