@@ -118,28 +118,79 @@ function selectColdWindows(
     return [];
   }
   const candidates: { session_id: string }[] = [];
-  const windows = db
-    .selectFrom("session_windows as window")
-    .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
-    .select(["window.session_id", "window.session_key"])
-    .where("cold.session_id", "is", null)
-    .$if(excluded.length > 0, (query) =>
-      query.where("window.session_id", "not in", sqliteStringSet(excluded)),
-    )
-    .where("window.updated_at", "<", input.beforeMs)
-    .where("window.transcript_updated_at", "<", input.beforeMs)
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom("transcript_events as event")
-          .select("event.seq")
-          .whereRef("event.session_id", "=", "window.session_id"),
-      ),
-    )
-    .orderBy("window.transcript_updated_at")
-    .orderBy("window.session_id");
-
   const liveKeys = new Set(input.liveSessionKeys);
+  const buildWindowsQuery = (protectedIds?: ReadonlySet<string>, busyKeys?: ReadonlySet<string>) =>
+    db
+      .selectFrom("session_windows as window")
+      .select(["window.session_id", "window.session_key"])
+      .where("window.updated_at", "<", input.beforeMs)
+      .where("window.transcript_updated_at", "<", input.beforeMs)
+      .$if(excluded.length > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet(excluded)),
+      )
+      .$if((protectedIds?.size ?? 0) > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds!])),
+      )
+      .$if((busyKeys?.size ?? 0) > 0, (query) =>
+        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys!])),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives as cold")
+              .select("cold.session_id")
+              .whereRef("cold.session_id", "=", "window.session_id"),
+          ),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("session_nodes as node")
+            .select("node.session_key")
+            .whereRef("node.session_key", "=", "window.session_key")
+            .where((nodeEb) =>
+              nodeEb.not(
+                nodeEb.and([
+                  nodeEb("node.entry_valid", "=", -1),
+                  nodeEb("node.entry_json", "=", "{}"),
+                ]),
+              ),
+            )
+            .where((nodeEb) =>
+              nodeEb.not(
+                nodeEb.and([
+                  nodeEb("node.current_session_id", "=", nodeEb.ref("window.session_id")),
+                  nodeEb.or([
+                    nodeEb("node.updated_at", ">=", input.beforeMs),
+                    nodeEb(
+                      nodeEb.fn.coalesce("node.last_activity_at", nodeEb.val(0)),
+                      ">=",
+                      input.beforeMs,
+                    ),
+                    nodeEb(
+                      nodeEb.fn.coalesce("node.last_interaction_at", nodeEb.val(0)),
+                      ">=",
+                      input.beforeMs,
+                    ),
+                  ]),
+                ]),
+              ),
+            ),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("transcript_events as event")
+            .select("event.seq")
+            .whereRef("event.session_id", "=", "window.session_id"),
+        ),
+      )
+      .orderBy("window.transcript_updated_at")
+      .orderBy("window.session_id");
+  const windows = buildWindowsQuery();
   let protection: ReturnType<typeof readSessionColdNodeProtection> | undefined;
   for (const [offset, pageSize] of [
     [0, 128],
@@ -189,14 +240,7 @@ function selectColdWindows(
   }
   const remaining = executeSqliteQuerySync(
     database.db,
-    windows
-      .$if(protectedIds.size > 0, (query) =>
-        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds])),
-      )
-      .$if(busyKeys.size > 0, (query) =>
-        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
-      )
-      .limit(slots - candidates.length),
+    buildWindowsQuery(protectedIds, busyKeys).limit(slots - candidates.length),
   ).rows;
   return [...candidates, ...remaining];
 }

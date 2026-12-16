@@ -224,6 +224,20 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
   );
 }
 
+export function listUnclaimedExecExits(chat: ExecChat, scopeKey: string | undefined) {
+  return listFinishedSessions().filter(
+    (session) =>
+      session.scopeKey === scopeKey &&
+      matchesProcessOwner(session, chat) &&
+      !hasDeliveredExit(session) &&
+      !session.requestCancelled &&
+      !session.cancellationRequested &&
+      session.resumesYieldedRun !== false &&
+      !pendingYieldWakes.has(session) &&
+      !(session.resumesYieldedRun && session.finalizing),
+  );
+}
+
 export function hasExecYieldWake(chat: ExecChat): boolean {
   if (
     hasPendingExitWake(chat) ||

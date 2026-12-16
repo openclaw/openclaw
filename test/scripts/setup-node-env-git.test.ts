@@ -43,7 +43,6 @@ describe.skipIf(process.platform === "win32")("CI Git capability setup", () => {
 [[ "$*" == --version ]] || exit 129
 echo git version 2.43.0`,
     );
-    shell("apt-get", `echo "Simulated Git PPA index outage: HTTP 503" >&2; exit 100`);
     if (!options.root) {
       shell("sudo", `exec "$@"`);
     }
@@ -81,7 +80,7 @@ IFS= read -r version < "$GIT_EXEC_PATH/version"
 printf '%s\\n' "$version"`,
     );
     shell("sha256sum", `exec /usr/bin/shasum -a 256 "$@"`);
-    for (const command of ["env", "bash", "mktemp", "mkdir", "cp", "cat", "rm", "chmod"]) {
+    for (const command of ["bash", "mktemp", "mkdir", "cp", "cat", "rm", "chmod"]) {
       const executable =
         command === "bash"
           ? "/bin/bash"

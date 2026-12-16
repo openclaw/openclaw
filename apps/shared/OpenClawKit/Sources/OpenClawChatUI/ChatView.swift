@@ -292,6 +292,18 @@ extension OpenClawChatView {
                     .disabled(self.interactionsDisabled)
             }
         })
+        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { panel in
+            if let panel {
+                GeometryReader { proxy in
+                    let editor = proxy[panel.editor]
+                    panel.composer.slashCommandPanel
+                        .frame(width: editor.width, height: max(0, editor.minY - 8), alignment: .bottom)
+                        .offset(x: editor.minX)
+                        .disabled(self.interactionsDisabled)
+                }
+                .transition(.opacity)
+            }
+        }
         .modifier(ChatSafeAreaBar(edge: .top) {
             self.floatingHeader?.padding(.top, self.statusBarInset)
         })
@@ -696,6 +708,11 @@ extension OpenClawChatView {
         }
         .onChange(of: self.viewModel.currentSessionTarget) { _, _ in
             self.resetTranscriptSession()
+        }
+        .onChange(of: self.mediaPlaybackAllowed()) { _, allowed in
+            if !allowed {
+                self.speech?.stop()
+            }
         }
         .onDisappear {
             self.isOnScreen = false
@@ -1429,12 +1446,16 @@ extension OpenClawChatView {
     private func listenMessageButton(for message: ChatMessageActionText) -> some View {
         if let speech = self.speech, message.canListen {
             Button {
-                speech.toggle(messageID: message.id, text: message.text)
+                speech.toggle(
+                    messageID: message.id,
+                    text: message.text,
+                    playbackAllowed: self.mediaPlaybackAllowed)
             } label: {
                 Label(
                     speech.isActive(message.id) ? "Stop Listening" : "Listen",
                     systemImage: speech.isActive(message.id) ? "stop.circle" : "speaker.wave.2")
             }
+            .disabled(!speech.isActive(message.id) && !self.mediaPlaybackAllowed())
             .help(speech.isActive(message.id) ? "Stop listening" : "Listen")
         }
     }

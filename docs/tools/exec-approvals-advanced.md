@@ -449,6 +449,9 @@ old approval ID.
 
 ### macOS IPC flow
 
+This flow applies to the app's built-in node and to headless nodes started with
+`OPENCLAW_NODE_EXEC_HOST=app`. A headless node runs commands locally by default.
+
 ```
 Gateway -> Node Service (WS)
                  |  IPC (UDS + token + HMAC + TTL)
