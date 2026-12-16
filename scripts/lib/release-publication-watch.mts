@@ -378,34 +378,20 @@ function failedPublicationJobs(observed: RunObservation, jobs: unknown[]): JobOb
   });
 }
 
-// Run metadata omits workflow_dispatch inputs. Only the successful resolution step
-// in this attempt identifies an initial fast-track gate, never a receipt replay.
 function initialApprovalExpiry(jobs: unknown[]): string | undefined {
-  // Later release activation uses the same environment in this very attempt.
+  const records = jobs.filter(isRecord);
+  const publisher = records.find((job) => job.name === "Publish plugins, then OpenClaw");
+  const resolution = records.find((job) => job.name === "Resolve release target");
   if (
-    !jobs.some(
-      (job) =>
-        isRecord(job) &&
-        job.name === "Publish plugins, then OpenClaw" &&
-        job.status === "waiting" &&
-        job.conclusion === null,
-    )
+    publisher?.status !== "waiting" ||
+    publisher.conclusion !== null ||
+    resolution?.conclusion !== "success" ||
+    !Array.isArray(resolution.steps)
   ) {
     return undefined;
   }
-  for (const job of jobs) {
-    if (
-      !isRecord(job) ||
-      job.name !== "Resolve release target" ||
-      job.conclusion !== "success" ||
-      !Array.isArray(job.steps)
-    ) {
-      continue;
-    }
-    for (const step of job.steps) {
-      if (!isRecord(step) || step.conclusion !== "success" || typeof step.name !== "string") {
-        continue;
-      }
+  for (const step of resolution.steps) {
+    if (isRecord(step) && step.conclusion === "success" && typeof step.name === "string") {
       const expiry = /^Initial fast-track approval expires (\S+Z)$/u.exec(step.name)?.[1];
       if (expiry && Number.isFinite(Date.parse(expiry))) {
         return expiry;
@@ -442,17 +428,13 @@ async function observePublication(
   }
   const pendingApprovals: ApprovalObservation[] = [];
   const failedJobs: JobObservation[] = [];
+  let expiry: string | undefined;
   for (const observed of [parent, ...children]) {
-    const approvals = await readPendingApprovals(run, target.repo, observed, deadlineAt);
+    pendingApprovals.push(...(await readPendingApprovals(run, target.repo, observed, deadlineAt)));
     const jobs = await readJobs(run, target.repo, observed, deadlineAt);
     if (observed === parent && parent.attempt === 1) {
-      const gate = approvals.find((approval) => approval.environment === "npm-release");
-      const expiry = initialApprovalExpiry(jobs);
-      if (gate && expiry) {
-        gate.fastTrackExpiresAt = expiry;
-      }
+      expiry = initialApprovalExpiry(jobs);
     }
-    pendingApprovals.push(...approvals);
     failedJobs.push(...failedPublicationJobs(observed, jobs));
   }
   const finalCandidates = await listOwnedChildren(run, target, identity, parent, deadlineAt);
@@ -481,12 +463,14 @@ async function observePublication(
       observed.conclusion !== "success",
   );
   const now = Date.now();
-  for (const gate of pendingApprovals) {
-    if (gate.fastTrackExpiresAt) {
-      const remaining = Date.parse(gate.fastTrackExpiresAt) - now;
-      gate.fastTrackStatus =
-        remaining <= 0 ? "expired" : remaining <= 15 * 60_000 ? "expires soon" : "pending";
-    }
+  const gate = pendingApprovals.find(
+    (approval) => approval.runId === parent.id && approval.environment === "npm-release",
+  );
+  if (gate && expiry) {
+    const remaining = Date.parse(expiry) - now;
+    gate.fastTrackExpiresAt = expiry;
+    gate.fastTrackStatus =
+      remaining <= 0 ? "expired" : remaining <= 15 * 60_000 ? "expires soon" : "pending";
   }
   const attention = pendingApprovals.length > 0 || failedRuns.length > 0 || failedJobs.length > 0;
   const success =
