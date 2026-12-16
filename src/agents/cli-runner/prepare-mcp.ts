@@ -2,7 +2,12 @@ import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js
 import { ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
-import { type ToolGrant, isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
+import {
+  type ToolGrant,
+  exactToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+} from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
@@ -87,19 +92,14 @@ export async function prepareCliMcpToolProjection(
     resolveScopedTools: ResolveMcpTools;
   },
 ) {
-  const requestedToolsAllow =
-    options.runtimeToolsAllowPolicy !== undefined
-      ? toolGrantNames(options.runtimeToolsAllowPolicy)
-      : params.cliToolAvailability?.openClaw.slice();
-  const context =
-    requestedToolsAllow !== undefined
-      ? { ...options.context, toolsAllow: requestedToolsAllow }
-      : options.context;
+  const grant =
+    options.runtimeToolsAllowPolicy ??
+    (params.cliToolAvailability && exactToolGrant(params.cliToolAvailability.openClaw.slice()));
+  const context = grant
+    ? { ...options.context, toolsAllow: toolGrantNames(grant) }
+    : options.context;
   const resolveTools =
-    options.runtimeToolsAllowPolicy !== undefined &&
-    !isExactToolGrant(options.runtimeToolsAllowPolicy)
-      ? options.resolvePolicyTools
-      : options.resolveScopedTools;
+    grant && !isExactToolGrant(grant) ? options.resolvePolicyTools : options.resolveScopedTools;
   const admittedParams = await admitCliRunParams(params, options.agentId);
   const filesystemTools = listCoreToolFactoryDescriptors().filter(
     ({ name }) =>
@@ -108,8 +108,8 @@ export async function prepareCliMcpToolProjection(
   );
   const needsSandbox =
     options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
-    requestedToolsAllow === undefined ||
-    applyEmbeddedAttemptToolsAllow(filesystemTools, requestedToolsAllow).length > 0;
+    grant === undefined ||
+    applyEmbeddedAttemptToolsAllow(filesystemTools, grant).length > 0;
   const sandboxStatus = needsSandbox
     ? await resolveSandboxRuntimeStatusAsync({
         cfg: options.scope.cfg,
