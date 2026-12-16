@@ -373,6 +373,16 @@ describe("inspectTelegramConversationRouteOwner", () => {
 
 describe("telegramPlugin reply threading", () => {
   it.each([
+    { to: "-1001", threadId: 10, params: { threadId: "10", messageThreadId: "20" }, topic: "20" },
+    { to: "-1001", threadId: 20, params: { threadId: "20", message_thread_id: "10" }, topic: "10" },
+    { to: "-1001", params: { messageThreadId: 20 }, topic: "20" },
+    { to: "-1001:topic:10", params: { threadId: null, messageThreadId: 20 }, topic: "20" },
+  ])("uses native topic $topic for $to", (input) => {
+    Object.freeze(input.params);
+    const target = telegramPlugin.threading?.resolveCurrentChannelId?.(input);
+    expect(target).toBe(`-1001:topic:${input.topic}`);
+  });
+  it.each([
     ["first", { accounts: { sut: { tokenFile: "/tmp/must-not-read", replyToMode: "first" } } }],
     [
       "all",

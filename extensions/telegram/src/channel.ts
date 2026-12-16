@@ -47,6 +47,7 @@ import {
   resolveTelegramAccountConfig,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
+import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
@@ -848,14 +849,15 @@ export const telegramPlugin = createChatChannelPlugin({
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
     resolveAutoThreadId: resolveTelegramAutoThreadId,
-    resolveCurrentChannelId: ({ to, threadId }) => {
+    resolveCurrentChannelId: ({ to, threadId: attached, params }) => {
+      const threadId = (params ? readTelegramThreadId(params) : undefined) ?? attached;
       if (threadId == null) {
         return to;
       }
       const parsed = parseTelegramTarget(to);
-      return parsed.messageThreadId != null || parsed.directMessagesTopicId != null
+      return parsed.directMessagesTopicId != null || (!params && parsed.messageThreadId != null)
         ? to
-        : `${to}:topic:${threadId}`;
+        : `${params ? parsed.chatId : to}:topic:${threadId}`;
     },
   },
   outbound: telegramChannelOutbound,
