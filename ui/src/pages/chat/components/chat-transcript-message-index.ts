@@ -464,12 +464,23 @@ export function projectTranscriptIndex(
         windowCompletedFrames && item.kind === "agent-run-frame"
           ? completedFrameRows(item, expandedToolCards, prepareIdleFrameFragments ? 1 : 2)
           : [item];
+      const groups = chatItemGroups(item);
+      const toolRun =
+        rendered.length > 1 &&
+        groups.some((group) =>
+          group.messages.some(({ message }) => extractToolCardsCached(message).length > 0),
+        );
       for (const rowItem of rendered) {
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
         const retainDom = fragment;
         const estimatedSize =
           rowItem.kind === "agent-run-frame" && rowItem.fragment
             ? rowItem.parts.reduce((size, part) => {
+                if (!toolRun) {
+                  const count =
+                    part.kind === "group" && part.role === "assistant" ? part.messages.length : 1;
+                  return size + count * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+                }
                 const estimate =
                   part.kind === "group"
                     ? estimateMessageGroupSize(part, !rowItem.fragment?.last)
@@ -492,7 +503,6 @@ export function projectTranscriptIndex(
         }
       }
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
-      const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
       const senderLabel = firstGroup
         ? resolveMessageGroupSenderLabel(

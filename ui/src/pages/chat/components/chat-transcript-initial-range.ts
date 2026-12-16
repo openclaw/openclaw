@@ -4,6 +4,7 @@ import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { createTranscriptEndSettlement } from "./chat-transcript-end-anchor.ts";
 import * as forecast from "./chat-transcript-forecast.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
+import { CHAT_TRANSCRIPT_ESTIMATED_ROW_PX } from "./chat-transcript-session.ts";
 
 const PREPARED_ROW_LIMIT = 12;
 const SCROLL_PREPARE_ROW_LIMIT = 8;
@@ -20,6 +21,7 @@ export class TranscriptInitialRange {
   private rows: readonly TranscriptRow[] = [];
   private hasIdleDomRows = false;
   private hasRetainedRows = false;
+  private hasCompactRows = false;
   private hasPrewarmRows = false;
   readonly preparedRowKeys = new Set<string>();
   private preparingRowKey: string | undefined;
@@ -148,12 +150,18 @@ export class TranscriptInitialRange {
       this.rows = rows;
       this.hasIdleDomRows = false;
       this.hasRetainedRows = false;
+      this.hasCompactRows = false;
       this.hasPrewarmRows = false;
       for (const row of rows) {
         this.hasPrewarmRows ||= Boolean(row.prewarm || row.retainDom);
         this.hasRetainedRows ||= Boolean(row.retainDom);
-        if (row.retainDom && !row.prewarm) {
-          this.hasIdleDomRows = true;
+        this.hasCompactRows ||= Boolean(
+          row.retainDom &&
+          row.estimatedSize !== undefined &&
+          row.estimatedSize < CHAT_TRANSCRIPT_ESTIMATED_ROW_PX,
+        );
+        this.hasIdleDomRows ||= Boolean(row.retainDom && !row.prewarm);
+        if (this.hasIdleDomRows && this.hasCompactRows) {
           break;
         }
       }
@@ -220,7 +228,7 @@ export class TranscriptInitialRange {
           this.rowIndexes,
         );
       }
-      if (!this.hasRetainedRows) {
+      if (!this.hasCompactRows) {
         return this.normalRange(range, this.rowIndexes);
       }
       const offset = virtualizer.scrollOffset ?? 0;
@@ -716,6 +724,7 @@ export class TranscriptInitialRange {
     this.rows = [];
     this.hasIdleDomRows = false;
     this.hasRetainedRows = false;
+    this.hasCompactRows = false;
     this.hasPrewarmRows = false;
   }
 
