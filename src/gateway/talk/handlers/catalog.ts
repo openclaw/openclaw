@@ -510,7 +510,6 @@ async function buildTalkCatalog(
     resolveAgentDir(config, realtimeAgentId),
     { readOnly: true, allowKeychainPrompt: false },
   );
-  pendingAuthStore.catch(() => undefined);
   const markApiKeyRequired = <T extends Record<string, unknown>>(
     authStore: Awaited<typeof pendingAuthStore>,
     entries: T[],
@@ -521,6 +520,55 @@ async function buildTalkCatalog(
         : entry,
     );
 
+  const [transcription, siblings, authStore] = await settleTalkCatalogTasks([
+    measure("transcription", async () => {
+      const result = await buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError);
+      if (onTranscription) {
+        const store = await pendingAuthStore;
+        onTranscription({ ...result, providers: markApiKeyRequired(store, result.providers) });
+      }
+      return result;
+    }),
+    discoverTalkVoiceProviders(config, params, realtimeAgentId, measure, onSiblingError),
+    pendingAuthStore,
+  ]);
+  const {
+    speechProviders,
+    realtimeProviders,
+    realtimeSelection,
+    activeSpeechProvider,
+    activeRealtimeProvider,
+  } = siblings;
+  return {
+    modes: ["realtime", "stt-tts", "transcription"],
+    transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
+    brains: ["agent-consult", "direct-tools", "none"],
+    speech: {
+      ready:
+        speechProviders.find((provider) => provider.id === activeSpeechProvider)?.configured ===
+        true,
+      ...(activeSpeechProvider ? { activeProvider: activeSpeechProvider } : {}),
+      providers: markApiKeyRequired(authStore, speechProviders),
+    },
+    transcription: {
+      ...transcription,
+      providers: markApiKeyRequired(authStore, transcription.providers),
+    },
+    realtime: {
+      ready: realtimeSelection.ready,
+      ...(activeRealtimeProvider ? { activeProvider: activeRealtimeProvider } : {}),
+      providers: markApiKeyRequired(authStore, realtimeProviders),
+    },
+  };
+}
+
+async function discoverTalkVoiceProviders(
+  config: OpenClawConfig,
+  params: TalkCatalogParams,
+  realtimeAgentId: string,
+  measure: <T>(phase: string, run: () => Promise<T>) => Promise<T>,
+  onSiblingError: (error: unknown) => false,
+) {
   const talkResolved = resolveActiveTalkProviderConfig(config.talk);
   const activeSpeechProvider = canonicalizeSpeechProviderId(talkResolved?.provider, config);
   const requestedProvider = normalizeOptionalString(params.provider);
@@ -564,7 +612,7 @@ async function buildTalkCatalog(
   const activeRealtimeProvider = realtimeSelection.activeProvider;
   const speechAvailable = isSecretOwnerAvailable("capability", "talk:speech");
 
-  const [speechProviders, transcription, realtimeProviders] = await settleTalkCatalogTasks([
+  const [speechProviders, realtimeProviders] = await settleTalkCatalogTasks([
     measure("speech", () =>
       settleTalkCatalogTasks(
         listSpeechProviders(config).map(async (provider) => {
@@ -604,14 +652,6 @@ async function buildTalkCatalog(
         }),
       ),
     ),
-    measure("transcription", async () => {
-      const result = await buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError);
-      if (onTranscription) {
-        const store = await pendingAuthStore;
-        onTranscription({ ...result, providers: markApiKeyRequired(store, result.providers) });
-      }
-      return result;
-    }),
     measure("realtimeProviders", () =>
       settleTalkCatalogTasks(
         listRealtimeVoiceProviders(config, realtimeProviderIds).map(async (provider) => {
@@ -757,27 +797,12 @@ async function buildTalkCatalog(
       ),
     ),
   ]);
-  const authStore = await pendingAuthStore;
   return {
-    modes: ["realtime", "stt-tts", "transcription"],
-    transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
-    brains: ["agent-consult", "direct-tools", "none"],
-    speech: {
-      ready:
-        speechProviders.find((provider) => provider.id === activeSpeechProvider)?.configured ===
-        true,
-      ...(activeSpeechProvider ? { activeProvider: activeSpeechProvider } : {}),
-      providers: markApiKeyRequired(authStore, speechProviders),
-    },
-    transcription: {
-      ...transcription,
-      providers: markApiKeyRequired(authStore, transcription.providers),
-    },
-    realtime: {
-      ready: realtimeSelection.ready,
-      ...(activeRealtimeProvider ? { activeProvider: activeRealtimeProvider } : {}),
-      providers: markApiKeyRequired(authStore, realtimeProviders),
-    },
+    speechProviders,
+    realtimeProviders,
+    realtimeSelection,
+    activeSpeechProvider,
+    activeRealtimeProvider,
   };
 }
 

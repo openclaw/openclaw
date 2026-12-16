@@ -427,9 +427,13 @@ it("does not publish readiness that expired while speech discovery was blocked",
   }
 });
 
-it.each([true, false])(
-  "serves fresh dictation with warm siblings during speech refresh (reject=%s)",
-  async (reject) => {
+it.each([
+  { kind: "speech", reject: true },
+  { kind: "speech", reject: false },
+  { kind: "realtime", reject: false },
+])(
+  "serves fresh dictation with warm siblings during $kind refresh (reject=$reject)",
+  async ({ kind, reject }) => {
     let cfg: OpenClawConfig = {
       talk: { transcription: { provider: "first" }, realtime: { provider: "live" } },
       plugins: { enabled: false },
@@ -440,7 +444,8 @@ it.each([true, false])(
     const pending = createDeferred<boolean>();
     const speech = vi.fn(async () => true);
     registry.providers = [speechProvider(speech)];
-    registry.realtime = [realtimeProvider(async () => true, "live")];
+    const live = vi.fn(async () => true);
+    registry.realtime = [realtimeProvider(live, "live")];
     registry.transcription = ["first", "second"].map((id) =>
       Object.assign(
         providerFields(async () => true, id),
@@ -449,11 +454,13 @@ it.each([true, false])(
     );
     const warm = await read();
     expectCatalog(warm, "transcription", { activeProvider: "first" });
-    speech.mockReturnValueOnce(pending.promise);
+    const held = kind === "speech" ? speech : live;
+    held.mockReset().mockResolvedValue(true).mockReturnValueOnce(pending.promise);
     cfg = { ...cfg, talk: { ...cfg.talk, transcription: { provider: "second" } } };
     try {
       const response = read();
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(held).toHaveBeenCalled();
       const result = await response;
       expectCatalog(result, "transcription", { activeProvider: "second", ready: true });
       expectCatalog(result, "speech", { providers: [{ configured: true }] });
@@ -466,7 +473,9 @@ it.each([true, false])(
       }
       await vi.advanceTimersByTimeAsync(0);
     }
-    expectCatalog(await read(), "speech", { providers: [{ configured: reject }] });
+    expectCatalog(await read(), "speech", {
+      providers: [{ configured: kind === "realtime" || reject }],
+    });
   },
 );
 
