@@ -426,7 +426,7 @@ it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
     if (local) {
       install.kind = "package";
       Object.assign(localRun, running().run);
-      runsGet.push(unavailable);
+      runsGet.push(unavailable, () => ({ run: null }), unavailable);
     } else if (end === "reconnect") {
       runsGet.push(running, unavailable, () => ({ run: { status: "failed", reason } }));
     } else if (end === "last poll") {
@@ -442,7 +442,7 @@ it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
       restart: true,
       runningRoot: local ? "/tmp/openclaw-package" : root,
       tag: local ? "2026.11.10" : undefined,
-      timeoutMs: local ? 30_000 : 200_000,
+      timeoutMs: local ? 60_000 : 200_000,
     });
     expect(process.exitCode).toBe(1);
     expect(json).toHaveBeenCalledWith(expect.objectContaining({ status: "failed", reason }));

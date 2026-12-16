@@ -690,7 +690,7 @@ async function followRun(
               timeoutMs: 10_000,
               signal: interrupt.signal,
             })
-          ).run ?? undefined;
+          ).run ?? prepared;
       } catch (error) {
         interrupt.signal.throwIfAborted();
         if (error === deadline.expired) {
