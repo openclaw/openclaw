@@ -83,6 +83,7 @@ it("retains wrapper runtime dependencies and Darwin inputs inside excluded names
   const excludedInputs = [...inputs].filter(
     (file) =>
       /^scripts\/lib\/ci-.*\.(?:mts|mjs)$/u.test(file) ||
+      file === "scripts/lib/database-worker-compat.mts" ||
       file.startsWith("test/scripts/pr-ci-sweeper") ||
       file.startsWith("test/helpers/") ||
       file.startsWith("src/test-utils/") ||

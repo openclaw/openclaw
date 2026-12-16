@@ -459,6 +459,23 @@ runner registration; a registration failure still uploads any validated runner
 receipt it produced. Download receipts from the original attempt when recovery
 needs its allocation identity. An interrupted or failed upload can leave no
 artifact, so artifact absence does not prove that no resource was created.
+The hosted provisioner authenticates each artifact receipt with an HMAC using
+the existing Boat API key and source SHA. Recovery verifies it before resource
+cleanup because other jobs in the run can upload artifacts. A missing or invalid
+signature, including after rotating the Boat key, requires manual reconciliation
+and a new workflow run. Same-run cleanup still uses the original job outputs.
+
+Before a nightly retry allocates another runner, its hosted recovery step checks
+all earlier attempts. An allocation step that never started needs no cleanup.
+Otherwise, recovery downloads the original public receipts and uses the existing
+cleanup helper with their original attempt, including when a previous cleanup
+partly succeeded. A missing runner receipt is accepted only after confirming that
+its unique runner name is no longer registered. A missing or expired VM receipt
+after provisioning started stops the retry for manual reconciliation; it never
+authorizes a replacement allocation. After manually reconciling a VM whose
+receipt cannot be recovered, start a new workflow run. The recovery step is
+separate from provisioning so a failed recovery does not make a later retry look
+like another partially created VM.
 
 Mantis Discord and web UI actor authorization, request resolution, ref validation,
 and ordinary proof orchestration use `ubuntu-24.04`. This preserves access for all

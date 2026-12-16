@@ -185,15 +185,15 @@ export function readCompactedModelContextNavigation(
           .where("active.active_position", "<", start)
           .where((eb) =>
             eb.or([
+              eb("identity.event_type", "is not", "message"),
+              eb("active.context_eligible", "is not", 1),
+            ]),
+          )
+          .where((eb) =>
+            eb.or([
               eb("identity.event_type", "is", null),
               eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
-              eb.and([
-                eb("facts.seq", "is", null),
-                eb.or([
-                  eb("identity.event_type", "!=", "message"),
-                  eb("active.context_eligible", "is not", 1),
-                ]),
-              ]),
+              eb("facts.seq", "is", null),
               eb.and([
                 eb("identity.event_type", "=", "message"),
                 eb(

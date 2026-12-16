@@ -29,12 +29,23 @@ const profileSources = /** @type {const} */ ([
     { provider: "azure-speech", task: "speech-synthesis" },
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
+  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
+  [
+    "OPENAI_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
   [
     "OPENAI_REALTIME_TRANSCRIPTION",
     "extensions/openai/model-profiles/realtime-transcription.yml",
@@ -57,7 +68,17 @@ const profileSources = /** @type {const} */ ([
     { provider: "elevenlabs", task: "speech-synthesis" },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
+  [
+    "XAI_SPEECH",
+    "extensions/xai/model-profiles/speech.yml",
+    { provider: "xai", task: "speech-synthesis" },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  [
+    "VYDRA_SPEECH",
+    "extensions/vydra/model-profiles/speech.yml",
+    { provider: "vydra", task: "speech-synthesis" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
@@ -82,6 +103,10 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
+  [
+    "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
+    "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
+  ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
