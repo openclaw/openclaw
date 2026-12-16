@@ -28,6 +28,7 @@ import {
   applyAuthorizationHeaderForUrl,
   encodeGraphShareId,
   GRAPH_ROOT,
+  isGraphTokenAllowedForAttachmentUrl,
   isRedirectStatus,
   type MSTeamsAttachmentDownloadLogger,
   resolveAttachmentFetchPolicy,
@@ -316,7 +317,10 @@ export async function downloadMSTeamsAttachments(params: {
           if (firstAttempt.status !== 401 && firstAttempt.status !== 403) {
             return firstAttempt;
           }
-          if (!isUrlAllowed(url, policy.authAllowHosts)) {
+          if (
+            !isUrlAllowed(url, policy.authAllowHosts) ||
+            !isGraphTokenAllowedForAttachmentUrl(url)
+          ) {
             return firstAttempt;
           }
           let fallbackAttempt = firstAttempt;

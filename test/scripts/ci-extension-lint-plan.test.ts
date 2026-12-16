@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
@@ -12,16 +12,13 @@ import {
   selectExtensionOxlintStripe,
 } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function workspace(files: Record<string, string> = {}) {
   const cwd = tempDirs.make("extension-lint-");
-  const write = (file: string, contents: string) => {
-    const target = path.join(cwd, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, contents);
-  };
+  const { write } = fixtureFiles(cwd);
   for (const [file, contents] of Object.entries(files)) {
     write(file, contents);
   }
@@ -119,9 +116,9 @@ it("transports roots with empty files and keeps mixed core files separate", () =
   expect(core.args.at(-1)).toBe('["src/changed.ts"]');
   const extension = commands.find(({ name }) => name === "lint extension package stripe 1")!;
   const parsed = parseShardRunnerArgs(extension.args.slice(3));
-  expect([parsed.extensionRoots, parsed.extensionStripe]).toEqual([
+  expect([parsed.extensionRoots, parsed.extensionStripes]).toEqual([
     ["extensions/discord"],
-    { index: 1, total: 3 },
+    [{ index: 1, total: 3 }],
   ]);
   expect(extension.args).not.toContain("--files-json");
   expect(selectedCommands(rootSelection)).toHaveLength(1);
@@ -247,7 +244,10 @@ const unrelated = "extensions/unrelated";
 const selectedCases: [string[], string[]][] = [
   [["ui/src/leaf.ts", `${unrelated}/README.md`], []],
   [["src/leaf.ts", `${unrelated}/README.md`], smokeRoots],
+  [["src/leaf.test.ts", "src/leaf.spec.mts", "packages/common/leaf.test.cts"], []],
+  [["src/leaf.test.ts", "src/leaf.ts"], smokeRoots],
   [[`${alpha}/index.ts`, `${unrelated}/README.md`], [alpha]],
+  [["src/leaf.test.ts", `${alpha}/index.test.ts`], [alpha]],
   [[`${alpha}/test/fixtures/README.md`], [alpha]],
   [[`${alpha}/prompts/runtime.md`], [alpha]],
   [["scripts/lib/settings.mts"], smokeRoots],
@@ -312,3 +312,29 @@ it.each(fullCases)("retains full lint for %s", async (file, options, reason) => 
     expect(selection.extensionRoots).toEqual([]);
   }
 });
+
+it.each(["full", "package", "file"] as const)(
+  "batches %s extension stripes without changing target selection",
+  (mode) => {
+    const roots = ["extensions/discord", "extensions/telegram"];
+    const files = ["extensions/discord/api.ts", "extensions/telegram/index.ts"];
+    const selection = {
+      ...emptySelection,
+      ...(mode === "full"
+        ? { fullExtensionStripes: [2, 6] }
+        : {
+            extensionStripes: [2, 6],
+            ...(mode === "package" ? { extensionRoots: roots } : { files }),
+          }),
+    };
+    const commands = selectedCommands(selection);
+    expect(commands).toHaveLength(1);
+    const parsed = parseShardRunnerArgs(commands[0]!.args.slice(3));
+    expect(parsed.extensionStripes).toEqual([
+      { index: 2, total: 6 },
+      { index: 6, total: 6 },
+    ]);
+    expect(parsed.extensionRoots).toEqual(mode === "package" ? roots : undefined);
+    expect(parsed.files).toEqual(mode === "file" ? files : undefined);
+  },
+);

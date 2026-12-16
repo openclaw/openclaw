@@ -126,10 +126,14 @@ for (const mode of ["chip", "roster"] as const) {
         "Child conversation",
       );
     } else {
-      expect(sidebar.querySelector('[data-session-key="agent:main:child"]')).toBeNull();
-      expect(
-        sidebar.querySelector('[data-agent-group="main"] .sidebar-agent-roster__row'),
-      ).not.toBeNull();
+      const group = '[data-agent-group="main"]';
+      expect(sidebar.querySelector(`${group} .sidebar-agent-roster__row`)).not.toBeNull();
+      await vi.waitFor(() => {
+        expect(
+          sidebar.querySelector(`${group} [data-session-key="agent:main:child"]`)?.textContent,
+        ).toContain("Child conversation");
+      });
+      expect(sidebar.querySelectorAll('[data-session-key="agent:main:child"]')).toHaveLength(1);
     }
     sidebar
       .querySelector<HTMLButtonElement>(

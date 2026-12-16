@@ -73,6 +73,25 @@ export function tryBuildGraphSharesUrlForSharedLink(url: string): string | undef
   return `${GRAPH_ROOT}/shares/${encodeGraphShareId(url)}/driveItem/content`;
 }
 
+const GRAPH_ATTACHMENT_PATH_PATTERNS = [
+  /^\/(?:v1\.0|beta)\/shares\/[^/]+\/driveItem\/content$/,
+  /^\/(?:v1\.0|beta)\/(?:chats\/[^/]+|teams\/[^/]+\/channels\/[^/]+)\/messages\/[^/]+(?:\/replies\/[^/]+)?\/hostedContents\/[^/]+\/\$value$/,
+];
+
+// Attachment and inline image URLs are written by the message sender. On Graph, the app token goes
+// only to the shapes Teams uses for message files: drive share content and message inline images.
+export function isGraphTokenAllowedForAttachmentUrl(url: string): boolean {
+  const parsed = URL.parse(url);
+  if (!parsed) {
+    return false;
+  }
+  const host = normalizeLowercaseStringOrEmpty(parsed.hostname);
+  if (!GRAPH_HOSTS.some((graphHost) => host === graphHost || host.endsWith(`.${graphHost}`))) {
+    return true;
+  }
+  return GRAPH_ATTACHMENT_PATH_PATTERNS.some((pattern) => pattern.test(parsed.pathname));
+}
+
 export type MSTeamsAttachmentFetchPolicy = {
   allowHosts: string[];
   authAllowHosts: string[];

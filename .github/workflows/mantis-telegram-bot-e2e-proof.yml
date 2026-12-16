@@ -99,7 +99,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
           sparse-checkout: |
             /.github/actions/mantis-validate-trusted-ref/action.yml
             /scripts/mantis/request-workflow-admission.mjs

@@ -16,6 +16,7 @@ export async function readSystemdDropInOverrides(
   managedUnsetEnvironment: string[],
   env: GatewayServiceEnv,
   effectiveFiles: SystemdEnvironmentFileSpec[],
+  checkDeadline?: () => void,
 ): Promise<GatewayServiceManagedOverrides> {
   const inlineEnvironmentKeys = new Set<string>();
   const fileEnvironmentKeys = new Set<string>();
@@ -24,6 +25,7 @@ export async function readSystemdDropInOverrides(
   let resetInline = false;
   let resetFiles = false;
   for (const pathname of dropInPaths) {
+    checkDeadline?.();
     const content = await fs.readFile(pathname, "utf8");
     let inService = false;
     for (const rawLine of splitSystemdLogicalLines(content)) {
@@ -100,6 +102,7 @@ export async function readSystemdDropInOverrides(
             }
             const fileEnvironment = await resolveSystemdEnvironmentFiles({
               environmentFileSpecs: spec ? [spec] : [],
+              checkDeadline,
               failOnUnavailable: true,
             });
             for (const key of Object.keys(fileEnvironment)) {

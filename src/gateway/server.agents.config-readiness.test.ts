@@ -19,12 +19,14 @@ import {
   readConfigFileSnapshot,
   registerConfigWriteListener,
 } from "../config/config.js";
+import * as configAudit from "../config/io.audit.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessions/store-maintenance-preserve.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
+import { getActiveGatewayRootWorkHolders } from "../process/gateway-work-admission.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { setCanonicalUserPreferences } from "../state/user-preferences.js";
@@ -52,6 +54,8 @@ const publicationEntered = createDeferred();
 const releasePublication = createDeferred();
 const creationBookkeepingCompleted = createDeferred();
 let publicationHeld = false;
+const watcherFirstAgent = "watcher-first";
+let observeAcceptedWrite: (() => void) | undefined;
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -91,6 +95,12 @@ beforeAll(async () => {
       reloadScheduler = options.scheduler;
       return startReloader({
         ...options,
+        onConfigAccepted: async (...args) => {
+          await options.onConfigAccepted?.(...args);
+          if (args[2].agents?.entries?.[watcherFirstAgent]) {
+            observeAcceptedWrite?.();
+          }
+        },
         onHotReload: async (...args) => {
           if (!publicationHeld && args[1].agents?.entries?.[agentId]) {
             publicationHeld = true;
@@ -478,6 +488,41 @@ it("repeats a completed keep-files deletion as a no-op and later deletes its rec
   expect(await fs.readFile(defaultWorkspaceFile, "utf8")).toBe("keep");
   await fs.access(path.join(state.home, peer));
   expect(recoveryRestart).not.toHaveBeenCalled();
+});
+
+it("uses one reload root for an agent write already published by the watcher", async ({
+  signal,
+}) => {
+  const id = watcherFirstAgent;
+  const accepted = createDeferred();
+  const holders: string[][] = [];
+  observeAcceptedWrite = () => {
+    holders.push(getActiveGatewayRootWorkHolders());
+    accepted.resolve();
+  };
+  const append = configAudit.appendConfigAuditRecord;
+  const audit = vi
+    .spyOn(configAudit, "appendConfigAuditRecord")
+    .mockImplementation(async (...args) => {
+      await append(...args);
+      if (args[0].record.event === "config.write") {
+        await withinTest(accepted.promise, signal);
+      }
+    });
+  try {
+    await matches(rpc("agents.create", { name: id, workspace: path.join(state.home, id) }), {
+      agentId: id,
+    });
+    await matches(rpc("agents.list", {}), roster({ id }));
+    expect(holders.length).toBeGreaterThanOrEqual(2);
+    for (const owners of holders) {
+      expect(owners).toContain("reload:config");
+    }
+  } finally {
+    accepted.resolve();
+    observeAcceptedWrite = undefined;
+    audit.mockRestore();
+  }
 });
 
 it("reports unavailable publication and saved-only mutations", async ({ signal }) => {

@@ -187,11 +187,11 @@ final class MacOpenClawIDDeviceStore {
             MacNodeModeCoordinator.shared.deselectOpenClawIDTarget(enrollmentID: nodeID)
         }
         self.save(nil)
-        if forgetKeys == nil { self.saveSession(nil) }
         clearPrimary()
         if let forgetKeys {
             await forgetKeys(device)
         } else {
+            await self.signOut()
             await self.forgetKeys(device)
         }
     }
@@ -221,13 +221,12 @@ final class MacOpenClawIDDeviceStore {
             return MacOpenClawIDOperatorCredential(
                 identity: peer,
                 verifiedTarget: {
-                    let (nodeID, session) = await MainActor.run {
-                        (self.load()?.nodeEnrollmentID, self.session(for: device))
-                    }
+                    let nodeID = await MainActor.run { self.load()?.nodeEnrollmentID }
                     let node = try await nodeID.asyncMap {
                         try await OpenClawIDNodeIdentity.loadOrCreate(
                             store: OpenClawIDNodeIdentityKeychainStore(enrollmentID: $0, purpose: .node))
                     }
+                    var used: OpenClawIDDiscoverySession?
                     do {
                         let target = try await OpenClawIDDeviceRoute.refresh(
                             hostname: device.hostname,
@@ -235,7 +234,10 @@ final class MacOpenClawIDDeviceStore {
                             peer: peer,
                             admission: device.admission,
                             node: node,
-                            session: session,
+                            session: {
+                                used = await self.renewedSession(for: device)
+                                return used
+                            },
                             store: store)
                         return (target.serverKey, target.relayURL)
                     } catch let error as OpenClawIDNodeEnrollmentError
@@ -243,6 +245,9 @@ final class MacOpenClawIDDeviceStore {
                     {
                         await self.remove(device, origin: .elsewhere)
                         throw error
+                    } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
+                        if let used { await self.sessionRefused(used) }
+                        throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
                     }
                 },
                 close: { await store.close() })
@@ -276,40 +281,61 @@ final class MacOpenClawIDDeviceStore {
 
     // MARK: Discovery session (Keychain, device-only; it authenticates the person to Discovery only)
 
-    private var sessionService: String {
-        AppProfile.current.keychainService(base: "ai.openclaw.openclaw-id-session")
+    private var sessionStorage: OpenClawIDSessionKeychainStore {
+        .init(service: AppProfile.current.keychainService(base: "ai.openclaw.openclaw-id-session"))
+    }
+
+    /// Renews the saved session with its refresh token. Nil in a build without native sign-in.
+    private lazy var renewal: OpenClawIDSessionRenewal? = MacOpenClawIDConfiguration.current().map {
+        OpenClawIDSessionRenewal(
+            storage: self.sessionStorage,
+            issuer: OpenClawIDIssuer(issuer: $0.issuer, clientID: $0.clientID),
+            discovery: OpenClawIDDiscoveryAccount(origin: $0.discoveryOrigin))
     }
 
     func session() -> OpenClawIDDiscoverySession? {
-        guard let text = GenericPasswordKeychainStore.loadString(service: self.sessionService, account: "discovery"),
-              let fields = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              let token = fields["token"] as? String, let account = fields["account_id"] as? String,
-              let expires = (fields["expires_at"] as? NSNumber)?.int64Value,
-              expires > Int64(Date().timeIntervalSince1970)
+        guard let session = self.sessionStorage.load(), session.expiresAt > Int64(Date().timeIntervalSince1970)
         else { return nil }
-        return .init(token: token, accountID: account, email: fields["email"] as? String, expiresAt: expires)
+        return session
     }
 
     /// The saved Discovery session when it may re-read this device's claw: a member device's own
     /// account only.
     func session(for device: MacOpenClawIDDevice) -> OpenClawIDDiscoverySession? {
-        guard let session = self.session() else { return nil }
+        self.session().flatMap { Self.readable($0, by: device) }
+    }
+
+    /// Like `session(for:)`, renewing the saved session first when it is missing or about to end.
+    func renewedSession(for device: MacOpenClawIDDevice) async -> OpenClawIDDiscoverySession? {
+        guard let renewal = self.renewal else { return self.session(for: device) }
+        return await renewal.session().flatMap { Self.readable($0, by: device) }
+    }
+
+    /// Discovery refused `session`, for example after a sign-out at the issuer ended it: renew it
+    /// now, or delete it when it cannot be renewed, so the next verification sees the outcome.
+    func sessionRefused(_ session: OpenClawIDDiscoverySession) async {
+        _ = await self.renewal?.refused(session)
+    }
+
+    private static func readable(
+        _ session: OpenClawIDDiscoverySession,
+        by device: MacOpenClawIDDevice) -> OpenClawIDDiscoverySession?
+    {
         if let account = device.memberAccountID, account != session.accountID { return nil }
         return session
     }
 
+    /// Saves a newly signed-in session with its refresh token, replacing any earlier one. A
+    /// replaced refresh token is revoked at the issuer in the background.
     func saveSession(_ session: OpenClawIDDiscoverySession?) {
-        guard let session else {
-            GenericPasswordKeychainStore.delete(service: self.sessionService, account: "discovery")
-            return
-        }
-        var fields: [String: Any] = [
-            "token": session.token, "account_id": session.accountID, "expires_at": session.expiresAt,
-        ]
-        fields["email"] = session.email
-        guard let data = try? JSONSerialization.data(withJSONObject: fields),
-              let text = String(data: data, encoding: .utf8) else { return }
-        GenericPasswordKeychainStore.saveString(text, service: self.sessionService, account: "discovery")
+        guard let renewal = self.renewal else { return self.sessionStorage.save(session) }
+        renewal.replace(with: session)
+    }
+
+    /// Revokes the refresh token at the issuer, then deletes it and the session.
+    func signOut() async {
+        guard let renewal = self.renewal else { return self.saveSession(nil) }
+        await renewal.signOut()
     }
 }
 

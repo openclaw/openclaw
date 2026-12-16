@@ -1,5 +1,3 @@
-// External catalog transport simulation only: official route identity and all
-// model/auth decisions stay in production. This shim never sends a commercial fetch.
 import fs from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -15,11 +13,7 @@ if (
 ) {
   throw new Error("P8 catalog fixture requires credential-free loopback HTTP");
 }
-// The real catalog worker clears inherited execArgv. Carry only this external-I/O
-// fixture into that exact built entry; retain its environment, authority, and transport.
 if (isMainThread) {
-  // Synthetic operator provisioning into the actual child state before registration.
-  // This is file staging, not a catalog/availability or native-client override.
   const source = new URL(import.meta.url).searchParams.get("provisioning");
   if (source) {
     const directory = path.join(process.env.OPENCLAW_STATE_DIR, "worker-provisioning", "codex");
@@ -79,8 +73,6 @@ globalThis.fetch = async (input, init) => {
         : undefined;
   if (!route) {
     if (method === "GET" && url.href === "https://clawhub.ai/v1/feeds/plugins") {
-      // Optional plugin discovery is outside this model proof. Preserve its real
-      // unavailable/fallback path; never fabricate a trusted plugin feed.
       console.info("P8_BLOCKED_OPTIONAL_PLUGIN_FEED");
       throw new Error("P8 offline fixture: optional hosted plugin feed unavailable");
     }
@@ -103,6 +95,4 @@ globalThis.fetch = async (input, init) => {
   const target = new URL(route, fixture);
   return originalFetch(input instanceof Request ? new Request(target, input) : target, fixtureInit);
 };
-// Existing hermetic fetch contract: host/IP and live effect authority still run;
-// external DNS/TLS/dispatcher behavior is deliberately not part of this fixture.
 globalThis.fetch.mock = {};

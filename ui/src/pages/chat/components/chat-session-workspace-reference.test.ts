@@ -3,7 +3,9 @@ import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
+import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   createSidebarContentRecorder,
   loadedSidebarContent,
@@ -215,6 +217,34 @@ describe("session workspace file reference resolution", () => {
     });
   });
 
+  it("opens the unique nested match of a bare filename in a rootless device folder", async () => {
+    const files: Record<string, string> = { "docs/report.md": "# Device report" };
+    const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
+      const content = files[path];
+      if (content === undefined) {
+        throw missingFileError();
+      }
+      return { sessionKey, file: textFile(path, content, { workspacePath: path }) };
+    });
+    const listFiles = vi.fn().mockResolvedValue({
+      sessionKey: "agent:main:current",
+      files: [],
+      browser: {
+        path: "",
+        search: "report.md",
+        entries: [{ path: "docs/report.md", name: "report.md", kind: "file" }],
+      },
+    });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+
+    void openSessionWorkspaceFile(state, { path: "report.md" });
+
+    expect(await loadedSidebarContent(state)).toMatchObject({ rawText: "# Device report" });
+    expect(getFile).toHaveBeenLastCalledWith("agent:main:current", "docs/report.md", {
+      agentId: "main",
+    });
+  });
+
   it("uses the resolved nested path for oversized-file metadata", async () => {
     const nestedPath = "labs/output/REPORT.md";
     const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
@@ -320,6 +350,75 @@ describe("session workspace file reference resolution", () => {
     },
   );
 
+  it.each([
+    {
+      label: "rootless",
+      root: undefined,
+      document: "./docs\\archive/index.md",
+      expected: "./docs\\archive/report.md",
+      sibling: "./docs/archive/report.md",
+    },
+    {
+      label: "rootless UNC-like",
+      root: undefined,
+      document: "\\\\archive/index.md",
+      expected: "./\\\\archive/report.md",
+      sibling: "./archive/report.md",
+    },
+    {
+      label: "POSIX-rooted UNC-like",
+      root: "/work",
+      document: "/work/\\\\archive/index.md",
+      expected: "/work/\\\\archive/report.md",
+      sibling: "/work/archive/report.md",
+    },
+    {
+      label: "POSIX-rooted",
+      root: "/work",
+      document: "/work/docs\\archive/index.md",
+      expected: "/work/docs\\archive/report.md",
+      sibling: "/work/docs/archive/report.md",
+    },
+  ])(
+    "follows a relative link inside a literal backslash folder of a $label document",
+    async ({ root, document: documentPath, expected, sibling }) => {
+      const source = { workspaceId: "device-folder", root: root ?? null, fileRoot: root ?? null };
+      const files: Record<string, string> = {
+        [documentPath]: "[Report](report.md)",
+        [expected]: "# Literal folder report",
+        [sibling]: "# Nested folder report",
+      };
+      const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(
+        async (sessionKey, path) => {
+          const content = files[path];
+          if (content === undefined) {
+            throw missingFileError();
+          }
+          const relative = root ? path.slice(root.length + 1) : path;
+          return {
+            sessionKey,
+            root,
+            source,
+            file: textFile(relative.replace(/^\.\//, ""), content, { workspacePath: relative }),
+          };
+        },
+      );
+      const state = createReferenceState(createSessionCapabilityFixture({ getFile }));
+      await openSessionWorkspaceFile(state, { path: documentPath });
+      const document = await loadedSidebarContent(state);
+      if (document.kind !== "file") {
+        throw new Error("expected the source Markdown document");
+      }
+
+      await openSessionWorkspaceFile(state, { path: "report.md", relativeTo: document });
+
+      expect(getFile).toHaveBeenLastCalledWith("agent:main:current", expected, expect.anything());
+      expect(await loadedSidebarContent(state)).toMatchObject({
+        rawText: "# Literal folder report",
+      });
+    },
+  );
+
   it.each<{ label: string; browser: SearchEntries }>([
     {
       label: "several files share the name",
@@ -370,6 +469,148 @@ describe("session workspace file reference resolution", () => {
     await vi.waitFor(() =>
       expect(state.sessionWorkspaceState?.previews.at(-1)?.content?.kind).toBe("unavailable"),
     );
+    expect(listFiles).not.toHaveBeenCalled();
+  });
+  it.each(["workspace", "session"] as const)(
+    "reports a vanished root-less %s Files selection instead of opening a same-name file",
+    async (origin) => {
+      const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(
+        async (sessionKey, path) => {
+          if (path !== "archive/report.md") {
+            throw missingFileError();
+          }
+          return {
+            sessionKey,
+            file: textFile(path, "# Archive", { workspacePath: path, hash: "hash" }),
+          };
+        },
+      );
+      const listFiles = vi.fn().mockResolvedValue({
+        ...searchListing("report.md", {
+          entries: [{ path: "archive/report.md", name: "report.md", kind: "file" }],
+        }),
+        root: undefined,
+      });
+      const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+
+      createSessionWorkspaceProps(state).onOpenFile("report.md", origin);
+
+      await vi.waitFor(() =>
+        expect(state.sessionWorkspaceState?.previews.at(-1)?.content).toEqual({
+          kind: "unavailable",
+          message: "session file not found",
+        }),
+      );
+      expect(getFile.mock.calls.map(([, path]) => path)).toEqual(["report.md"]);
+      expect(listFiles).not.toHaveBeenCalledWith(
+        "agent:main:current",
+        expect.objectContaining({ search: "report.md" }),
+      );
+    },
+  );
+  function rootlessReport(root: { current: boolean }) {
+    const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
+      if (path === "report.md" && root.current) {
+        return {
+          sessionKey,
+          file: textFile(path, "# Root", { workspacePath: path, hash: "root" }),
+        };
+      }
+      if (path !== "archive/report.md") {
+        throw missingFileError();
+      }
+      return {
+        sessionKey,
+        file: textFile(path, "# Archive", { workspacePath: path, hash: "archive" }),
+      };
+    });
+    const listFiles = vi.fn().mockResolvedValue({
+      ...searchListing("report.md", {
+        entries: [{ path: "archive/report.md", name: "report.md", kind: "file" }],
+      }),
+      root: undefined,
+    });
+    return { getFile, listFiles };
+  }
+
+  function activeText(state: SessionWorkspaceHost) {
+    return vi.waitFor(() => {
+      const content = state.sessionWorkspaceState?.previews.find(
+        (entry) => entry.id === state.sessionWorkspaceState?.activePreviewId,
+      )?.content;
+      if (content?.kind !== "file") {
+        throw new Error("Sidebar file is not loaded");
+      }
+      return content;
+    });
+  }
+
+  it("keeps a dirty searched draft when Files selects a new root file of the same name", async () => {
+    const root = { current: false };
+    const { getFile, listFiles } = rootlessReport(root);
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+    await openSessionWorkspaceFile(state, { path: "report.md" });
+    const nested = await activeText(state);
+    expect(nested.rawText).toBe("# Archive");
+    setFileDraft(nested, { content: "# Archive draft", expectedHash: "archive" });
+    try {
+      root.current = true;
+      createSessionWorkspaceProps(state).onOpenFile("report.md", "workspace");
+      await vi.waitFor(async () => expect((await activeText(state)).rawText).toBe("# Root"));
+      expect(getFile.mock.calls.map(([, path]) => path).at(-1)).toBe("report.md");
+      expect(readFileDraft(nested)).toEqual({
+        content: "# Archive draft",
+        expectedHash: "archive",
+      });
+      expect(
+        state.sessionWorkspaceState?.previews.map((entry) =>
+          entry.content.kind === "file" ? entry.content.rawText : entry.content.kind,
+        ),
+      ).toEqual(expect.arrayContaining(["# Archive", "# Root"]));
+    } finally {
+      setFileDraft(nested, null);
+    }
+  });
+
+  it("keeps a pending chat search and an exact Files selection as separate requests", async () => {
+    const root = { current: false };
+    const { getFile, listFiles } = rootlessReport(root);
+    let releaseSearch!: () => void;
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+    listFiles.mockImplementationOnce(async (...args: unknown[]) => {
+      await searchGate;
+      return rootlessReport(root).listFiles(...args);
+    });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+    void openSessionWorkspaceFile(state, { path: "report.md" });
+    await vi.waitFor(() => expect(listFiles).toHaveBeenCalledOnce());
+    root.current = true;
+    createSessionWorkspaceProps(state).onOpenFile("report.md", "workspace");
+    await vi.waitFor(async () => expect((await activeText(state)).rawText).toBe("# Root"));
+    releaseSearch();
+    await vi.waitFor(() =>
+      expect(
+        state.sessionWorkspaceState?.previews.map((entry) =>
+          entry.content.kind === "file" ? entry.content.rawText : entry.content.kind,
+        ),
+      ).toEqual(expect.arrayContaining(["# Root"])),
+    );
+    expect(getFile.mock.calls.filter(([, path]) => path === "report.md")).toHaveLength(2);
+  });
+
+  it("converges a chat reference and a Files selection that resolve to the same file", async () => {
+    const { getFile, listFiles } = rootlessReport({ current: true });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+    await openSessionWorkspaceFile(state, { path: "report.md" });
+    expect((await activeText(state)).rawText).toBe("# Root");
+    createSessionWorkspaceProps(state).onOpenFile("report.md", "workspace");
+    await vi.waitFor(() => expect(getFile).toHaveBeenCalledTimes(2));
+    expect((await activeText(state)).rawText).toBe("# Root");
+    expect(
+      state.sessionWorkspaceState?.previews.filter((entry) => entry.content.kind === "file"),
+    ).toHaveLength(1);
     expect(listFiles).not.toHaveBeenCalled();
   });
 });

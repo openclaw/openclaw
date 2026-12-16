@@ -31,6 +31,7 @@ import {
   runLiveProviderCatalog,
 } from "./provider-catalog-live-outcome.internal.js";
 import {
+  applyProviderManifestModelDefaults,
   buildSingleProviderApiKeyCatalog,
   type ManifestProviderCatalogEntry,
 } from "./provider-catalog-shared.js";
@@ -122,6 +123,7 @@ export type BuildOpenAICompatibleProviderCatalogParams = {
   providerId: string;
   providerAliases?: readonly string[];
   buildProvider: () => ModelProviderConfig | Promise<ModelProviderConfig>;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
   allowExplicitBaseUrl?: boolean;
   modelDiscovery?: OpenAICompatibleModelDiscoveryOptions;
   discoveryMode?: "strict";
@@ -554,7 +556,7 @@ export async function buildOpenAICompatibleProviderCatalog(
   if (!result || !("provider" in result)) {
     return result;
   }
-  return await buildOpenAICompatibleLiveProviderCatalog({
+  const catalog = await buildOpenAICompatibleLiveProviderCatalog({
     providerId: params.providerId,
     providerConfig: result.provider,
     apiKey: auth.apiKey,
@@ -564,6 +566,13 @@ export async function buildOpenAICompatibleProviderCatalog(
     signal: params.ctx.signal,
     discoveryMode: params.discoveryMode,
   });
+  if (!params.manifestModelDefaults || !catalog || !("provider" in catalog)) {
+    return catalog;
+  }
+  return {
+    ...catalog,
+    provider: applyProviderManifestModelDefaults(catalog.provider, params.manifestModelDefaults),
+  };
 }
 
 export async function resolveRecommendedStarterModel(params: {

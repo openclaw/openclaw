@@ -95,6 +95,74 @@ describe("session activity semantics", () => {
     expect(label?.textContent).toBe("8m");
   });
 
+  it("reserves the profile above recent sessions until a short link resolves", () => {
+    const id = "11223344-abcd-4abc-8def-000000001449";
+    const filters = { personId: "11223344abcd", query: "", time: "30d" as const };
+    const pending = { filters, result: undefined, loading: true };
+    const hue = () => find(".activity-profile")?.style.getPropertyValue("--activity-profile-hue");
+    show(pending);
+    expect(hue()).toBe("");
+    expect(find(".activity-profile__avatar.skeleton")).not.toBeNull();
+    expect(find(".activity-profile__toolbar + .activity-feed__loading")).not.toBeNull();
+    expect(find(".activity-profile__curve")).toBeNull();
+    const search = find(".activity-profile__toolbar input");
+    const person = profile(id, { name: "Maya" });
+    show({ ...pending, presenceViewers: [person] });
+    expect(text(".activity-profile__name")).toBe("Maya");
+    expect(hue()).toBe("270");
+    expect(find(".activity-profile__toolbar input")).toBe(search);
+    expect(find(".activity-profile__toolbar + .activity-feed__loading")).not.toBeNull();
+    show({ ...pending, presenceViewers: [person, profile(`${id.slice(0, -1)}0`)] });
+    expect(hue()).toBe("");
+    expect(container.textContent).not.toContain("Maya");
+    const failed = { filters, presenceViewers: [person], result: undefined, error: "Unavailable" };
+    show(failed);
+    expect(text(".activity-profile__name")).toBe("Maya");
+    expect(find(".activity-feed__loading")).toBeNull();
+    expect(text('[role="alert"]')).toBe("Unavailable");
+    show({ ...failed, denied: true });
+    expect(hue()).toBe("");
+    expect(container.textContent).not.toContain("Maya");
+  });
+
+  it("stops showing a busy profile when there is no active read", () => {
+    const filters = { personId: "11223344abcd", query: "", time: "30d" as const };
+    show({ filters, result: undefined, reserveProfile: true });
+    expect(find(".activity-profile__avatar.skeleton")).not.toBeNull();
+    expect(find('.activity-feed__loading [role="status"]')).toBeNull();
+    expect(find('.activity-profile [aria-busy="true"]')).toBeNull();
+    show({ filters, result: undefined, loading: true });
+    expect(find('.activity-profile [aria-busy="true"]')).not.toBeNull();
+    const person = profile("11223344-abcd-4abc-8def-000000001449", { name: "Maya" });
+    for (const personId of [filters.personId, person.id]) {
+      show({ filters: { ...filters, personId }, result: undefined, presenceViewers: [person] });
+      expect(find("[data-activity-identity]")).toBeNull();
+      expect(find(".activity-profile")?.style.getPropertyValue("--activity-profile-hue")).toBe("");
+    }
+    expect(find(".activity-profile .skeleton")).toBeNull();
+    expect(find('.activity-profile [aria-busy="true"]')).toBeNull();
+    expect(find(".activity-profile__crumb a")).not.toBeNull();
+  });
+
+  it("keeps a real zero hue and clears it when switching to an unresolved profile", () => {
+    const filters = {
+      personId: "55667788-abcd-4abc-8def-000000000130",
+      query: "",
+      time: "30d" as const,
+    };
+    const hue = () => find(".activity-profile")?.style.getPropertyValue("--activity-profile-hue");
+    show({ filters, loading: true, result: undefined });
+    expect(hue()).toBe("");
+    const person = profile(filters.personId, { name: "Priya" });
+    show({ filters, presenceViewers: [person], result: undefined, loading: true });
+    expect(hue()).toBe("0");
+    show({ filters, presenceViewers: [person] });
+    expect(hue()).toBe("0");
+    show({ filters: { ...filters, personId: "11223344abcd" }, loading: true, result: undefined });
+    expect(hue()).toBe("");
+    expect(container.textContent).not.toContain("Priya");
+  });
+
   it("shows denied person activity without a misleading empty timeline", () => {
     const filters = { personId: "online", query: "", time: "30d" as const };
     show({ filters, rows: [row("agent:main:private-timeline", { id: "online" }, 100)] });
@@ -312,6 +380,25 @@ describe("session activity semantics", () => {
     }
   });
 
+  it("uses the creator's own identity before falling back to the owner", () => {
+    const owner = { actor: { type: "human" as const, id: "owner", label: "Avery" } };
+    const unnamed = { id: "private@example.test" };
+    show({
+      rows: [
+        row("Reassigned", { id: "creator", label: "Maya" }, 3, {
+          owner: { actor: { type: "human", id: "other" } },
+        }),
+        row("Unnamed", unnamed, 2, { owner }),
+        row("Owner only", unnamed, 1, { owner, createdActor: undefined }),
+      ],
+    });
+    const label = (key: string) => attr(sessionSelector(key, ".session-owner-chip"), "aria-label");
+    expect(label("Reassigned")).toContain("Maya");
+    expect(label("Owner only")).toContain("Avery");
+    expect(find(sessionSelector("Unnamed", ".activity-feed__unknown-avatar"))).not.toBeNull();
+    expect(label("Unnamed")).toBeUndefined();
+  });
+
   it("renders agent-owned sessions and profile pictures without making agents or channels people", async () => {
     setAvatarGatewayOrigin("https://gateway.example.test");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -376,6 +463,8 @@ describe("session activity semantics", () => {
       expect(find('[data-activity-person="research"]')).toBeNull();
       for (const key of ["Agent session", "Unattributed session"]) {
         expect(find(sessionSelector(key, ".session-owner-chip"))).toBeNull();
+        expect(find(sessionSelector(key, ".activity-feed__unknown-avatar"))).toBeNull();
+        expect(find(sessionSelector(key, ".session-row__agent"))).not.toBeNull();
       }
     });
   });
@@ -554,59 +643,20 @@ describe("session activity people filter", () => {
   });
 });
 
-describe("session activity automation grouping", () => {
-  it("groups bound automation separately from cron provenance and bypasses grouping for filters", () => {
-    const now = new Date().setHours(12, 0, 0, 0);
-    const owner = { id: "owner", label: "Owner" };
-    const regular = row("Scheduled report", owner, now, { createdVia: "cron" });
-    const automationOne = row("Automation one", owner, now - 1_000, { hasAutomation: true });
-    const automationTwo = row("Automation two", owner, now - 2_000, { hasAutomation: true });
-    const onAutomationDayToggle = vi.fn();
-
-    show({ rows: [regular, automationOne, automationTwo], onAutomationDayToggle });
-
-    const group = container.querySelector<HTMLButtonElement>("[data-activity-automation-group]");
-    expect(group?.textContent).toContain("2 automation sessions");
-    expect(group?.getAttribute("aria-expanded")).toBe("false");
-    expect(all("[data-activity-session]")).toHaveLength(1);
-    const dayKey = group?.dataset.activityAutomationGroup;
-    expect(dayKey).toBeTruthy();
-    group?.click();
-    expect(onAutomationDayToggle).toHaveBeenCalledWith(dayKey);
-
-    show({
-      rows: [regular, automationOne, automationTwo],
-      expandedAutomationDays: new Set([dayKey!]),
-    });
-    expect(all("[data-activity-session]")).toHaveLength(3);
-    expect(
-      text('[data-activity-session="Scheduled report"] .activity-feed__session-meta'),
-    ).toContain("via automation");
-
-    show({ rows: [regular, automationOne] });
-    expect(find("[data-activity-automation-group]")).toBeNull();
-    expect(all("[data-activity-session]")).toHaveLength(2);
-
-    for (const filteredProps of [
-      { filters: { personId: null, query: "Automation", time: "7d" as const } },
-      {
-        filters: { personId: "owner", query: "", time: "7d" as const },
-        presenceViewers: [profile("owner", { name: "Owner" })],
-      },
-    ]) {
-      show({ rows: [automationOne, automationTwo], ...filteredProps });
-      expect(find("[data-activity-automation-group]")).toBeNull();
-      expect(all("[data-activity-session]")).toHaveLength(2);
-    }
-  });
+it("keeps chats with attached automations visible as ordinary sessions", () => {
+  const owner = { id: "owner", label: "Owner" };
+  const rows = ["Plan reports", "Check schedules"].map((label) =>
+    row(label, owner, Date.now(), { hasAutomation: true }),
+  );
+  show({ rows });
+  expect(all("[data-activity-session]")).toHaveLength(2);
+  expect(container.textContent).not.toContain("via automation");
 });
 
 describe("session activity live status", () => {
-  it("shows status and inspector links only for exact active observer membership", () => {
+  it("shows the live headline only for exact active observer membership", () => {
     const now = Date.now();
     const owner = { id: "owner", label: "Owner" };
-    const input = props();
-    input.context = { ...input.context, basePath: "/control" };
     const digest = (runId: string) => ({
       headline: "  Waiting on a fake approval  ",
       health: "waiting-on-user" as const,
@@ -629,10 +679,7 @@ describe("session activity live status", () => {
         ...(key === "Inactive run" ? { status: "running" } : {}),
       }),
     );
-    show({ context: input.context, rows });
-    expect(
-      Array.from(all(".activity-feed__inspect-run"), (link) => link.getAttribute("href")),
-    ).toEqual(["/control/activity?view=run&run=digest%20run%3Aa%2Fb"]);
+    show({ rows });
     const active = find(sessionSelector("Digest run"))!;
     expect(find(".session-row__spinner", active)).not.toBeNull();
     const recap = find('[data-activity-recap="Digest run"]')!;

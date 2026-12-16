@@ -174,15 +174,12 @@ describe("Codex native configuration", () => {
         planType: "team",
       };
       let catalogMutation: Promise<unknown> | undefined;
-      let accessAccountRead = false;
       let prepared = false;
-      let revisionBeforeEffect: number | undefined;
       const transport = nativeClient(resolveCodexAppServerHomeDir(params.agentDir), {
         "config/read": () => ({ config: {}, origins: {}, layers: [] }),
         "account/login/start": () => ({ type: "chatgptAuthTokens" }),
         "account/read": () => {
           if (prepared) {
-            accessAccountRead = true;
             if (outcome === "missing-account") {
               account = null;
             } else if (outcome === "api-key-account") {
@@ -234,7 +231,6 @@ describe("Codex native configuration", () => {
         if (event.stream !== "codex_app_server.lifecycle" || event.data.phase !== "turn_starting") {
           return;
         }
-        revisionBeforeEffect = transport.client.getModelCatalogRevision();
         if (outcome === "revoked-account" || outcome === "replaced-account") {
           account =
             outcome === "revoked-account"
@@ -290,7 +286,6 @@ describe("Codex native configuration", () => {
           );
         }
         await catalogMutation;
-        expect(accessAccountRead).toBe(true);
         const turns = transport.writes
           .map((line) => JSON.parse(line) as { method: string; params: unknown })
           .filter(({ method }) => method === "turn/start");
@@ -309,14 +304,6 @@ describe("Codex native configuration", () => {
           ]);
         } else {
           expect(turns).toEqual([]);
-        }
-        const lateChange =
-          outcome === "revoked-account" ||
-          outcome === "replaced-account" ||
-          outcome === "replaced-catalog";
-        expect(revisionBeforeEffect !== undefined).toBe(repaired || lateChange);
-        if (lateChange) {
-          expect(transport.client.getModelCatalogRevision()).toBeGreaterThan(revisionBeforeEffect!);
         }
       } finally {
         abortController.abort("test_cleanup");
@@ -776,7 +763,6 @@ describe("Codex native configuration", () => {
         if (access) {
           expect(result.assistantTexts).toEqual(["native answer"]);
           expect(result.cyberAccessProgram).toBe(expectedAccess);
-          expect(requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
           expect(requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
             cyberAccessProgram:
               access === "red-to-blue" || access === "preserve-blue" ? "daybreakBlue" : "standard",

@@ -238,6 +238,7 @@ it("notifies for an old row whose result was captured recently", () =>
   }));
 
 it.for([
+  ["role change", () => new OperatorRefusalError("role-denies")],
   ["thrown policy error", () => refusal("policy-check-failed")],
   ["refusal without an ended-access cause", () => new OperatorRefusalError("sign-in-ended")],
   ["unavailable owner", () => new GatewayOperatorAccessUnavailableError()],

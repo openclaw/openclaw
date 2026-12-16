@@ -601,6 +601,7 @@ export function startSerializedSnapshotBuildBatch(
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {
     abandoned = true;
+    cancellation.abort(error);
     throw error;
   });
   const completion = startBuild
