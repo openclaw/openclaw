@@ -607,7 +607,7 @@ it("archives the next eligible window in the same pass after an oversized window
     expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
   }));
 
-function seedFileArchive(fixture: Fixture, archivedAt = 1) {
+function seedFileArchive(fixture: Fixture) {
   const hash = "a".repeat(64);
   const header = JSON.stringify({ type: "session", id: historicalId, version: 3 });
   runOpenClawAgentWriteTransaction(({ db }) => {
@@ -618,7 +618,7 @@ function seedFileArchive(fixture: Fixture, archivedAt = 1) {
     ).run(historicalId, header, Buffer.byteLength(header));
     db.prepare(
       "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'gen-1',?,?,1,100,100,0,?,'file')",
-    ).run(historicalId, `${hash}.jsonl.zst`, hash, archivedAt);
+    ).run(historicalId, `${hash}.jsonl.zst`, hash, 1);
   }, fixture.options);
   const maxSeq = Number(
     fixture
