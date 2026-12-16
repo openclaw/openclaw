@@ -113,12 +113,12 @@ For a simple log condition, use match mode instead of a trigger script. The agen
 }
 ```
 
-| Field           | Default | Behavior                                                               |
-| --------------- | ------- | ---------------------------------------------------------------------- |
-| `mode`          | `line`  | `line` accepts every line; `match` accepts lines matching `match`      |
-| `match`         | none    | Regex tested against each complete line                                |
-| `batchMs`       | `250`   | Quiet time that closes a batch; clamped to 50–5000 ms                  |
-| `maxBatchBytes` | `16384` | Batch size cap; clamped to 1024–65536. A full batch ends `[truncated]` |
+| Field           | Default | Behavior                                                                                             |
+| --------------- | ------- | ---------------------------------------------------------------------------------------------------- |
+| `mode`          | `line`  | `line` accepts every line; `match` accepts lines matching `match`                                    |
+| `match`         | none    | Regex tested against each complete line's full text; a line cut at the raw-intake limit is unmatched |
+| `batchMs`       | `250`   | Quiet time that closes a batch; clamped to 50–5000 ms                                                |
+| `maxBatchBytes` | `16384` | Batch size cap; clamped to 1024–65536. A full batch ends `[truncated]`                               |
 
 The batch is appended to the system-event text or agent-turn message. Command payloads cannot use stream schedules. If matching exceeds its processing budget or queue, the source stops with an error; check the expression and Gateway load, then re-enable the job.
 
@@ -146,13 +146,14 @@ The `automations` tool requires the creator turn to expose `exec` for the stream
 
 - Source changes (`command`, `cwd`, matching, or batching), `enabled: true`, and clearing restart exhaustion need fresh approval when exec asks. Disabling, deleting, and unrelated payload or delivery edits do not.
 - Without approval, nothing is saved, regardless of `askFallback`. A declined, expired, or canceled request is closed; ask the agent for a new proposal. `security: "deny"` still refuses.
+- Approval authorizes that saved watcher only, not other commands or additional watchers. Changing the approval setting alone does not prompt again for an approved watcher.
 - Sandbox exec can authorize a stream in a dedicated container, not a Gateway stream. Node-only exec cannot create streams. Full unattended Gateway exec needs no question.
 - A save that used an approval returns `streamExecutionApproval` with `approvalId`, `decision: "allow-once"`, `source: "operator"`, and a message. A refusal returns `saved: false` with `outcome` `operator-denied`, `expired`, or `cancelled` and leaves an existing watcher unchanged.
 - In the Control UI, a proposal shows **Start watching** or **Save watcher change** with **Cancel**. Reopening the conversation restores pending approvals.
 
 Approval covers the saved command and paths for the watcher's lifetime. Each process start, including restarts, rechecks the requester's current access and role; a requester who now needs a sandbox cannot restart a Gateway stream. Older host streams without a saved requester stop with an error; re-enable them to capture your authority.
 
-To check a watcher, ask the agent for `automations get`; the result includes `enabled` and `state.streamStatus`. A disabled watcher with an unconfirmed stop has automatic restart off but may still be running. To stop it, ask the agent to `update` with `job: { enabled: false }`, or turn off **Active** on the **Automations** page (it then shows **Paused**). The agent can disable or delete an authorized automation by its exact ID without another confirmation.
+To check a watcher, ask the agent for `automations get`; the result includes `enabled` and `state.streamStatus`. A disabled watcher with an unconfirmed stop has automatic restart off but may still be running. To stop it, ask the agent to `update` with `job: { enabled: false }`, or turn off **Active** on the **Automations** page (it then shows **Paused**). The agent can disable or delete an authorized automation by its exact ID without another confirmation. Disabling a watcher does not stop separate background processes.
 
 #### Sandboxed streams
 
@@ -181,7 +182,7 @@ This needs a local Docker Unix socket. Other sandbox backends and remote Docker 
 
 Doctor lists configured, paused, and quarantined Docker streams by job ID, plus definitions the Gateway did not load and uncertain container cleanup. For structured output, run `openclaw doctor --lint --only core/doctor/legacy-cron-store --severity-min info --json`. Doctor does not contact Docker or change jobs.
 
-After a host reboot, cleanup of a previous controller's containers requires the same recorded machine identity; if it is missing or changed, cleanup stays blocked.
+After a Linux or macOS host reboot, cleanup of a previous controller's containers requires the same recorded machine identity; if it is missing or changed, cleanup stays blocked.
 
 Before downgrading, stop sandbox streams on the current version. Older versions quarantine these jobs, and after upgrading again you must restore or recreate them.
 
@@ -286,11 +287,11 @@ Notes on the example:
 The script must return `{ fire, message?, state? }`. The previous state is frozen `trigger.state`; stream gates also get `trigger.streamBatch`. Return a new `state` (max 16 KB) to save it. A firing `message` is appended to the system-event text or agent-turn message and should be self-contained. `once: true` disables the watcher after its first successful fired run. If required delivery fails, the watcher stays armed with its previous state.
 
 - `fire: false` saves state and reschedules without run history. If a fired payload fails, its returned `state` is **not** saved, so the next check can fire again; keep scripts read-only and put actions in the payload.
-- Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once; others queue by due time. Checks do not use run slots; only a fired payload does.
+- Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once; others queue by due time. Scheduled checks do not use run slots; only a fired payload does. A check started by a manual or stream run, or for a job with a script payload, takes a run slot first.
 - Manual runs (`openclaw automations run <job-id>` or `action: "run"`) evaluate the gate first. A quiet result is recorded as skipped (`trigger condition not met`). `runMode: "force"` checks now; the default `runMode: "due"` checks only when due.
-- Saving a condition or script payload rejects code that would fail every run: a call to a tool outside the job's `toolsAllow`, a `fire` value that is not `true` or `false`, or reading `.stdout`, `.stderr`, `.output`, or `.text` from an `exec()` result (use `aggregated`). Code inside branches, loops, `try`, or after `&&`, `||`, `??` is not checked. A `toolsAllow` that can grant plugin tools (`*`, a plugin group, or a plugin id) skips the tool-name check.
-- A new or changed enabled `every` watcher inside its active hours runs its first check right after save; its failure goes to the owning conversation. `cron` schedules and out-of-window watchers wait for their first time.
-- `openclaw doctor --fix` converts trigger scripts that call `tools.call('exec', args)` and read `.result.details`; it reports scripts it cannot convert.
+- Saving a condition or script payload rejects code that would fail every run: a call to a tool that is neither built in nor matched by the job's `toolsAllow` (globs, any letter case), a `fire` value that is not `true` or `false`, or reading `.stdout`, `.stderr`, `.output`, or `.text` from an `exec()` result (use `aggregated`). Code inside branches, loops, `try`/`catch`, or after `&&`, `||`, `??` is not checked, nor is a call to a name tested with `typeof`; code in a function body is checked as if the function runs. A `toolsAllow` that can grant plugin tools (`*`, a plugin group, or a plugin id) skips the tool-name check.
+- A new or changed enabled `every` watcher inside its active hours runs its first check right after save; its failure goes to the owning conversation, and a first check that fires runs the payload. `cron` schedules and out-of-window watchers wait for their first time.
+- `openclaw doctor --fix` converts trigger scripts that call `tools.call('exec', args)` and read `.result.details`; it reports scripts it cannot convert and does not convert standalone script payloads.
 - Changing the condition script or script payload resets saved state; changing only the run-once setting keeps it. Editing a running watcher's condition, state, task, or permissions protects the edit from the old run. Changing only the interval, pacing, name, or execution settings does not rearm a run-once watcher whose run is in progress.
 - Switching a repeating job to run once while webhook notices are pending saves with a warning; later notices may be missed.
 - Removing or disabling a job during evaluation cancels it before the payload starts.

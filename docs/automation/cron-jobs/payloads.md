@@ -72,6 +72,7 @@ The Skill Workshop curator job (declaration key `skill-collection-review:<agentI
 - Agent-created script payloads, condition triggers, and jobs that captured Codex app authority store the creating turn's tools. Scripts reach MCP only through servers their list names.
 - Converting an account-bound job to another payload kind and back keeps its account restriction; it does not reauthorize the job as operator-created.
 - Management edits cannot restore missing policy metadata. An authenticated operator can explicitly reauthorize such a job, or its creator can recreate it with a fresh tool cap.
+- Jobs that predate an explicit tool policy keep their current behavior until their tool policy is edited or the job is recreated.
 
 For Codex Gateway shell access, use the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`). Codex shows them as `gateway_exec` and `gateway_process`. Naming `exec` cannot widen the creator's tool access or turn a Gateway-pinned grant into an unrestricted shell.
 
@@ -166,7 +167,7 @@ openclaw automations scratch <job-id> --json
 
 Writes are revision-checked; `--expected-revision <n>` pins a known revision. During a run, the `automations` tool exposes self-scoped `scratch_get`, `scratch_set`, and `record_result` actions.
 
-- `scratch_get` returns content and its revision. Large content comes in pages with `nextOffset`; if a page fails its length check or the revision changes, read again with a smaller `maxChars` or from the start. A Code Mode call without `offset` or `maxChars` gets the whole value.
+- `scratch_get` returns content and its revision. Large content comes in pages: `scratch.content` with a `nextOffset`. When `totalChars` is present, `scratch.content.length` must equal `(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If a page is unparseable, truncated, or the wrong length, retry the same offset and revision with a smaller `maxChars`; the returned `nextRead` keeps that size until `nextOffset` is null. An explicit Codex `tool_output_token_limit` is accounted for. If the revision changes, discard the pages and start again. A Code Mode call without `offset` or `maxChars` gets the whole value.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile. If the prompt says scratch was shortened, read it in full first.
 - `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. Every outcome except `no_change` needs a 1–2000 character summary. It records the result without sending a notification, and a different second result is rejected.
 
@@ -210,7 +211,7 @@ On `automations edit`, `--command-env` replaces all stored overrides; repeat eve
 
 Delivered text: non-empty stdout wins; otherwise non-empty stderr; if both are present, a small `stdout:` / `stderr:` block. Exit code `0` records `ok`; non-zero exit, signal, timeout, or no-output timeout records `error` and can trigger failure alerts. Output of only `NO_REPLY` posts nothing. A command stopped by the run deadline keeps its captured output and timeout reason in history, and no delivery starts.
 
-On Linux, the command runs in its own process group, and children left in that group are stopped after it exits (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the next Gateway records the run as interrupted without replaying it. Scheduled backups on Linux require the full Gateway install, which can confirm every descendant has stopped; otherwise the backup fails before starting. See [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
+On Linux, the command runs in its own process group, and children left in that group are stopped after it exits successfully (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the next Gateway records the run as interrupted without replaying it. Scheduled backups on Linux require the full Gateway install, which can confirm every descendant has stopped; otherwise the backup fails before starting. See [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
 
 ### Script payloads
 

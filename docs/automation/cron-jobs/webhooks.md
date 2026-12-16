@@ -130,7 +130,7 @@ limits, routing policy, and error responses.
       --data '{"text":"The sample import completed","mode":"now","agentId":"main"}'
     ```
 
-    HTTP `200` includes `eventOutcome: "queued"`, or `"coalesced"` when the same wake is already the most recent pending event. With `mode: "now"`, the response confirms admission, not execution or delivery; the event waits behind existing work in that session. The legacy `mode: "next-heartbeat"` queues the event for a scheduled turn in that session, skipping plugin commands and automations with a condition; if no eligible turn exists, the request fails.
+    HTTP `200` includes `eventOutcome: "queued"`, or `"coalesced"` when the same wake is already the most recent pending event. With `mode: "now"`, the response confirms admission, not execution or delivery; the event waits behind existing work in that session. The legacy `mode: "next-heartbeat"` queues the event for a scheduled turn in that session, skipping plugin commands and automations with a condition; if no eligible turn exists, the request fails. Use `mode: "now"` or schedule a session turn without a condition.
 
     HTTP `503` means the session queue is full, or the only eligible reminder is still running. Nothing is saved; retry after the session catches up. This also applies to mapped wake actions.
 
