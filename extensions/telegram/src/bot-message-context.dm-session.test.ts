@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
@@ -13,7 +14,10 @@ import type {
   PluginHookInboundClaimEvent,
   PluginHookInboundClaimResult,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   addTestHook,
   createPluginRecord,
@@ -435,10 +439,65 @@ describe("Telegram recorded session destinations", () => {
       );
       await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
       await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(expected));
+      expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
       expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
       expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
         implicit ? 1 : 0,
       );
+    },
+  );
+
+  it.each([
+    { implicit: true, title: "Review an i..." },
+    { implicit: false, title: "New Thread" },
+  ])(
+    "keeps the naming decision for $title across cache eviction and restart",
+    async ({ implicit, title }) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      if (implicit) {
+        label.mockRejectedValueOnce(new Error("generation interrupted"));
+      }
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      await receive(
+        bot,
+        serviceMessage({
+          ...topic,
+          forum_topic_created: {
+            name: title,
+            icon_color: 7322096,
+            ...(implicit ? { is_name_implicit: true as const } : {}),
+          },
+        }),
+      );
+      await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(title));
+      expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
+      await bot.stop();
+      const hash = createHash("sha256")
+        .update(storePath + "\u0000telegram-account:default")
+        .digest("hex")
+        .slice(0, 16);
+      const cache = createPluginStateKeyedStoreForTests("telegram", {
+        namespace: `telegram.topic-name-cache.${hash}`,
+        maxEntries: 2048,
+      });
+      expect(await cache.delete(`${chat.id}:77`)).toBe(true);
+      resetTelegramTopicNameCacheForTest();
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      setTelegramPluginStateRuntimeForTests();
+      const reopened = await createBot(false, true, cfg, true);
+      await receive(reopened, { ...commandMessage("Finish review"), chat, ...topic });
+      await vi.waitFor(() =>
+        expect(entry(privateTopicKey)?.topicName).toBe(implicit ? "Invoice review" : title),
+      );
+      expect(label).toHaveBeenCalledTimes(implicit ? 2 : 0);
+      expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
     },
   );
 
