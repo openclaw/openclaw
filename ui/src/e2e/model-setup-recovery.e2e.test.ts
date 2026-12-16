@@ -51,8 +51,8 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-        await page.locator("[data-models-login-discover]").click();
-        const signIn = page.locator('[data-auth-choice="provider-login"] button');
+        await page.locator("[data-models-add-provider]").click();
+        const signIn = page.locator('button[data-auth-choice="provider-login"]');
         await signIn.waitFor();
 
         await signIn.click();
@@ -62,7 +62,7 @@ suite.define(() => {
         await waitText(alert, "The model could not finish setup");
         expect(await dialog.locator("details").count()).toBe(0);
         await button(dialog, "Close").click();
-        await expectCount(page.locator(".model-setup-discovery"), 1);
+        await expectCount(page.locator("[data-models-catalog]"), 1);
         await expect.poll(() => signIn.isDisabled()).toBe(outcome === "uncertain");
         const catalogConnect = page.locator("[data-models-catalog-provider] button").first();
         await catalogConnect.waitFor({ state: "attached" });

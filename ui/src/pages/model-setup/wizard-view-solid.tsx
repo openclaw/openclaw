@@ -23,12 +23,13 @@ import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import "../../components/modal-dialog.tsx";
 import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
+import "../../components/modal-dialog.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
+import { ModelDialog } from "./model-dialog.tsx";
 import type { ModelSetupWizardState } from "./state.ts";
 import { WIZARD_COPY } from "./wizard-copy.ts";
 
@@ -58,6 +59,7 @@ export type WizardViewProps = {
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
+  onBack?: () => void;
   recovery?: { onRetry: () => void; onOpenSettings: () => void };
 };
 
@@ -134,11 +136,12 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   };
   return (
     <Show when={displayPhase() !== "idle"}>
-      <openclaw-modal-dialog
-        prop:initialFocus={initialFocus}
-        ref={(element) => props.onDialogRef?.(element)}
+      <ModelDialog
+        initialFocus={initialFocus}
+        onDialogRef={(element) => props.onDialogRef?.(element)}
         label={t(copy().dialog)}
-        onModal-cancel={() => (canCancel() ? props.onCancel() : props.onClose())}
+        onCancel={() => (canCancel() ? props.onCancel() : props.onClose())}
+        onBack={props.onBack}
       >
         <div
           class={[
@@ -453,7 +456,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             </Show>
           </Show>
         </div>
-      </openclaw-modal-dialog>
+      </ModelDialog>
     </Show>
   );
 }

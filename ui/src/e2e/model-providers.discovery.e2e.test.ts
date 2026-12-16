@@ -40,7 +40,7 @@ suite.define(() => {
             },
           });
           await openModelSetup(page, suite.server.baseUrl);
-          await page.locator('[data-prepare-choice="ollama"] button').click();
+          await page.locator('button[data-prepare-choice="ollama"]').click();
           await gateway.waitForRequest(rpc.prepare);
           await gateway.setMethodResponse(rpc.detect, {
             ...initial,
@@ -51,9 +51,11 @@ suite.define(() => {
             status: "done",
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
-          const use = page
-            .locator(`[data-candidate-kind="${kind}"]`)
-            .getByRole("button", { name: "Test & use for this agent" });
+          const use = page.locator(`button[data-candidate-kind="${kind}"]`);
+          expect(await use.getAttribute("aria-label")).toBe("Install Ollama");
+          expect(
+            await page.locator('[data-models-catalog-provider^="candidate:"]').textContent(),
+          ).toContain("Test & use for this agent");
           await use.waitFor();
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
 
@@ -77,12 +79,12 @@ suite.define(() => {
       );
       await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
-      const discover = page.locator("[data-models-login-discover]");
-      expect((await discover.textContent())?.trim()).toBe("Find local models");
+      const discover = page.locator("[data-models-add-provider]");
+      expect((await discover.textContent())?.trim()).toBe("+ Add provider");
       await discover.click();
       await held.request;
       await expect
-        .poll(() => page.getByRole("dialog", { name: "Available models", exact: true }).isVisible())
+        .poll(() => page.getByRole("dialog", { name: "Add a provider", exact: true }).isVisible())
         .toBe(true);
     });
   });
@@ -95,13 +97,13 @@ suite.define(() => {
       await page.route(module, (route) => route.abort("failed"));
       const gateway = await installMockGateway(page);
       await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
-      const discover = page.locator("[data-models-login-discover]");
+      const discover = page.locator("[data-models-add-provider]");
       await discover.click();
       const error = /Couldn’t complete the request/u;
       const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
       await expect.poll(() => toast.count()).toBe(1);
       expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
-      expect(await page.getByRole("dialog", { name: "Available models" }).count()).toBe(0);
+      expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(0);
       expect(await discover.isEnabled()).toBe(true);
       expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
     });
@@ -136,9 +138,9 @@ suite.define(() => {
           },
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
-        await page.locator("[data-models-login-discover]").click();
+        await page.locator("[data-models-add-provider]").click();
         const choice = kind === "auth" ? "setup-only" : "ollama";
-        await page.locator(`[data-${kind}-choice="${choice}"] button`).click();
+        await page.locator(`button[data-${kind}-choice="${choice}"]`).click();
         const started = await gateway.waitForRequest(startMethod);
         const input = page.locator('input[name="wizard-text"]');
         await input.fill("Draft account");

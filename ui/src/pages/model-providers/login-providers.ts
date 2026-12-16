@@ -137,6 +137,7 @@ export function connectAction(
   login: Pick<import("./login-controller.ts").ModelProviderLogin, "busy" | "open">,
   search: HTMLInputElement | undefined,
   authStatus: ModelAuthStatusResult | null | undefined,
+  openCatalog?: () => void,
 ): (() => void) | undefined {
   if (!intent) {
     return undefined;
@@ -160,13 +161,13 @@ export function connectAction(
         : () => void login.open(group.authProviders, { select: group.id });
     }
   }
-  if (search) {
+  if (search?.isConnected) {
     return () => {
       search.scrollIntoView({ block: "center" });
       search.focus({ preventScroll: true });
     };
   }
-  return undefined;
+  return openCatalog;
 }
 
 export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {

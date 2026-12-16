@@ -1,7 +1,6 @@
 import type { JSX } from "../../types/solid-elements.js";
 import type { DefaultModelSelection, ModelProviderCard } from "./data.ts";
 import type { DefaultModelsViewProps } from "./default-models-view.tsx";
-import type { LoginProvider } from "./login-providers.ts";
 import type { ModelProvidersOwner } from "./model-providers-controller.ts";
 import type { ProviderProfilesViewProps } from "./profiles-view.tsx";
 
@@ -30,8 +29,6 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   firstRunSetup?: JSX.Element | typeof undefined;
   firstRunUnresolved?: boolean;
   providerQuery?: string;
-  catalogProviders: LoginProvider[];
   canConnect: (card: ModelProviderCard) => boolean;
-  onCatalogConnect: (providerId: string) => void;
   discoverDisabled: boolean;
 };

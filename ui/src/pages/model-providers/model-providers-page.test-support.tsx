@@ -39,6 +39,7 @@ import { createApplicationGatewaySnapshot } from "../../test-helpers/application
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { updatePickers } from "../../test-helpers/select-picker.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA, type ModelProvidersData } from "./load.ts";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
@@ -190,8 +191,12 @@ export async function saveKey(page: ModelProvidersPageTestElement, value: string
 
 export async function openApiKeyProvider(page: ModelProvidersPageTestElement, provider: string) {
   await page.updateComplete;
+  if (!page.querySelector("[data-models-catalog]")) {
+    page.view.props.onDiscover();
+    await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
+  }
   const choice = page.querySelector<HTMLButtonElement>(
-    `[data-models-catalog-provider="${provider}"] button`,
+    `[data-models-catalog-provider="account:${provider}"] button`,
   );
   expect(choice).not.toBeNull();
   choice!.click();
@@ -520,7 +525,7 @@ export function createPage(context: ApplicationContext): ModelProvidersPageTestE
           });
           return <ModelProvidersContent controller={owner} />;
         },
-        { container: root },
+        { container: root, wrapper: createSolidApplicationContextProvider(page.context).wrapper },
       );
     },
     unmount: () => {

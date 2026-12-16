@@ -21,10 +21,10 @@ export function installSetupGateway(page: Page, options: Parameters<typeof insta
 
 export async function openModelSetup(page: Page, baseUrl?: string) {
   const response = baseUrl ? await page.goto(`${baseUrl}settings/model-setup`) : null;
-  if (!(await page.locator(".model-setup-discovery").isVisible())) {
-    await page.locator("[data-models-login-discover]").click();
+  if (!(await page.locator("[data-models-catalog]").isVisible())) {
+    await page.locator("[data-models-add-provider]").click();
   }
-  await page.locator('.oc-dialog__header h2:text-is("Available models")').waitFor();
+  await page.getByRole("heading", { name: "Add a provider", exact: true }).waitFor();
   expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
   return response;
 }

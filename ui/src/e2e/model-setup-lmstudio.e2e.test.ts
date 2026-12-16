@@ -54,11 +54,12 @@ suite.define(() => {
 
         const response = await openModelSetup(page, suite.server.baseUrl);
         expect(response?.status()).toBe(200);
-        const lmStudioRow = page.locator('[data-prepare-choice="lmstudio"]');
-        await lmStudioRow.getByRole("button", { name: "Connect server" }).waitFor();
+        const lmStudioRow = page.locator('[data-models-catalog-provider="prepare:lmstudio"]');
+        await lmStudioRow.waitFor();
+        expect(await lmStudioRow.textContent()).toContain("Connect server");
         await expectCount(lmStudioRow.locator('[data-provider-icon="lmstudio"]'), 1);
 
-        await lmStudioRow.getByRole("button", { name: "Connect server" }).click();
+        await lmStudioRow.getByRole("button", { name: "Install LM Studio", exact: true }).click();
         const start = await gateway.waitForRequest(rpc.prepare);
         expect(start.params).toMatchObject({ authChoice: "lmstudio" });
         await expect
@@ -81,10 +82,7 @@ suite.define(() => {
           ],
         });
         await page.getByRole("button", { name: "Continue" }).click();
-        await page
-          .locator('[data-candidate-kind="provider-auto:lmstudio"]')
-          .getByRole("button", { name: "Test & use for this agent" })
-          .click();
+        await page.locator('button[data-candidate-kind="provider-auto:lmstudio"]').click();
         await expectLocalActivation(page, gateway, "lmstudio", modelRef);
 
         await returnToLocalModelSettings(page, gateway, {

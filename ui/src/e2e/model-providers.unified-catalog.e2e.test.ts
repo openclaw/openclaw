@@ -1,0 +1,299 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { capability } from "../test-helpers/model-providers.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import * as setup from "./model-setup-fixtures.test-support.ts";
+import { installSetupGateway } from "./model-setup.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Unified provider catalog" });
+const providers = [
+  "openai",
+  "anthropic",
+  "google",
+  "deepseek",
+  "openrouter",
+  "github-copilot",
+  "xai",
+];
+const detection = setup.makeDetection({
+  setupComplete: true,
+  prepareOptions: [
+    ...setup.localPrepareOptions(),
+    {
+      id: "llama-cpp-existing-server",
+      brandId: "llama-cpp",
+      label: "Existing llama-server",
+      actionLabel: "Existing llama-server",
+    },
+    { id: "llama-app", brandId: "llama-app", label: "Llama", actionLabel: "Connect Llama" },
+  ],
+  authOptions: [
+    {
+      id: "custom-api-key",
+      brandId: "custom",
+      label: "Custom compatible endpoint",
+      kind: "custom",
+      featured: false,
+    },
+    { id: "local-install", brandId: "llmman", label: "llmman", kind: "install", featured: false },
+    {
+      id: "hosted-install",
+      brandId: "hosted-example",
+      label: "Hosted Example",
+      kind: "install",
+      featured: false,
+    },
+  ],
+  manualProviders: [{ id: "local-key", brandId: "vllm", label: "vLLM access" }],
+});
+
+suite.define(() => {
+  it("browses every eligible choice, intersects local search and returns from reviewed setup in one dialog", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [
+            setup.setupRpc.detect,
+            setup.setupRpc.prepare,
+            setup.setupRpc.auth,
+            setup.setupRpc.activate,
+            setup.setupRpc.cancel,
+            setup.setupRpc.next,
+          ],
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: [
+                ...providers.map((provider) =>
+                  capability(provider, { featured: true, quickApiKeySetup: true }),
+                ),
+                capability("ollama-cloud", {
+                  groupId: "ollama",
+                  quickApiKeySetup: true,
+                  quickApiKeyGroupLabel: "Ollama Cloud",
+                }),
+                ...["abliteration", "baseten", "byteplus", "cerebras"].map((provider) =>
+                  capability(provider, { quickApiKeySetup: true }),
+                ),
+                ...Array.from({ length: 78 }, (_, index) =>
+                  capability(`example-${index}`, { quickApiKeySetup: true }),
+                ),
+              ],
+            },
+            [setup.setupRpc.detect]: detection,
+            [setup.setupRpc.prepare]: setup.runningWizard("prepare-session"),
+            [setup.setupRpc.activate]: setup.runningWizard("manual-session"),
+            [setup.setupRpc.next]: setup.runningStep(
+              "review",
+              "confirm",
+              "Review local runtime installation",
+              { initialValue: false },
+            ),
+            [setup.setupRpc.cancel]: { status: "cancelled" },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const add = page.getByRole("button", { name: "+ Add provider", exact: true });
+        await add.waitFor();
+        for (const width of [1280, 400]) {
+          await page.setViewportSize({ width, height: 900 });
+          await add.scrollIntoViewIfNeeded();
+          const refresh = page.locator(".model-providers__refresh-button");
+          expect((await refresh.boundingBox())!.x).toBeLessThan((await add.boundingBox())!.x);
+          const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [add], {
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, `after-page-${width}.png`), frame.png);
+        }
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await add.click();
+        const catalog = page.locator("[data-models-catalog]");
+        await catalog.waitFor();
+        await expect.poll(() => catalog.locator("[data-models-catalog-provider]").count()).toBe(99);
+        expect(await page.getByRole("dialog").count()).toBe(1);
+        expect(await catalog.locator(".model-provider-catalog__popular > article").count()).toBe(8);
+        expect(
+          await catalog
+            .locator(".model-provider-catalog__popular > article")
+            .evaluateAll((elements) =>
+              elements.map((element) => element.getAttribute("data-models-catalog-provider")),
+            ),
+        ).toEqual([
+          "account:openai",
+          "account:anthropic",
+          "account:google",
+          "account:openrouter",
+          "account:github-copilot",
+          "prepare:ollama",
+          "account:xai",
+          "account:deepseek",
+        ]);
+        expect(
+          await catalog
+            .locator(".model-provider-catalog__remaining > article")
+            .last()
+            .getAttribute("data-models-catalog-provider"),
+        ).toBe("auth:custom-api-key");
+        const allIds = await catalog
+          .locator("[data-models-catalog-provider]")
+          .evaluateAll((elements) =>
+            elements.map((element) => element.getAttribute("data-models-catalog-provider")),
+          );
+        expect(new Set(allIds).size).toBe(allIds.length);
+        for (const width of [1280, 400]) {
+          await page.setViewportSize({ width, height: 900 });
+          const lastPopular = await catalog
+            .locator(".model-provider-catalog__popular > article")
+            .last()
+            .boundingBox();
+          const bounds = await page.getByRole("dialog").boundingBox();
+          const cards = await catalog
+            .locator(".model-provider-catalog__popular > article")
+            .evaluateAll((elements) =>
+              elements.slice(0, 2).map((element) => ({
+                x: element.getBoundingClientRect().x,
+                y: element.getBoundingClientRect().y,
+                width: element.getBoundingClientRect().width,
+              })),
+            );
+          expect(cards[0]!.y).toBe(cards[1]!.y);
+          expect(cards[0]!.x).toBeLessThan(cards[1]!.x);
+          expect(
+            await catalog
+              .locator(".plugin-card-title-row h3")
+              .evaluateAll((elements) =>
+                elements.every(
+                  (element) =>
+                    getComputedStyle(element).whiteSpace === "nowrap" &&
+                    element.getAttribute("title") === element.textContent,
+                ),
+              ),
+          ).toBe(true);
+          expect(
+            await catalog.evaluate((element) => element.scrollWidth <= element.clientWidth),
+          ).toBe(true);
+          expect(lastPopular!.y + lastPopular!.height).toBeLessThan(bounds!.y + bounds!.height);
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            catalog,
+            [catalog.getByRole("searchbox")],
+            { animations: "disabled" },
+          );
+          await writeFile(path.join(suite.artifactDir, `after-browse-${width}.png`), frame.png);
+          const remaining = catalog.locator(".model-provider-catalog__remaining > article").first();
+          await remaining.scrollIntoViewIfNeeded();
+          const below = await takeControlUiScreenshotFrame(page, catalog, [remaining], {
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, `after-remaining-${width}.png`), below.png);
+          await catalog.getByRole("searchbox").scrollIntoViewIfNeeded();
+        }
+        const search = catalog.getByRole("searchbox");
+        const before = await gateway.getRequests();
+        await search.fill("llama");
+        await expect.poll(() => catalog.locator("[data-models-catalog-provider]").count()).toBe(5);
+        for (const width of [1280, 400]) {
+          await page.setViewportSize({ width, height: 900 });
+          const frame = await takeControlUiScreenshotFrame(page, catalog, [search], {
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, `after-search-${width}.png`), frame.png);
+        }
+        await catalog.getByRole("tab", { name: "All providers", exact: true }).focus();
+        await page.keyboard.press("ArrowRight");
+        await expect
+          .poll(() =>
+            catalog
+              .getByRole("tab", { name: "Local models", exact: true })
+              .getAttribute("aria-selected"),
+          )
+          .toBe("true");
+        expect(await catalog.locator("[data-models-catalog-provider]").count()).toBe(4);
+        for (const width of [1280, 400]) {
+          await page.setViewportSize({ width, height: 900 });
+          const frame = await takeControlUiScreenshotFrame(page, catalog, [search], {
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, `after-local-${width}.png`), frame.png);
+        }
+        await search.fill("");
+        await expect.poll(() => catalog.locator("[data-models-catalog-provider]").count()).toBe(7);
+        expect(
+          await catalog.locator('[data-models-catalog-provider="account:ollama"]').count(),
+        ).toBe(0);
+        expect(await catalog.getByText("Hosted Example", { exact: true }).count()).toBe(0);
+        expect((await gateway.getRequests(setup.setupRpc.detect)).length).toBe(1);
+        expect((await gateway.getRequests(setup.setupRpc.prepare)).length).toBe(0);
+        await search.fill("llama");
+        const original = await page.getByRole("dialog").elementHandle();
+        const catalogBounds = await page.getByRole("dialog").boundingBox();
+        await catalog.locator('button[data-prepare-choice="llama-cpp"]').click();
+        await page.getByText("Review local runtime installation", { exact: true }).waitFor();
+        expect(await page.getByRole("dialog").count()).toBe(1);
+        expect(await original!.evaluate((element) => element.isConnected)).toBe(true);
+        expect(await page.getByRole("dialog").boundingBox()).toEqual(catalogBounds);
+        expect((await gateway.waitForRequest(setup.setupRpc.prepare)).params).toMatchObject({
+          agentId: "main",
+          authChoice: "llama-cpp",
+        });
+        expect(
+          (await gateway.getRequests(setup.setupRpc.next)).every(
+            (request) =>
+              !request.params || typeof request.params !== "object" || !("value" in request.params),
+          ),
+        ).toBe(true);
+        await page
+          .getByRole("navigation", { name: "Provider setup" })
+          .getByRole("button", { name: "Add a provider", exact: true })
+          .click();
+        await search.waitFor();
+        expect(await search.inputValue()).toBe("llama");
+        expect(await page.getByRole("dialog").boundingBox()).toEqual(catalogBounds);
+        expect(
+          await catalog
+            .getByRole("tab", { name: "Local models", exact: true })
+            .getAttribute("aria-selected"),
+        ).toBe("true");
+        expect(await page.getByRole("dialog").count()).toBe(1);
+        expect(before.length).toBeGreaterThan(0);
+        await page.keyboard.press("Escape");
+        await catalog.waitFor({ state: "hidden" });
+        await add.click();
+        await catalog.waitFor();
+        await search.fill("anthropic");
+        await catalog.locator('[data-models-catalog-provider="account:anthropic"] button').click();
+        const key = page.locator('[data-models-key-dialog] input[type="password"]');
+        await key.waitFor();
+        expect(await page.getByRole("dialog").boundingBox()).toEqual(catalogBounds);
+        await expect
+          .poll(() => key.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        await page
+          .getByRole("navigation", { name: "Provider setup" })
+          .getByRole("button", { name: "Add a provider", exact: true })
+          .click();
+        await search.waitFor();
+        expect(await search.inputValue()).toBe("anthropic");
+        expect(await page.getByRole("dialog").count()).toBe(1);
+        await search.fill("vllm");
+        await catalog.locator('[data-models-catalog-provider="manual:local-key"] button').click();
+        const manual = page.locator('.model-setup__manual input[type="password"]');
+        await manual.fill("synthetic-manual-only");
+        await page.locator(".model-setup__manual .btn.primary").click();
+        await page.getByText("Review local runtime installation", { exact: true }).waitFor();
+        await page
+          .getByRole("navigation", { name: "Provider setup" })
+          .getByRole("button", { name: "Add a provider", exact: true })
+          .click();
+        await search.waitFor();
+        expect(await manual.count()).toBe(0);
+        expect(await search.inputValue()).toBe("vllm");
+        expect(await page.getByRole("dialog").boundingBox()).toEqual(catalogBounds);
+      },
+    );
+  });
+});

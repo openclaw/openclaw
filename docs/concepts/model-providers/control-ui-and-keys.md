@@ -9,8 +9,19 @@ title: "Control UI and API keys"
 
 ## Configure providers in the Control UI
 
-Open **Settings → Models** in the Control UI and choose **Add account** to save a
-provider sign-in or API key. A provider is the company or service; an account is a
+Open **Settings → Models** in the Control UI and choose **+ Add provider** beside
+Refresh. The dialog searches provider accounts, runtime setup choices, detected
+models, and manual connections together. Up to eight popular choices appear first,
+followed by the remaining choices without an expansion step. **Local models**
+narrows the list to local-capable provider setup categories and combines with
+your search; it does not change how a provider routes requests.
+
+Choose **Install** on a provider card to continue with its existing sign-in,
+connection, or reviewed setup in the same fixed-size dialog.
+Breadcrumb navigation returns to the catalog after any required cancellation
+settles, keeping your search and filter. Runtime downloads still require their
+existing review and consent steps. Use account sign-in or an API key to save
+provider access. A provider is the company or service; an account is a
 saved way to use it. The page and `openclaw models auth paste-api-key` use the same credential
 writer: key material stays in the auth store, and configured providers reference
 the saved profile. Environment-provided keys remain managed by the Gateway

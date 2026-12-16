@@ -1,13 +1,37 @@
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
-import { ModelSetupView } from "./view.tsx";
+import { FirstRunSummary, ModelSetupView } from "./view.tsx";
 
 export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElement }) {
   const setup = createModelSetup(props, useApplication());
   const current = createMemo(setup.view);
+  const Summary = () => <FirstRunSummary {...current()} />;
+  const Dialogs = () => (
+    <ModelSetupView
+      {...current()}
+      discoveryOpen={false}
+      showSummary={false}
+      wizardBusy={setup.wizardSaving()}
+      revision={setup.revision}
+    />
+  );
+  const DefaultView = () => (
+    <>
+      {props.renderCatalog?.(current)}
+      <ModelSetupView
+        {...current()}
+        discoveryOpen={!props.renderCatalog && current().discoveryOpen}
+        showSummary={!props.renderCatalog}
+        wizardBusy={setup.wizardSaving()}
+        revision={setup.revision}
+      />
+    </>
+  );
   return (
-    <ModelSetupView {...current()} wizardBusy={setup.wizardSaving()} revision={setup.revision} />
+    <Show when={props.renderContent} fallback={<DefaultView />}>
+      {(render) => <>{render()(current, Summary, Dialogs)}</>}
+    </Show>
   );
 }
 

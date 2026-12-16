@@ -5,11 +5,12 @@ import {
 } from "../../components/provider-icon-data.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import "../../components/modal-dialog.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { ModelDialog } from "./model-dialog.tsx";
 import type { ModelSetupActivationState } from "./state.ts";
 import type { ModelSetupViewProps } from "./view-types.ts";
 
@@ -43,11 +44,11 @@ export function ModelSetupSuccessDialog(
             : t("modelSetup.success.openChat");
   return (
     <>
-      <openclaw-modal-dialog
-        prop:initialFocus={() => openChatButton}
+      <ModelDialog
+        initialFocus={() => openChatButton}
         label={title()}
         description={description()}
-        onModal-cancel={() => props.onSuccessClose()}
+        onCancel={() => props.onSuccessClose()}
       >
         <section class="oc-dialog model-setup-success" role="status">
           <div class="oc-dialog__header">
@@ -120,7 +121,7 @@ export function ModelSetupSuccessDialog(
             </button>
           </openclaw-modal-actions>
         </section>
-      </openclaw-modal-dialog>
+      </ModelDialog>
     </>
   );
 }

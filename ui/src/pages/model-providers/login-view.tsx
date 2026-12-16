@@ -8,6 +8,7 @@ import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-l
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import { ModelSetupWizard } from "../model-setup/wizard-view-solid.tsx";
 import type { ModelProviderLogin } from "./login-controller.ts";
 import { hasProviderAccounts, ProviderAccountSummary } from "./profiles-view.tsx";
@@ -20,7 +21,10 @@ export function ModelProviderLoginView(props: { controller: ModelProviderLogin }
     <Show
       when={picker()}
       fallback={
-        <div onModal-cancel={(event: Event) => event.preventDefault()}>
+        <div
+          class="model-provider-login__wizard"
+          onModal-cancel={(event: Event) => event.preventDefault()}
+        >
           <ModelSetupWizard
             {...wizard()}
             busy={props.controller.saving()}
@@ -100,10 +104,11 @@ function PickerDialog(props: {
   let searchInput: HTMLInputElement | undefined;
   const current = createMemo(() => props.current);
   return (
-    <openclaw-modal-dialog
-      prop:initialFocus={() => (searchInput?.isConnected ? searchInput : null)}
+    <ModelDialog
+      initialFocus={() => (searchInput?.isConnected ? searchInput : null)}
       label={current().provider?.label ?? t("modelProviders.login.title")}
-      onModal-cancel={() => current().onClose()}
+      onCancel={() => current().onClose()}
+      onBack={() => current().onBack()}
     >
       <div
         class={[
@@ -289,33 +294,19 @@ function PickerDialog(props: {
             </Show>
           </Show>
         </div>
-        <Show when={(current().provider && current().showBack) || current().showDiscover}>
+        <Show when={current().provider && current().showBack}>
           <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
-            <Show
-              when={current().provider}
-              fallback={
-                <button
-                  class="btn model-provider-login__secondary"
-                  data-models-login-discover
-                  disabled={current().discoverDisabled}
-                  onClick={() => current().onDiscover()}
-                >
-                  {t("modelProviders.login.discover")}
-                </button>
-              }
+            <button
+              class="btn model-provider-login__secondary"
+              data-models-login-back
+              onClick={() => current().onBack()}
             >
-              <button
-                class="btn model-provider-login__secondary"
-                data-models-login-back
-                onClick={() => current().onBack()}
-              >
-                {t("common.back")}
-              </button>
-            </Show>
+              {t("common.back")}
+            </button>
           </openclaw-modal-actions>
         </Show>
       </div>
-    </openclaw-modal-dialog>
+    </ModelDialog>
   );
 }
 

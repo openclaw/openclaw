@@ -10,8 +10,8 @@ import {
   SettingsSectionHeader,
 } from "../../components/solid/settings-ui.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
-import "../../styles/model-setup.css";
 import { t } from "../../lib/reactive/i18n.ts";
+import "../../styles/model-setup.css";
 import type { JSX } from "../../types/solid-elements.js";
 import { CandidateRows } from "./candidate-models.tsx";
 import {
@@ -19,6 +19,7 @@ import {
   renderModelSetupFailure,
   ConfiguredUtilityModel,
 } from "./configured-model.tsx";
+import { ModelDialog } from "./model-dialog.tsx";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
 import { listModelSetupPrepareOptions, type ModelSetupPrepareOption } from "./prepare-options.ts";
@@ -208,7 +209,12 @@ function Prepare(props: ModelSetupViewProps & { result: SystemAgentSetupDetectRe
   );
 }
 
-function Manual(props: ModelSetupViewProps & { detected: SystemAgentSetupDetectResult }) {
+export function ManualModelProvider(
+  props: ModelSetupViewProps & {
+    detected: SystemAgentSetupDetectResult;
+    inputRef?: (element: HTMLInputElement) => void;
+  },
+) {
   let input: HTMLInputElement | undefined;
   const manualProviders = createMemo(() =>
     props.detected.manualProviders.filter(
@@ -247,6 +253,7 @@ function Manual(props: ModelSetupViewProps & { detected: SystemAgentSetupDetectR
               class="input"
               ref={(element) => {
                 input = element;
+                props.inputRef?.(element);
               }}
               type="password"
               autocomplete="off"
@@ -308,7 +315,7 @@ function Ready(props: ModelSetupViewProps & { result: SystemAgentSetupDetectResu
         <CandidateRows {...props} />
         <Prepare {...props} />
         <SignIn {...props} />
-        <Manual {...props} detected={props.result} />
+        <ManualModelProvider {...props} detected={props.result} />
       </Show>
     </>
   );
@@ -381,7 +388,7 @@ function DetectionProgress(props: { page: ModelSetupViewProps["page"] }) {
   );
 }
 
-function ActivationNotices(props: ModelSetupViewProps) {
+export function ActivationNotices(props: ModelSetupViewProps) {
   return (
     <>
       {props.canAdmin && !props.gatewayTooOld
@@ -429,7 +436,7 @@ function ActivationNotices(props: ModelSetupViewProps) {
   );
 }
 
-function FirstRunSummary(props: ModelSetupViewProps) {
+export function FirstRunSummary(props: ModelSetupViewProps) {
   const result = () => (props.page.phase === "ready" ? props.page.result : undefined);
   const candidatesEntry = createMemo(
     () => (props.canAdmin && !props.gatewayTooOld ? result() : undefined),
@@ -513,7 +520,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
         return null;
       }) ?? null,
   );
-  const content = (
+  const Content = () => (
     <div
       class="model-setup"
       aria-busy={props.detecting || props.page.phase === "loading" ? "true" : "false"}
@@ -569,15 +576,15 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
   const wizardOpen = () => props.wizard.phase !== "idle" || props.activation.phase === "success";
   return (
     <>
-      <Show when={props.firstRun}>
+      <Show when={props.firstRun && props.showSummary !== false}>
         <FirstRunSummary {...props} />
       </Show>
       <Show when={props.discoveryOpen && !wizardOpen()}>
-        <openclaw-modal-dialog
-          ref={(element) => props.onWizardDialog?.(element)}
+        <ModelDialog
+          onDialogRef={(element) => props.onWizardDialog?.(element)}
           label={t("modelSetup.discovery.title")}
-          onModal-cancel={() => props.onClose?.()}
-          onOverlay-after-show={(event: Event) =>
+          onCancel={() => props.onClose?.()}
+          onAfterShow={(event: Event) =>
             event.target === event.currentTarget ? props.onDiscoveryShown?.() : undefined
           }
         >
@@ -596,9 +603,11 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
                 <p>{t("modelSetup.discovery.description", { agent: props.agentLabel ?? "" })}</p>
               </div>
             </div>
-            <div class="oc-dialog__body model-setup-wizard__body">{content}</div>
+            <div class="oc-dialog__body model-setup-wizard__body">
+              <Content />
+            </div>
           </div>
-        </openclaw-modal-dialog>
+        </ModelDialog>
       </Show>
       <div class="model-setup__dialogs" onModal-cancel={(event: Event) => event.preventDefault()}>
         <ModelSetupWizard
@@ -612,6 +621,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
           onValueChange={props.onWizardValueChange}
           onAnswer={props.onWizardAnswer}
           onCancel={props.onWizardCancel}
+          onBack={props.onWizardBack}
           onClose={props.onWizardClose}
         />
       </div>

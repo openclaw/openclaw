@@ -74,9 +74,9 @@ suite.define(() => {
         if (query) {
           await openModelSetup(page);
         }
-        await button(page.locator(".model-setup-discovery"), "Check again").click();
+        await button(page.locator("[data-models-catalog]"), "Check again").click();
         await gateway.waitForRequest(rpc.detect, { after: 1 });
-        await page.locator('.model-setup h2:text-is("Available models")').waitFor();
+        await page.locator('[data-models-catalog] h2:text-is("Add a provider")').waitFor();
         await expectRequestCounts(gateway, {
           [rpc.activate]: 0,
           [rpc.auth]: 0,
@@ -87,10 +87,14 @@ suite.define(() => {
           "config.apply": 0,
         });
         if (query) {
-          await button(page.locator(".model-setup-discovery"), "Close").click();
+          await button(page.locator("[data-models-catalog]"), "Close").click();
         }
 
-        await page.locator('[data-candidate-kind="anthropic-api-key"] button').click();
+        await page
+          .locator(
+            ':is(button[data-candidate-kind="anthropic-api-key"], [data-candidate-kind="anthropic-api-key"] button)',
+          )
+          .click();
         const activation = await gateway.waitForRequest(rpc.activate);
         expect(activation.params).toMatchObject({ kind: "anthropic-api-key" });
         await waitText(page, "HTTP 401: review this provider credential and try again.", false);
@@ -117,17 +121,16 @@ suite.define(() => {
       });
       await page.goto(suite.server.baseUrl + "settings/model-setup?firstRun=1");
       await openModelSetup(page);
-      const install = page
-        .locator('[data-auth-choice="meta-api-key"]')
-        .getByRole("button", { name: "Review & install" });
+      const install = page.locator('button[data-auth-choice="meta-api-key"]');
+      expect(await install.getAttribute("aria-label")).toBe("Install Meta");
+      expect(
+        await page.locator('[data-models-catalog-provider="auth:meta-api-key"]').textContent(),
+      ).toContain("Review & install");
       await install.waitFor();
       expect(await gateway.getRequests(rpc.auth)).toHaveLength(0);
-      expect(
-        await page
-          .locator('[data-auth-choice="custom-api-key"]')
-          .getByRole("button", { name: "Set up endpoint" })
-          .isVisible(),
-      ).toBe(true);
+      expect(await page.locator('button[data-auth-choice="custom-api-key"]').isVisible()).toBe(
+        true,
+      );
       await install.click();
       const auth = (await gateway.waitForRequest(rpc.auth)).params;
       expect(auth).toMatchObject({ authChoice: "meta-api-key" });
@@ -160,7 +163,7 @@ suite.define(() => {
         },
       });
       await openModelSetup(page, suite.server.baseUrl);
-      await page.locator('[data-auth-choice="meta-api-key"] button').click();
+      await page.locator('button[data-auth-choice="meta-api-key"]').click();
       const start = await gateway.waitForRequest(rpc.auth);
       expect(start.params).toMatchObject({ agentId: "main", authChoice: "meta-api-key" });
       const dialog = page.locator("openclaw-modal-dialog");
@@ -211,7 +214,7 @@ suite.define(() => {
             },
           });
           await openModelSetup(page, suite.server.baseUrl);
-          await page.locator('[data-auth-choice="custom-api-key"] button').click();
+          await page.locator('button[data-auth-choice="custom-api-key"]').click();
           expect((await gateway.waitForRequest(rpc.auth)).params).toMatchObject({
             authChoice: "custom-api-key",
             agentId: "main",

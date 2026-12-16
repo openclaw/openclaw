@@ -9,6 +9,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog } from "./model-providers.test-support.ts";
 import { wizardNotFound } from "./model-setup-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -92,7 +93,7 @@ async function startSignIn(
   if (replies.pluginEntry) {
     await page.getByRole("button", { name: "Example browser sign-in", exact: true }).click();
   } else {
-    await page.locator('[data-models-catalog-provider="example"] button').click();
+    await installProviderFromCatalog(page, "example");
   }
   const login = await gateway.waitForRequest("models.authLogin");
   const params = login.params;

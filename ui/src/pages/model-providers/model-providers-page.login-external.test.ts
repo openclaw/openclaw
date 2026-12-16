@@ -59,12 +59,11 @@ describe("Models provider login", () => {
       );
     try {
       await openPicker(page);
-      const card = page.querySelector('[data-models-catalog-provider="google"]');
+      const card = page.querySelector('[data-models-catalog-provider="account:google"]');
       expect(card?.querySelector("h3")?.textContent).toBe("Google");
-      expect(card?.querySelector(".installed-plugins-card__summary")?.textContent).toBe(
-        "Sign in with browser · API key",
-      );
-      expect(page.querySelector('[data-models-catalog-provider="gemini"]')).toBeNull();
+      expect(card?.textContent).toContain("Sign in with Google (AI Ultra)");
+      expect(card?.textContent).toContain("API key");
+      expect(page.querySelector('[data-models-catalog-provider="account:gemini"]')).toBeNull();
 
       await selectProvider(page, "google");
       await waitForSolid(() =>
@@ -114,7 +113,7 @@ describe("Models provider login", () => {
           [...page.querySelectorAll("[data-models-catalog-provider]")].map((card) =>
             card.getAttribute("data-models-catalog-provider"),
           ),
-        ).toEqual(["opencode"]),
+        ).toEqual(["account:opencode"]),
       );
       await selectProvider(page, "opencode");
       const keys = () => [
