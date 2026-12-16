@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import { SymbolFlags, type Checker, type Type } from "typescript/sync";
 import { createNativeTypeScriptProject } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
-  collectFileViolations,
+  collectTypeScriptFilesFromRoots,
   resolveSourceRoots,
   runAsScript,
   toLine,
@@ -260,13 +261,19 @@ async function main() {
     ...removedAsyncTransactionNames,
     "runTransaction",
   ];
-  const candidates = await collectFileViolations({
-    repoRoot,
-    sourceRoots: resolveSourceRoots(repoRoot, ["src", "extensions", "packages"]),
-    skipFile: (filePath) => /(^|[\\/])dist([\\/]|$)/.test(filePath),
-    findViolations: (content, file) =>
-      names.some((name) => content.includes(name)) ? [{ file }] : [],
-  });
+  const files = await collectTypeScriptFilesFromRoots(
+    resolveSourceRoots(repoRoot, ["src", "extensions", "packages"]),
+  );
+  const candidates: Array<{ file: string; path: string }> = [];
+  for (const file of files) {
+    if (/(^|[\\/])dist([\\/]|$)/.test(file)) {
+      continue;
+    }
+    const content = await readFile(file, "utf8");
+    if (names.some((name) => content.includes(name))) {
+      candidates.push({ file, path: path.relative(repoRoot, file) });
+    }
+  }
   const violations: Array<{ path: string; line: number; reason: string }> = [];
   if (candidates.length) {
     const configFileName = path.join(repoRoot, "tsconfig.transaction-boundary.json");

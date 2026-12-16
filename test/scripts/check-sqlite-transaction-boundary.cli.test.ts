@@ -28,6 +28,10 @@ it("checks imported transaction results and effective commit hooks through the C
       fs.copyFileSync(path.resolve(file), target);
     }
     fs.symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
+    const asyncBoundary = [
+      "declare function runSqliteImmediateTransactionSync(db: unknown, run: () => unknown): unknown;",
+      "runSqliteImmediateTransactionSync(null, async () => 1);",
+    ].join("\n");
     writeFixtureFiles(root, {
       "package.json": JSON.stringify({ type: "module" }),
       "pnpm-workspace.yaml": "packages: []\n",
@@ -40,6 +44,11 @@ it("checks imported transaction results and effective commit hooks through the C
           types: [],
         },
       }),
+      "extensions/example/caller.ts": asyncBoundary,
+      "packages/example/caller.ts": asyncBoundary,
+      "src/ignored.test.ts": asyncBoundary,
+      "src/dist/ignored.ts": asyncBoundary,
+      "src/unrelated.ts": "export const unrelated = 1;",
       "src/producers.ts": `
         export async function importedAsync() { return 1; }
         export function importedPromise() { return Promise.resolve(1); }
@@ -99,10 +108,14 @@ it("checks imported transaction results and effective commit hooks through the C
       hook(14),
       callback(15, "runTransaction"),
       callback(17),
+      `- ${path.join("extensions", "example", "caller.ts")}:2: passes an async callback to synchronous SQLite transaction helper "runSqliteImmediateTransactionSync"`,
+      `- ${path.join("packages", "example", "caller.ts")}:2: passes an async callback to synchronous SQLite transaction helper "runSqliteImmediateTransactionSync"`,
     ]);
     expect(rejected.stderr).toContain("Complete asynchronous preparation before the transaction");
 
     writeFixtureFiles(root, {
+      "extensions/example/caller.ts": "export {};",
+      "packages/example/caller.ts": "export {};",
       "src/caller.ts": `
         import { importedAsync, commitLater, commitNow, synchronous } from "./callbacks.js";
         import type { PostgresSqlConnection } from "./infra/sql-connection.js";
