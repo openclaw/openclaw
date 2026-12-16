@@ -225,6 +225,11 @@ suite.define(() => {
           const channel = new MessageChannel();
           channel.port1.addEventListener("message", () => {
             const view = element.getBoundingClientRect();
+            const footer = element
+              .closest("openclaw-chat-pane")
+              ?.querySelector(".chat-footer")
+              ?.getBoundingClientRect();
+            const viewportBottom = Math.min(view.bottom, footer?.height ? footer.top : view.bottom);
             const blocks: Record<string, number> = {};
             for (const row of element.querySelectorAll<HTMLElement>(".chat-virtual-row")) {
               const style = getComputedStyle(row);
@@ -240,7 +245,7 @@ suite.define(() => {
                 const visible =
                   rect.height > 0 &&
                   rect.bottom > Math.max(view.top, box.top) &&
-                  rect.top < Math.min(view.bottom, bottom);
+                  rect.top < Math.min(viewportBottom, bottom);
                 if (visible) {
                   let id = ids.get(block);
                   if (!id) {
