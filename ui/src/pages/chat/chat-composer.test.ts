@@ -526,7 +526,15 @@ it("requires the selected provider's dictation capability and keeps opted-in aud
     draft: "Transcript",
     selectedSession,
     modelCatalog: [
-      { provider: "voice", id: "example", name: "Example", available: true, dictationAudio: true },
+      {
+        provider: "voice",
+        id: "example",
+        name: "Example",
+        available: true,
+        dictationAudio: true,
+        agentRuntime: { id: "openclaw", source: "implicit" },
+        runtimeChoices: [{ agentRuntime: { id: "codex", source: "model" }, available: true }],
+      },
     ],
   });
   const state = getChatComposerState(view.props.paneId);
@@ -539,6 +547,18 @@ it("requires the selected provider's dictation capability and keeps opted-in aud
   await vi.waitFor(() =>
     expect(toggle()?.textContent).toBe(t("chat.composer.includeDictationAudio")),
   );
+  for (const session of [
+    { ...selectedSession, agentRuntime: { id: "codex", source: "session" as const } },
+    { ...selectedSession, invitedAccess: "send" as const, sharingRole: "member" as const },
+  ]) {
+    renderComposerInto(view.container, { ...view.props, selectedSession: session });
+    expect(toggle()).toBeNull();
+    expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
+  }
+  renderComposerInto(view.container, {
+    ...view.props,
+    selectedSession: { ...selectedSession, sharingRole: "owner" },
+  });
   toggle()!.click();
   await vi.waitFor(() => expect(toggle()?.getAttribute("aria-pressed")).toBe("true"));
   renderComposerInto(view.container, {

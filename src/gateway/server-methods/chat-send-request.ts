@@ -142,8 +142,13 @@ export function applyChatSendParticipation(
   request: NormalizedChatSendRequest,
 ): NormalizeChatSendRequestResult {
   const { p } = request;
+  if (request.takeDictationAudio) {
+    return {
+      ok: false,
+      error: "Participants cannot send a recording. Send the transcript as text instead.",
+    };
+  }
   if (
-    request.takeDictationAudio ||
     request.goalContinuation ||
     p.intent ||
     request.providerReviewAcknowledgment ||

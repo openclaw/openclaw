@@ -66,6 +66,16 @@ const participationCeiling = {
   profileId: "guest",
   sessionKey: "agent:main:main",
 };
+it("keeps participating sends text-only without consuming a recording", async () => {
+  const request = await normalizeValue({ message: "hello" });
+  const takeDictationAudio = vi.fn(() => "clip");
+  expect(applyChatSendParticipation({ ...request, takeDictationAudio })).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/recording.*text/i),
+  });
+  expect(takeDictationAudio).not.toHaveBeenCalled();
+  expect(applyChatSendParticipation(request).ok).toBe(true);
+});
 it.each(["/stop", "/btw hello", "/model other/model", "/queue steer"])(
   "attaches host participation to literal %s without accepting a public ceiling",
   async (message) => {

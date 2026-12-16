@@ -3,6 +3,7 @@ import type {
   ModelChoice,
   ModelsListResult,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir, resolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import { resolveConfiguredModelEntries } from "../../agents/configured-model-entries.js";
@@ -534,6 +535,7 @@ export async function prepareModelsListResult({
         const choice: ModelChoice = {
           ...preparedEntry,
           ...(projectedAvailability === true &&
+          runtimeId === OPENCLAW_AGENT_RUNTIME_ID &&
           entry.params?.dictationAudio === true &&
           (!route || (route.api === entry.api && route.baseUrl === entry.baseUrl))
             ? { dictationAudio: true as const }

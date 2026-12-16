@@ -15,8 +15,10 @@ import {
   parseSlashCommand,
 } from "../../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { buildQualifiedChatModelValue } from "../../../lib/chat/model-ref.ts";
 import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
+import { resolveModelRuntimeEntry } from "../../../lib/model-runtime-choice.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
@@ -116,6 +118,19 @@ export function createChatComposerContext(
     recording?.draftKey === draftKey && recording.transcript === visibleDraft
       ? recording
       : undefined;
+  const session = props.selectedSession;
+  const recordingRoute =
+    currentRecording?.audio && session?.model && session.modelProvider
+      ? resolveModelRuntimeEntry(
+          props.modelCatalog.find(
+            (entry) =>
+              entry.provider === session.modelProvider &&
+              (entry.id === session.model ||
+                buildQualifiedChatModelValue(entry.id, entry.provider) === session.model),
+          ),
+          session.agentRuntime?.id,
+        )
+      : undefined;
   const supportsRecording = Boolean(
     currentRecording?.audio &&
     uploadsEnabled(props.uploadConfig) &&
@@ -130,14 +145,14 @@ export function createChatComposerContext(
     !props.goalDraftMode &&
     !props.suggestionComposer &&
     !visibleDraft.trimStart().startsWith("/") &&
-    (props.selectedSession?.placement?.state ?? "local") === "local" &&
-    props.modelCatalog.some(
-      (m) =>
-        m.provider === props.selectedSession?.modelProvider &&
-        m.id === props.selectedSession?.model &&
-        m.available === true &&
-        m.dictationAudio === true,
-    ),
+    (session?.placement?.state ?? "local") === "local" &&
+    !(
+      session?.invitedAccess === "send" &&
+      session.sharingRole !== "owner" &&
+      session.sharingRole !== "admin"
+    ) &&
+    recordingRoute?.available === true &&
+    recordingRoute.dictationAudio === true,
   );
   state.composerInputRef ??= (element?: Element) => {
     state.composerInput = replaceComposerPopoverAnchor(state.composerInput, element);
