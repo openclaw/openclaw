@@ -665,6 +665,35 @@ describe("prepareEmbeddedAttemptStream", () => {
     },
   );
 
+  it.each([
+    { hadDeterministicSideEffect: false, hasEarlierAnswerSegment: false, rewinds: true },
+    { hadDeterministicSideEffect: true, hasEarlierAnswerSegment: false, rewinds: true },
+    { hadDeterministicSideEffect: false, hasEarlierAnswerSegment: true, rewinds: true },
+    { hadDeterministicSideEffect: true, hasEarlierAnswerSegment: true, rewinds: false },
+  ])(
+    "keeps the stop only for a side-effecting turn with an earlier steered reply ($hadDeterministicSideEffect, $hasEarlierAnswerSegment)",
+    async ({ hadDeterministicSideEffect, hasEarlierAnswerSegment, rewinds }) => {
+      mocks.runBeforeFinalizeHook.mockResolvedValue({ action: "revise", reason: "Shorten it" });
+      const prepared = prepareCatalogExecutor({
+        hookRunner: { hasHooks: (name: string) => name === "before_agent_finalize" } as never,
+      });
+      const subscription = mocks.subscribe.mock.calls.at(-1)?.[0] as {
+        onBeforeTerminalDelivery: (event: unknown) => Promise<unknown>;
+      };
+      try {
+        const decision = await subscription.onBeforeTerminalDelivery({
+          ...createBeforeFinalizeEvent(),
+          hadDeterministicSideEffect,
+          hasEarlierAnswerSegment,
+        });
+        expect(decision).toEqual(
+          rewinds ? { suppressTerminalDelivery: true, revisingDraft: true } : undefined,
+        );
+      } finally {
+        prepared.subscription.unsubscribe();
+      }
+    },
+  );
   it.each(["finalize", "continue"] as const)(
     "delivers a finished one-shot job only when the finalize hook does not force finalization (%s)",
     async (action) => {

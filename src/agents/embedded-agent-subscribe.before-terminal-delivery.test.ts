@@ -276,29 +276,24 @@ const earlierTurns = {
     assistantMessage([{ type: "text", text: "Earlier reply." }, readCall()], "toolUse"),
   ],
 };
-const revisedEarlier: Record<keyof typeof earlierTurns, { texts: string[]; media: string[] }> = {
-  "text then a tool-only message": { texts: [], media: [] },
-  "a caption-less attachment": { texts: [], media: ["/tmp/earlier-chart.png"] },
-  "a tool call only": { texts: [], media: [] },
-  "a silent reply": { texts: [], media: [] },
-  "a visible reply": { texts: ["Earlier reply."], media: [] },
+const earlierReplyAfterSteer: Record<keyof typeof earlierTurns, boolean> = {
+  "text then a tool-only message": false,
+  "a caption-less attachment": true,
+  "a tool call only": false,
+  "a silent reply": false,
+  "a visible reply": true,
 };
 
-it.each(
-  Object.keys(earlierTurns).flatMap((earlier) =>
-    [true, false].map((steered) => ({ earlier: earlier as keyof typeof earlierTurns, steered })),
-  ),
-)(
-  "sends what a release would keep from $earlier when the draft is revised (steered: $steered)",
+const revisionCases = Object.keys(earlierTurns).flatMap((earlier) =>
+  [true, false].map((steered) => ({ earlier: earlier as keyof typeof earlierTurns, steered })),
+);
+
+it.each(revisionCases)(
+  "reports an earlier reply after $earlier only when a steer closed it (steered: $steered)",
   async ({ earlier, steered }) => {
-    const h = setup({
-      onBeforeTerminalDelivery: async () => ({
-        suppressTerminalDelivery: true as const,
-        revisingDraft: true as const,
-      }),
-    });
-    const turns = earlierTurns[earlier];
-    for (const [index, turn] of turns.entries()) {
+    const onBeforeTerminalDelivery = vi.fn(async () => undefined);
+    const h = setup({ onBeforeTerminalDelivery });
+    for (const [index, turn] of earlierTurns[earlier].entries()) {
       h.message(turn);
       h.tool("read", undefined, false, `read-${index}`);
     }
@@ -308,13 +303,40 @@ it.each(
     const draft = answer("Draft answer.");
     h.message(draft);
     await h.finish([draft]);
-    // Without a steer, earlier text belongs to the draft's own answer and goes with it.
+    expect(onBeforeTerminalDelivery).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        hasEarlierAnswerSegment: steered && earlierReplyAfterSteer[earlier],
+      }),
+    );
+  },
+);
+
+it.each(revisionCases)(
+  "sends only the draft segment's earlier media when the draft after $earlier is revised (steered: $steered)",
+  async ({ earlier, steered }) => {
+    const h = setup({
+      onBeforeTerminalDelivery: async () => ({
+        suppressTerminalDelivery: true as const,
+        revisingDraft: true as const,
+      }),
+    });
+    for (const [index, turn] of earlierTurns[earlier].entries()) {
+      h.message(turn);
+      h.tool("read", undefined, false, `read-${index}`);
+    }
+    if (steered) {
+      h.rawMessage(user("Steered follow-up."));
+    }
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    // A steered segment's blocks are dropped as on main; the next pass doesn't share their keys.
     expect({
       texts: visibleTexts(h.replies()),
       media: h.replies().flatMap((payload) => payload.mediaUrls ?? []),
     }).toEqual({
-      texts: steered ? revisedEarlier[earlier].texts : [],
-      media: revisedEarlier[earlier].media,
+      texts: [],
+      media: !steered && earlier === "a caption-less attachment" ? ["/tmp/earlier-chart.png"] : [],
     });
   },
 );
@@ -350,7 +372,7 @@ it.each(
     const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
     const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
     expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
-      media: testCase.media,
+      media: testCase.steered && testCase.decision ? [] : testCase.media,
       pending: [],
       texts: testCase.decision ? [] : ["Draft answer."],
     });

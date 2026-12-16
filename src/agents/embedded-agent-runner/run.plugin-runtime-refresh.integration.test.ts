@@ -670,98 +670,6 @@ it("carries a revised draft's tool media and sends into the corrected reply exac
     expect.arrayContaining(["tts", "message"]),
   );
 });
-it.each(
-  (["direct", "streamed"] as const).flatMap((route) => [
-    { route, blockSend: "delivered" as const, finalMedia: [] as string[] },
-    {
-      route,
-      blockSend: "failed-before-deliver" as const,
-      finalMedia: ["https://example.test/earlier-chart.png"],
-    },
-  ]),
-)(
-  "keeps an earlier attachment for final delivery when its $route block send is $blockSend",
-  async ({ route, blockSend, finalMedia }) => {
-    const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
-    const image = "https://example.test/earlier-chart.png";
-    const earlierAnswer = () =>
-      setReplyPayloadMetadata(
-        { mediaUrl: image, mediaUrls: [image] },
-        { precedingInputAnswer: true, assistantMessageIndex: 1 },
-      );
-    attempt.mockResolvedValueOnce(
-      makeAttemptResult({
-        assistantTexts: ["Rejected draft."],
-        toolMetas: succeeded("read"),
-        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
-        beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
-      }),
-    );
-    finalAttempt("Corrected reply.");
-    buildPayloads
-      .mockImplementationOnce(() => [earlierAnswer(), { text: "Rejected draft." }])
-      .mockImplementation(textPayloads);
-    const result = await run();
-    expect(attempt).toHaveBeenCalledTimes(2);
-    const streamed = route === "streamed";
-    const pipeline = {
-      didStream: () => true,
-      isAborted: () => false,
-      hasSentPayload: () => false,
-      getSentMediaUrls: () => (blockSend === "delivered" ? [image] : []),
-      hasRetryBlockedDelivery: () => false,
-    } as unknown as NonNullable<Parameters<typeof buildReplyPayloads>[0]["blockReplyPipeline"]>;
-    const final = await buildReplyPayloads({
-      payloads: result.payloads ?? [],
-      messageProvider: "telegram",
-      originatingTo: "telegram:123",
-      blockStreamingEnabled: streamed,
-      blockReplyPipeline: streamed ? pipeline : null,
-      replyToMode: "off",
-      directBlockDeliveries: streamed ? [] : [{ outcome: blockSend, payload: earlierAnswer() }],
-    });
-    expect({
-      texts: final.replyPayloads.map((payload) => payload.text).filter(Boolean),
-      media: final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? []),
-    }).toEqual({ texts: ["Corrected reply."], media: finalMedia });
-  },
-);
-it("keeps an earlier steered answer and the corrected reply's image selection through a revision", async () => {
-  const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
-  const earlierImage = "https://example.test/earlier-chart.png";
-  const selected = "https://example.test/selected-output.png";
-  const alternate = "https://example.test/alternate-output.png";
-  attempt.mockResolvedValueOnce(
-    makeAttemptResult({
-      assistantTexts: ["Earlier reply.", "Rejected draft."],
-      toolMetas: succeeded("image_generate"),
-      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
-      toolMediaUrls: [selected, alternate],
-      toolTrustedLocalMedia: true,
-      beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
-    }),
-  );
-  finalAttempt(`Selected ![output](${selected})`);
-  buildPayloads
-    .mockImplementationOnce(() => [
-      setReplyPayloadMetadata(
-        { text: "Earlier reply.", mediaUrl: earlierImage, mediaUrls: [earlierImage] },
-        { precedingInputAnswer: true, assistantMessageIndex: 1 },
-      ),
-      { text: "Rejected draft." },
-    ])
-    .mockImplementation(textPayloads);
-  const result = await run();
-  expect(attempt).toHaveBeenCalledTimes(2);
-  const payloads = result.payloads ?? [];
-  expect({
-    texts: payloads.map((payload) => payload.text).filter(Boolean),
-    media: payloads.flatMap((payload) => payload.mediaUrls ?? []),
-  }).toEqual({
-    texts: ["Earlier reply.", "Selected"],
-    media: [earlierImage, selected],
-  });
-});
 it.each([
   { route: "same", to: "telegram:123" },
   { route: "other", to: "telegram:999" },
@@ -826,6 +734,30 @@ it.each([
     });
   },
 );
+it("keeps an earlier segment's reply out of the revision's own result", async () => {
+  const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["File saved.", "Rejected draft."],
+      toolMetas: succeeded("read"),
+      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+    }),
+  );
+  finalAttempt("Corrected reply.");
+  buildPayloads
+    .mockImplementationOnce(() => [
+      setReplyPayloadMetadata(
+        { text: "File saved." },
+        { precedingInputAnswer: true, assistantMessageIndex: 0 },
+      ),
+      { text: "Rejected draft." },
+    ])
+    .mockImplementation(textPayloads);
+  const result = await run();
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect((result.payloads ?? []).map((payload) => payload.text)).toEqual(["Corrected reply."]);
+});
 it("does not readmit completed work after a provider-shaped handoff failure", async () => {
   const onAgentEvent = vi.fn();
   const completedEffect = vi.fn();

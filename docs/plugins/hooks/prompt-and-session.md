@@ -508,11 +508,12 @@ revision pass is still a normal model turn, so the model can call tools again;
 the revision prompt asks it not to repeat completed work, and a plugin can
 repeat that in its `reason` or `retry.instruction`.
 Media the tools produced, such as a voice result, is kept and sent once with
-the corrected answer, as are attachments from earlier messages in the same run.
-Messages a tool already sent stay counted for reply deduplication. A message
-that arrived mid-run stays in the history unchanged, and the revision prompt
-follows it; an answer the run already gave to an earlier message is still sent
-once.
+the corrected answer. When the channel takes block replies, attachments from
+earlier messages in the same answer are still sent once. Messages a tool
+already sent stay counted for reply deduplication. A message that arrived
+mid-run stays in the history unchanged, and the revision prompt follows it. If
+a run with side effects already answered an earlier message that arrived
+mid-run, the revision is not honored and the draft is delivered, as before.
 
 Conversation access and prompt mutation have separate permission gates; see
 [Permissions and scope](/plugins/hooks#permissions-and-scope) before enabling these hooks.

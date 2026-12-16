@@ -90,6 +90,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
     isError: boolean;
     incompleteTerminalAssistant: boolean;
     hadDeterministicSideEffect: boolean;
+    hasEarlierAnswerSegment: boolean;
     hasPendingContinuation: boolean;
   }) => void | Promise<void | {
     suppressTerminalDelivery?: boolean;

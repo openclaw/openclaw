@@ -37,8 +37,6 @@ import type { EmbeddedRunAttemptResult } from "./run/types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { toNormalizedUsage } from "./usage-accumulator.js";
 
-type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number];
-
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
 >;
@@ -71,26 +69,12 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continuation = undefined;
     refresh.close();
   };
-  const earlierReplies: EmbeddedRunPayload[] = [];
-  const carryAttempt = (
-    attempt: EmbeddedRunAttemptResult,
-    replies: readonly EmbeddedRunPayload[] = [],
-  ) => {
+  const carryAttempt = (attempt: EmbeddedRunAttemptResult) => {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
     delivered = copyAttemptDeliveryState(attempt);
     pendingToolMedia.capture(attempt);
-    earlierReplies.push(...replies);
-  };
-  const mergeToolMedia: typeof pendingToolMedia.merge = (params, operationalRunInstance) => {
-    const merged = pendingToolMedia.merge(params, operationalRunInstance);
-    return earlierReplies.length === 0
-      ? merged
-      : [
-          ...earlierReplies.map((payload) => copyReplyPayloadMetadata(payload, { ...payload })),
-          ...(merged ?? []),
-        ];
   };
 
   function buildContinuation(
@@ -204,7 +188,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continueAfterAttempt,
     continueAfterSupersededRuntime,
     carryAttempt,
-    mergeToolMedia,
+    mergeToolMedia: pendingToolMedia.merge,
     applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,
     ): T =>
@@ -341,7 +325,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       supersededRuntimeRetries = 0;
       delivered = undefined;
       pendingToolMedia.clear();
-      earlierReplies.length = 0;
       successfulToolNames.clear();
     },
   };
