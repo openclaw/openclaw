@@ -155,7 +155,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
                     : record?.status === "disabled"
                       ? "disabled"
                       : "unloaded",
-                ...(record?.status === "loaded" && record.version
+                ...(params.runtimeVersion === true && record?.status === "loaded" && record.version
                   ? { version: record.version }
                   : {}),
                 ...(error ? { error: truncateUtf16Safe(error, 2000) } : {}),

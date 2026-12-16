@@ -134,12 +134,12 @@ describe("plugins cli inspect", () => {
 
   it("shows the Gateway's loaded version when it differs from the saved install", async () => {
     mockInspection(createPluginRecord({ id: "kept-old", status: "loaded", version: "0.13.0" }));
-    resolvePluginLifecycleGatewayMock.mockResolvedValue(
-      vi.fn().mockResolvedValue({
-        plugins: [{ id: "kept-old", runtime: { state: "active", version: "0.14.0" } }],
-      }),
-    );
+    const query = vi.fn().mockResolvedValue({
+      plugins: [{ id: "kept-old", runtime: { state: "active", version: "0.14.0" } }],
+    });
+    resolvePluginLifecycleGatewayMock.mockResolvedValue(query);
     await plugins("inspect", "kept-old", "--runtime");
+    expect(query).toHaveBeenCalledWith("plugins.list", { runtimeVersion: true });
     const output = stripVTControlCharacters(logs.at(-1) ?? "");
     expect(output).toContain("Version: 0.13.0");
     expect(output).toContain("Gateway version: 0.14.0");

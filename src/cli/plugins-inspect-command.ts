@@ -88,7 +88,9 @@ export async function runPluginsInspectCommand(
       const { resolvePluginLifecycleGateway } = await import("./plugins-lifecycle-client.js");
       const gateway = await resolvePluginLifecycleGateway();
       if (gateway) {
-        gatewayPlugins = (await gateway<PluginsListResult>("plugins.list", {})).plugins;
+        gatewayPlugins = (
+          await gateway<PluginsListResult>("plugins.list", { runtimeVersion: true })
+        ).plugins;
       }
     } catch (error) {
       process.stderr.write(terminalText`Warning: Gateway status unavailable: ${String(error)}\n`);
