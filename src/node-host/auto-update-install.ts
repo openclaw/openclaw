@@ -304,7 +304,6 @@ export async function prepareNodeRuntimeUpdate(params: {
             assertCurrent();
             if (candidate.ok) {
               const { releaseRoot } = candidate;
-              // npm's ignore-scripts setting leaves OpenClaw's own install scripts pending.
               const lifecycle = await runPackageUpdateLifecycle({
                 packageRoot: releaseRoot,
                 manager,
