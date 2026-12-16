@@ -762,6 +762,70 @@ it("keeps an earlier steered answer and the corrected reply's image selection th
     media: [earlierImage, selected],
   });
 });
+it.each([
+  { route: "same", to: "telegram:123" },
+  { route: "other", to: "telegram:999" },
+])(
+  "filters a revision pass's replies against the rejected attempt's $route-route message-tool post",
+  async ({ route, to }) => {
+    const text = "Report uploaded.";
+    const media = "https://example.test/report.pdf";
+    const partials: string[] = [];
+    const blocks: BlockReplyPayload[] = [];
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        assistantTexts: ["Rejected draft."],
+        ...delivered({ text, mediaUrls: [media] }, to),
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+      }),
+    );
+    attempt.mockImplementationOnce(async (params) => {
+      await params.onPartialReply?.({ text });
+      await params.onBlockReply?.({ text });
+      await params.onBlockReply?.({ mediaUrls: [media] });
+      await params.onBlockReply?.({ text: "Something new." });
+      return makeAttemptResult({ assistantTexts: [text] });
+    });
+    buildPayloads.mockImplementation(textPayloads);
+    const result = await run({
+      messageChannel: "telegram",
+      messageProvider: "telegram",
+      messageTo: "telegram:123",
+      currentChannelId: "telegram:123",
+      currentMessagingTarget: "telegram:123",
+      onPartialReply: ({ text: partialText }) => {
+        partials.push(partialText ?? "");
+        return true;
+      },
+      onBlockReply: (payload) => {
+        blocks.push(payload);
+      },
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const final = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+    });
+    const same = route === "same";
+    expect({
+      partials,
+      blocks: blocks.map((payload) => payload.text ?? payload.mediaUrls?.[0]),
+      final: final.replyPayloads.map((payload) => payload.text),
+    }).toEqual({
+      partials: same ? [] : [text],
+      blocks: same ? ["Something new."] : [text, media, "Something new."],
+      final: same ? [] : [text],
+    });
+  },
+);
 it("does not readmit completed work after a provider-shaped handoff failure", async () => {
   const onAgentEvent = vi.fn();
   const completedEffect = vi.fn();

@@ -701,6 +701,7 @@ export async function runPreparedEmbeddedLoop(
           carryAttempt: refresh.carryAttempt,
         });
         if (terminalResolution.action === "retry") {
+          params = refresh.withDeliveryCallbacks(params);
           continue;
         }
         const { result } = terminalResolution;
