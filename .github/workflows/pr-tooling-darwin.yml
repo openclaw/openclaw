@@ -47,6 +47,7 @@ on:
       - "test/helpers/**"
       - "!test/helpers/**/*.test.ts"
       - "test/vitest/**"
+      - "!test/vitest/**/*.test.ts"
       - "config/ci-adaptive-markdown.json"
       - "test/setup*.ts"
       - "test/test-home-policy.mts"

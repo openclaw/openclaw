@@ -1272,6 +1272,45 @@ actor LocalFixtureChatStore {
                 timestamp: now,
                 transcriptMessageID: "fixture-external-user")]
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-template-plugin-receipts-fixture") {
+            let data = Data(#"""
+            [
+              {"role":"user","content":"Set up the weekly report template."},
+              {"role":"assistant","content":[{"type":"template_plugin_install","pluginId":"calendar-notes",
+               "packageName":"@fixture/calendar-notes","displayName":"Calendar Notes","status":"installed"}]},
+              {"role":"assistant","content":[{"type":"template_plugin_install","pluginId":"report-export",
+               "packageName":"@fixture/report-export","displayName":"Report Export","status":"error",
+               "error":"Package version unavailable."}]}
+            ]
+            """#.utf8)
+            return (try? JSONDecoder().decode([OpenClawChatMessage].self, from: data)) ?? []
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-restart-notices-fixture") {
+            let data = Data(#"""
+            [
+              {"role":"user","content":"Export the review notes when the build finishes."},
+              {"role":"assistant","content":"The export is running in the background."},
+              {"role":"user","content":"[System] The background export finished. The review notes are ready.",
+               "provenance":{"kind":"internal_system","sourceTool":"claude_cli_task_notification"}},
+              {"role":"assistant","content":"The export finished. The review notes are in `notes/review.md`."},
+              {"role":"user","content":"[System] Gateway restarted after installing an update.",
+               "provenance":{"kind":"internal_system","sourceTool":"restart-sentinel"}},
+              {"role":"user","content":"[System] Restart recovery.",
+               "provenance":{"kind":"internal_system","sourceTool":"main_session_restart_recovery"}}
+            ]
+            """#.utf8)
+            return (try? JSONDecoder().decode([OpenClawChatMessage].self, from: data)) ?? []
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-catalog-truncation-fixture") {
+            let data = Data(#"""
+            [
+              {"role":"user","content":"Which tools did that session have?"},
+              {"role":"assistant","content":[{"type":"text","text":"Available tools: Calendar, Notes, and Search."}],
+               "__openclaw":{"catalogSource":true,"catalogTruncated":true}}
+            ]
+            """#.utf8)
+            return (try? JSONDecoder().decode([OpenClawChatMessage].self, from: data)) ?? []
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-system-notices-fixture") {
             return [
                 OpenClawChatMessage(

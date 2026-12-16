@@ -7,6 +7,49 @@ struct ChatSystemNoticeRow: View {
     // periphery:ignore - Read and written through $isExpanded; Xcode 27 omits the projected-binding reference.
     @State private var isExpanded = false
 
+    #if os(iOS)
+    @Environment(\.openClawAssistantIdentity) private var identity
+    private var column = ChatTranscriptIconColumn()
+
+    var body: some View {
+        if self.notice.collapsesBody {
+            DisclosureGroup(isExpanded: self.$isExpanded) {
+                Text(verbatim: self.notice.body)
+                    .font(OpenClawChatTypography.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, self.column.width + self.column.spacing)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(OpenClawChatTheme.divider)
+                            .frame(width: 1)
+                            .frame(width: self.column.width)
+                            .accessibilityHidden(true)
+                    }
+            } label: {
+                Text("Background task")
+            }
+            .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .systemNotice))
+        } else if self.notice.kind == .generic {
+            self.systemNotice
+        } else {
+            ChatToolRowLabel(symbol: "arrow.clockwise") {
+                self.noticeText
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var noticeText: Text {
+        guard self.notice.kind == .restartRecovery else { return Text(verbatim: self.notice.body) }
+        if let name = self.identity.recoveryName {
+            return Text(verbatim: String(
+                format: String(localized: "Gateway restarted mid-reply. %@ was asked to finish the response."),
+                name))
+        }
+        return Text("Gateway restarted mid-reply. The agent was asked to finish the response.")
+    }
+    #else
     var body: some View {
         if self.notice.collapsesBody {
             DisclosureGroup(isExpanded: self.$isExpanded) {
@@ -19,34 +62,31 @@ struct ChatSystemNoticeRow: View {
                     systemImage: self.notice.systemImage,
                     label: self.notice.label,
                     metric: nil)
-                    #if os(iOS)
-                        .labelContent
-                    #endif
             }
             .foregroundStyle(.secondary)
             .tint(.secondary)
-            #if os(iOS)
-            // Inside the iOS List a default DisclosureGroup turns into an outline row that the
-            // label tap does not toggle; keep the inline label + chevron behaviour.
-            .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .systemNotice))
-            #endif
             .padding(.vertical, 4)
         } else {
-            VStack(spacing: 8) {
-                ChatSystemLine(
-                    systemImage: self.notice.systemImage,
-                    label: self.notice.label,
-                    metric: nil)
-                Text(self.notice.body)
-                    .font(OpenClawChatTypography.footnote)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-            }
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 4)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: "\(self.notice.label), \(self.notice.body)"))
+            self.systemNotice
         }
+    }
+    #endif
+
+    private var systemNotice: some View {
+        VStack(spacing: 8) {
+            ChatSystemLine(
+                systemImage: self.notice.systemImage,
+                label: self.notice.label,
+                metric: nil)
+            Text(self.notice.body)
+                .font(OpenClawChatTypography.footnote)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(self.notice.label), \(self.notice.body)"))
     }
 }
 
@@ -67,7 +107,11 @@ struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
         }
 
         var symbol: String? {
-            self == .activity ? "rectangle.stack" : nil
+            switch self {
+            case .activity: "rectangle.stack"
+            case .systemNotice: "cpu"
+            case .plain, .toolGroup, .reasoning: nil
+            }
         }
     }
 
@@ -100,19 +144,12 @@ private struct ChatInlineDisclosure: View {
                     readingPosition?.disclosureDidSettle()
                 }
             } label: {
-                let label = ChatToolRowLabel(
+                ChatToolRowLabel(
                     asset: self.header.asset,
                     symbol: self.header.symbol,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label
-                }
-                Group {
-                    if self.header == .systemNotice {
-                        ChatSystemRules { label }
-                    } else {
-                        label
-                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
@@ -140,7 +177,8 @@ struct ChatHistoryDividerRow: View {
     let divider: ChatTranscriptRow.HistoryDivider
 
     var body: some View {
-        if case .modelFallback = self.divider.kind {
+        switch self.divider.kind {
+        case .modelFallback:
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: self.divider.systemImage)
                     .font(OpenClawChatTypography.caption)
@@ -153,10 +191,36 @@ struct ChatHistoryDividerRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(self.accessibilityLabel)
-        } else {
+        case .compaction, .reset:
+            #if os(iOS)
+            ChatSystemRules(spacing: 12, thickness: 0.5) {
+                Text(self.caption)
+                    .font(OpenClawChatTypography.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([self.divider.label, self.divider.metric].compactMap(\.self).joined(separator: ", "))
+            #else
+            self.historyLine
+            #endif
+        case .projectMove:
             self.historyLine
         }
     }
+
+    #if os(iOS)
+    private var caption: AttributedString {
+        var text = AttributedString(self.divider.label)
+        text.font = OpenClawChatTypography.caption.weight(.medium)
+        text.foregroundColor = OpenClawChatTheme.muted
+        if let metric = self.divider.metric {
+            text.append(AttributedString(" · \(metric)"))
+        }
+        return text
+    }
+    #endif
 
     private var historyLine: some View {
         VStack(spacing: 6) {
@@ -395,6 +459,7 @@ struct ChatAssistantAvatar: View {
 /// label read it; rows never take it as an input.
 struct ChatAssistantIdentity: Equatable {
     var name: String?
+    var recoveryName: String?
     var avatarText: String?
     var avatarTint: Color?
 }
@@ -402,6 +467,7 @@ struct ChatAssistantIdentity: Equatable {
 extension EnvironmentValues {
     @Entry var openClawAssistantIdentity = ChatAssistantIdentity()
     @Entry var openClawChatUserAccent: Color?
+    @Entry var openClawQueueContinues = false
     @Entry var openClawChatGateway: ChatGatewayResources?
 }
 
@@ -540,6 +606,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// Compared by send phase only: SwiftUI diffs this Equatable view with `==` even without the
     /// render gate, so a phase left out of it would keep a confirmed message dimmed.
     var userBubbleAccessories: ChatUserBubbleAccessories?
+    @Environment(\.openClawQueueContinues) private var queueContinues
     @Environment(\.openClawChatPluginTile) private var pluginTile
     @Environment(\.chatInlineVideos) private var inlineVideos
     @Environment(\.openClawReadingPosition) private var readingPosition
@@ -606,6 +673,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
                 .accessibilityValue(
                     Text("Sending") + Text(verbatim: self.clock.map { ", " + $0.spoken } ?? ""),
                     isEnabled: self.userBubbleAccessories?.send?.phase == .sending)
+                .accessibilityValue(ChatUserMessageStatus.queuedLabel, isEnabled: self.queueContinues)
                 #endif
                 #if !os(iOS)
                 // On iOS the text bubble and attachments are measured separately.
@@ -645,6 +713,60 @@ struct ChatMessageBubble: View, @MainActor Equatable {
         self.message.role.lowercased() == "user"
     }
 }
+
+#if os(iOS)
+struct ChatCatalogCutoffLabel: View {
+    var body: some View {
+        ChatToolRowLabel(symbol: "text.append") {
+            Text("Output truncated")
+        }
+    }
+}
+
+private struct ChatPluginReceiptRow: View {
+    let name: String
+    let failed: Bool
+    let reason: String?
+    private var column = ChatTranscriptIconColumn()
+
+    private var title: AttributedString {
+        let format = self.failed ? String(localized: "Install %@") : String(localized: "Installed %@")
+        var title = AttributedString(String(format: format, self.name))
+        if let range = title.range(of: self.name, options: .backwards) {
+            title[range].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return title
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                ChatToolRowLabel(asset: "plug") {
+                    Text(self.title)
+                }
+                if self.failed {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Image(systemName: "exclamationmark.circle")
+                            .accessibilityHidden(true)
+                        Text("Failed")
+                    }
+                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .foregroundStyle(OpenClawChatTheme.danger)
+                    .layoutPriority(1)
+                }
+            }
+            if self.failed, let reason {
+                Text(verbatim: reason)
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, self.column.width + self.column.spacing)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+#endif
 
 enum ChatUserMessageDisclosurePolicy {
     static let collapsedLineLimit = 12
@@ -742,7 +864,7 @@ extension ChatMessageBubble {
                                 .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: self.userEdge)
                                 .opacity(send?.isPending == true ? ChatUIConstants.pendingOpacity : 1)
                         }
-                        if let status = ChatUserMessageStatus(send: send) {
+                        if let status = ChatUserMessageStatus(send: send, queueContinues: self.queueContinues) {
                             status
                                 .padding(.trailing, self.style == .onboarding ? 8 : 0)
                         }
@@ -757,9 +879,26 @@ extension ChatMessageBubble {
                 }
             }
 
+            #if os(iOS)
+            if self.message.role == "assistant", self.message.content.contains(where: { $0.displayName != nil }) {
+                ForEach(self.message.content.indices, id: \.self) { index in
+                    let block = self.message.content[index]
+                    if let name = block.displayName {
+                        ChatPluginReceiptRow(name: name, failed: block.status == "error", reason: block.error)
+                    }
+                }
+            }
+            #endif
+
             if !toolActivityItems.isEmpty {
                 ChatToolActivityList(items: toolActivityItems)
             }
+
+            #if os(iOS)
+            if self.message.presentationOwnsFooter, self.message.isCatalogTruncated {
+                ChatCatalogCutoffLabel()
+            }
+            #endif
 
             if !shouldRenderBubble {
                 self.footer
@@ -991,7 +1130,7 @@ extension ChatMessageBubble {
     private var footer: some View {
         #if os(iOS)
         if self.isUser {
-            ChatUserMessageStatus(send: self.userBubbleAccessories?.send)
+            ChatUserMessageStatus(send: self.userBubbleAccessories?.send, queueContinues: self.queueContinues)
         }
         #else
         let usage = self.usagePresentation

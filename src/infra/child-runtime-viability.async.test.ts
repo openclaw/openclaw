@@ -1,6 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
@@ -10,6 +11,7 @@ import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-sup
 import {
   formatChildRuntimeSpawnWarning,
   prepareChildRuntimeViability,
+  probeChildRuntimeExecutable,
 } from "./child-runtime-viability.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -23,6 +25,45 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
+
+it.skipIf(!supportsSpawnBrokerCommandTransport())(
+  "keeps a working runtime available when the broker temporary directory disappears",
+  async () => {
+    const directory = directories.make("oc-runtime-temp-", "/tmp");
+    const execPath = path.join(directory, "node");
+    const temporary = path.join(directory, "temporary");
+    const wrapper = path.join(directory, "broker.mts");
+    await fs.symlink(process.execPath, execPath);
+    await fs.mkdir(temporary, { mode: 0o700 });
+    await fs.writeFile(
+      wrapper,
+      `process.env.TMPDIR = ${JSON.stringify(temporary)};
+       await import(${JSON.stringify(new URL("../process/spawn-broker/worker.ts", import.meta.url).href)});`,
+    );
+    const broker = createSpawnBrokerHost({ workerUrl: pathToFileURL(wrapper) });
+    try {
+      await broker.ready();
+      await fs.rm(temporary, { recursive: true });
+      await runWithSpawnBroker(broker, async () => {
+        await expect(probeChildRuntimeExecutable(execPath)).rejects.toMatchObject({
+          code: "ENOENT",
+          syscall: "mkdtemp",
+        });
+        expect((await prepareChildRuntimeViability({ execPath })).publish()).toEqual({
+          execPath,
+          available: true,
+        });
+        await fs.mkdir(temporary, { mode: 0o700 });
+        await expect(probeChildRuntimeExecutable(execPath)).resolves.toMatchObject({
+          status: 0,
+          stdout: expect.stringMatching(/\d+\.\d+/),
+        });
+      });
+    } finally {
+      await broker.close();
+    }
+  },
+);
 
 it.skipIf(!supportsSpawnBrokerCommandTransport()).each(["removed", "loader failure"])(
   "probes through the broker on every observation and detects a runtime %s",
