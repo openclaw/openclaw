@@ -5453,11 +5453,12 @@ Schemas, stored bytes, capacity, retention, and update behavior are unchanged.
 Mention storage SQL now lives only in `mention-inbox-store.worker.ts`. The
 synchronous `MentionInbox.list`, `dismiss`, `recordCommittedInput`, and
 `invalidate` signatures remain deprecated SDK members, but their native
-persistence implementation is retired. List and dismiss return migration-directed
-`UNAVAILABLE` results; recording and invalidation throw migration-directed errors.
-All bundled callers use the corresponding `Async` methods. No synchronous call
-queues an unobserved write. Removing the native writer also removes the host's
-native-revision arbitration: one FIFO applies acknowledged worker receipts,
+persistence implementation is retired. List and dismiss return `UNAVAILABLE`.
+Invalidation throws a migration error. Recording queues the worker operation
+after commit and returns without waiting for it. A rollback discards the queued
+work. Use `recordCommittedInputAsync` to confirm completion, as bundled callers do.
+Removing the native writer also removes the host's native-revision arbitration.
+One FIFO applies acknowledged worker receipts,
 while the worker's revision CAS still reconciles other in-process Inbox owners.
 
 Personal model-account success and failover-failure bookkeeping use typed reductions
