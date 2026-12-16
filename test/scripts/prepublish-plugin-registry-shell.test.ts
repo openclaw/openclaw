@@ -185,8 +185,6 @@ exit 17
         .join("\n");
       const bin = join(root, "bin");
       mkdirSync(bin);
-      // Keep the real survivor shell entry paths and npm resolution; only the
-      // application boundary is a CLI that installs its configured plugin.
       writeFileSync(
         join(bin, "openclaw"),
         `#!/usr/bin/env bash
@@ -233,6 +231,7 @@ check_gateway_probes() { test -n "$gateway_pid"; test -f "$READY"; }
 stop_gateway() { :; }
 phase() { shift; "$@"; }
 registry_before="$NPM_CONFIG_REGISTRY"
+serving_candidate_identity=""
 normalize_baseline
 if [ "$STAGE" = install ]; then
   install_baseline
@@ -406,7 +405,6 @@ run_update() {
       mkdirSync(dirname(join(root, file)), { recursive: true });
       copyFileSync(file, join(root, file));
     }
-    // Bootstrap is outside this wiring test; the registry and child lifetime are real.
     writeFileSync(
       join(bin, "npm"),
       '#!/bin/sh\nif [ "$1" = --version ]; then printf "12.0.2\\n"; fi\n',

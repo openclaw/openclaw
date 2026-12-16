@@ -95,7 +95,6 @@ it("builds the authenticated text catalog from Google models.list metadata", asy
     release,
   }));
 
-  // This projection fixture must not consume the pagination budget during cold imports.
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const provider = await discover(fetchGuard, true).finally(() => clock.mockRestore());
 

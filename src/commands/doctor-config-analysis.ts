@@ -1,4 +1,5 @@
 import path from "node:path";
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { resolvePrimaryStringValue } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import {
@@ -18,8 +19,11 @@ import { OpenClawSchema } from "../config/zod-schema.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveCliModelEntry } from "../media-understanding/resolve.js";
+import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
+import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
+import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
 const configLog = createSubsystemLogger("config");
 
@@ -64,7 +68,6 @@ export function noteDoctorConfigPreflightIssues(
   }
   const warnings = snapshot.warnings ?? [];
   if (warnings.length > 0) {
-    // Non-interactive Gateway stdout is a log stream; preserve its structured logging contract.
     if (process.stdout.isTTY) {
       note(formatConfigIssueLines(warnings, "-").join("\n"), "Config warnings");
     } else {
@@ -161,7 +164,6 @@ function formatConfigKeyPath(parts: Array<string | number>): string {
   return out || "<root>";
 }
 
-/** Resolves a config path against a loose config tree, returning null for invalid traversal. */
 function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number>): unknown {
   let current: unknown = root;
   for (const part of pathLocal) {
@@ -180,11 +182,6 @@ function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number
   return current;
 }
 
-/**
- * Removes unknown config keys reported by schema validation.
- *
- * Runs after migrations; retained plugin inputs must survive until their owner can finish.
- */
 export function stripUnknownConfigKeys(
   config: OpenClawConfig,
   preservedPaths: readonly (readonly string[])[] = [],
@@ -212,8 +209,6 @@ export function stripUnknownConfigKeys(
       if (!(key in target)) {
         continue;
       }
-      // $include is authored parser syntax at every object depth, not a schema field.
-      // Doctor validates raw source, so stripping it would destroy include-owned config.
       if (key === INCLUDE_KEY) {
         continue;
       }
@@ -235,7 +230,6 @@ export function stripUnknownConfigKeys(
   return { config: next, removed };
 }
 
-/** Emits the final config advisories under the flow's prepared plugin metadata. */
 export async function noteConfigAdvisories(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
@@ -262,9 +256,46 @@ export async function noteConfigAdvisories(
   noteMcpOriginWarning(cfg);
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
+  noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
-/** Warns when legacy OpenCode overrides shadow an active plugin-provided catalog. */
+function noteDeprecatedConfiguredModels(
+  cfg: OpenClawConfig,
+  runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
+): void {
+  const resolve = createDoctorModelRefResolver(cfg);
+  const pathsByRef = new Map<string, string[]>();
+  for (const ref of collectConfiguredModelRefs(cfg)) {
+    const agentId = /^agents\.entries\.([^.]+)\./u.exec(ref.path)?.[1];
+    const modelRef = resolve(ref.value, agentId);
+    if (modelRef) {
+      pathsByRef.set(modelRef, [...(pathsByRef.get(modelRef) ?? []), ref.path]);
+    }
+  }
+  if (pathsByRef.size === 0) {
+    return;
+  }
+  const { rows } = runWithCurrentPluginMetadata(cfg, () =>
+    planEffectiveModelCatalogRows({
+      registry: loadManifestMetadataSnapshot({ config: cfg, env: process.env }).manifestRegistry,
+      config: cfg,
+      providerFilters: [
+        ...new Set([...pathsByRef.keys()].map((ref) => ref.slice(0, ref.indexOf("/")))),
+      ],
+    }),
+  );
+  const warnings: string[] = [];
+  for (const row of rows) {
+    const paths = pathsByRef.get(`${row.provider}/${row.id}`);
+    if (paths && row.status === "deprecated" && row.statusReason) {
+      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${row.statusReason}`);
+    }
+  }
+  if (warnings.length > 0) {
+    note(sanitizeDoctorNote(warnings.join("\n")), "Doctor warnings");
+  }
+}
+
 function noteOpencodeProviderOverrides(
   cfg: OpenClawConfig,
   options: { opencodePluginActive?: boolean; opencodeGoPluginActive?: boolean } = {},
@@ -307,8 +338,6 @@ function isImplicitFallbackClobber(model: unknown): boolean {
     return primary !== undefined;
   }
   if (isRecord(model)) {
-    // Object with primary but no fallbacks key — intent is ambiguous; warn.
-    // Object with fallbacks: [] — explicit no-fallbacks; no warn.
     return (
       Object.hasOwn(model, "primary") && !Object.hasOwn(model, "fallbacks") && primary !== undefined
     );
@@ -363,7 +392,6 @@ function noteImplicitFallbackClobberWarnings(cfg: unknown): void {
   }
 }
 
-/** Emits a config include warning when an include path escapes the config directory. */
 function noteIncludeConfinementWarning(snapshot: {
   path?: string | null;
   issues?: Array<{ message: string }>;
@@ -388,7 +416,6 @@ function noteIncludeConfinementWarning(snapshot: {
   );
 }
 
-/** Warns when a trusted-proxy gateway has no public sandbox origin for widget/MCP-app frames. */
 function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
   if (cfg.gateway?.auth?.mode !== "trusted-proxy" || cfg.mcp?.apps?.sandboxOrigin) {
     return;
@@ -403,7 +430,6 @@ function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
   );
 }
 
-/** Warns when per-requester MCP OAuth cannot build a public callback URL. */
 function noteMcpOriginWarning(cfg: OpenClawConfig): void {
   const hasPerRequesterOAuth = Object.values(cfg.mcp?.servers ?? {}).some(
     (server) => server.oauth?.identity === "per-requester",

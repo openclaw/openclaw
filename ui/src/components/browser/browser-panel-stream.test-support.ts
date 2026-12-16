@@ -55,7 +55,6 @@ export function deferImages() {
   return images;
 }
 
-/** Act bodies, with operator input bursts expanded into one act-shaped entry per input. */
 export function browserRequestActions(
   envelope: { path?: unknown; body?: Record<string, unknown> } | undefined,
 ): Array<Record<string, unknown> | undefined> {
@@ -67,7 +66,6 @@ export function browserRequestActions(
   return inputs.map((input: Record<string, unknown>) => Object.assign({}, input, { targetId }));
 }
 
-// Strict dispatch keeps each scenario's permitted requests explicit.
 export function panelScenario(
   targetId: string | undefined,
   url: string | undefined,

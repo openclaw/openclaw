@@ -1,29 +1,20 @@
-/**
- * Synthetic run-boundary activity proof. First seed the existing agent fixture:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-startup-inspection.ts \
- *   seed --state-dir <new-root>/state --gib 35
- * Then run this script with --prepare <root> [--files 62000], followed by <root> <new-result.json>.
- * OPENCLAW_BENCH_BASELINE_DIR selects frozen registry, run-lease and workspace-sandbox owners.
- * Run two baseline A/A controls then five serial alternating baseline/candidate pairs.
- * Acceptance: admission records recent activity, repeated short runs do not write again;
- * report the cost of the first durable write separately from coalesced boundaries.
- * CPU covers this process (including threads), allocation only the main isolate; Git and
- * the state broker are child processes and excluded. Filesystem caches are warm. A large
- * agent DB is present, but run leases only use the state registry; workspace preparation
- * also reads its exact session. Report the actual filesystem, never infer btrfs.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.js";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { prepare: { type: "string" }, files: { type: "string", default: "62000" } },
+  options: {
+    prepare: { type: "string" },
+    files: { type: "string", default: "62000" },
+    restore: { type: "boolean", default: false },
+  },
 });
 const root = path.resolve(values.prepare ?? positionals[0]!);
 const stateDir = path.join(root, "state");
@@ -138,10 +129,65 @@ try {
       assert.equal(prepared.effectiveCwd, workspaceDir);
     };
     const measurements = [];
-    for (const [owner, run] of [
-      ["lease", lease],
-      ["workspace", workspace],
-    ] as const) {
+    if (values.restore) {
+      await workspace();
+      const saved = path.join(workspaceDir, "saved-task.txt");
+      fs.writeFileSync(saved, "synthetic saved work\n");
+      assert((await service.remove({ id, reason: "synthetic-explicit-restore" })).removed);
+      const parent = path.dirname(workspaceDir);
+      const deletionDeadline = Date.now() + 120_000;
+      while (fs.readdirSync(parent).some((name) => name.startsWith(".openclaw-removing-"))) {
+        assert(Date.now() < deletionDeadline, "Synthetic retired checkout cleanup did not settle");
+        await delay(100);
+      }
+      for (const [phase, iterations] of [
+        ["restore", 1],
+        ["warm", 20],
+      ] as const) {
+        global.gc();
+        const load = os.loadavg();
+        const allocation = getHeapStatistics().total_allocated_bytes;
+        const cpu = process.cpuUsage();
+        const mainCpu = process.threadCpuUsage();
+        const start = performance.now();
+        let failure: unknown;
+        try {
+          for (let index = 0; index < iterations; index++) {
+            if (phase === "restore") {
+              await service.restore({ id });
+            } else {
+              await workspace();
+            }
+          }
+        } catch (error) {
+          failure = error;
+        }
+        const wallMs = performance.now() - start;
+        const used = process.cpuUsage(cpu);
+        const mainUsed = process.threadCpuUsage(mainCpu);
+        const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocation;
+        measurements.push({
+          owner: phase === "restore" ? "worktrees.restore" : "workspace",
+          phase,
+          iterations,
+          wallMs,
+          processCpuMs: (used.user + used.system) / 1000,
+          mainCpuMs: (mainUsed.user + mainUsed.system) / 1000,
+          allocatedBytes,
+          outcome: failure ? "refused" : "ready",
+          load,
+        });
+        assert.equal(failure, undefined);
+        assert.equal(fs.readFileSync(saved, "utf8"), "synthetic saved work\n");
+        assert.equal(fs.statSync(path.join(workspaceDir, "d0/f0.txt")).size, 18_432);
+      }
+    }
+    for (const [owner, run] of values.restore
+      ? []
+      : ([
+          ["lease", lease],
+          ["workspace", workspace],
+        ] as const)) {
       await run();
       await updateRegistryWorktree(process.env, id, { lastActiveAt: 1 });
       let observedActivity = 1;

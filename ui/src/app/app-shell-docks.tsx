@@ -59,6 +59,7 @@ export function ShellDocks(props: ShellDocksProps): SolidJSX.Element {
           available={isBrowserPanelSurfaceAvailable(gateway())}
           remoteAvailable={isBrowserPanelAvailable(gateway())}
           suppressed={props.suppressed}
+          agentId={props.selectedAgentId}
           resourceBasePath={props.context.resourceBasePath}
           authToken={resolveControlUiAuthToken({
             hello: gateway().hello,

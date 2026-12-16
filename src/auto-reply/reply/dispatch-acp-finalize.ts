@@ -124,8 +124,6 @@ export async function finalizeAcpTurnOutput(params: {
     }
   }
 
-  // Some ACP parent surfaces only expose terminal replies, so block routing alone is not enough
-  // to prove the final result was visible to the user.
   queuedFinal =
     (await params.delivery.recoverBlockText({ onlyUndelivered: ttsMode === "all" })) || queuedFinal;
 

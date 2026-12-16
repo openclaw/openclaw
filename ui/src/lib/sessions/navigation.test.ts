@@ -69,7 +69,6 @@ describe("resolveSessionNavigation", () => {
   });
 
   it("hides cron sessions unless showCron opts in", () => {
-    // The automation toggle must reveal system-created cron rows without showSystem.
     const rows: GatewaySessionRow[] = [
       session("chat", { updatedAt: 300 }),
       session("cron:job", {
@@ -88,7 +87,6 @@ describe("resolveSessionNavigation", () => {
   });
 
   it("hides isolated heartbeat lanes unless showSystem opts in", () => {
-    // Classification comes from persisted provenance, not a matching key suffix.
     const heartbeatLane = session("main:heartbeat", {
       updatedAt: 200,
       classification: "heartbeat",
@@ -137,6 +135,15 @@ describe("resolveSessionNavigation", () => {
     expect(keys(navigation)).toEqual(rows.map((row) => row.key));
     expect(navigation.activeRowKey).toBeNull();
     expect(navigation.selectedSession).toBeUndefined();
+  });
+
+  it("waits for a dashboard row before revealing its title", () => {
+    const key = "agent:main:dashboard:creating";
+    expect(navigate([], { sessionKey: key }).visibleSessions[0]?.titlePending).toBe(true);
+    expect(
+      navigate([session("dashboard:creating", { titlePending: false })], { sessionKey: key })
+        .visibleSessions[0]?.titlePending,
+    ).toBe(false);
   });
 
   it("keeps a deep-linked session ahead of every returned active row", () => {

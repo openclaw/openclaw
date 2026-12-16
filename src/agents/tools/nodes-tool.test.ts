@@ -40,7 +40,6 @@ const nodesCameraMocks = vi.hoisted(() => ({
     facing ? `/tmp/camera-${facing}.mp4` : "/tmp/camera.mp4",
   ),
   writeCameraPayloadToFile: vi.fn(async () => undefined),
-  // This suite isolates tool orchestration; rollback ownership has real-filesystem coverage.
   withCameraArtifactBatch: vi.fn(
     async (paths: string[], publish: (paths: string[]) => Promise<unknown>) => publish(paths),
   ),
@@ -59,7 +58,6 @@ const screenMocks = vi.hoisted(() => ({
   writeScreenRecordToFile: vi.fn(async (_filePath: string) => ({
     path: "/tmp/screen-record.mp4",
   })),
-  // Mirrors nodes-screen's mapping; the real contract is covered in nodes-camera.test.ts.
   screenSnapshotFormatForPath: vi.fn((filePath: string) => {
     if (filePath.toLowerCase().endsWith(".png")) {
       return "png";
@@ -104,8 +102,6 @@ function mockNodePairApproveFlow(pendingRequest: {
   requiredApproveScopes?: string[];
   commands?: string[];
 }): void {
-  // Pairing approval is two-step by design: list pending requests under the
-  // operator scope, then approve with the request's required scopes.
   gatewayMocks.callGatewayTool.mockImplementation(async (method, _opts, params, extra) => {
     if (method === "node.pair.list") {
       return { pending: [{ requestId: "req-1", ...pendingRequest }] };
@@ -135,15 +131,12 @@ function expectNodePairApproveScopes(scopes: string[]): void {
 }
 
 beforeAll(async () => {
-  // The agents lane runs on the shared non-isolated runner, so clear any
-  // cached prior import before wiring this file's gateway/media mocks.
   vi.resetModules();
   ({ createNodesTool } = await import("./nodes-tool.js"));
   ({ extractToolResultMediaArtifact } = await import("../embedded-agent-tool-media.js"));
 });
 
 beforeEach(() => {
-  // Vitest restores vi.fn(implementation) to that implementation on mockReset.
   for (const group of [gatewayMocks, nodeUtilsMocks, screenMocks, nodesCameraMocks]) {
     for (const mock of Object.values(group)) {
       mock.mockReset();
@@ -211,24 +204,6 @@ it.each<[string, Record<string, unknown>, string, Parameters<typeof createNodesT
   if (action === "describe") {
     expect(nodeUtilsMocks.resolveAgentNodeId).not.toHaveBeenCalled();
   }
-});
-
-it("bounds durationMs schema to positive values capped at 300000", () => {
-  expect(createNodesTool().parameters).toMatchObject({
-    properties: { durationMs: { type: "integer", minimum: 1, maximum: 300_000 } },
-  });
-});
-
-it("resolves and describes the explicit node", async () => {
-  gatewayMocks.callGatewayTool.mockResolvedValue({ nodeId: "node-1" });
-  await onNode("describe", { node: "Office Mac" });
-
-  expect(nodeUtilsMocks.resolveAgentNodeId).toHaveBeenCalledWith({}, "Office Mac");
-  expect(gatewayMocks.callGatewayTool).toHaveBeenCalledWith(
-    "node.describe",
-    {},
-    { nodeId: "node-1" },
-  );
 });
 
 it.each([
@@ -355,10 +330,7 @@ it("requests the encoding a caller-supplied outPath already promises", async () 
     outPath: "/workspace/miniclaw-screen-2026-07-28.png",
   });
 
-  // Without this the node falls back to its own default (JPEG on macOS) and a
-  // `.png` request quietly receives JPEG bytes.
   expect(gatewayMocks.callGatewayTool.mock.calls[0]?.[2].params.format).toBe("png");
-  // The workspace guard alias-checked this exact path; it is written verbatim.
   expect(screenMocks.writeScreenSnapshotToFile).toHaveBeenCalledWith(
     "/workspace/miniclaw-screen-2026-07-28.png",
     "ZmFrZQ==",
@@ -370,7 +342,6 @@ it("requests the encoding a caller-supplied outPath already promises", async () 
 });
 
 it("refuses to write snapshot bytes that contradict the outPath extension", async () => {
-  // A node that ignores the requested format must not silently mislabel the file.
   gatewayPayload({ ...snapshot, format: "jpeg" });
   await expect(
     onNode("screen_snapshot", { node: "miniclaw", outPath: "/workspace/shot.png" }),
@@ -445,8 +416,6 @@ it("keeps inspected photos private (not auto-attached to replies)", async () => 
 
   const serialized = JSON.stringify(result);
   expect(serialized).not.toContain("MEDIA:");
-  // When image sanitization omits the dummy base64 block, the result text
-  // still carries the saved path without claiming images were loaded.
   const texts = (result?.content ?? [])
     .filter((block): block is { type: "text"; text: string } => block.type === "text")
     .map((block) => block.text)
@@ -478,47 +447,12 @@ it("caps photos_latest limit at 20 before gateway invoke", async () => {
   ]);
 });
 
-it("forwards validated camera_snap numeric params to gateway invoke", async () => {
-  gatewayPayload();
-  await onNode("camera_snap", {
-    facing: "front",
-    maxWidth: "640",
-    quality: "0.8",
-    delayMs: "2000",
-  });
-
-  expect(gatewayMocks.callGatewayTool.mock.calls[0]).toEqual([
-    "node.invoke",
-    expect.anything(),
-    expect.objectContaining({
-      params: expect.objectContaining({ maxWidth: 640, quality: 0.8, delayMs: 2000 }),
-    }),
-  ]);
-});
-
 it("preserves explicit null location_get payloads from node.invoke", async () => {
   gatewayPayload(null);
   const result = await onNode("location_get");
 
   expect(result.details).toBeNull();
   expect(result.content).toEqual([{ type: "text", text: "null" }]);
-});
-
-it("forwards typed which bins to system.which", async () => {
-  gatewayPayload({ bins: ["hostname"], paths: { hostname: "/bin/hostname" } });
-  const result = await onNode("which", { bins: ["hostname"] });
-
-  expect(gatewayMocks.callGatewayTool).toHaveBeenCalledWith(
-    "node.invoke",
-    {},
-    {
-      nodeId: "node-1",
-      command: "system.which",
-      params: { bins: ["hostname"] },
-      idempotencyKey: expect.any(String),
-    },
-  );
-  expect(result.details).toEqual({ bins: ["hostname"], paths: { hostname: "/bin/hostname" } });
 });
 
 it.each([

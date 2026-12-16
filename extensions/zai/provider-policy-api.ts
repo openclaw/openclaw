@@ -1,4 +1,3 @@
-// Z.AI public policy surface shared by cold selection and the provider runtime.
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
@@ -46,6 +45,10 @@ export function resolveThinkingProfile(
 ): ProviderThinkingProfile & { defaultLevel: ZaiThinkingLevel } {
   const version = resolveGlmReasoningEffortVersion(ctx.modelId);
   if (version === "5.3") {
+    const requestedDefaultLevel =
+      ctx.modelId.trim().toLowerCase() === "glm-5.3"
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: [
         { id: "low", label: "low" },
@@ -53,9 +56,14 @@ export function resolveThinkingProfile(
         { id: "max", label: "max" },
       ],
       defaultLevel: "max",
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   if (version === "5.2") {
+    const requestedDefaultLevel =
+      ctx.modelId.trim().toLowerCase() === "glm-5.2"
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: [
         { id: "off", label: "off" },
@@ -64,6 +72,7 @@ export function resolveThinkingProfile(
         { id: "max", label: "max" },
       ],
       defaultLevel: "off",
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   return {

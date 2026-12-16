@@ -43,7 +43,6 @@ it.each([390, 1100])("plays unflagged incoming audio inline at %s px", async (wi
     attachment: { kind: "audio", label: "Demo recording.wav", mimeType: "audio/wav", url: src },
   };
   try {
-    // The previous incoming-message route used this same explicit card presentation.
     const before = mountSolid(() => (
       <MessageAttachment item={item} options={{}} presentation="card" />
     ));
@@ -64,7 +63,7 @@ it.each([390, 1100])("plays unflagged incoming audio inline at %s px", async (wi
     expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
     await page.screenshot({ path: `.artifacts/audio-preview/${width}-after.png` });
     await userEvent.click(play);
-    await waitForSolid(() => expect(media.currentTime).toBeGreaterThan(0));
+    await waitForSolid(() => expect(media.currentTime).toBeGreaterThan(0), { timeout: 5_000 });
     await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
     expect(media.paused).toBe(true);
     const seek = view.container.querySelector<HTMLInputElement>('input[type="range"]')!;

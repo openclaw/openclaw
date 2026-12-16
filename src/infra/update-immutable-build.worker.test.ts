@@ -14,7 +14,6 @@ vi.mock("../process/exec.js", async (original) => ({
   ...(await original<typeof import("../process/exec.js")>()),
   runCommandWithTimeout: mocks.command,
 }));
-// Acquisition and the independent generation use real Git; the build is another owner's boundary.
 vi.mock("./update-runner-git-preflight.js", async (original) => ({
   ...(await original<typeof import("./update-runner-git-preflight.js")>()),
   runGitCandidatePreflight: mocks.preflight,
@@ -145,9 +144,6 @@ child.on('close', code => { process.exitCode = interrupt ? 1 : code; });
         return {
           status: "ok",
           candidateSha: sha,
-          selectedDevUpstream: null,
-          selectedDevSource: null,
-          localDevBranchExists: false,
         };
       } catch (error) {
         completed.reject(error);
@@ -190,7 +186,6 @@ child.on('close', code => { process.exitCode = interrupt ? 1 : code; });
   await fs.writeFile(drop, "drop first fetch");
   const generation = await prepare(current, target, 1);
   await commit("advance main", { source: "new main after target" });
-  // Older official targets remain valid; the previous generation supplies the objects.
   const second = await prepare(generation, installed, 2);
   await expect(prepare(current, unrelated, 3)).rejects.toThrow(
     "immutable-official-ancestry failed",

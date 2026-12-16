@@ -3,7 +3,6 @@ import { resolveNewStateDir } from "../../../config/state-dir.js";
 import { resolveRequiredHomeDir } from "../../../infra/home-dir.js";
 import { resolveEnvironmentValue } from "../../../infra/process-env.js";
 
-/** Service scratch can outlive the shell environment that originally selected it. */
 export async function inspectDoctorTemporaryDirectories(
   env: NodeJS.ProcessEnv,
   options?: { inspectService?: boolean },

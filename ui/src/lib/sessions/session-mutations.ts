@@ -4,6 +4,7 @@ import type {
   SessionsAssignOwnerResult,
   SessionsPatchManyParams,
   SessionsPatchManyResult,
+  SessionsSetInvolvementParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
@@ -41,6 +42,9 @@ import type {
   SessionResetResult,
 } from "./session-types.ts";
 
+type SessionInvolvementWrite =
+  typeof import("./session-involvement-write.runtime.ts").setSessionInvolvement;
+
 export function createSessionMutations(host: SessionMutationsHost) {
   const reportError = (scope: SessionConnectionScope, error: unknown) => {
     if (host.connection.isCurrent(scope)) {
@@ -64,6 +68,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     color: createOptimisticRowField(host, "color"),
     category: optimisticCategories,
   };
+  const optimisticSnooze = createOptimisticRowField(host, "snoozedUntil");
+  const involvement = createOptimisticRowField(host, "hiddenFromInvolvingMe");
   const optimisticUnread = createOptimisticRowField(host, "unread");
   const acknowledgeHiddenRuns = createHiddenRunReads(host, optimisticUnread);
   const optimisticArchive = createOptimisticArchivePatches(host);
@@ -75,11 +81,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
     >
   > = [
     optimisticPins,
+    involvement,
     optimisticUnread,
+    optimisticSnooze,
     optimisticArchive,
     ...Object.values(metadataFields),
     ...settingsPatches.owners,
   ];
+  const placement: import("./session-mutation-operations.runtime.ts").SessionPlacement = {
+    rowPatches,
+    identity: (row) => pendingRowIdentity(host.snapshot(), row),
+  };
   const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
   const applyPendingRow = (
     row: GatewaySessionRow,
@@ -88,7 +100,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
     if (!hasPendingRowPatches()) {
       return row;
     }
-    // Field projections preserve identity and publish only after the row is complete.
     const identity = pendingRowIdentity(host.snapshot(), row, sourceAgentId);
     return rowPatches.reduce((current, owner) => owner.applyRow(current, identity), row);
   };
@@ -133,7 +144,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
     try {
       return (await createResult(params, options))?.key ?? null;
     } catch {
-      // Key-only callers consume the owner's published error; result callers retain its cause.
       return null;
     }
   };
@@ -159,7 +169,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
+      options.previewSidebarRoot ||
       patchParams.category !== undefined ||
+      patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
       patchParams.unread === false ||
       patchParams.archived !== undefined ||
@@ -190,6 +202,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     const modelPatch = modelOverrides.preparePatch(key, patchParams, options, scope);
     const nextPinned = patchParams.pinned === true;
     let pinPatchToken: symbol | null = null;
+    let snoozePatchToken: symbol | null = null;
     let unreadPatchToken: symbol | null = null;
     let categoryPatchToken: symbol | null = null;
     const displayClaims: Array<readonly [typeof optimisticCategories, symbol | null]> = [];
@@ -210,16 +223,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
           () => patchParams.category?.trim() || undefined,
         )(pendingTarget);
       }
+      if (patchParams.snoozedUntil !== undefined && !snoozePatchToken && pendingTarget) {
+        snoozePatchToken = optimisticSnooze.prepare(() => patchParams.snoozedUntil ?? undefined)(
+          pendingTarget,
+        );
+      }
       modelPatch.start();
-      // Sidebar rows read `pinned` straight off the snapshot, so a pin/unpin has
-      // no visible outcome until this flip; the Gateway patch and its list
-      // refresh confirm it afterwards.
       if (patchParams.pinned !== undefined && !pinPatchToken && pendingTarget) {
         pinPatchToken = optimisticPins.start(pendingTarget, nextPinned);
       }
-      // Mark-unread needs the Gateway-issued marker before an active pane can
-      // distinguish the explicit reminder from new activity. Reads are safe
-      // to project immediately because their observed marker remains attached.
       if (patchParams.unread === false && !unreadPatchToken && pendingTarget) {
         unreadPatchToken = optimisticUnread.prepare(() => false)(pendingTarget);
       }
@@ -243,6 +255,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
           [
             [optimisticPins, pinPatchToken],
             [optimisticUnread, unreadPatchToken],
+            [optimisticSnooze, snoozePatchToken],
             [optimisticCategories, categoryPatchToken],
             ...displayClaims,
           ],
@@ -286,7 +299,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
         ([target, tokens]) =>
           target && tokens.some(([owner, token]) => token && owner.owns(target, token)),
       );
-    // Receipt admission must not wait for either the predecessor or a cold chunk.
     const unsubscribeReceipt = options.waitFor
       ? options.predecessorReceipt?.subscribe(adoptPredecessorReceipt)
       : undefined;
@@ -296,6 +308,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     const execution = withSessionMutationOperations(
       (runtime) =>
         runtime.runSessionPatch(host, scope, key, patchParams, options, {
+          placement,
           hasSettingsPatch,
           patchSnapshot,
           pendingTarget: () => pendingTarget,
@@ -381,7 +394,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
       return host.connection.isCurrent(scope) ? "completed" : "uncertain";
     } catch (error) {
       reportError(scope, error);
-      // Reset can commit before awaited lifecycle work rejects; never infer safe retry.
       return "uncertain";
     }
   };
@@ -450,15 +462,19 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     patch,
     patchNow,
+    sidebarRootPreview(this: void, row: GatewaySessionRow) {
+      return placement.roots?.preview(row) ?? false;
+    },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
       return conversation ? settingsPatches.read(conversation.identity) : undefined;
     },
+    setInvolvement: (params: SessionsSetInvolvementParams, write: SessionInvolvementWrite) =>
+      write(host, involvement, params),
     patchMany,
     acknowledgeHiddenRuns,
     assignOwner,
     patchRowLocal,
-    /** Confirmed archive facts precede in-flight row intents on every presentation. */
     applyRow: (row: GatewaySessionRow, sourceAgentId?: string | null) =>
       applyPendingRow(archiveState.applyRow(row), sourceAgentId),
     observePendingFields(
@@ -503,7 +519,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
     reset,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
-      const target = resolvePendingConversation(host.snapshot(), key);
+      const target = optimisticArchive.hasPending()
+        ? resolvePendingConversation(host.snapshot(), key)
+        : null;
       const pending = target ? optimisticArchive.read(target.identity) : undefined;
       return pending
         ? pending.next.archived
@@ -534,7 +552,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       archiveState.clearAll();
       preparedWorkSessionKeys.clear();
-      // Same-owner reconnect keeps queued row changes over the retained presentation.
       const state = host.readState();
       host.publish({ ...state, modelOverrides: {} });
     },

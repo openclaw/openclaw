@@ -81,7 +81,6 @@ it.each([
     const prepared = context();
     prepared.model.headers = { "x-prepared": "model-header", [imageHeader]: "false" };
     const outcome = await provider({
-      // The prepared route and credential must win, not the original config snapshot.
       baseUrl: "https://original.fixture.invalid/v1",
       headers: { "x-original": "must-not-leak" },
       request: { headers: { [imageHeader.toLowerCase()]: "false" } },

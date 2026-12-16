@@ -39,7 +39,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 
 export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY };
 
-/** Both public routes recheck publication in the synchronous response frame, including 304s. */
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -75,7 +74,6 @@ export async function servePublicSessionRepresentation(params: {
         return null;
       }
       const widgetUrls = new Map<string, string>();
-      // Disabled hosting serves no widget documents; omit their frames rather than link 404s.
       const items = isCoreCanvasHostEnabled(config)
         ? projectPublicSessionItems(session.messages)
         : [];
@@ -158,9 +156,6 @@ export async function serveControlUiPublicChat(params: {
 }): Promise<true> {
   const { req, res, basePath, config, projection, gate } = params;
   const url = new URL(req.url ?? "/", "http://localhost");
-  // Links can gain parameters outside OpenClaw (a Home Screen icon was seen adding
-  // homescreen=1). Redirect them away so neither the return path nor the app,
-  // which reads ?token= and ?gatewayUrl= from its own address, ever sees them.
   const knownQuery = new URLSearchParams(
     [...url.searchParams].filter(
       ([key]) => key === "offset" || isControlUiSessionReturnPathQueryKey(key),
@@ -212,7 +207,6 @@ export async function serveControlUiPublicChat(params: {
     params.auth.mode === "token" || params.auth.mode === "password" ? basePath : undefined;
   const secureIngress = isSecurePublicSessionIngress(req, params.ingress, publicOrigin);
   if (!secureIngress && clientAuthBasePath !== undefined) {
-    // The shell contains no session data; token/password auth remains with the app.
     await params.serveApp(entryPath);
     return true;
   }
@@ -252,7 +246,6 @@ export async function serveControlUiPublicChat(params: {
     return unavailable(503);
   }
   try {
-    // No authentication happens on this path: all candidates are publication-filtered.
     const selected = await resolveControlUiSessionPath({
       target,
       projection,

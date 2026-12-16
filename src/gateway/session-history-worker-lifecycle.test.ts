@@ -24,6 +24,7 @@ import {
   historyLane,
   sessionStoreLane,
   rotateDatabaseWorkers,
+  withSessionHistoryWorkerReadCandidates,
 } from "../config/sessions/session-transcript-worker-resources.js";
 import {
   prewarmSessionHistoryWorker,
@@ -48,7 +49,6 @@ import {
 } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { prewarmGatewaySessionHistory } from "./server-history-prewarm.js";
 import { readChatHistoryPage } from "./server-methods/chat-history-pages.js";
 import { createArchivedSessionTranscriptSource } from "./session-end-transcript-reader.js";
 import {
@@ -73,7 +73,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       constructor(...args: ConstructorParameters<typeof actual.Worker>) {
         const { explicitSqliteCloseReleasesNativeResources } = getSqliteRuntimeCapabilities();
         super(...args);
-        // Match the decision this generation inherits, before any later admission.
         observed.idleCloseKeepsWorker.set(this, explicitSqliteCloseReleasesNativeResources);
       }
 
@@ -216,30 +215,6 @@ it("keeps fresh fixture roots isolated while reusing idle reader execution", asy
   expect(previousWorker?.threadId).toBe(-1);
 });
 
-it("prewarms presentation after a lightweight read and reuses that worker", async () => {
-  await withHistoryState(async (state) => {
-    const fixture = await seed(state, "main", "lightweight-before-prewarm");
-    expect(await prepareSessionEntryPresenceRead(fixture.target).read()).toBe(true);
-    const worker = observed.workers.at(-1);
-    expect(worker?.threadId).toBeGreaterThan(0);
-    const prewarms: Worker[] = [];
-    observed.dispatch = (message, dispatchedWorker) => {
-      if (asOptionalRecord(asOptionalRecord(message)?.input)?.kind === "prewarm") {
-        prewarms.push(dispatchedWorker);
-      }
-    };
-    const config = {
-      agents: { entries: { main: {} } },
-      session: { store: fixture.target.storePath },
-    };
-    await prewarmGatewaySessionHistory(config);
-    await prewarmGatewaySessionHistory(config);
-    expect(prewarms).toEqual([worker]);
-    expectMessageIds((await fixture.read()).messages, ["lightweight-before-prewarm-message"]);
-    expect(observed.workers.at(-1)).toBe(worker);
-  });
-});
-
 async function seed(state: OpenClawTestState, agentId: string, sessionId: string) {
   const target = {
     agentId,
@@ -248,7 +223,6 @@ async function seed(state: OpenClawTestState, agentId: string, sessionId: string
     storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
   };
   const entry = { sessionId, updatedAt: 1 };
-  // Seed reader lifecycle fixtures without queueing unrelated automatic maintenance.
   await patchSessionEntryCore(target, () => entry, {
     fallbackEntry: entry,
     replaceEntry: true,
@@ -267,11 +241,45 @@ async function seed(state: OpenClawTestState, agentId: string, sessionId: string
   };
 }
 
+it("preserves pages as discovery targets change and their reader workers restart", async () => {
+  await withHistoryState(async (state) => {
+    const a = await seed(state, "main", "candidate-a");
+    const b = await seed(state, "other", "candidate-b");
+    for (const targets of [[a], [a, b], [b], [a]]) {
+      for (const restart of [false, true]) {
+        if (restart) {
+          await rotateDatabaseWorkers(historyLane);
+        }
+        const results = await withSessionHistoryWorkerReadCandidates(
+          targets.map(({ path: pathname }) => ({ path: pathname, physicalPath: pathname })),
+          async (discovery) => {
+            const pages = [];
+            for (const target of targets) {
+              const selected = await discovery.readStoreTarget({
+                agentId: target.target.agentId,
+                storePath: target.target.storePath,
+                env: state.env,
+                registeredDatabases: [],
+              });
+              expect(selected).toMatchObject({
+                kind: "session-store-target",
+                database: { path: target.path },
+              });
+              pages.push((await target.read()).messages.map(readChatHistoryMessageId));
+            }
+            return pages;
+          },
+        );
+        expect(results).toEqual(targets.map(({ target }) => [`${target.sessionId}-message`]));
+      }
+    }
+  });
+});
+
 it("settles cancelled message reads before later reads and closes their database handles", async () => {
   await withHistoryState(async (state) => {
     const fixture = await seed(state, "main", "cancel-message-read");
     await closeOpenClawAgentDatabaseByPathAsync(fixture.path, "main");
-    // Cold admission uses the discovery lane; compare cancellation reuse on the warm history lane.
     await prewarmSessionHistoryWorker({ agentId: "main", path: fixture.path, env: state.env });
     const controller = new AbortController();
     const cancelled = new Error("history consumer closed");
@@ -310,7 +318,6 @@ it("settles cancelled message reads before later reads and closes their database
     const cancelledRead = reads[0]!;
     expectMessageIds((await fixture.read()).messages, ["cancel-message-read-message"]);
     expect(cancelledRead.worker.threadId).toBe(cancelledRead.threadId);
-    // Re-admission can use discovery before the next read uses the history lane.
     const dispatchedWorkers = new Map(reads.map(({ worker, threadId }) => [worker, threadId]));
     await closeOpenClawAgentDatabaseByPathAsync(fixture.path, "main");
     for (const [worker, threadId] of dispatchedWorkers) {
@@ -379,7 +386,6 @@ it("closes idle A while active and queued B pages survive, then reads replaced A
       ["queued-b-message"],
     ]);
     expect(oldWorker.threadId).toBe(keepsWorker ? threadId : -1);
-    // This also exercises Windows replacement while the unrelated agent remains usable.
     fs.copyFileSync(a.path, `${a.path}.replacement`);
     fs.renameSync(a.path, `${a.path}.previous`);
     fs.renameSync(`${a.path}.replacement`, a.path);
@@ -419,7 +425,6 @@ it("evicts the least recently used of 64 retained targets without charging missi
     const keepsWorker = observed.idleCloseKeepsWorker.get(worker) === true;
     const closeResources = vi.spyOn(historyLane.pool, "closeResources");
     try {
-      // The evicted target has no retained native custody; the hot target still does.
       await closeOpenClawAgentDatabaseByPathAsync(targets[1]!.path, "retained-1");
       expect(worker.threadId).toBe(threadId);
       expect(closeResources).not.toHaveBeenCalled();
@@ -547,7 +552,6 @@ it.each([false, true])(
       }
       expect(observed.workers.at(-1)).not.toBe(worker);
       if (missing) {
-        // No database resource exists to close; the reopened empty worker owns only its idle timer.
         const emptyWorker = observed.workers.at(-1)!;
         const nextIndex = observed.timers.mock.calls.findLastIndex((call) => call[1] === idleMs);
         expect(nextIndex).toBeGreaterThan(index);

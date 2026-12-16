@@ -2,8 +2,6 @@ import { normalizeNullableString } from "@openclaw/normalization-core/string-coe
 import { controlUiSessionSlug, normalizeControlUiBasePath } from "./grammar.js";
 import { isControlUiReservedRouteSegment, type ControlUiCatalogShareRoute } from "./share.js";
 
-// Keep this subpath out of index.ts: the eager routing barrel would pull share
-// construction back into the startup bundle instead of loading it with catalog views.
 const LOWERCASE_HEX_RE = /^[0-9a-f]+$/u;
 const CATALOG_SHARE_ROUTE_SEGMENT_RE = /^[a-z][a-z0-9-]*$/u;
 

@@ -34,7 +34,6 @@ type ReplayPublication = {
   assertCurrent?: () => void;
 };
 
-/** Binds the existing public idempotency key; no deployment-specific inputs or session IDs. */
 async function prepareCreation(request: GatewayRequestHandlerOptions) {
   const p = request.params;
   if (
@@ -53,7 +52,7 @@ async function prepareCreation(request: GatewayRequestHandlerOptions) {
     operator?.profileId;
   const device = request.client?.connect.device?.id?.trim();
   if (!principal && !device) {
-    return undefined; // The enclosing idempotency owner rejects anonymous keys.
+    return undefined;
   }
   const owner = principal ? "principal:" + principal : "device:" + device;
   const cfg = request.context.getRuntimeConfig();
@@ -65,11 +64,8 @@ async function prepareCreation(request: GatewayRequestHandlerOptions) {
   const assertCurrent = () => {
     try {
       authority.assertCurrent();
-      operator?.assertCurrent();
       request.sessionMutationAuthorization?.assertCurrent();
     } catch {
-      // The added preflight must keep creation's public authorization envelope,
-      // including cancellation of an already-admitted tool invocation.
       throw sessionMutationForbiddenError(
         "Session creation requires a current authorized requester.",
       );
@@ -175,8 +171,6 @@ async function replayCreation(
     }
   };
   publication.assertCurrent();
-  // A replay-filled process cache can outlive its durable receipt. Only reuse the
-  // response for this exact incarnation; a replaced receipt supplies its own projection.
   if (
     cached &&
     isRecord(cached.payload) &&
@@ -198,7 +192,7 @@ async function replayCreation(
       runStarted: false,
       creationReplayed: true,
       publicRead: Boolean(resolveSessionPublicShare(entry)),
-      resolved: { modelProvider: model.provider, model: model.model },
+      resolved: { modelProvider: model?.provider, model: model?.model },
     },
     meta: { cached: true },
   };
@@ -232,7 +226,6 @@ function durableSessionCreate(
   };
 }
 
-/** Even the warm cache must prove current caller and original session incarnation. */
 async function replayDurableSessionCreate(
   request: GatewayRequestHandlerOptions,
   cached: GatewayInflightResult,
@@ -258,8 +251,6 @@ export function idempotentDurableSessionCreate(
   handler: GatewayRequestHandler,
 ): GatewayRequestHandler {
   return async (request) => {
-    // Replay leases belong to this invocation, never to a cached result. Idempotency
-    // awaits after capturing the inner response, so retain them through actual publication.
     await using resources = new AsyncDisposableStack();
     const publication: ReplayPublication = { resources };
     const create = idempotentSessionCreate(

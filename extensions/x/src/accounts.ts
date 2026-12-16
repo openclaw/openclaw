@@ -16,7 +16,6 @@ export const listXRuntimeAccountIds = (cfg: OpenClawConfig) => [
   ...new Set(listXAccountIds(cfg).map(normalizeAccountId)),
 ];
 export const resolveDefaultXAccountId = accounts.resolveDefaultAccountId;
-/** Config keys keep their authored case; this finds the key `resolveXAccount` reads. */
 export function resolveXAccountKey(cfg: OpenClawConfig, accountId: string) {
   const id = normalizeAccountId(accountId);
   return resolveAccountKey(cfg.channels?.x?.accounts, id, undefined, undefined, { channelId: "x" });

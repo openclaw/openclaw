@@ -10,6 +10,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
@@ -19,6 +20,7 @@ import { readParentExecutionIdentity } from "../subagents/spawn/execution-identi
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
+  withSpawnTestModel,
 } from "../subagents/spawn/subagent-spawn.test-helpers.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -71,6 +73,27 @@ describe("sessions_spawn tool", () => {
     clearRuntimeConfigSnapshot();
   });
 
+  it("checks a pending spawn without retaining the parent tool options", async () => {
+    const controller = new AbortController();
+    const retained = await (async () => {
+      const options = { agentSessionKey: "agent:main:main", config: withSpawnTestModel() };
+      setRuntimeConfigSnapshot(options.config);
+      const tool = createSessionsSpawnTool(options);
+      await tool.execute("spawn", { task: "Read the project" }, controller.signal);
+      const context = mockCallArg(hoisted.spawnSubagentDirectMock, 0, 1, "spawn context");
+      const assertActive = context.assertActive;
+      if (typeof assertActive !== "function") {
+        throw new Error("Missing spawn admission check");
+      }
+      hoisted.spawnSubagentDirectMock.mockClear();
+      return { options: new WeakRef(options), assertActive };
+    })();
+    await expectCollected(retained.options);
+    retained.assertActive();
+    controller.abort(new Error("Parent stopped"));
+    expect(() => retained.assertActive()).toThrow("Parent stopped");
+  });
+
   function registerAcpBackendForTest(healthy = true) {
     acpRuntimeRegistry.registerAcpRuntimeBackend({
       id: "acpx",
@@ -109,23 +132,22 @@ describe("sessions_spawn tool", () => {
     return gateway.call;
   }
 
-  function makeTool(options: SpawnOptions = {}) {
-    return createTool({ agentSessionKey: "agent:main:main", ...options });
-  }
+  const makeTool = (options: SpawnOptions = {}) =>
+    createTool({ agentSessionKey: "agent:main:main", ...options });
 
   function createTool(options: SpawnOptions = {}) {
-    setRuntimeConfigSnapshot(options.config ?? {});
-    return createSessionsSpawnTool(options);
+    const config = withSpawnTestModel(options.config);
+    setRuntimeConfigSnapshot(config);
+    return createSessionsSpawnTool({ ...options, config });
   }
 
-  function makeVisibleTool(options: SpawnOptions = {}) {
-    return makeTool({
+  const makeVisibleTool = (options: SpawnOptions = {}) =>
+    makeTool({
       config: { agents: { entries: { main: {} } } },
       registerRun: vi.fn(),
       countActiveRuns: () => 0,
       ...options,
     });
-  }
 
   registerSessionsSpawnCompletionTests({
     createTool,
@@ -1111,4 +1133,3 @@ describe("sessions_spawn tool", () => {
     expect(result.details).toMatchObject({ status: "accepted", owner });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

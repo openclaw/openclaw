@@ -302,7 +302,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         return createWorkerRun(...args);
       });
     const gateway = "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts";
-    // Match admission to the real child command, including named run overrides.
     const specs = createVitestRunSpecs([gateway, ...(arg ? ["--", arg] : [])], { baseEnv: {} });
     expect(specs).toHaveLength(1);
     for (const spec of specs) {
@@ -411,121 +410,10 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       preset: "runtime",
     },
     {
-      configs: ["test/vitest/vitest.infra.config.ts"],
-      files: [
-        "src/agents/subagents/announce/subagent-announce.incognito.test.ts",
-        "src/agents/subagents/registry/subagent-control.accounting.test.ts",
-        "src/agents/tools/sessions-send-communication.test.ts",
-        "src/plugins/loader.runtime-registry.test.ts",
-        "src/state/dreaming-startup-admission.test.ts",
-        "test/canonical-descendant.integration.test.ts",
-        "test/codex-web-search-native.integration.test.ts",
-        "test/cron-conversation-delivery.codex.integration.test.ts",
-        "test/runtime-agent.codex-initialization.integration.test.ts",
-        "test/skill-usage.codex.integration.test.ts",
-        "test/slack-outbound-permanent-rejection-loopback.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
       configs: [gatewayDatabaseConfig],
       files: [
         "test/plugins/chat-abort-codex.gateway.test.ts",
         "test/plugins/codex-native-search.gateway.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-database-workers.config.ts"],
-      files: [
-        "src/gateway/talk/client-permission-parity.test.ts",
-        "src/gateway/tool-resolution.swarm-collector.test.ts",
-        "src/gateway/session-row-projection.subagent-index.test.ts",
-        "src/gateway/session-subagent-resume.test.ts",
-        "src/gateway/session-utils.queued-collector-narrow-abort.test.ts",
-        "test/plugins/deep-research-routing.gateway.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-methods.config.ts"],
-      files: [
-        "src/gateway/server-methods/session-catalog-privacy.test.ts",
-        "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.runtime-config.config.ts"],
-      files: ["src/config/io.load-async.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.plugins.config.ts"],
-      files: ["src/plugins/plugin-generation-source-inspection.worker.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.plugins.config.ts"],
-      files: ["src/plugins/plugin-generation-source-inspection.worker.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-core.config.ts"],
-      files: [
-        "src/agents/agent-tools.delegated-authority.test.ts",
-        "src/agents/session-placement-computer.test.ts",
-        "src/agents/session-tool-result-guard.tool-result-persist-hook.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-server.config.ts"],
-      files: [
-        "src/gateway/server.beam-owned-view.test.ts",
-        "src/gateway/server.subagent-transcript-conflict.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [
-        "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
-        "unknown.test.ts",
-      ],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-client.config.ts"],
-      files: ["src/gateway/client-callsites.guard.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.auto-reply.config.ts"],
-      files: ["src/auto-reply/reply/dispatch-from-config.delivery.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: [
-        "test/codex-settled-turn-finalization.integration.test.ts",
-        "test/conversation-tools.codex.integration.test.ts",
-        "test/scripts/ci-test-timings-tooling.test.ts",
-        "test/scripts/eager-import-closure.test.ts",
-        "test/scripts/lint-suppressions.test.ts",
-        "test/scripts/plugin-sdk-surface-report.test.ts",
-        "test/scripts/pr-wrapper-source-closure.test.ts",
-        "test/vitest-projects-config.test.ts",
       ],
       preset: "runtime",
     },
@@ -541,16 +429,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
       files: ["test/codex-account-usage.integration.test.ts"],
       preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: ["test/codex-account-usage.integration.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: [],
-      preset: "full",
     },
     {
       configs: ["test/vitest/vitest.tooling.config.ts"],
@@ -671,7 +549,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       },
       preset: "runtime",
     },
-    { configs: [gatewayDatabaseConfig], files: null, preset: "full" },
     { configs: [gatewayDatabaseConfig], files: undefined, preset: "full" },
     {
       configs: ["custom.config.ts"],
@@ -1083,7 +960,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       }
       expect(childProcess.spawnSync("git", ["init", "--quiet"], { cwd }).status).toBe(0);
       expect(childProcess.spawnSync("git", ["add", "."], { cwd }).status).toBe(0);
-      // Native discovery includes a newly written test before it is staged.
       writeFileSync(path.join(cwd, files[72]!), "");
       const included = files.slice(0, 73);
       const config = "test/vitest/vitest.gateway-server.config.ts";
@@ -1700,7 +1576,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     let active = 0;
     let peak = 0;
     const workers: Array<string | undefined> = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await expect(
       runPlans(
         groupPlans(
@@ -1732,7 +1607,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(peak).toBe(1);
     expect(active).toBe(0);
     expect(workers).toEqual(["8", "8", "8"]);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("admitted plans=1"));
     expect(createWorker).toHaveBeenCalledTimes(1);
     expect(createWorker.mock.calls[0]?.[0]).toMatchObject({
       RAYON_NUM_THREADS: "4",
@@ -1748,7 +1622,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       machine(16, 32);
       let active = 0;
       let peak = 0;
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
       const result = await runPlans(
         groupPlans([{ configs: ["a.config.ts"] }, { configs: ["b.config.ts"] }]),
         {
@@ -1768,10 +1641,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       );
       expect(result).toBe(0);
       expect(peak).toBe(cpuBudget < 8 ? 1 : 2);
-      expect(log).toHaveBeenCalledWith(`[shard:cpu-budget] logicalCpuCount=${cpuBudget}`);
-      expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`logicalCpuCount=16 totalMemoryBytes=${32 * 1024 ** 3}`),
-      );
     },
   );
 

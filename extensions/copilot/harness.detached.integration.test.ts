@@ -27,8 +27,6 @@ const transport = vi.hoisted(() => ({
   sessionId: undefined as string | undefined,
 }));
 
-// Only provider I/O is synthetic. The registered harness, pool, SDK stdio runtime,
-// native session files and worker-backed binding store are real.
 vi.mock("./src/sdk-loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./src/sdk-loader.js")>();
   return {

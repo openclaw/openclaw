@@ -11,6 +11,7 @@ import {
   bindOperatorModelExecution,
   type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
 import { prepareSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
@@ -23,7 +24,6 @@ export type PluginToolExecutionCapabilities = Pick<
   "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
-/** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
   skillsSnapshot?: SkillSnapshot;
@@ -62,7 +62,6 @@ export function preparePluginToolExecutionCapabilities(params: {
       ) {
         continue;
       }
-      // Prompt preparation remaps filePath; selection retains the canonical source identity.
       const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
       if (source?.fileHost === "workspace") {
         continue;
@@ -108,7 +107,6 @@ export function preparePluginToolExecutionCapabilities(params: {
               const assertCallerCurrent = () => {
                 callerSignal.throwIfAborted();
                 assertInvocationCurrent();
-                authority.assertCurrent();
               };
               assertCallerCurrent();
               const [
@@ -136,7 +134,7 @@ export function preparePluginToolExecutionCapabilities(params: {
               const visibility = createModelVisibilityPolicy({
                 ...modelContext,
                 catalog: params.preparedModelRuntime?.modelCatalog.entries ?? [],
-                defaultProvider: primary.provider,
+                defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
                 defaultModel: primary,
               });
               const requested =
@@ -145,14 +143,14 @@ export function preparePluginToolExecutionCapabilities(params: {
                   : resolveModelRefFromString({
                       ...modelContext,
                       raw: selection.model,
-                      defaultProvider: primary.provider,
+                      defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
                       aliasIndex: visibility.selectionAliasIndex,
                     })?.ref;
               const allowed =
                 requested &&
                 (visibility.allows(requested)
                   ? requested
-                  : selection.explicit
+                  : selection.explicit || !primary
                     ? undefined
                     : visibility.resolveSelection({ ...primary, routeResolution: "resolved" }));
               if (!allowed) {

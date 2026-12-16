@@ -31,7 +31,6 @@ function uniqueSortedStrings(...items: Array<readonly unknown[] | undefined>): s
   return normalizeSortedUniqueTrimmedStringList(items.flatMap((item) => item ?? []));
 }
 
-// Persisted pairing metadata may be malformed; let valid lower-priority strings win.
 function firstNormalizedString(...values: unknown[]): string | undefined {
   return normalizeOptionalString(values.find(hasNonEmptyString));
 }
@@ -46,8 +45,6 @@ function resolveEffectiveLastSeen(
   devicePairing: PairedDevice | undefined,
   nodePairing: PairedDeviceNode | undefined,
 ): { lastSeenAtMs?: number; lastSeenReason?: string } {
-  // Live connected time is the freshest signal; stored last-seen values fill in
-  // disconnected rows without letting stale device-pairing data override nodes.
   const candidates: Array<{ atMs: number; reason?: string }> = [
     live?.connectedAtMs ? { atMs: live.connectedAtMs, reason: "connect" } : undefined,
     nodePairing?.lastSeenAtMs
@@ -105,7 +102,6 @@ const preparedCatalogs = new WeakMap<
   }
 >();
 
-/** Pairing publications and registry mutations own the lifetime of these read-only projections. */
 export async function readKnownNodeCatalog(
   registry: NodeRegistry,
   view: CatalogView = "nodes",
@@ -117,7 +113,6 @@ export async function readKnownNodeCatalog(
     !prepared ||
     prepared.pairing !== pairing ||
     prepared.revision !== revision ||
-    // Connection policy can revoke a client before the transport unregisters it.
     prepared.connectedNodes.some((node) => node.client.invalidated === true)
   ) {
     prepared = {
@@ -142,8 +137,6 @@ export async function readKnownNodeCatalog(
         .filter((entry) => hasNonEmptyString(entry.deviceId))
         .map((entry) => [entry.deviceId, entry]),
     );
-    // Prepare every approved command surface before duplicate selection, even when a live
-    // session supplies the effective commands. The remaining metadata needs no copy.
     const nodePairingById = new Map(
       projectedPairing.paired
         .filter((entry) => hasNonEmptyString(entry.nodeId))
@@ -153,8 +146,6 @@ export async function readKnownNodeCatalog(
         ]),
     );
     const pendingNodePairingById = new Map<string, KnownNodePendingSource>();
-    // Environment discovery never exposes pending-only node metadata.
-    // listNodePairing returns newest requests first; keep the current approval action per node.
     for (const entry of view === "nodes" ? projectedPairing.pending : []) {
       if (!hasNonEmptyString(entry.nodeId)) {
         continue;
@@ -210,8 +201,6 @@ export async function readKnownNodeCatalog(
       catalog.push({
         nodeId,
         displayName: firstNormalizedString(
-          // The approved surface owns the operator's rename. Live metadata is a
-          // fallback only, or every reconnect would temporarily undo that choice.
           nodePairing?.displayName,
           live?.displayName,
           devicePairing?.displayName,
@@ -249,13 +238,22 @@ export async function readKnownNodeCatalog(
           live ? uniqueSortedStrings(live.commands) : uniqueSortedStrings(approved?.commands),
         ),
         computerUse: live?.computerUse,
-        // Live inventory is authoritative while connected; stored consent is
-        // only the offline identity hint and never carries live capacity.
         sessionHost: live
           ? runtime.sessionHostNodeIds.has(nodeId)
           : nodePairing?.sessionHost === true,
-        ...(live && runtime.deviceFolderNodeIds.has(nodeId)
-          ? { workerHost: { deviceFolders: true } }
+        ...(live &&
+        (runtime.deviceFolderNodeIds.has(nodeId) ||
+          runtime.requesterProcessStopByNodeId.has(nodeId))
+          ? {
+              workerHost: {
+                ...(runtime.deviceFolderNodeIds.has(nodeId)
+                  ? { deviceFolders: true as const }
+                  : {}),
+                ...(runtime.requesterProcessStopByNodeId.has(nodeId)
+                  ? { requesterProcessStop: runtime.requesterProcessStopByNodeId.get(nodeId) }
+                  : {}),
+              },
+            }
           : {}),
         ...(hostStats ? { hostStats } : {}),
         ...(live && workerSlots ? { workerSlots } : {}),

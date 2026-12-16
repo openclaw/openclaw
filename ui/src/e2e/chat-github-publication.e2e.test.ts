@@ -45,7 +45,6 @@ function confirmationFixture(repository: string, pushRepository: string, branch:
     baseBranch: "main",
     branch,
     sourceHeadCommit: "1".repeat(40),
-    sourceIndexTree: "2".repeat(40),
     workspaceTree: "3".repeat(40),
   };
 }
@@ -301,8 +300,6 @@ suite.define(() => {
     await publicationAction(second, "Create PR").waitFor();
     await openChatPublication(first);
     await publicationAction(first, "Create PR").waitFor();
-    // Only the focused pane's Details is open. Its sibling must still project the
-    // admitted publication state before another user interaction reconciles it.
     expect(await second.locator(".chat-details-toggle").getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -321,8 +318,6 @@ suite.define(() => {
     await expectHiddenProjection(second, "Retry publication");
 
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
-    // Exercise the normal pointer/focus path separately: it may reconcile a
-    // stale pane, but it must never create another publication identity.
     await second.click({ position: { x: 20, y: 80 } });
     await openChatPublication(second);
     const retry = publicationAction(second, "Retry publication");
@@ -360,6 +355,7 @@ suite.define(() => {
     await openChatPublication(activePane);
     const retry = publicationAction(activePane, "Retry publication");
     await retry.waitFor();
+    await page.keyboard.press("Escape");
     const originalPane = await activePane.elementHandle();
     expect(originalPane).not.toBeNull();
 
@@ -626,7 +622,7 @@ suite.define(() => {
       details.locator(".chat-pr__publication-note details"),
       confirmation.workspaceTree,
     );
-    await expectText(details, "remote outcome may still be unknown");
+    expect(await details.getByText("remote outcome may still be unknown").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
 
@@ -672,7 +668,6 @@ suite.define(() => {
     await page
       .getByText("The original publication is still running.", { exact: true })
       .waitFor({ state: "attached" });
-    // The same profile's writer completes the request; this connection only reads it.
     await gateway.setMethodResponse("sessions.github.status", {
       result: published(requestId, "synthetic/publication-demo", "feature/original"),
       confirmation: null,
@@ -722,7 +717,6 @@ suite.define(() => {
     ).length;
     await gateway.setOperatorScopes(["operator.read"]);
     await gateway.closeLatest();
-    // The new subscription proves the replacement handshake has been applied.
     await gateway.waitForRequest(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, {
       after: previousSubscriptions,
     });

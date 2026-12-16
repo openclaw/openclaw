@@ -1,6 +1,3 @@
-// Model identity, not HTTP route, selects the parity lane. An Anthropic wire
-// request may intentionally carry an OpenAI model; debug consumers retain this
-// classification to verify which provider-specific scenario plan was exercised.
 export type MockProviderVariant = "openai" | "anthropic" | "unknown";
 
 export function resolveMockProviderVariant(
@@ -14,7 +11,6 @@ export function resolveMockProviderVariant(
   if (trimmed.length === 0) {
     return "unknown";
   }
-  // Explicit provider prefixes take precedence over model-name hints.
   const separatorMatch = /^([^/:]+)[/:]/.exec(trimmed);
   const provider = separatorMatch?.[1] ?? trimmed;
   if (provider === "openai" || provider === openAiAlias) {

@@ -4,7 +4,6 @@ import {
   formatErrorMessage,
   type AgentHarnessRuntimeArtifactBinding,
   type CodexBundleMcpThreadConfig,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
@@ -15,12 +14,13 @@ import {
   shouldRetireCodexStartupClient,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
+import type { CodexRunAttemptParams as EmbeddedRunAttemptParams } from "./attempt-params.js";
 import { verifyStartupArtifact } from "./attempt-runtime-artifact.js";
 import { CodexAppServerStartupError, withCodexStartupTimeout } from "./attempt-timeouts.js";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { startCodexComputerUseHealthMonitor } from "./computer-use-health.js";
-import { ensureCodexComputerUse } from "./computer-use.js";
+import { buildCodexComputerUseDeniedThreadConfig, ensureCodexComputerUse } from "./computer-use.js";
 import {
   hasCodexMcpToolApprovalOverrides,
   withMcpElicitationsApprovalPolicy,
@@ -43,7 +43,7 @@ import {
   resolveCodexPluginThreadConfigStartupPolicy,
 } from "./plugin-thread-config-deadline.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
-import type { CodexDynamicToolSpec, JsonObject } from "./protocol.js";
+import type { CodexDynamicToolSpec } from "./protocol.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import {
   ensureCodexSandboxExecServerEnvironment,
@@ -62,15 +62,12 @@ import {
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
 import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
 import { startOrResumeThread } from "./thread-lifecycle-run.js";
+import { CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG } from "./thread-requests.js";
 import { getCodexAppServerTurnRouter, type CodexThreadRouteReservation } from "./turn-router.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
 
 type CodexSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
 
-/**
- * Starts or resumes the Codex app-server thread and returns the resources the
- * run loop must later release.
- */
 export async function startCodexAttemptThread(params: {
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
@@ -96,6 +93,8 @@ export async function startCodexAttemptThread(params: {
   disableLoginShell?: boolean;
   buildAttemptParams: () => EmbeddedRunAttemptParams;
   runtimeModelId?: string;
+  preparedRuntimePrompt?: Parameters<typeof startOrResumeThread>[0]["preparedRuntimePrompt"];
+  nativeExecutionPolicy?: Parameters<typeof startOrResumeThread>[0]["nativeExecutionPolicy"];
   sessionAgentId: string;
   effectiveWorkspace: string;
   effectiveCwd: string;
@@ -107,16 +106,16 @@ export async function startCodexAttemptThread(params: {
   onDeveloperInstructions?: Parameters<typeof startOrResumeThread>[0]["onDeveloperInstructions"];
   systemPromptReplaced?: boolean;
   refreshableInstructions?: string;
+  turnRefreshableInstructions?: string;
   agentWorkspaceDeveloperInstructions?: string;
   buildFinalConfigPatch?: Parameters<typeof startOrResumeThread>[0]["buildFinalConfigPatch"];
   nativeHookRelayRequired?: boolean;
   nativeModelAdmission?: Parameters<typeof startOrResumeThread>[0]["nativeModelAdmission"];
   bundleMcpThreadConfig: CodexBundleMcpThreadConfig;
-  /** Static configured MCP is present on the dynamic surface, so native MCP stays absent. */
   configuredMcpDynamicSurface?: boolean;
-  /** OpenClaw owns configured MCP dynamically for this scheduled turn. */
   configuredMcpOwnershipVersion?: 1;
   nativeToolSurfaceEnabled: boolean;
+  directToolEndpoint?: boolean;
   nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
   sandboxExecServerEnabled: boolean;
   sandbox: CodexSandboxContext;
@@ -152,9 +151,6 @@ export async function startCodexAttemptThread(params: {
     stageStartedAt = performance.now();
   };
   const startupAbandonController = new AbortController();
-  // Set during abort dispatch, before either retirement below runs, when the
-  // abandoned work was a wait for another client's exit: this client has written
-  // no thread state, so peers may keep using it. Timeouts still retire it in onTimeout.
   let startupAbandonedBeforeThreadWrite = false;
   const abandonStartupAcquire = () => startupAbandonController.abort();
   params.signal.addEventListener("abort", abandonStartupAcquire, { once: true });
@@ -163,8 +159,6 @@ export async function startCodexAttemptThread(params: {
       timeoutMs: params.startupTimeoutMs,
       signal: params.signal,
       onTimeout: async () => {
-        // Capture before abort/retirement settles requests and erases the blocked boundary.
-        // Diagnostic failures must not prevent cancellation or resource cleanup.
         try {
           const client = startupClientForAbandonedRequestCleanup ?? observedStartupClient;
           const now = performance.now();
@@ -178,9 +172,7 @@ export async function startCodexAttemptThread(params: {
             clientInstanceId: client?.getInstanceId(),
             clientPendingRequestMethods: client?.getPendingRequestMethods() ?? [],
           });
-        } catch {
-          // Logging is observational, not an owner of the startup deadline.
-        }
+        } catch {}
         startupAbandonController.abort();
         await params.onStartupTimeout();
         await releaseStartupResourcesOnTimeout?.();
@@ -190,11 +182,9 @@ export async function startCodexAttemptThread(params: {
         startupClientForAbandonedRequestCleanup = undefined;
       },
       operation: async () => {
-        const threadConfig = mergeCodexThreadConfigs(
-          params.configuredMcpDynamicSurface
-            ? undefined
-            : (params.bundleMcpThreadConfig?.configPatch as JsonObject | undefined),
-        );
+        const threadConfig = params.directToolEndpoint
+          ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG
+          : undefined;
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
@@ -235,8 +225,6 @@ export async function startCodexAttemptThread(params: {
             enterStartupStage("client-acquire");
             startupClient = await params.attemptClientFactory({
               ...params.clientOptions,
-              // Process startup retains its synchronous admission contract. Ordinary
-              // native requests use the retained worker authority at wire admission.
               assertCurrent: () => {
                 params.assertCurrent?.();
                 params.authority?.assertLegacyCurrent();
@@ -249,7 +237,6 @@ export async function startCodexAttemptThread(params: {
               config: params.config,
               onStartedClient: (client) => {
                 observedStartupClient = client;
-                // Shared startup belongs to the service until this attempt acquires a lease.
                 if (params.attemptClientFactory !== getLeasedSharedCodexAppServerClient) {
                   startupClientForAbandonedRequestCleanup = client;
                   if (startupAbandonController.signal.aborted) {
@@ -303,30 +290,36 @@ export async function startCodexAttemptThread(params: {
             const turnRouter = getCodexAppServerTurnRouter(activeStartupClient);
             let computerUseTools: string[] = [];
             let computerUseConfig = params.computerUseConfig;
-            try {
-              enterStartupStage("computer-use");
-              const computerUseStatus = await ensureCodexComputerUse({
-                client: activeStartupClient,
-                pluginConfig: params.pluginConfig,
-                config: params.config,
-                agentDir: params.agentDir,
-                timeoutMs: params.appServer.requestTimeoutMs,
-                signal: startupAbandonController.signal,
-              });
-              computerUseTools = computerUseStatus.tools;
-              computerUseConfig = {
-                ...computerUseConfig,
-                pluginName: computerUseStatus.pluginName,
-                mcpServerName: computerUseStatus.mcpServerName,
-              };
-            } catch (error) {
-              if (startupAbandonController.signal.aborted) {
-                throw error;
+            const computerUseDenied =
+              attemptParams.pluginHarnessToolPolicySafeDeniedTools?.includes("computer") === true;
+            const computerUseProvisioned = params.nativeToolSurfaceEnabled && !computerUseDenied;
+            let lifecycleThreadConfig = threadConfig;
+            if (computerUseProvisioned) {
+              try {
+                enterStartupStage("computer-use");
+                const computerUseStatus = await ensureCodexComputerUse({
+                  client: activeStartupClient,
+                  pluginConfig: params.pluginConfig,
+                  config: params.config,
+                  agentDir: params.agentDir,
+                  timeoutMs: params.appServer.requestTimeoutMs,
+                  signal: startupAbandonController.signal,
+                });
+                computerUseTools = computerUseStatus.tools;
+                computerUseConfig = {
+                  ...computerUseConfig,
+                  pluginName: computerUseStatus.pluginName,
+                  mcpServerName: computerUseStatus.mcpServerName,
+                };
+              } catch (error) {
+                if (startupAbandonController.signal.aborted) {
+                  throw error;
+                }
+                throw new AgentHarnessPreflightError(
+                  `Codex Computer Use readiness failed: ${formatErrorMessage(error)}`,
+                  { cause: error, scope: "harness" },
+                );
               }
-              throw new AgentHarnessPreflightError(
-                `Codex Computer Use readiness failed: ${formatErrorMessage(error)}`,
-                { cause: error, scope: "harness" },
-              );
             }
             const startupRuntimeIdentity = activeStartupClient.getRuntimeIdentity();
             const pluginAppCacheKey = buildCodexPluginAppCacheKey({
@@ -378,9 +371,11 @@ export async function startCodexAttemptThread(params: {
                     runtime: params.runtime,
                     appServerStartOptions: params.appServer.start,
                     timeoutMs: params.appServer.requestTimeoutMs,
-                    // Paired-node channels outlive startup's abort forwarding;
-                    // retain run cancellation after this function returns.
-                    signal: AbortSignal.any([params.signal, startupAbandonController.signal]),
+                    signal: AbortSignal.any(
+                      [attemptParams.abortSignal, startupAbandonController.signal].filter(
+                        (signal): signal is AbortSignal => signal !== undefined,
+                      ),
+                    ),
                     onExecutionDisconnect: params.onExecutionDisconnect,
                     requireProcessAuthority: Boolean(
                       attemptParams.hostCapabilities.retainSourceAuthority,
@@ -452,6 +447,7 @@ export async function startCodexAttemptThread(params: {
                 authority: params.authority,
                 params: params.buildAttemptParams(),
                 runtimeModelId: params.runtimeModelId,
+                preparedRuntimePrompt: params.preparedRuntimePrompt,
                 agentId: params.sessionAgentId,
                 agentDir: params.agentDir,
                 cwd: startupExecutionCwd,
@@ -464,8 +460,9 @@ export async function startCodexAttemptThread(params: {
                 onDeveloperInstructions: params.onDeveloperInstructions,
                 systemPromptReplaced: params.systemPromptReplaced,
                 refreshableInstructions: params.refreshableInstructions,
+                turnRefreshableInstructions: params.turnRefreshableInstructions,
                 agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions,
-                config: threadConfig,
+                config: lifecycleThreadConfig,
                 shellEnvironment: params.shellEnvironment,
                 shellPathPrepend: params.shellPathPrepend,
                 shellGitConfigParameters: params.shellGitConfigParameters,
@@ -474,16 +471,13 @@ export async function startCodexAttemptThread(params: {
                 nativeHookRelayRequired: params.nativeHookRelayRequired,
                 nativeModelAdmission: params.nativeModelAdmission,
                 nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
+                nativeExecutionPolicy: params.nativeExecutionPolicy,
                 nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
                 nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
                 userMcpServersEnabled: params.configuredMcpDynamicSurface
                   ? false
                   : params.nativeToolSurfaceEnabled,
-                mcpServersFingerprint: params.configuredMcpDynamicSurface
-                  ? undefined
-                  : params.bundleMcpThreadConfig.fingerprint,
-                mcpServersFingerprintEvaluated:
-                  params.configuredMcpDynamicSurface || params.bundleMcpThreadConfig.evaluated,
+                mcpServersFingerprintEvaluated: true,
                 configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
                 environmentSelection: startupEnvironmentSelection,
                 appServerRuntimeFingerprint,
@@ -500,6 +494,18 @@ export async function startCodexAttemptThread(params: {
                 }),
               }) satisfies Parameters<typeof startOrResumeThread>[0];
             try {
+              if (computerUseDenied) {
+                lifecycleThreadConfig = mergeCodexThreadConfigs(
+                  threadConfig,
+                  await buildCodexComputerUseDeniedThreadConfig({
+                    client: activeStartupClient,
+                    pluginConfig: params.pluginConfig,
+                    cwd: startupExecutionCwd,
+                    timeoutMs: params.appServer.requestTimeoutMs,
+                    signal: startupAbandonController.signal,
+                  }),
+                );
+              }
               enterStartupStage("thread-lifecycle");
               const startupThread = await startOrResumeThread({
                 ...buildThreadLifecycleParams(
@@ -511,8 +517,6 @@ export async function startCodexAttemptThread(params: {
                 },
               });
               try {
-                // Fresh starts reach here unreserved; resumes reserved before
-                // thread/resume so their early notifications are already buffered.
                 reserveStartupThread(startupThread.threadId);
               } catch (error) {
                 enterStartupStage("subscription-cleanup");
@@ -536,11 +540,13 @@ export async function startCodexAttemptThread(params: {
                 throw new Error("codex app-server startup did not reserve its thread route");
               }
               startupSandboxEnvironmentAcquired = false;
-              startCodexComputerUseHealthMonitor({
-                client: activeStartupClient,
-                config: computerUseConfig,
-                tools: computerUseTools,
-              });
+              if (computerUseProvisioned) {
+                startCodexComputerUseHealthMonitor({
+                  client: activeStartupClient,
+                  config: computerUseConfig,
+                  tools: computerUseTools,
+                });
+              }
               startupAttemptSucceeded = true;
               return {
                 client: activeStartupClient,
@@ -553,7 +559,6 @@ export async function startCodexAttemptThread(params: {
                 sandboxPolicy: startupSandboxPolicy,
                 ...(runtimeArtifact ? { runtimeArtifact } : {}),
                 restartContextEngineCodexThread: async () => {
-                  // A fresh thread cannot reuse the old thread's bootstrap receipt.
                   return await startOrResumeThread({
                     ...buildThreadLifecycleParams(params.signal),
                     contextEngineProjection: undefined,
@@ -593,14 +598,15 @@ export async function startCodexAttemptThread(params: {
             }
           }
           if (startupAttemptError instanceof CodexThreadClientReplacementError && startupClient) {
-            // Releasing the last lease starts closure; the native writer lock
-            // belongs to the old process until its physical exit is confirmed.
             enterStartupStage("client-retirement");
             const closed = await startupClient.closeAndWait();
             if (!closed.exited) {
-              throw new AgentHarnessPreflightError(
-                "The previous conversation process did not confirm shutdown; the conversation was preserved.",
-              );
+              const message =
+                "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+              throw new AgentHarnessPreflightError(message, {
+                userMessage: message,
+                summaryAsTitle: true,
+              });
             }
           }
           throw startupAttemptError;
@@ -615,7 +621,6 @@ export async function startCodexAttemptThread(params: {
           ) {
             throw error;
           }
-          // A settled thread that could not unload requires one fresh process.
           return await startupAttempt();
         }
       },

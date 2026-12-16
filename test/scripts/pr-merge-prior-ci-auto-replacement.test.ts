@@ -92,7 +92,6 @@ const cancelledAutoReplacement = reuseCompletedSetup(function (
   }
   const retiredOid = initial.git(["rev-parse", outcomeRef]);
   const retiredRecord = initial.record();
-  // Absence on the provider alone must not substitute for confirmed retirement evidence.
   if (cancellation !== "confirmed") {
     configureMerge(initial, { pr: { autoMergeRequest: null } });
   }

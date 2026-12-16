@@ -2,6 +2,7 @@ import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
+import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import {
   resolveSessionNavigationAgentId,
   sessionNavigationTarget,
@@ -18,25 +19,33 @@ export function navigateFromCustodianSetup(
   inferenceState: CustodianConfiguredInferenceState,
 ): void {
   if (destination === "chat" && inferenceState === "utility") {
-    context?.navigate("model-setup", { search: "?firstRun=1" });
+    context?.navigate("model-providers", { search: "?firstRun=1" });
   } else {
     context?.navigate(destination);
   }
 }
 
-/**
- * Route an `open-agent` reply to the destination agent chat. Resolves the
- * target session (refreshing the roster for an explicit agent), navigates to
- * it, focuses its composer, and closes the Ask OpenClaw dock when present.
- * Returns "stale" when the store's request context moved on mid-refresh.
- */
 export async function performCustodianAgentHandoff(params: {
   context: ApplicationContext;
   agentId?: string;
   hatchDraft: boolean;
+  firstRun: boolean;
   isCurrent: () => boolean;
 }): Promise<"navigated" | "exit-setup" | "stale"> {
   const { context } = params;
+  if (params.firstRun) {
+    const welcome = await firstRunChatTarget(context);
+    if (!params.isCurrent()) {
+      return "stale";
+    }
+    if (welcome) {
+      context.navigate("chat", welcome.options);
+      window.dispatchEvent(
+        new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: false } }),
+      );
+      return "navigated";
+    }
+  }
   let sessionKey = context.gateway.snapshot.sessionKey?.trim();
   if (params.agentId) {
     const roster = await context.agents.refreshList();

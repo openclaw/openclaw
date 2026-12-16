@@ -30,7 +30,6 @@ import {
 } from "./store-sqlite.js";
 import type { TranscriptReadOperations, TranscriptReadRequests } from "./store-worker-contract.js";
 
-/** Expected reader refusals retain their domain type; native failures use the shared codec. */
 function readTranscript<Key extends keyof TranscriptReadRequests>(
   read: (
     database: EngineConnection,
@@ -76,9 +75,9 @@ export const transcriptReadOperations = {
     (db, { exportKey }) => readTranscriptExportPathOwners(db, exportKey),
   ),
   "transcripts.summarySnapshot": readTranscript<"transcripts.summarySnapshot">(
-    (db, { session, maxUtterances }) =>
+    (db, { session, maxUtterances, minimumNextSequence }) =>
       runSqliteReadSnapshotSync(db, () =>
-        readTranscriptSummarySnapshot(db, session, maxUtterances),
+        readTranscriptSummarySnapshot(db, session, maxUtterances, minimumNextSequence),
       ),
   ),
   "transcripts.sessionEntries": readTranscript<"transcripts.sessionEntries">(

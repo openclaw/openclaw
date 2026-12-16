@@ -1,4 +1,3 @@
-// Control UI tests cover the Models settings help affordances against a mocked Gateway.
 import path from "node:path";
 import { chromium, type Browser } from "playwright";
 import { beforeEach, afterAll, beforeAll, describe, expect, inject, it } from "vitest";
@@ -96,6 +95,7 @@ describeControlUiE2e("Control UI Models help mocked Gateway E2E", () => {
         await page.goto(`${server.baseUrl}settings/model-providers`);
         await page.locator(".page-title", { hasText: "Models" }).first().waitFor();
         const defaults = page.locator(".model-providers__defaults");
+        await defaults.locator("[data-models-more-settings]").click();
         const utilityField = defaults
           .locator(".settings-row")
           .filter({ has: page.locator("#model-providers-utility-help") });

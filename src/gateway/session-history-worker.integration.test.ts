@@ -75,7 +75,6 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       cliSessionBindings: { "claude-cli": { sessionId: nativeId } },
     };
     const canonical = { role: "user", content: "Canonical history stays intact", timestamp: 1 };
-    // The fixture owns one reader lifecycle, not unrelated automatic maintenance.
     await patchSessionEntryCore(scope, () => entry, {
       fallbackEntry: entry,
       replaceEntry: true,
@@ -121,7 +120,6 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       await closeOpenClawStateDatabaseAsync();
     };
     try {
-      // Load the native importer before the large read; this is not a fresh parse-only isolate.
       expectMessageIds((await read()).messages, ["canonical", "warm-native"]);
       expect(isSessionHistoryWorkerCold()).toBe(false);
       await fs.writeFile(nativePath, "");
@@ -213,7 +211,6 @@ it.each(["rpc", "message-by-id"] as const)(
           const page = await readChatHistoryPage(historyParams(fixture.scope));
           return page.messages.map(readChatHistoryMessageId);
         };
-        // Both reads stay cold; metadata and payload work belong to the history worker.
         for (let round = 0; round < 2; round++) {
           expect(await read()).toEqual(
             transport === "message-by-id"
@@ -310,7 +307,6 @@ it("validates worker admission for normalized logical inputs in a shared store",
     const http = await runWithSessionTranscriptReadFence(admission, readHttp);
     expectMessageIds(http.history.messages, ["before", "admitted", "later"]);
     expect(http.transcriptPath).toBe(input.sessionKey);
-    // Display rows remain visible, but normalization must not lose admission validation.
     const invalidAdmission = { ...admission, storePath: `${database.path}.other` };
     await expect(runWithSessionTranscriptReadFence(invalidAdmission, readRpc)).rejects.toThrow(
       "different transcript store",
@@ -409,7 +405,6 @@ it("waits for a missing projection and serves the original history request", asy
       )
       .run(target.sessionId);
 
-    // Runtime tests own the recovery deadline; real worker startup must not spend it here.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const page = await readChatHistoryPage(historyParams(target, entry));

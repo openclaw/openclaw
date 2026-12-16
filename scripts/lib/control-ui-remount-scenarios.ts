@@ -44,7 +44,6 @@ async function agentPanelReady(page: Page, panel: AgentsPanel) {
   await frames(page);
 }
 
-/** Dynamic route identities complement the all-route matrix and existing panel actions. */
 export function createEngineRemountScenarios(): EngineScenario[] {
   const source = createEnginePageScenarios().find((entry) => entry.id === "page-agents-visit");
   assert(source?.fixtureOverrides, "Missing broad Agents page fixture");

@@ -16,8 +16,6 @@ export const edit = (record: any, fields = {}) => ({
   ...fields,
 });
 
-// Seed the same authored records for structured-write and lifecycle tests.
-// Keep service calls sequential so publication and evidence ordering stay explicit.
 export async function seedStructuredWriteFixture(f: any) {
   f.fingerprint = (await f.service.ontology({}, f.owner)).fingerprint;
   f.pages = {};

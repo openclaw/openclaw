@@ -7,6 +7,7 @@ export {
 export { resolveLaunchAgentLabel } from "./launchd-label.js";
 export {
   formatLaunchAgentGuiSessionError,
+  hasInstalledLaunchAgentDefinition,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
   launchAgentPlistExists,

@@ -85,7 +85,6 @@ async function expectDesktopObservationCountStable(
   count: number,
 ) {
   expect(await gateway.getRequests("desktop.observe")).toHaveLength(count);
-  // Observe every 50 ms across the full negative window, including due browser timers.
   for (let elapsed = 0; elapsed < 500; elapsed += 50) {
     await page.clock.runFor(50);
     expect(await gateway.getRequests("desktop.observe")).toHaveLength(count);
@@ -181,7 +180,6 @@ suite.define(() => {
         const desktopBox = await pane(page).locator(".desktop-surface").boundingBox();
         expect(desktopBox!.width).toBeLessThanOrEqual(width);
         if (width === 390) {
-          // Mobile discovery opens the panel dock while retaining Chat above it.
           expect(chatBox!.height).toBeGreaterThan(100);
           await pane(page).locator('.chat-mobile-host[data-mode="dock"]').waitFor();
           expect(desktopBox!.width).toBeGreaterThan(width - 32);
@@ -264,7 +262,6 @@ suite.define(() => {
           expect(
             await pane(page).locator(".agent-chat__composer-combobox textarea").isVisible(),
           ).toBe(true);
-          // Retirement is not a user dismissal: a confirmed recovered resource may reappear.
           await gateway.setMethodResponse("environments.status", environment);
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "worker-desktop",
@@ -294,6 +291,35 @@ suite.define(() => {
           await expectDesktopObservationCountStable(page, gateway, 0);
           expect(await desktopTab(page).count()).toBe(0);
           expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+
+          const attached = { ...environment, id: "chat-preview" };
+          await gateway.setMethodResponse("environments.session.status", {
+            cases: [
+              {
+                match: { sessionKey: key },
+                response: {
+                  attachment: { sessionId: row.sessionId },
+                  closed: false,
+                  environment: attached,
+                },
+              },
+            ],
+          });
+          await gateway.setMethodResponse("environments.status", {
+            id: "gateway",
+            type: "local",
+            status: "available",
+            desktop: true,
+          });
+          await openChatSidePanelType(page, "Desktop");
+          const manual = await gateway.waitForRequest("desktop.observe");
+          expect(manual.params).toEqual({
+            source: { kind: "environment", environmentId: attached.id },
+            control: false,
+          });
+          await installScriptedRfbServer(page);
+          await gateway.resolveDeferred("desktop.observe");
+          await pane(page).locator(".desktop-surface canvas").waitFor();
           return;
         } else {
           await selectChatLayoutAction(pane(page), /^(Side panel|Minimize side panel)$/);
@@ -302,7 +328,6 @@ suite.define(() => {
             nodeId: "worker-desktop",
           });
           expect(await desktopTab(page).isVisible()).toBe(false);
-          // Closing the sheet is temporary; closing its Desktop tab dismisses discovery.
           await selectChatLayoutAction(pane(page), "Side panel");
           await desktopTab(page).waitFor();
           await pane(page).getByRole("button", { name: "Close Desktop", exact: true }).click();
@@ -554,7 +579,6 @@ suite.define(() => {
               query: { profile: "session-profile" },
             });
           }
-          // Opening the panel must not start a browser or create tabs.
           const browserRequests = await gateway.getRequests("browser.request");
           expect(
             browserRequests.some((request) =>

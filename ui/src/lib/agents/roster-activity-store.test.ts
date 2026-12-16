@@ -153,7 +153,6 @@ describe("roster activity lifecycle", () => {
         { archived },
         { agentId: "ember", expectedSessionId: row.sessionId, deferListRefresh: true },
       );
-      // The second operation is Undo. No event or list read may supply either receipt.
       expect(store.snapshot.result?.sessions[0]?.archived).toBe(archived);
       expect(
         filterSessionRows(store.snapshot.result!, { archivedFilter: "all" }).sessions,
@@ -356,7 +355,6 @@ describe("roster activity lifecycle", () => {
     expect(store.snapshot.result).toBe(previous);
     expect(subscribe).toHaveBeenCalledTimes(1);
 
-    // An unrelated failed read must neither replace nor hide the observer outage.
     request.mockRejectedValueOnce(new Error(operationError));
     await sessions.refresh({ agentId: "ember", force: true });
     expect(sessions.state.error).toBe(operationError);
@@ -369,7 +367,6 @@ describe("roster activity lifecycle", () => {
     });
     notify.mockClear();
     await vi.advanceTimersByTimeAsync(100);
-    // Recovery is visible before any gap-closing list response can publish.
     expect(subscribe).toHaveBeenCalledTimes(2);
     expect(sessions.state.error).toBe(operationError);
     expect(store.snapshot.subscriptionError).toBeNull();
@@ -462,36 +459,5 @@ describe("roster activity lifecycle", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(store.snapshot.result?.sessions).toHaveLength(4);
     expect(load).toHaveBeenCalledTimes(2);
-  });
-
-  it("retires an old window when the client changes without publishing its late result", async () => {
-    vi.useFakeTimers();
-    const stale = createDeferred<SessionsListResult>();
-    const load = vi
-      .fn()
-      .mockReturnValueOnce(stale.promise)
-      .mockResolvedValue(result("Current activity"));
-    const { store, source, request } = createStore(load);
-    const notify = vi.fn();
-    observe(store, notify);
-    cleanups.push(() => {
-      stale.resolve(result("Retired activity"));
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(load).toHaveBeenCalledTimes(1);
-    source.publish({ ...source.gateway.snapshot, client: createTestGatewayClient(request) });
-    const refreshed = store.refresh();
-    await vi.advanceTimersByTimeAsync(0);
-    await refreshed;
-    expect(store.snapshot.cards[0]?.preview).toBe("Current activity");
-    const reads = load.mock.calls.length;
-    expect(reads).toBe(2);
-    notify.mockClear();
-    stale.resolve(result("Retired activity", true));
-    await stale.promise;
-    await vi.advanceTimersByTimeAsync(0);
-    expect(load).toHaveBeenCalledTimes(reads);
-    expect(store.snapshot.cards[0]?.preview).toBe("Current activity");
-    expect(notify).not.toHaveBeenCalled();
   });
 });

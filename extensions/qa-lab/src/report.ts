@@ -1,3 +1,17 @@
+export type QaRestartTrace = {
+  failedStep?: string;
+  failedAction?: { id: string; kind: "assertion" | "action" };
+  checkpoint?: string;
+  turn: "before-inbound" | "session-model-output" | "unknown";
+  gatewayRestarts: number | null;
+};
+
+export function readQaRestartCheckpoint(details?: string) {
+  return /^Pending restart checkpoint not observed; (checkpoint=[123] nativeWait=(?:matched|unconfirmed|not-recorded|unknown))$/u.exec(
+    details ?? "",
+  )?.[1];
+}
+
 export type QaReportCheck = {
   name: string;
   status: "pass" | "fail" | "skip";

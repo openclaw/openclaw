@@ -2,10 +2,6 @@ import type { Command } from "commander";
 
 const parentDefaultHelpCommands = new WeakSet<Command>();
 
-/**
- * Bare parent help exits successfully instead of Commander's default status 1 (#73077).
- * Apply only to parents without a default action; Commander has no public action-handler probe.
- */
 export function applyParentDefaultHelpAction(parent: Command): void {
   parentDefaultHelpCommands.add(parent);
   parent.action(() => {

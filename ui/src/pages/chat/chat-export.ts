@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
@@ -38,7 +39,9 @@ export async function exportCurrentChat(
     host.sessionKey === sessionKey &&
     host.currentSessionId === currentSessionId &&
     scopedAgentIdForSession(host, sessionKey) === agentId;
-  const { exportCapturedChat } = await import("./chat-export.runtime.ts");
+  const { exportCapturedChat } = await retryControlUiImport(
+    () => import("./chat-export.runtime.ts"),
+  );
   if (!isCurrent()) {
     throw new Error(t("sessionsView.copyTranscriptChanged"));
   }

@@ -19,11 +19,10 @@ const { runGlobalPackageUpdateSteps, duringBackupVerification, failLauncherCopy 
   }),
 );
 
-// The real package swap and its rollback still run against the durable copy on disk.
 // mock-isolation: npm staging is replaced by a prepared stage.
 vi.mock("../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: the real backup verification runs; this only lets a competing update publish
-// while a rollback awaits it, after any earlier identity check and before the rollback's renames.
+
 vi.mock("../infra/package-update-npm-root.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/package-update-npm-root.js")>();
   return {
@@ -39,7 +38,7 @@ vi.mock("../infra/package-update-npm-root.js", async (importOriginal) => {
   };
 });
 // mock-isolation: the real copy runs except once, when a test fails the install's launcher copy
-// after its package was published, optionally after a competing update publishes first.
+
 vi.mock("../infra/package-update-filesystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/package-update-filesystem.js")>();
   return {
@@ -78,7 +77,6 @@ const packageRoot = () => path.join(durable().globalRoot, "openclaw");
 const liveVersion = () =>
   JSON.parse(fs.readFileSync(path.join(packageRoot(), "package.json"), "utf8")).version;
 
-/** An npm prefix holding `version`, staged the way npm leaves a candidate. */
 async function stage(name: string, version: string) {
   const prefix = path.join(root, name);
   const layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
@@ -94,10 +92,6 @@ async function stage(name: string, version: string) {
   };
 }
 
-/**
- * The real package swap of `openclaw update` and of a service install, into the durable copy.
- * A service install's updater validates the staged candidate first, as the package updater does.
- */
 async function publish(
   name: string,
   version: string,
@@ -157,16 +151,12 @@ it.each([
     }
     const result = await publish("install-stage", "2.0.0", params, { mayFail: true });
     if (when === "after-publication") {
-      // The updater still awaits its stage cleanup after publishing this install's copy.
       await publish("update-stage", "3.0.0");
     }
     return { failedStep: result.status === "committed" ? null : result.step };
   });
   const warn = vi.fn();
 
-  // A node install publishes 2.0.0 and its activation fails; `openclaw update` publishes 3.0.0
-  // while the install's updater finishes, before the restore starts, or while the rollback
-  // verifies its backup.
   await expect(
     installDurableServiceCli({
       env: env(),
@@ -176,8 +166,6 @@ it.each([
         packageRoot: packageRoot(),
         entrypoint: path.join(packageRoot(), "dist", "index.js"),
       },
-      // A launcher-copy failure stops in beforeMutation; otherwise native activation fails and
-      // native recovery settles, calling the hook before it restarts the previous service.
       install: async (beforeMutation, beforeRecovery) => {
         await beforeMutation?.();
         expect(liveVersion()).toBe(when === "after-publication" ? "3.0.0" : "2.0.0");
@@ -217,7 +205,6 @@ it.each([
 
 it.each([
   ["published", "3.0.0"],
-  // The update fails its own restart check and renames the copy it replaced back.
   ["published and rolled back", "1.0.0"],
 ] as const)(
   "refuses to replace a copy another update %s while it waited to activate",
@@ -226,12 +213,10 @@ it.each([
     fs.mkdirSync(durable().binDir, { recursive: true });
     fs.writeFileSync(path.join(durable().binDir, "openclaw"), "launcher 1.0.0\n");
     const held = path.join(root, "held-1.0.0");
-    // The real swap reads its baseline before the activation gate, as the package updater does.
     runGlobalPackageUpdateSteps.mockImplementation(
       async (params: Parameters<typeof publish>[2] & { beforeActivate: () => Promise<void> }) => {
         const staged = await stage("install-stage", "2.0.0");
         if (change !== "published") {
-          // `openclaw update` publishes 3.0.0 during npm staging and keeps 1.0.0 aside.
           fs.renameSync(packageRoot(), held);
           await writePackageRoot(packageRoot(), "3.0.0");
         }
@@ -240,7 +225,6 @@ it.each([
           installTarget: createNpmTarget(durable().globalRoot),
           packageName: "openclaw",
           stage: staged,
-          // The update changes the copy while this install waits for its service install.
           beforeActivate: async () => {
             if (change === "published") {
               await publish("update-stage", "3.0.0");

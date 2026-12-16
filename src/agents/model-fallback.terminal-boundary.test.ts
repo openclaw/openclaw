@@ -1,3 +1,4 @@
+import { AgentProfilesError } from "agentprofiles";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureSessionEventConfigPolicy } from "../auto-reply/reply/session-event-policy.js";
 import {
@@ -10,14 +11,18 @@ import {
   encodeSessionTranscriptWorkerError,
   sessionHistoryCleanupError,
 } from "../config/sessions/session-history-worker-errors.js";
-import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import {
+  SessionEntryLifecycleUpsertConflictError,
+  SqliteSessionMutationConflictError,
+  SqliteTranscriptMutationConflictError,
+} from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { testApi as loggerTestApi } from "../logging/logger.test-support.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { createError, identifyError } from "../state/openclaw-state-worker-error-identity.js";
 import { WorkerNodeLostError } from "../worker/worker-node-loss.js";
 import {
   AgentRunTerminalOutcomeError,
@@ -42,9 +47,11 @@ import {
 } from "./model-fallback-attempt.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import { recordModelFallbackStop as recordLightweightStop } from "./model-fallback-stop.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
   createSessionPlacementSettlementClosedAbortError,
   isSessionPlacementSettlementClosedError,
   createAgentRunSupersededAbortError,
@@ -104,6 +111,71 @@ async function expectTerminalStop(
   expect(providerHook).not.toHaveBeenCalled();
 }
 
+describe("explicit profile failures in the real fallback loop", () => {
+  const config = { agents: { defaults: { modelProfile: "openclaw/qwen-3-8-flash" } } };
+  const primary = "qwen3.8-flash";
+
+  it("stops on an incompatible profile without trying a later compatible candidate", async () => {
+    providerHook.mockReturnValue(undefined);
+    const attempted: string[] = [];
+    let profileError: unknown;
+    const result = await runWithModelFallback({
+      cfg: config,
+      provider: "qwen",
+      model: primary,
+      manifestPlugins: [],
+      skipAuthProfileRuntime: true,
+      fallbacksOverride: ["openai/gpt-5.4", "qwen/compatible-fallback"],
+      run: async (provider, model) => {
+        attempted.push(`${provider}/${model}`);
+        try {
+          prepareCandidateModelProfile({ config, provider, modelId: model, runtime: "openclaw" });
+        } catch (error) {
+          profileError = error;
+          throw error;
+        }
+        if (model === primary) {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return "must not run";
+      },
+    }).catch((error: unknown) => error);
+    expect(profileError).toBeInstanceOf(AgentProfilesError);
+    expect(result).toBe(profileError);
+    expect(result).toMatchObject({ message: "Explicit profile does not apply" });
+    expect(attempted).toEqual([`qwen/${primary}`, "openai/gpt-5.4"]);
+    expect(providerHook).not.toHaveBeenCalled();
+  });
+
+  it("still falls back after a transport failure when the explicit profile applies", async () => {
+    const attempted: string[] = [];
+    const result = await runWithModelFallback({
+      cfg: config,
+      provider: "qwen",
+      model: primary,
+      manifestPlugins: [],
+      skipAuthProfileRuntime: true,
+      fallbacksOverride: ["qwen/compatible-fallback"],
+      run: async (provider, model) => {
+        attempted.push(`${provider}/${model}`);
+        const prepared = prepareCandidateModelProfile({
+          config,
+          provider,
+          modelId: model,
+          runtime: "openclaw",
+        });
+        expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/qwen-3-8-flash");
+        if (model === primary) {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return "fallback answer";
+      },
+    });
+    expect(result.result).toBe("fallback answer");
+    expect(attempted).toEqual([`qwen/${primary}`, "qwen/compatible-fallback"]);
+  });
+});
+
 class PolicyRefusal extends AgentHarnessPreflightError {}
 const transcriptConflict = () => new SqliteTranscriptMutationConflictError("conflicting-session");
 function transportedSessionReadFailure() {
@@ -128,7 +200,9 @@ it.each([
         policy.assertCurrent({ tools: { deny: ["exec"] } }, []);
       } catch (cause) {
         return new Error("Session target preparation outlived its attempt", {
-          cause: new Error("admitted run authority is no longer active", { cause }),
+          cause: new Error("This agent run is no longer active. Start a new turn to retry.", {
+            cause,
+          }),
         });
       }
       throw new Error("Expected policy refusal");
@@ -141,7 +215,7 @@ it.each([
         Failure.name,
         () =>
           new Error("Session target preparation outlived its attempt", {
-            cause: new Error("admitted run authority is no longer active", {
+            cause: new Error("This agent run is no longer active. Start a new turn to retry.", {
               cause: new Failure(),
             }),
           }),
@@ -207,6 +281,32 @@ it.each([
     expect(resolveModelFallbackError(error)).toEqual({ kind: "terminal", error });
   }
   await expectTerminalStop(error);
+});
+
+it.each(
+  [SqliteSessionMutationConflictError, SessionEntryLifecycleUpsertConflictError].map(
+    (Conflict) => ({ name: Conflict.name, Conflict }),
+  ),
+)("does not replay transported $name through generated wrappers", async ({ Conflict }) => {
+  const providerFailure = () => new FailoverError("provider overloaded", { reason: "overloaded" });
+  const wrappers = [
+    (cause: unknown) => new Error("503 overloaded", { cause }),
+    (error: unknown) => ({ error }),
+    (error: unknown) => new AggregateError([providerFailure(), error], "worker cleanup failed"),
+    (error: unknown) => new AggregateError([error, providerFailure()], "worker cleanup failed"),
+  ];
+  const paths = [
+    [],
+    ...wrappers.map((wrap) => [wrap]),
+    ...wrappers.flatMap((first) => wrappers.map((second) => [first, second])),
+  ];
+  for (const path of paths) {
+    const conflict = new Conflict("fixture");
+    const transported = createError(
+      structuredClone({ ...identifyError(conflict), message: conflict.message }),
+    );
+    await expectTerminalStop(path.reduce<unknown>((error, wrap) => wrap(error), transported));
+  }
 });
 
 it("retains closed ownership when async disposal also fails", async () => {
@@ -419,7 +519,7 @@ describe("terminal fallback diagnostics", () => {
       await run(capture, warn);
     } finally {
       await capture.flush();
-      await loggerTestApi.flushFileLogQueueForTests();
+      await flushLogger();
       capture.cleanup();
       loggingState.rawConsole = previous;
       setLoggerOverride(null);
@@ -434,7 +534,7 @@ describe("terminal fallback diagnostics", () => {
         timeoutPhase: "provider",
         providerStarted: true,
       }),
-    createAgentRunDirectAbortError,
+    () => createAgentRunDirectAbortError("rpc"),
   ])("does not replay a terminal timeout or direct abort", async (make) => {
     await expectTerminalStop(make());
   });
@@ -467,6 +567,39 @@ describe("terminal fallback diagnostics", () => {
         candidateProvider: "fixture-next",
         candidateModel: "fixture-model",
       });
+    });
+  });
+  it.each([
+    ["rpc", () => createAgentRunDirectAbortError("rpc")],
+    ["user-stop", () => createAgentRunDirectAbortError("user-stop")],
+    ["watchdog", () => createAgentRunDirectAbortError("watchdog")],
+    ["restart", () => createAgentRunRestartAbortError()],
+    ["superseded", () => createAgentRunSupersededAbortError()],
+    ["timeout", () => new DOMException("private cancellation detail", "TimeoutError")],
+    ["external_signal", () => new Error("private cancellation detail")],
+  ] as const)("retains safe caller abort provenance: %s", async (abortCause, makeReason) => {
+    await withStopDiagnostics(async (capture, warn) => {
+      const controller = new AbortController();
+      const error = new Error("private startup failure");
+      error.name = "CodexAppServerStartupError";
+      const run = vi.fn(async () => {
+        controller.abort(makeReason());
+        throw error;
+      });
+      await expectTerminalStop(error, { abortSignal: controller.signal }, run);
+      await capture.flush();
+      const records = capture.records.filter(
+        (record) => record.attributes?.event === "model_fallback_chain_stopped",
+      );
+      expect(records).toHaveLength(1);
+      expect(records[0]?.attributes).toMatchObject({
+        reason: "caller_signal_aborted",
+        abortCause,
+        errorName: "CodexAppServerStartupError",
+      });
+      expect(warn).toHaveBeenCalledOnce();
+      expect(String(warn.mock.calls[0]?.[0])).toContain(`abortCause=${abortCause}`);
+      expect(JSON.stringify([records, warn.mock.calls])).not.toContain("private");
     });
   });
   it("sanitizes compact stop diagnostics without exposing error details", async () => {

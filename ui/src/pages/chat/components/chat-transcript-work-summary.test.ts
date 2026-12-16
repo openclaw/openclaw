@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
+
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { wrapWebContent } from "../../../../../src/security/external-content.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
+import { openAIModel, openAIMessage, toolResult } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
@@ -54,44 +56,16 @@ it.each([false, true])(
   async (followEnd) => {
     const inlineCommands = await inlineCommandPresentation();
     const runId = "inline-trail-run";
+    const check = (id: string, command: string, timestamp: number) =>
+      openAIMessage([{ type: "toolCall", id, name: "exec", arguments: { command } }], timestamp, {
+        runId,
+      });
     const messages: unknown[] = [
       { role: "user", content: "Check the workspace", timestamp: 1_000 },
-      {
-        role: "assistant",
-        runId,
-        timestamp: 2_000,
-        content: [
-          { type: "toolCall", id: "first-check", name: "exec", arguments: { command: "npm test" } },
-        ],
-      },
-      {
-        role: "toolResult",
-        runId,
-        timestamp: 3_000,
-        toolCallId: "first-check",
-        toolName: "exec",
-        content: "All checks passed",
-      },
-      {
-        role: "assistant",
-        runId,
-        timestamp: 4_000,
-        phase: "commentary",
-        content: "Checking the next step.",
-      },
-      {
-        role: "assistant",
-        runId,
-        timestamp: 5_000,
-        content: [
-          {
-            type: "toolCall",
-            id: "second-check",
-            name: "exec",
-            arguments: { command: "npm run build" },
-          },
-        ],
-      },
+      check("first-check", "npm test", 2_000),
+      toolResult("first-check", "exec", "All checks passed", 3_000, { runId }),
+      openAIMessage("Checking the next step.", 4_000, { runId, phase: "commentary" }),
+      check("second-check", "npm run build", 5_000),
     ];
     const props = threadProps("pane-inline-fold", "agent:main:dashboard:inline-fold", messages, {
       runId,
@@ -149,21 +123,8 @@ it.each([false, true])(
     props.runWorking = false;
     props.messages = [
       ...messages,
-      {
-        role: "toolResult",
-        runId,
-        timestamp: 6_000,
-        toolCallId: "second-check",
-        toolName: "exec",
-        content: "Build passed",
-      },
-      {
-        role: "assistant",
-        runId,
-        timestamp: 7_000,
-        phase: "final_answer",
-        content: "Workspace verified.",
-      },
+      toolResult("second-check", "exec", "Build passed", 6_000, { runId }),
+      openAIMessage("Workspace verified.", 7_000, { runId, phase: "final_answer" }),
     ];
     draw();
     const toggle = () => container.querySelector<HTMLButtonElement>(".chat-work-group > button");
@@ -197,7 +158,6 @@ it.each([false, true])(
       follower.toggle().click();
       draw();
       reopened.render();
-      // An explicit toggle in any pane is shared by every pane of the session.
       await waitForSolid(() => {
         expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
         expect(reopened.toggle().getAttribute("aria-expanded")).toBe("true");
@@ -219,6 +179,7 @@ it.each([false, true])(
       ...Array.from({ length: 300 }, (_, index) => [
         entry(`step-${index}`, index * 2 + 2, {
           role: "assistant",
+          ...openAIModel,
           phase: "commentary",
           stopReason: "toolUse",
           content: [
@@ -240,6 +201,7 @@ it.each([false, true])(
       ]).flat(),
       entry("long-answer", 602, {
         role: "assistant",
+        ...openAIModel,
         phase: "final_answer",
         stopReason: "stop",
         content: "Workspace checked",
@@ -253,14 +215,8 @@ it.each([false, true])(
           ? longMessages
           : [
               { role: "user", content: "Inspect the workspace", timestamp: 1_000 },
-              {
-                role: "toolResult",
-                toolCallId: "work-focus-read",
-                toolName: "read",
-                content: "Read complete",
-                timestamp: 2_000,
-              },
-              { role: "assistant", content: "Workspace checked", timestamp: 3_000 },
+              toolResult("work-focus-read", "read", "Read complete", 2_000),
+              openAIMessage("Workspace checked", 3_000),
             ],
       ),
       showToolCalls: true,
@@ -307,7 +263,6 @@ it.each([false, true])(
   },
 );
 
-// Short rows in a tall viewport keep every reply inside the virtualized window.
 async function renderTallTranscript(name: string, messages: unknown[]) {
   transcriptDomState.measuredRowHeight = 20;
   transcriptDomState.detachedRowHeight = 20;
@@ -347,7 +302,7 @@ const run = (runId: string) => ({ __openclaw: { runId } });
 it("shows every run's reply below completed work when completions arrive without user input", async () => {
   const container = await renderTallTranscript("work-runs", [
     { role: "user", content: "Start two subagents", timestamp: 1_000 },
-    { role: "assistant", content: "Spawning both.", timestamp: 1_500, ...run("run-user") },
+    openAIMessage("Spawning both.", 1_500, { ...run("run-user"), phase: "commentary" }),
     {
       role: "toolResult",
       toolCallId: "work-runs-spawn",
@@ -356,10 +311,10 @@ it("shows every run's reply below completed work when completions arrive without
       timestamp: 2_000,
       ...run("run-user"),
     },
-    { role: "assistant", content: "Both started.", timestamp: 3_000, ...run("run-user") },
-    { role: "assistant", content: "Child A finished.", timestamp: 4_000, ...run("announce:a") },
-    { role: "assistant", content: "Child B finished.", timestamp: 5_000, ...run("announce:b") },
-    { role: "assistant", content: "All settled.", timestamp: 6_000, ...run("announce:settle") },
+    openAIMessage("Both started.", 3_000, run("run-user")),
+    openAIMessage("Child A finished.", 4_000, run("announce:a")),
+    openAIMessage("Child B finished.", 5_000, run("announce:b")),
+    openAIMessage("All settled.", 6_000, run("announce:settle")),
   ]);
   const text = container.textContent ?? "";
   for (const reply of ["Both started.", "Child A finished.", "Child B finished.", "All settled."]) {
@@ -377,9 +332,10 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
   };
   const container = await renderTallTranscript("work-sources", [
     { role: "user", content: "Start two subagents", timestamp: 1_000 },
-    { role: "assistant", content: "Child A finished.", timestamp: 2_000, ...run("announce:a") },
+    openAIMessage("Child A finished.", 2_000, run("announce:a")),
     {
       role: "assistant",
+      ...openAIModel,
       content: [{ type: "toolCall", id: "search", name: "web_search", arguments: {} }],
       timestamp: 3_000,
       ...run("announce:b"),
@@ -395,6 +351,7 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
     },
     {
       role: "assistant",
+      ...openAIModel,
       content: `Child B cited the [article](${url}).`,
       stopReason: "stop",
       timestamp: 4_000,
@@ -402,6 +359,5 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
     },
   ]);
   expect(container.textContent).toContain("Child A finished.");
-  // The search result sits in the rollup above both replies; the citing reply keeps its card.
   await waitForSolid(() => expect(container.querySelector(".chat-source-card")).not.toBeNull());
 });

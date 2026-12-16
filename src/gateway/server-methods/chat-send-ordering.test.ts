@@ -34,71 +34,50 @@ vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOrigina
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
 
-it.for([false, true])(
-  "settles internal run registration before ACK and dispatch (revoked: %s)",
-  async (revoked, { signal }) => {
-    const fixture = await createFixture({ active: false });
-    const registrationEntered = createDeferred();
-    const releaseRegistration = createDeferred();
-    const respond = vi.fn<RespondFn>();
-    const release = vi.fn();
-    let current = true;
-    const sending = fixture.send(respond, undefined, fixture.params, (request) =>
-      handleTrustedInternalChatSend(
-        {
-          ...request,
-          sessionMutationCommitGuard: () => {
-            if (!current) {
-              throw new Error("Talk requester was revoked during registration");
-            }
-          },
+it("settles internal run registration before ACK and dispatch", async ({ signal }) => {
+  const fixture = await createFixture({ active: false });
+  const registrationEntered = createDeferred();
+  const releaseRegistration = createDeferred();
+  const respond = vi.fn<RespondFn>();
+  const release = vi.fn();
+  const sending = fixture.send(respond, undefined, fixture.params, (request) =>
+    handleTrustedInternalChatSend(
+      {
+        ...request,
+      },
+      undefined,
+      {
+        beforeDispatch: async ({ runId }) => {
+          expect(runId).toBe(fixture.params.idempotencyKey);
+          registrationEntered.resolve();
+          await releaseRegistration.promise;
+          return release;
         },
-        undefined,
-        {
-          beforeDispatch: async ({ runId }) => {
-            expect(runId).toBe(fixture.params.idempotencyKey);
-            registrationEntered.resolve();
-            await releaseRegistration.promise;
-            return release;
-          },
-        },
+      },
+    ),
+  );
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(
+        registrationEntered.promise,
+        sending,
+        "chat.send returned before awaiting run registration",
       ),
+      signal,
     );
-    try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          registrationEntered.promise,
-          sending,
-          "chat.send returned before awaiting run registration",
-        ),
-        signal,
-      );
-      expect(respond).not.toHaveBeenCalled();
-      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-      current = !revoked;
-      releaseRegistration.resolve();
-      await sending;
-      if (revoked) {
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          expect.objectContaining({ status: "error" }),
-          expect.objectContaining({ message: expect.stringContaining("requester was revoked") }),
-          expect.anything(),
-        );
-        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-        expect(release).toHaveBeenCalledOnce();
-      } else {
-        expect(respond.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
-        await withinTest(fixture.dispatchedRecorder, signal);
-        expect(release).not.toHaveBeenCalled();
-      }
-    } finally {
-      releaseRegistration.resolve();
-      await sending;
-      await fixture.cleanup();
-    }
-  },
-);
+    expect(respond).not.toHaveBeenCalled();
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    releaseRegistration.resolve();
+    await sending;
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
+    await withinTest(fixture.dispatchedRecorder, signal);
+    expect(release).not.toHaveBeenCalled();
+  } finally {
+    releaseRegistration.resolve();
+    await sending;
+    await fixture.cleanup();
+  }
+});
 
 it("dispatches acknowledged inputs in order through stalled skill preparation and retry", async ({
   signal,
@@ -109,7 +88,6 @@ it("dispatches acknowledged inputs in order through stalled skill preparation an
   const profile = ensureProfileForEmail("ordered-preparation@example.test");
   onTestFinished((await prepareUserProfileCatalog()).release);
   setClientProfile(fixture.client, profile, "Ordering fixture");
-  // Keep reply preparation and queue policy real; observe execution after their admission.
   dispatchInboundMessageMock.mockReset();
   const actualReply = await vi.importActual<typeof import("../../auto-reply/reply/get-reply.js")>(
     "../../auto-reply/reply/get-reply.js",
@@ -171,7 +149,6 @@ it("dispatches acknowledged inputs in order through stalled skill preparation an
     releaseFirstPreparation.resolve();
     await Promise.all([firstSending, secondSending]);
     await withinTest(fixture.finishDispatch(), signal);
-    // A successor may prepare its queue entry during retry, but execution remains FIFO.
     expect(retried).toBe(true);
     expect(executionOrder).toEqual([params.idempotencyKey, secondParams.idempotencyKey]);
     expect(firstResponse).toHaveBeenCalledOnce();

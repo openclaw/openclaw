@@ -15,7 +15,6 @@ export function registerRecordedInferenceAccessTests(): void {
         profileSnapshot,
         provisionOperationId: "provision-" + environmentId,
       });
-      // Reconfiguring a profile must never change an already recorded inference choice.
       support.testState.config.cloudWorkers = {
         profiles: {
           "named-device": {

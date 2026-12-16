@@ -1,4 +1,3 @@
-// Home isolation tests validate HOME, state directory, and outbound telemetry isolation.
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createConfigIO } from "../src/config/config.js";
@@ -17,7 +16,6 @@ describe("shared test setup home isolation", () => {
   });
 
   it("keeps update reports off the production receiver when a case emulates production", async () => {
-    // Clearing the runner markers disables the sender's own test guard, as some suites do.
     vi.stubEnv("VITEST", undefined);
     vi.stubEnv("NODE_ENV", "production");
     const requests = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
@@ -41,7 +39,6 @@ describe("shared test setup home isolation", () => {
         finishedAtMs: 1,
         downtimeMs: null,
       });
-      // CI suppression is cleared so the policy allows sending, as on a developer machine.
       await sendUpdateResultTelemetry(payload!, { env: { ...process.env, CI: undefined } });
       const hosts = requests.mock.calls.map(
         ([input]) => new URL(input instanceof Request ? input.url : input.toString()).hostname,

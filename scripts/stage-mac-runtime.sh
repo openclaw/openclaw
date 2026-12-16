@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# Called after the canonical source build, before the app is signed. The npm
-# artifact is only an installation source; trim development files before sealing.
-# Type-only metadata belongs to the public SDK artifact.
+
+
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DESTINATION="$1"
 shift
@@ -12,8 +12,8 @@ case "${OPENCLAW_MAC_SIGNING_VARIANT:-standard}" in
   standard|elevation-host) ;;
   *) echo "ERROR: Unknown Mac signing variant" >&2; exit 1 ;;
 esac
-# Scratch follows the caller's temp volume; only installed payloads need to
-# share the destination volume so publishing remains a rename, not a copy.
+
+
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-mac-runtime.XXXXXX")"
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p "$(dirname "$DESTINATION")"
@@ -27,10 +27,10 @@ while IFS= read -r plugin; do
 done < <(node -e 'for (const id of require(process.argv[1]).pluginIds) console.log(id)' "$SCRATCH/plugins.json")
 node -e 'const p = require(process.argv[1]); console.error(p.releaseTag ? `Release ${p.releaseTag}: official plugins remain external` : `Staging official plugins ${p.pluginIds.join(", ")} (all-plugin estimate: ${p.allPluginBytes} bytes)`)' "$SCRATCH/plugins.json"
 
-# Lifecycle hooks must never see operator config, credentials, or state;
-# installer main discovers launchd by UID even with a new HOME.
-# Use the build's pinned pnpm packer, not the host npm's expanding file globs.
-# Forward only its existing phase budgets; the packager owns defaults/validation.
+
+
+
+
 TARBALL="$(env -i HOME="$SCRATCH/home" PATH="$PATH" TMPDIR="$SCRATCH" \
   OPENCLAW_DOCKER_PACKAGE_INVENTORY_TIMEOUT_MS="${OPENCLAW_DOCKER_PACKAGE_INVENTORY_TIMEOUT_MS:-}" \
   OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS="${OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS:-}" \
@@ -42,9 +42,9 @@ TARBALL="$(env -i HOME="$SCRATCH/home" PATH="$PATH" TMPDIR="$SCRATCH" \
 for arch in "$@"; do
   case "$arch" in arm64|x86_64) ;; *) echo "ERROR: Unsupported Mac runtime architecture: $arch" >&2; exit 1 ;; esac
 done
-# Node and npm exist only in scratch. npm selects optional packages for one CPU
-# per install, even with --force. Lifecycle hooks also load native code, so each
-# installation needs a matching build-time Node executable.
+
+
+
 env -i HOME="$SCRATCH/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
   TMPDIR="$SCRATCH" OPENCLAW_INSTALL_CLI_SH_NO_RUN=1 npm_config_os=darwin \
   OPENCLAW_NODE_VERSION="${OPENCLAW_NODE_VERSION:-}" \
@@ -71,10 +71,20 @@ env -i HOME="$SCRATCH/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
 for arch in "$@"; do
 node "$ROOT_DIR/scripts/lib/desktop-runtime-plugins.mjs" stamp \
   "$STAGE/installed-$arch/lib/node_modules/openclaw" "$SCRATCH/plugins.json"
-node - "$STAGE/installed-$arch/lib/node_modules/openclaw" "$arch" <<'JS'
+node - "$STAGE/installed-$arch/lib/node_modules/openclaw" "$arch" "$SCRATCH/plugins.json" <<'JS'
 const fs = require("node:fs");
 const path = require("node:path");
-const archs = process.argv[3].split(" ").map(arch => arch === "x86_64" ? "x64" : arch);
+const [root, arch, planFile] = process.argv.slice(2);
+const cpu = arch === "x86_64" ? "x64" : arch;
+const omittedDirectories = new Set();
+if (JSON.parse(fs.readFileSync(planFile, "utf8")).pluginIds.includes("codex")) {
+  // Only the Codex TUI uses the voice helper, whose published Mach-O carries
+  // Bazel build-tree rpaths. Match only the two npm layouts in this private install.
+  const target = arch === "x86_64" ? "x86_64-apple-darwin" : "aarch64-apple-darwin";
+  const voice = `@openai/codex-darwin-${cpu}/vendor/${target}/codex-resources/voice`;
+  omittedDirectories.add(path.join(root, "node_modules", voice));
+  omittedDirectories.add(path.join(root, "node_modules/@openai/codex/node_modules", voice));
+}
 function supports(values, target) {
   return !Array.isArray(values) || (!values.includes(`!${target}`) &&
     (!values.some(value => !value.startsWith("!")) || values.includes(target) || values.includes("any")));
@@ -84,7 +94,7 @@ function visit(dir, packageDirectory = false) {
     const manifest = path.join(dir, "package.json");
     if (fs.existsSync(manifest)) {
       const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
-      if (!supports(pkg.os, "darwin") || !archs.some(arch => supports(pkg.cpu, arch))) {
+      if (!supports(pkg.os, "darwin") || !supports(pkg.cpu, cpu)) {
         fs.rmSync(dir, { recursive: true }); return;
       }
       if (pkg.name === "npm") {
@@ -100,6 +110,7 @@ function visit(dir, packageDirectory = false) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const child = path.join(dir, entry.name);
+    if (omittedDirectories.has(child)) { fs.rmSync(child, { recursive: true }); continue; }
     // Executables are invoked explicitly with Bun. Do not retain npm's Node
     // shebang launchers, especially links to removed platform packages.
     const inModules = path.basename(dir) === "node_modules";
@@ -113,7 +124,7 @@ function visit(dir, packageDirectory = false) {
     }
   }
 }
-visit(process.argv[2]);
+visit(root);
 JS
   node "$ROOT_DIR/scripts/lib/desktop-runtime-prune.mjs" "$STAGE/installed-$arch/lib/node_modules"
 
@@ -136,7 +147,7 @@ for arch in "$@"; do bun_archs+=("${arch/x86_64/x64}"); done
 sqlite_arch="$1"
 [[ "$#" -eq 1 ]] || sqlite_arch=universal
 /bin/bash "$ROOT_DIR/scripts/build-mac-sqlite.sh" "$sqlite_arch" "$STAGE/runtime"
-# Execute after relocation so absolute wrappers or links cannot hide mistakes.
+
 for arch in "$@"; do
   if /usr/bin/arch -"$arch" /usr/bin/true 2>/dev/null; then
     env -i HOME="$SCRATCH/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$SCRATCH" \

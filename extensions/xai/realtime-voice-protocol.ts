@@ -11,10 +11,8 @@ import {
   toOpenAICompatibleRealtimeAudioFormat,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
-  XAI_REALTIME_DEFAULT_PREFIX_PADDING_MS,
-  XAI_REALTIME_DEFAULT_SILENCE_DURATION_MS,
-  XAI_REALTIME_DEFAULT_VAD_THRESHOLD,
   XAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS,
   type XaiRealtimeSessionUpdate,
@@ -122,8 +120,6 @@ export abstract class XaiRealtimeVoiceProtocol {
     const hasLegacyPlayback =
       this.markQueue.length > 0 ||
       (reason === "barge-in" && (this.responseActive || options?.audioPlaybackActive === true));
-    // Timestamp/mark-only transports retain their shipped clock contract;
-    // an empty native snapshot means all prior audio was already heard.
     const playbackState: readonly RealtimeVoicePlaybackItem[] = this.config.getPlaybackState
       ? this.config.getPlaybackState()
       : item && hasLegacyPlayback
@@ -139,8 +135,6 @@ export abstract class XaiRealtimeVoiceProtocol {
     if (this.responseActive || this.responseCreateInFlight) {
       this.responseCancelInFlight = true;
     }
-    // xAI requires manual cancellation before truncating even completed playback.
-    // Only active generation has a later response.done; VAD owns its cancellation.
     if (cancelResponse) {
       this.sendEvent({ type: "response.cancel" }, `reason=${reason}`);
     }
@@ -155,9 +149,7 @@ export abstract class XaiRealtimeVoiceProtocol {
         `reason=${reason} audioEndMs=${playbackItem.audioEndMs}`,
       );
     }
-    // The sink can request replacement generation when cleared; trim its history first.
     this.config.onClearAudio("barge-in");
-    // Server VAD owns its next response; only a host interruption drains this gate.
     if (reason === "barge-in") {
       this.flushPendingResponseCreate();
     }
@@ -165,18 +157,19 @@ export abstract class XaiRealtimeVoiceProtocol {
 
   protected buildSessionUpdate(): XaiRealtimeSessionUpdate {
     const cfg = this.config;
+    const { voice, turnDetection } = XAI_REALTIME_CONVERSATION_DEFAULTS;
     const format = toOpenAICompatibleRealtimeAudioFormat(this.audioFormat);
     return {
       type: "session.update",
       session: {
         instructions: cfg.instructions,
-        voice: cfg.voice ?? "eve",
+        voice: cfg.voice ?? voice,
         output_modalities: ["audio"],
         turn_detection: {
           type: "server_vad",
-          threshold: cfg.vadThreshold ?? XAI_REALTIME_DEFAULT_VAD_THRESHOLD,
-          prefix_padding_ms: cfg.prefixPaddingMs ?? XAI_REALTIME_DEFAULT_PREFIX_PADDING_MS,
-          silence_duration_ms: cfg.silenceDurationMs ?? XAI_REALTIME_DEFAULT_SILENCE_DURATION_MS,
+          threshold: cfg.vadThreshold ?? turnDetection.threshold,
+          prefix_padding_ms: cfg.prefixPaddingMs ?? turnDetection.prefixPaddingMs,
+          silence_duration_ms: cfg.silenceDurationMs ?? turnDetection.silenceDurationMs,
         },
         audio: {
           input: {
@@ -245,8 +238,6 @@ export abstract class XaiRealtimeVoiceProtocol {
     dedupeKey: string;
     reason: string;
   }): void {
-    // xAI pauses until every function call receives an output. Treat rejection as
-    // terminal and dedupe it before sending so replay cannot complete the call twice.
     this.deliveredToolCallKeys.add(params.dedupeKey);
     this.config.onEvent?.({
       direction: "server",
@@ -258,8 +249,6 @@ export abstract class XaiRealtimeVoiceProtocol {
   }
 
   protected requestResponseCreate(): void {
-    // xAI requires every parallel function output before one response.create, and
-    // relay playback must drain before the next response starts.
     if (
       this.responseActive ||
       this.responseCreateInFlight ||
@@ -300,8 +289,6 @@ export abstract class XaiRealtimeVoiceProtocol {
   }
 
   protected createPlaybackMark(): string {
-    // Playback marks gate the next response. Dropping one would invent an
-    // acknowledgement, so fail before delivering audio that cannot be tracked.
     if (this.markQueue.length >= XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS) {
       throw new XaiRealtimePlaybackMarkOverflowError(
         `xAI realtime voice playback mark limit exceeded (${XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS})`,

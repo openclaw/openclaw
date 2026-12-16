@@ -273,6 +273,14 @@ read_pr_observation() {
   read_pr_view_json "$1" "number,url,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"
 }
 
+pr_identity_json() {
+  local projection="$1"
+  shift
+  # Profile names can differ across REST/GraphQL and retained observations.
+  # Ignore that display field without changing other identity facts or evidence.
+  jq "$@" "del(.headRepositoryOwner.name) | $projection"
+}
+
 use_pr_observation() {
   local pr="$1" observation="$2" repository_url
   repository_url=$(printf '%s\n' "$observation" | jq -er --argjson pr "$pr" '
@@ -366,7 +374,7 @@ resolve_contributor_coauthor_email() {
 common_repo_root() {
   if command -v repo_root >/dev/null 2>&1; then
     repo_root
-    return
+    return "$?"
   fi
 
   local base_dir
@@ -555,6 +563,18 @@ has_worktree_merge_output() {
 
 require_worktree_cleanup_evidence() (
   local path="$1" pr="${2:-}"
+  # Retention survives missing captures and reaches GC, stale provisioning and removal.
+  if [ -n "$pr" ] || pr=$(pr_number_from_worktree_dir "$path"); then
+    merge_outcome_load_local "$pr" || {
+      echo "Preserving $path: invalid retained merge outcome; reconcile the earlier request manually before cleanup." >&2
+      return 1
+    }
+    if [ -n "$MERGE_OUTCOME_OID" ] &&
+      [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+      echo "Preserving $path: explicit merge resource retention; cleanup is not authorized." >&2
+      return 1
+    fi
+  fi
   has_worktree_merge_output "$path" || return 0
   # Keep loader state separate from an uninterrupted merge's live outcome owner.
   # Even an empty capture can be the only evidence of an earlier dispatch.
@@ -720,6 +740,7 @@ delete_local_branch_if_safe() {
 }
 
 cleanup_pr_worktree() {
+  PR_WORKTREE_CLEANUP_REMOVED=false
   local path="$1" pr branch retained=""
   # Preserve the uninterrupted merge's live receipt while validating cleanup proof.
   local MERGE_OUTCOME_REF="" MERGE_OUTCOME_OID="" MERGE_OUTCOME_RECORD=""
@@ -732,6 +753,8 @@ cleanup_pr_worktree() {
   remove_worktree_if_present "$path" || return $?
   # Refusal or incomplete removal preserves the branches with the worktree.
   [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+  # Report this completed effect even if the following branch cleanup fails.
+  PR_WORKTREE_CLEANUP_REMOVED=true
   for branch in "temp/pr-$pr" "pr-$pr" "pr-$pr-prep"; do
     delete_local_branch_if_safe "$branch" "$retained" || return $?
   done

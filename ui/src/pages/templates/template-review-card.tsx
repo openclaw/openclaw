@@ -4,13 +4,14 @@ import type {
 } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { TEMPLATE_SCRIPTS } from "../../../../src/templates/manifest-contract.ts";
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
+import { createSessionAutomationSchedule } from "../../lib/cron/session-automation-schedule-loader.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { TemplateArtwork } from "../agents-home/template-artwork.tsx";
-import { agentDocuments, fileRole } from "../agents-home/template-workspace-file-roles.ts";
 import "../../styles/templates-catalog.css";
-import { createSessionAutomationSchedule } from "../chat/components/session-automation-schedule-loader.ts";
+import { agentDocuments, fileRole } from "../agents-home/template-workspace-file-roles.ts";
 import { TemplateItemDetails } from "./creator-item-details.tsx";
 import type { TemplatePackagePreview } from "./creator-publication.ts";
 import "../../components/tooltip.ts";
@@ -22,17 +23,17 @@ export type TemplateReviewData = Pick<
   files: Array<{ path: string; content?: string; workspacePaths?: string[] }>;
   iconUrl?: string;
 };
-type Kind = TemplateDraftReviewItem["kind"];
+type Kind = TemplateDraftReviewItem["kind"] | "script";
 type ReviewEntry = TemplateDraftReviewItem & { fileIcon?: IconName; contentUnavailable?: boolean };
 const sections: Array<{ kind: Kind; key: string; icon: IconName }> = [
   { kind: "file", key: "workspaceFiles", icon: "fileText" },
-  { kind: "skill", key: "skills", icon: "book" },
+  { kind: "script", key: "scripts", icon: "terminal" },
+  { kind: "skill", key: "skills", icon: "sparkles" },
   { kind: "plugin", key: "plugins", icon: "plug" },
   { kind: "mcp", key: "mcpServers", icon: "server" },
   { kind: "automation", key: "automations", icon: "clock" },
 ];
 
-/** Navigation is local presentation over the exact reviewed archive. It never edits the package. */
 export function TemplateReviewCard(props: {
   review: TemplateReviewData;
   byline?: string;
@@ -46,9 +47,17 @@ export function TemplateReviewCard(props: {
   const [allFiles, setAllFiles] = createSignal(false);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const schedule = createSessionAutomationSchedule();
-  const fileEntries = (archive: boolean): ReviewEntry[] =>
-    review().files.flatMap((file) =>
-      (archive ? [file.path] : (file.workspacePaths ?? [])).map((label) => ({
+  const fileEntries = (kind: "file" | "script" | "workspace"): ReviewEntry[] =>
+    review().files.flatMap((file) => {
+      const archive = kind !== "workspace";
+      const prefix = TEMPLATE_SCRIPTS + "/";
+      const script =
+        "publisher" in review() && !file.workspacePaths?.length && file.path.startsWith(prefix);
+      if (archive && script !== (kind === "script")) {
+        return [];
+      }
+      const archiveName = kind === "script" ? file.path.slice(prefix.length) : file.path;
+      return (archive ? [archiveName] : (file.workspacePaths ?? [])).map((label) => ({
         id: label,
         kind: "file",
         included: true,
@@ -58,11 +67,11 @@ export function TemplateReviewCard(props: {
         fileIcon: fileRole(
           archive ? (file.workspacePaths?.find((name) => agentDocuments.has(name)) ?? "") : label,
         )[0],
-      })),
-    );
+      }));
+    });
   const entries = (kind: Kind): ReviewEntry[] =>
-    kind === "file"
-      ? fileEntries(true)
+    kind === "file" || kind === "script"
+      ? fileEntries(kind)
       : review().items.filter((item) => item.kind === kind && item.included);
   const label = () =>
     t("templatesDraft." + sections.find((section) => section.kind === category())?.key);
@@ -91,7 +100,8 @@ export function TemplateReviewCard(props: {
       ?.replace(/^#+\s*/, "");
   };
   const categoryEntries = createMemo(() => {
-    const items = category() === "file" && !allFiles() ? fileEntries(false) : entries(category()!);
+    const items =
+      category() === "file" && !allFiles() ? fileEntries("workspace") : entries(category()!);
     return category() === "file" && !allFiles()
       ? [
           "SOUL.md",
@@ -146,7 +156,7 @@ export function TemplateReviewCard(props: {
         <Show
           when={category()}
           fallback={
-            <span class="template-package-art template-creator__art">
+            <span class="template-art template-package-art template-creator__art">
               <TemplateArtwork src={review().iconUrl} />
             </span>
           }
@@ -184,13 +194,13 @@ export function TemplateReviewCard(props: {
             <div class="template-creator__contents">
               <For each={sections}>
                 {(section) => (
-                  <Show when={section.kind === "file" || entries(section.kind).length > 0}>
+                  <Show when={entries(section.kind).length > 0}>
                     <button
                       type="button"
-                      class="template-package-row template-creator__row"
+                      class="row template-package-row template-creator__row"
                       onClick={() => setCategory(section.kind)}
                     >
-                      <span class="template-creator__row-icon">
+                      <span class="template-art template-creator__row-icon">
                         <Icon name={section.icon} />
                       </span>
                       <span>
@@ -198,7 +208,7 @@ export function TemplateReviewCard(props: {
                         <small>
                           {entries(section.kind)
                             .map((item) => item.label)
-                            .join(", ") || t("templatesDraft.emptyContents")}
+                            .join(", ")}
                         </small>
                       </span>
                       <span class="template-package-count template-creator__count">
@@ -216,21 +226,21 @@ export function TemplateReviewCard(props: {
             when={selected()}
             fallback={
               <div class="template-creator__category">
-                <span class="template-creator__category-icon">
+                <span class="template-art template-creator__category-icon">
                   <Icon name={currentSection().icon} />
                 </span>
                 <p class="template-creator__hint">{hint()}</p>
-                <div class="template-creator__contents">
+                <div class="template-creator__contents stack">
                   <For each={categoryEntries()} keyed={(item) => item.id}>
                     {(item) => (
                       <button
                         type="button"
-                        class="template-package-row template-creator__row"
+                        class="row template-package-row template-creator__row"
                         aria-label={item().label}
                         onClick={() => setSelectedId(item().id)}
                       >
                         <Show when={category() === "file"}>
-                          <span class="template-creator__row-icon">
+                          <span class="template-art template-creator__row-icon">
                             <Icon name={item().fileIcon!} />
                           </span>
                         </Show>
@@ -247,10 +257,10 @@ export function TemplateReviewCard(props: {
                   <Show when={category() === "file" && !allFiles()}>
                     <button
                       type="button"
-                      class="template-package-row template-creator__row"
+                      class="row template-package-row template-creator__row"
                       onClick={() => setAllFiles(true)}
                     >
-                      <span class="template-creator__row-icon">
+                      <span class="template-art template-creator__row-icon">
                         <Icon name="folder" />
                       </span>
                       <span>

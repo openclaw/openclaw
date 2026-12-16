@@ -1,17 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
-# Notarize a macOS artifact (zip/dmg/pkg) and optionally staple the app bundle.
-#
-# Usage:
-#   STAPLE_APP_PATH=dist/OpenClaw.app scripts/notarize-mac-artifact.sh <artifact>
-#
-# Auth (pick one):
-#   NOTARYTOOL_PROFILE   keychain profile created via `xcrun notarytool store-credentials`
-#   NOTARYTOOL_KEY       path to App Store Connect API key (.p8)
-#   NOTARYTOOL_KEY_ID    API key ID
-#   NOTARYTOOL_ISSUER    API issuer ID
-#   NOTARY_RESULT_FILE   optional mode-0600 JSON result path
+
+
+
+
+
+
+
+
+
+
+
 
 ARTIFACT=""
 SUBMISSION_FILE=""
@@ -153,7 +153,7 @@ retry_notarization() {
   local phase="$1" started now elapsed remaining timeout delay=5 attempts=0 history_pending=0 history_result candidate variant tag source_ref upload_name
   local id_pattern='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
   if [[ "$phase" == "submit" ]]; then
-    # Parallel release variants all use app.zip; bind Apple's history name to the bytes.
+
     upload_name="$artifact_sha-$(basename "$ARTIFACT")"
     notary_upload_dir="$(mktemp -d "$(dirname "$ARTIFACT")/.notary-upload.XXXXXX")"
     ln "$ARTIFACT" "$notary_upload_dir/$upload_name"
@@ -173,7 +173,7 @@ retry_notarization() {
         [[ -z "$notary_id" ]] || return 0
         history_pending=1
       fi
-      # A failed history lookup cannot prove that the previous upload was absent.
+
       now="$(date +%s)"
       if history_result="$(xcrun notarytool history "${auth_args[@]}" --output-format json)" &&
         candidate="$(jq -cs --arg name "$upload_name" --arg pattern "$id_pattern" --argjson now "$now" --argjson started "$started" '
@@ -235,7 +235,7 @@ else
     retry_notarization submit
     checkpoint="$(jq -n --arg name "$(basename "$ARTIFACT")" --arg sha "$artifact_sha" --arg id "$notary_id" \
       '{version: 1, artifactName: $name, artifactSha256: $sha, submissionId: $id}')"
-    # Persist before waiting: a transport failure must never create a second submission.
+
     write_json "$SUBMISSION_FILE" "$checkpoint"
   fi
   notary_id="$(jq -r .submissionId <<<"$checkpoint")"
@@ -265,8 +265,8 @@ case "$ARTIFACT" in
     echo "📌 Stapling artifact: $ARTIFACT"
     if [[ -n "$SUBMISSION_FILE" ]]; then
       if [[ "$artifact_sha" != "$(jq -r '.stapledSha256 // empty' <<<"$checkpoint")" ]]; then
-        # Staple a copy, then record its hash before replacement so interruption
-        # accepts either known version, never arbitrary post-submission changes.
+
+
         staple_dir="$(mktemp -d "$(dirname "$ARTIFACT")/.notary-staple.XXXXXX")"
         staple_artifact="$staple_dir/$(basename "$ARTIFACT")"
         cp -p "$ARTIFACT" "$staple_artifact"

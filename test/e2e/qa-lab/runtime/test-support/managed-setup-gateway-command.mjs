@@ -1,5 +1,4 @@
 import { spawn, execFile } from "node:child_process";
-// Container transport for the real built Gateway command; no admission/runtime substitution.
 import fs from "node:fs/promises";
 import { promisify } from "node:util";
 import { managedSetupPodmanEnv } from "./managed-setup-podman.mjs";

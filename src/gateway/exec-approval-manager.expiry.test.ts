@@ -144,7 +144,6 @@ describe("ExecApprovalManager timeout expiry publication", () => {
     const decisionSettled = vi.fn();
     void decision.then(decisionSettled, () => undefined);
     void observation.catch(() => undefined);
-    // Completion can re-arm a pending deadline; only its latest host wake is live.
     const deadlines = () => [
       ...new Map(
         timers.filter(({ delayMs }) => delayMs !== 15_000).map((wake) => [wake.atMs, wake]),
@@ -321,7 +320,6 @@ describe("ExecApprovalManager timeout expiry publication", () => {
         await rename(replacement, databaseOptions.path);
         expect((await stat(databaseOptions.path)).ino).not.toBe(original.ino);
       }
-      // A wall-clock rollback leaves a legitimate same-owner verdict possible.
       clock.mockReturnValue(record.createdAtMs + 500);
       let observed: operatorApprovalStore.OperatorApprovalRecord | undefined;
       if (operation === "reconcile") {

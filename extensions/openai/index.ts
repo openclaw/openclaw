@@ -35,7 +35,7 @@ export default definePluginEntry({
         const pluginConfig =
           runtimePluginConfig ??
           (ctx.config ? undefined : (api.pluginConfig as Record<string, unknown>));
-        return resolveGpt5SystemPromptContribution({
+        const contribution = resolveGpt5SystemPromptContribution({
           config: ctx.config,
           legacyPluginConfig: {
             personality: resolveGpt5PromptOverlayMode(undefined, pluginConfig),
@@ -43,6 +43,18 @@ export default definePluginEntry({
           modelId: ctx.modelId,
           trigger: ctx.trigger,
         });
+        if (!contribution || !ctx.profilePromptOrigins) {
+          return contribution;
+        }
+        return {
+          ...(ctx.profilePromptOrigins.instructions === "openclaw/gpt-5"
+            ? { stablePrefix: contribution.stablePrefix }
+            : {}),
+          sectionOverrides:
+            ctx.profilePromptOrigins.sectionReplacements?.interaction_style === "openclaw/gpt-5"
+              ? contribution.sectionOverrides
+              : {},
+        };
       },
     });
     api.registerEmbeddingProvider(openAiMemoryEmbeddingProviderAdapter);
@@ -65,7 +77,7 @@ export default definePluginEntry({
           path: OPENAI_QUICKSILVER_OFFER_PATH,
           auth: "plugin",
           match: "exact",
-          handler: quicksilverSession.handler,
+          handler: quicksilverSession.bindHandler(context),
         });
         api.lifecycle.registerRuntimeLifecycle({
           id: "openai-quicksilver-realtime-browser-session",

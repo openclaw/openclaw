@@ -26,7 +26,7 @@ beforeEach(() => {
 
 async function executeWithBlockReply(
   onBlockReply: (payload: ReplyPayload) => Promise<void>,
-  options: { payload?: ReplyPayload; afterReply?: () => void; final?: ReplyPayload[] } = {},
+  options: { payload?: ReplyPayload; afterReply?: () => void; final?: ReplyPayload[] },
 ) {
   const decision: { allowed?: boolean; error?: unknown } = {};
   state.runWithModelFallbackMock.mockImplementationOnce(async (params: DeliveryFallbackParams) => {
@@ -100,7 +100,6 @@ it.each(["after-success", "transport-serialization"])(
       },
     });
     expect(delivered).toEqual(failure === "after-success" ? ["Answer"] : []);
-    // Unclassified transport errors retain ambiguous-send custody, even without success.
     expect(fallback).toMatchObject({
       allowed: false,
       error:

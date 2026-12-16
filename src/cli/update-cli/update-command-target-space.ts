@@ -1,8 +1,8 @@
-/** The target phase's snapshot-space check, which runs before the update changes anything. */
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { resolveGitReleasePrefix, servingGitReleaseSlot } from "../../infra/git-release-paths.js";
 import { assessInitialUpdateSnapshotCapacity } from "../../infra/update-candidate-snapshot.js";
 import { resolveNativePackageProjectRoot } from "../../infra/update-native-package-owner.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
@@ -16,7 +16,15 @@ import {
 
 type PackageInstallTarget = Parameters<typeof resolveNativePackageProjectRoot>[0];
 
-/** Returns the refused package step; Git staging keeps its own later refusal. */
+function servesFromGitRelease(root: string): boolean {
+  const prefix = resolveGitReleasePrefix();
+  const resolved = path.resolve(root);
+  return (
+    resolved === path.resolve(servingGitReleaseSlot(prefix)) ||
+    resolved.startsWith(`${path.resolve(prefix, "releases")}${path.sep}`)
+  );
+}
+
 export async function checkUpdateTargetSnapshotSpace(params: {
   opts: UpdateCommandOptions;
   updateInstallKind: string;
@@ -50,7 +58,6 @@ export async function checkUpdateTargetSnapshotSpace(params: {
   if (opts.dryRun || !params.sourceReadable) {
     return undefined;
   }
-  // No-op updates need no candidate snapshot; package-space warnings remain advisory.
   if (params.updateInstallKind === "package" && !params.packageAlreadyCurrent) {
     const target = params.packageInstallTarget;
     const backupProject =
@@ -69,9 +76,11 @@ export async function checkUpdateTargetSnapshotSpace(params: {
       params.warn(warning);
     }
   }
-  // Git staging refuses a shortfall mid-update; offer cleanup while nothing has changed.
-  // That later check still decides, so a declined or insufficient cleanup changes nothing.
-  if (params.updateInstallKind === "git" && canPromptForSpaceCleanup(opts)) {
+  if (
+    params.updateInstallKind === "git" &&
+    !servesFromGitRelease(params.root) &&
+    canPromptForSpaceCleanup(opts)
+  ) {
     await offer(path.join(params.root, ".artifacts"));
     opts.run?.executorFence?.assertCurrent();
   }

@@ -1,7 +1,3 @@
-// LM Studio embedding provider tests cover preload context-length precedence.
-// Memory-core owns fallback selection and strips the primary endpoint and
-// credentials. The memory adapter passes `fallback: "none"` to this private
-// factory, so do not test fallback activation by bypassing the adapter.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +8,7 @@ import { LmstudioModelLoadError } from "./models.fetch.js";
 const prepareLmstudioModelForInferenceMock = vi.hoisted(() =>
   vi.fn(async (_params?: { requestedContextLength?: number }) => ({
     modelKey: "text-embedding-nomic-embed-text-v1.5",
+    contextLength: _params?.requestedContextLength ?? 2048,
   })),
 );
 const fetchLmstudioModelsMock = vi.hoisted(() =>
@@ -255,7 +252,12 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
   it("retains the discovered canonical model when its preload subsequently fails", async () => {
     const requestedVariant = `${EMBEDDING_MODEL}@q4_k_m`;
     prepareLmstudioModelForInferenceMock.mockRejectedValueOnce(
-      new LmstudioModelLoadError(EMBEDDING_MODEL, undefined, new Error("fixture preload rejected")),
+      new LmstudioModelLoadError(
+        EMBEDDING_MODEL,
+        2048,
+        false,
+        new Error("fixture preload rejected"),
+      ),
     );
 
     const result = await requireEmbeddingAdapter().create({

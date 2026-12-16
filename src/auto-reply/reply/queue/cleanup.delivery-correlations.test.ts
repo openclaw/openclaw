@@ -38,7 +38,7 @@ it.each(["clear", "stop"] as const)("settles %s captures once", async (boundary)
   const inputs = [0, 2, 4].map((index) => sources[index]!.run.controllerInput!);
   const clear = async () => {
     if (boundary === "clear") {
-      clearSessionQueues([queue.key], undefined, inputs);
+      clearSessionQueues([queue.key], "reset", undefined, inputs);
       return undefined;
     }
     const result = await stopSession({
@@ -85,7 +85,7 @@ it.each([
   }
   await queue.settle(run);
   if (typeof outcome === "boolean") {
-    clearSessionQueues([queue.key]);
+    clearSessionQueues([queue.key], "reset");
   }
   expectOutcomes(sample, expected);
 });

@@ -1,21 +1,3 @@
-/**
- * Synthetic discovery precedence cost, with 40 roots repeating 32 skill names.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skill-collision-diagnostics-measure.ts
- *   --owner src/skills/loading/skill-precedence.baseline.ts --diagnostics --iterations 2000
- * Save the base owner beside its source before editing, then omit --owner and
- * --diagnostics for the candidate. Run five AB/BA pairs; --allocations is a
- * separate sampled pass (includes minor/major-collected objects). --prepare
- * creates the isolated fixture once; --fixture selects its absolute directory.
- * Acceptance: identical selection digest, fewer path resolutions, reduced CPU
- * or allocation, no material adverse GC. Report absolute deltas and host load.
- * This measures the merger, not whole-Gateway latency or total discovery cost.
- * --worker src/skills/runtime/discovery.worker.ts --iterations 10 measures full
- * scans through the worker transport after three warmup scans. For the base,
- * save discovery.baseline.worker.ts beside the worker and point its precedence
- * import at skill-precedence.baseline.js. Worker garbage is native GC reclaimed
- * bytes, not sampled allocation; heap high-water is sampled before collections.
- * Use the same fixture directory for both sides; output digests must match.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -138,7 +120,6 @@ if (values.worker) {
   for (let i = 0; i < 3; i++) {
     await pool.run(input, { inputBytes: JSON.stringify(input).length });
   }
-  // Drain the native sampler's one-second cadence before excluding warmup.
   await delay(1100);
   reclaimedBytes = gcMs = gcCount = maxPauseMs = heapHighWaterBytes = 0;
   const digest = createHash("sha256");

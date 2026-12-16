@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-support.js";
+import { normalizeSqlWhitespace } from "../infra/sqlite-schema-sql.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   AGENT_WRITE_LAYOUT_SCHEMA_VERSION as TARGET_VERSION,
@@ -10,6 +10,7 @@ import {
 import { withAgentDatabaseMaintenanceLease as withLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-db-schema-helpers.js";
 import { ensureOpenClawAgentDatabaseSchema as ensureSchema } from "./openclaw-agent-db-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_V27_SQL } from "./openclaw-agent-schema-v25.test-support.js";
 import { assertOpenClawMigrationWitnessPreserved as assertWitnessPreserved } from "./openclaw-migration-witness.js";
 import {
   agentWitness,
@@ -19,11 +20,7 @@ import {
   seedVersion,
 } from "./schema-migration.test-support.js";
 
-// Frozen input independently checks the historical admission transform.
-const schemaV27 = fs.readFileSync(
-  new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v27.sql", import.meta.url),
-  "utf8",
-);
+const schemaV27 = OPENCLAW_AGENT_SCHEMA_V27_SQL;
 const scope = [
   "memory_entry_origins",
   "schema_meta",
@@ -95,7 +92,9 @@ function expectWitnessRejects(
 }
 
 it("retains the exact schema-27 admission contract", () => {
-  expect(getOpenClawAgentMigrationSchema(27)).toBe(schemaV27);
+  expect(normalizeSqlWhitespace(getOpenClawAgentMigrationSchema(27))).toBe(
+    normalizeSqlWhitespace(schemaV27),
+  );
 });
 
 it.each([undefined, "full"] as const)(
@@ -153,7 +152,6 @@ it.each(["commit", "without-origins", "rollback"] as const)(
       }
       const originalWitness = outcome === "commit" ? agentWitness(database) : undefined;
       if (originalWitness) {
-        // Physical identity stays exact when no version transition occurred.
         expectWitnessRejects(
           database,
           originalWitness,
@@ -200,7 +198,6 @@ it.each(["commit", "without-origins", "rollback"] as const)(
               ],
       });
       if (outcome === "commit") {
-        // Lookup/FK behavior and uniqueness survive index retirement and narrowing.
         const query = (sql: string) => rows(database, sql);
         expect(
           query(`SELECT event_id FROM transcript_event_identities

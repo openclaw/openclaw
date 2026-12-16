@@ -31,7 +31,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const origin = "https://control.example.com";
 let guestProfileId: string;
 
-// Keep profile preparation outside the transport assertion deadline.
 beforeEach(async () => {
   const auth: GatewayAuthConfig = {
     mode: "trusted-proxy",
@@ -115,7 +114,6 @@ test("guest revocation and discard do not flush queued audio or gracefully final
           sendAudio: (audio, transport) => {
             transport.sendJson({ type: "audio", data: audio.toString("base64") });
           },
-          // Match providers such as xAI: ordinary close finalizes buffered speech.
           onClose: (transport) => {
             transport.sendJson({ type: "audio.done" });
             return true;
@@ -183,7 +181,6 @@ test("guest revocation and discard do not flush queued audio or gracefully final
           mark(`${label}-vendor-connect`);
           return { sessionId: created.payload!.sessionId, wire: await nextVendor.promise };
         };
-        // Positive control: both audio and a graceful finish cross the actual wire.
         const allowed = await start("allowed");
         expect(
           (
@@ -217,8 +214,6 @@ test("guest revocation and discard do not flush queued audio or gracefully final
         expect.soft(discarded.wire.frames, "discard must not finalize provider speech").toEqual([]);
 
         const revoked = await start("revoked");
-        // A reconnect is a real queueing window: the existing relay remains usable
-        // while the replacement provider socket waits for its ready frame.
         holdReady = true;
         nextVendor = Promise.withResolvers<VendorConnection>();
         revoked.wire.socket.close(1012, "replace stream");
@@ -242,8 +237,6 @@ test("guest revocation and discard do not flush queued audio or gracefully final
           archiveTranscript: false,
         });
         replacement.socket.send(JSON.stringify({ type: "ready" }));
-        // Ordered behind readiness, this callback forces even the old relay to
-        // observe revocation. The close barrier includes every preceding frame.
         replacement.socket.send(JSON.stringify({ type: "transcript" }));
         mark("revoked-vendor-close");
         await replacement.closed;

@@ -9,7 +9,6 @@ type CustomThemeImportViewState = {
   completion?: Promise<void>;
 };
 
-/** Keeps delayed imports scoped to their page and the latest import URL. */
 export class CustomThemeImportOwner {
   private currentImport: { resolve: () => void } | null = null;
   private gatewayScope = "";
@@ -92,7 +91,6 @@ export class CustomThemeImportOwner {
         if (this.currentImport !== ticket) {
           return;
         }
-        // Equal-valued server selection edges are best effort; the displayed choice wins.
         const currentTheme = params.readTheme();
         params.apply(
           theme,
@@ -114,7 +112,6 @@ export class CustomThemeImportOwner {
         }
       }
     })();
-    // Retired transports may settle later; release their presentation immediately.
     const admitted = Promise.race([completion, ticket.promise]);
     this.update({ expanded: true, message: null, completion: admitted });
     return admitted;

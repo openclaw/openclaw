@@ -98,7 +98,6 @@ it("removes stale child sessions after a real restart even when dreaming and cro
         expect(await listSessionKeys(client), instance.logs()).not.toContain(sentinel);
       }, WAIT_OPTIONS);
 
-      // Seed only after the Gateway releases its resident projection and DB ownership.
       await disconnectGatewayClient(client);
       await instance.stopGateway();
       closeOpenClawAgentDatabasesForTest(instance.state.root);

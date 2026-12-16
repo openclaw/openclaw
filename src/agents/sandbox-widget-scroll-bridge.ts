@@ -1,6 +1,3 @@
-/** Installed before stored scripts so only trusted wheel input can use private scroll authority. */
-// Touch chains natively through both sandbox frames. Relaying it cancels momentum
-// and measures client coordinates against a frame moved by the relayed scroll.
 export function buildSandboxWidgetScrollBridgeHtml(): string {
   return `<script>(()=>{
   const parent=window.parent;

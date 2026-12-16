@@ -20,7 +20,10 @@ import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
-import { renderChatModelAccountControl } from "../chat/components/chat-model-account-control.ts";
+import {
+  prefetchChatModelAccounts,
+  renderChatModelAccountControl,
+} from "../chat/components/chat-model-account-control.ts";
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
@@ -332,8 +335,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.metadataIdentityId !== snapshot?.selfUser?.id ||
       (this.metadataHello && this.metadataHello !== snapshot?.hello)
     ) {
-      // Model preferences belong to the agent; an explicit account belongs to this connection.
-      // Neither its availability nor an in-flight preview can cross an identity change.
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
@@ -392,7 +393,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.notify();
       return;
     }
-    // Render passes do not retry a failed read; publication events and picker opens do.
     if (!rebound && this.metadataState.status !== "idle") {
       if (
         this.metadataState.status === "ready" &&
@@ -446,23 +446,20 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   accessProgramForSubmission(): CyberAccessProgram | undefined {
-    return (
-      this.cyberAccessProgram ??
-      (this.ownsMetadata() && this.metadataState.status === "ready"
-        ? resolveDraftAccessProgram({
-            model: this.effectiveModel,
-            agentRuntime: this.agentRuntime,
-            agent: this.pendingAgent,
-            defaults: this.pendingContext?.sessions.state.result?.defaults,
-            ...this.metadataState,
-          })
-        : undefined)
-    );
+    if (!this.ownsMetadata() || this.metadataState.status !== "ready") {
+      return this.cyberAccessProgram;
+    }
+    return resolveDraftAccessProgram({
+      model: this.effectiveModel,
+      agentRuntime: this.agentRuntime,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      requested: this.cyberAccessProgram,
+      ...this.metadataState,
+    });
   }
 
   modelForSubmission(): string {
-    // Scope inspection also reads this intent while the submit gate waits for its preview.
-    // The account suffix never enters the plain model preferences.
     return this.draftAccount
       ? `${this.draftAccount.model}@${this.draftAccount.authProfileId}`
       : this.selected;
@@ -519,7 +516,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     this.pendingSelectionGeneration = ++this.selectionGeneration;
     this.pendingPreference = { fastMode: this.fastMode };
-    // Account previews are draft-local, not the user’s persistent account preference.
     if (!restoredOnly && this.clearDraftAccount()) {
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
     }
@@ -541,7 +537,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (!selection) {
       return;
     }
-    // The durable scope includes URL intent. A later choice in that same draft wins on reload.
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.pendingPreference = selection;
@@ -583,6 +578,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
       },
       this.effectiveModel,
+      this.ownsMetadata() && this.metadataState.status === "ready",
     );
     if (change === false) {
       return;
@@ -653,19 +649,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const client = snapshot?.client;
     const scope = this.metadataScope;
     const accountSelection = this.metadataState.accountSelection;
+    const ownsAccountScope = () => Boolean(client && scope && this.ownsMetadata(client, scope));
     const ownsSelection = () =>
-      Boolean(
-        client &&
-        scope &&
-        this.ownsMetadata(client, scope) &&
-        this.metadataState.accountSelection === accountSelection,
-      );
+      ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,
           client,
+          ownsScope: ownsAccountScope,
           selection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
           model,
           disabled:
@@ -682,7 +675,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 }
               }
             : undefined,
-          onManage: () => options.context?.navigate("profile"),
+          navigate: options.context?.navigate,
         }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",
@@ -695,12 +688,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      requestedAccessProgram:
-        this.cyberAccessProgram ??
-        (this.ownsMetadata() && this.metadataState.status === "ready"
-          ? modelControls.accessProgramDefault
-          : undefined),
-      daybreakAccessProgram: this.daybreakAccessProgram,
+      requestedAccessProgram: this.accessProgramForSubmission(),
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,
       stream: null,
@@ -726,13 +714,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         this.contextWindow = value;
         this.notify();
       },
-      onModelSetup: () => options.context?.navigate("model-setup"),
+      onModelSetup: (provider) =>
+        navigateToModelProvider(options.context, options.agentId, provider, { connect: true }),
       onProviderSettings: (provider) =>
         navigateToModelProvider(options.context, options.agentId, provider),
       onModelPickerOpen: () => {
-        const metadataClient = this.metadataClient;
-        const metadataScope = this.metadataScope;
-        if (!this.metadataReader.pending && metadataClient && metadataScope) {
+        if (snapshot?.selfUser && hasOperatorWriteAccess(snapshot.hello?.auth ?? null)) {
+          prefetchChatModelAccounts({ owner: this, client, ownsScope: ownsAccountScope });
+        }
+        if (!this.metadataReader.pending && this.ownsMetadata()) {
           void this.metadataReader.read();
         }
         this.catalogTargets.retry(options.context?.gateway.snapshot, this.agentId);

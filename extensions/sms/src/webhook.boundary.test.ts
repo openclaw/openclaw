@@ -84,7 +84,6 @@ function createBoundaryFixture() {
         });
       }),
     );
-    // ClientRequest can assign its socket after teardown starts.
     if (retired) {
       socket.destroy();
     }
@@ -113,8 +112,6 @@ function createBoundaryFixture() {
       } catch (error) {
         failures.push(error);
       }
-      // Restore the registry only after the original server callback, handlers,
-      // client bodies and gateway lifecycle have all settled.
       try {
         if (previousRegistry) {
           setActivePluginRegistry(previousRegistry);
@@ -316,7 +313,6 @@ it.each(["source", "route"] as const)(
             scope === "source" ? "durable" : null,
           );
 
-          // Header-only input plus peer closure proves early rejection; Bun marks req.complete on response end.
           const overflow = await fixture.wait(sendIncompleteRawPost(port, fixture));
           expect(overflow.response).toContain("HTTP/1.1 429 Too Many Requests\r\n");
           expect(overflow.response).toMatch(/\r\nConnection: close\r\n/iu);
@@ -370,8 +366,6 @@ it.each(["source", "route"] as const)(
           await Promise.allSettled(held.map((pending) => pending.result));
         }
       });
-      // Cancellation can finish the test before server.close rejects. Report that
-      // cleanup failure without duplicating the callback's original test error.
       void fixture.track(
         server.catch((error: unknown) => {
           if (!callbackFailure || !Object.is(error, callbackFailure.error)) {
@@ -407,7 +401,6 @@ it.each([
           res.setHeader("content-type", "text/plain; charset=utf-8");
           res.end("Internal Server Error");
         });
-        // Observe after installing the reader; Bun's wrapper omits raw socket data events.
         req.once("data", () => requestReceived.resolve());
       },
       async (baseUrl) => {

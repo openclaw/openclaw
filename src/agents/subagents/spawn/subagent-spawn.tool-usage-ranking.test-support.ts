@@ -73,7 +73,6 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
         },
       };
     });
-    // The default admission-only fixture uses a model below the embedded context floor.
     const catalogModel = makeProviderModelFixture<"openai-completions">({
       id: "test-model",
       name: "Test model",
@@ -101,7 +100,7 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
     const failures: unknown[] = [];
     let childRunId: string | undefined;
     const completed = createDeferred<EmbeddedAgentRunResult>();
-    const readLiveScores = vi.spyOn(toolUsage, "readAgentToolUsage");
+    const readLiveScores = vi.spyOn(toolUsage, "readAgentToolUsageForRanking");
     const observedRankings: ReturnType<typeof getSessionToolUsageRanking>[] = [];
     const stream = vi.fn<StreamFn>((model, context) => {
       const childSessionId = expectDefined(sessionIds[1], "executing child session");
@@ -119,7 +118,6 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
     const transport = vi
       .spyOn(providerStream, "registerProviderStreamForModel")
       .mockReturnValue(stream);
-    // Observe failures immediately even if the child settles before the spawn receipt arrives.
     void completed.promise.catch(() => {});
     try {
       const manager = await SessionManager.openAsync({
@@ -140,7 +138,7 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
         catalogIds: [deniedId, allowedId],
         enabled: true,
         now: parentAt,
-        readRankedIds: async () => [deniedId, allowedId],
+        readUsage: async () => ({ rankedIds: [deniedId, allowedId], firstSeen: {} }),
       };
       let parentRanking: ToolUsageRankingSnapshot | undefined;
       try {
@@ -175,7 +173,6 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
       const { runEmbeddedAgent } = await import("../../embedded-agent-runner/run.js");
       options.runEmbeddedAgent.mockImplementationOnce(async (params) => {
         try {
-          // This is the direct child path: supplying a reply-operation reader would hide the defect.
           expect(getReplyOperationSessionReader(params.replyOperation)).toBeUndefined();
           sessionIds.push(params.sessionId);
           const result = await runEmbeddedAgent(params);
@@ -201,7 +198,6 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
       expect(
         loadSessionEntry({ storePath: bound.storePath, sessionKey: child.childSessionKey }),
       ).toMatchObject({ toolUsageRankingSeed: parentRanking });
-      // Evict resident projections so the same assertion covers the committed child checkpoint.
       clearEmbeddedSessionPromptStates(sessionIds);
       const readRanking = (sessionKey: string) =>
         readSessionToolUsageRankingSnapshot({

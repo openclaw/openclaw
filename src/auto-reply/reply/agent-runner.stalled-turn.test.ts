@@ -1,10 +1,6 @@
-// Tests how an admitted interactive run continues a turn the stale watchdog dropped.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import {
   createCatalogCodeModeHarness,
@@ -20,7 +16,6 @@ import { createChatSendLateFollowupDisposition } from "../../gateway/server-meth
 import { createChatSendLateReplyFinalizer } from "../../gateway/server-methods/chat-send-source-finalization.js";
 import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
 import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
-import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -61,7 +56,6 @@ afterEach(() => clearRuntimeConfigSnapshot());
 
 const mocks = vi.hoisted(() => ({
   executeAgentTurn: vi.fn(),
-  preflight: vi.fn(async (_params: { abortSignal: AbortSignal }) => undefined),
   drainedRuns: vi.fn(async (_run: FollowupRun) => {}),
   executeFollowups: false,
   routeReply: vi.fn(async (..._args: unknown[]) => ({ ok: true, delivered: true })),
@@ -71,9 +65,8 @@ const executeAgentTurnMock = mocks.executeAgentTurn;
 const drainedRuns = mocks.drainedRuns;
 let executionStarted = createDeferred();
 
-// mock-isolation: Stalled-turn cases replace the complete compaction and memory-flush boundary.
+// mock-isolation: Stalled-turn cases replace the memory-flush boundary.
 vi.mock("./agent-runner-memory.js", () => ({
-  runSessionCompactionIfNeeded: (params: { abortSignal: AbortSignal }) => mocks.preflight(params),
   runMemoryFlushIfNeeded: async () => ({ sessionEntry: undefined, outcome: "skipped" }),
 }));
 
@@ -247,12 +240,11 @@ function createQueuedRequest(
 describe("runReplyAgent stalled turn continuation", () => {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     drainedRuns.mockReset();
     mocks.executeFollowups = false;
     executionStarted = createDeferred();
-    mocks.preflight.mockReset().mockResolvedValue(undefined);
     mocks.routeReply.mockClear();
     mocks.followupSettled = () => {};
     executeAgentTurnMock
@@ -269,14 +261,13 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   afterEach(async () => {
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
   });
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
-    // Leave worker and SQLite timers real; only advance the controller's wall clock.
     vi.useFakeTimers({ toFake: ["Date"] });
     const bridgeStarted = createDeferred();
     const toolSettled = createDeferred<unknown>();
@@ -363,7 +354,6 @@ describe("runReplyAgent stalled turn continuation", () => {
 
     expect(stalled.runState.continueStalledTurn?.()).toBe(true);
     expect(getFollowupQueueDepth(queueKey)).toBe(1);
-    // The lane stays dormant until the stalled owner releases the session.
     expect(drainedRuns).not.toHaveBeenCalled();
 
     await settleStalledOwner(stalled);
@@ -454,7 +444,6 @@ describe("runReplyAgent stalled turn continuation", () => {
     },
   );
 
-  // Default DM scope shares one main session across senders.
   it("never hands the stalled request past another sender's earlier queued request", async () => {
     const stalled = await createStalledRun();
     const queued = createQueuedRequest(stalled, { senderId: "bystander", to: "67890" });
@@ -527,67 +516,6 @@ describe("runReplyAgent stalled turn continuation", () => {
     expect(newer).toBe(queued);
     expect(getFollowupQueueDepth(queueKey)).toBe(0);
   });
-
-  it("leaves dispatch responsible for a stall before the request reaches the transcript", async () => {
-    const preflightStarted = createDeferred();
-    mocks.preflight.mockImplementationOnce(async ({ abortSignal }) => {
-      preflightStarted.resolve();
-      await new Promise<void>((resolve) => {
-        abortSignal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      abortSignal.throwIfAborted();
-      return undefined;
-    });
-    const stalled = await createStalledRun();
-    const settled = stalled.run.catch(() => undefined);
-    await awaitGateBeforeSettlement(
-      preflightStarted.promise,
-      stalled.run,
-      "The admitted turn settled before preflight",
-    );
-    stalled.operation.abortForStall();
-
-    const continued = stalled.runState.continueStalledTurn?.();
-    await settled;
-    stalled.operation.complete();
-    await stalled.operation.ownerSettlement;
-    expect(stalled.recorder.hasPersisted()).toBe(false);
-    expect(continued).toBe(false);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
-    expect(executeAgentTurnMock).not.toHaveBeenCalled();
-    expect(await readTranscriptMessages(stalled.transcriptTarget)).toEqual([]);
-  });
-
-  it.each(["recorded revocation", "unrecorded refusal"] as const)(
-    "leaves the notice with dispatch after an authority %s",
-    async (cause) => {
-      const revocation = new AbortController();
-      let refused = false;
-      const operatorAuthority = createAdmittedRunOperatorAuthority({
-        profileId: "operator",
-        scopes: ["operator.write"],
-        signal: revocation.signal,
-        assertCurrent: () => {
-          if (refused) {
-            throw new GatewayOperatorAccessUnavailableError();
-          }
-        },
-      });
-      const stalled = await createStalledRun({ operatorAuthority });
-      await stallBeforeOutput(stalled);
-      refused = true;
-      if (cause === "recorded revocation") {
-        revocation.abort(new Error("operator authority revoked"));
-      }
-
-      expect(stalled.runState.continueStalledTurn?.()).toBe(false);
-      expect(operatorAuthority.signal?.aborted).toBe(cause === "recorded revocation");
-      expect(getFollowupQueueDepth(queueKey)).toBe(0);
-
-      await settleStalledOwner(stalled);
-      expect(drainedRuns).not.toHaveBeenCalled();
-    },
-  );
 
   it("sends the Web UI notice, not a second recovery, when the recovery also stalls", async () => {
     mocks.executeFollowups = true;

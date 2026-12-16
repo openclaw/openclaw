@@ -1,12 +1,13 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { Command } from "commander";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { upsertAuthProfile } from "../../agents/auth-profiles.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { registerConfigCli } from "../../cli/config-cli.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import * as configLock from "../../config/write-lock.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
 import { setLoggerOverride } from "../../logging/logger.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -100,6 +101,12 @@ describe("models.authLogout with a concurrent registered config set", () => {
         },
       };
       const hotReloadRecovery = vi.fn(() => ({ status: "emitted" as const }));
+      const custody = await acquireGatewayLock({
+        env: process.env,
+        allowInTests: true,
+        timeoutMs: 0,
+      });
+      onTestFinished(async () => await custody?.release());
       await using gateway = await startModelsGateway(state, cfg, token, { hotReloadRecovery });
       const { client } = gateway;
       const logoutProvider = (selection: Record<string, unknown> = {}) =>
@@ -156,7 +163,6 @@ describe("models.authLogout with a concurrent registered config set", () => {
               return await withConfigWriteLock<T>(...args);
             },
           );
-        // Observe scheduling only; both registered commands retain the real write owners.
         logout = settleModelsWork(logoutProvider({ credentialType: "api_key" }));
         await withTimeout(attempted.promise, 10_000, "pending removal config lock");
         observation.mockRestore();
@@ -330,8 +336,6 @@ describe("models.authLogout with a concurrent registered config set", () => {
             await turns.get("fixture")!.cancelled.promise;
             expect(turns.get("other-fixture")!.signal?.aborted).toBe(false);
             expect(turns.get("writer")!.signal?.aborted).toBe(false);
-            // The remaining config-owned reference is enough for admission;
-            // full logout must revoke inference even with no saved profiles.
             await client.request("agent", {
               agentId: "main",
               sessionKey: "agent:main:dashboard:auth-external",

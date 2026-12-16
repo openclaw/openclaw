@@ -3,6 +3,7 @@ import {
   createClawHubError,
   isClawHubTelemetryDisabled,
   resolveClawHubAuthToken,
+  resolveClawHubBaseUrl,
   withClawHubResponse,
   type ClawHubFetchOptions,
 } from "./clawhub-client.js";
@@ -11,7 +12,8 @@ export async function reportClawHubInstallTelemetry(
   params: ClawHubFetchOptions,
   buildEvent: () => Record<string, unknown> | undefined,
 ): Promise<void> {
-  const token = normalizeOptionalString(params.token) ?? (await resolveClawHubAuthToken());
+  const baseUrl = resolveClawHubBaseUrl(params.baseUrl);
+  const token = normalizeOptionalString(params.token) ?? (await resolveClawHubAuthToken(baseUrl));
   if (!token || isClawHubTelemetryDisabled()) {
     return;
   }
@@ -22,6 +24,7 @@ export async function reportClawHubInstallTelemetry(
   await withClawHubResponse(
     {
       ...params,
+      baseUrl,
       path: "/api/cli/telemetry/install",
       method: "POST",
       token,

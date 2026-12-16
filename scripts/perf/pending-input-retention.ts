@@ -46,7 +46,6 @@ const bytes = serialize({
 } satisfies SessionEntry);
 const timers: NodeJS.Timeout[] = [];
 const references: WeakRef<SessionEntry>[] = [];
-// Created through the real receipt scope; the callback itself captures no turn data.
 const makeTimer = () => setTimeout(() => {}, 3_600_000);
 async function stageTurn(index: number) {
   const entry = deserialize(bytes) as SessionEntry;

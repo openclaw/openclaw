@@ -80,6 +80,20 @@ When debugging real providers/models (requires real creds):
     `OPENCLAW_LIVE_CODEX_HARNESS_IMAGE_PROBE=0 OPENCLAW_LIVE_CODEX_HARNESS_MCP_PROBE=0 OPENCLAW_LIVE_CODEX_HARNESS_GUARDIAN_PROBE=0 OPENCLAW_LIVE_CODEX_HARNESS_SUBAGENT_PROBE=1 pnpm test:docker:live-codex-harness`.
     This exits after the sub-agent check unless
     `OPENCLAW_LIVE_CODEX_HARNESS_SUBAGENT_ONLY=0` is set.
+- Two-turn failed-command recall: both lanes run a harmless invalid `head -n` in a disposable
+  session, then ask the agent which command failed. A pass needs a recorded
+  `sessions_history` call with `view="exec"` and `failuresOnly=true`, its matching
+  tool result, and an answer with the command, exit code, and history message ID.
+  - **Codex:** on a prepared Gateway build of the checkout with Codex app-server and
+    authorized live authentication, run
+    `OPENCLAW_LIVE_CODEX_HARNESS_EXEC_HISTORY=1 pnpm test:live:codex-harness -t "recalls a failed command through compact session history"`.
+  - **Local model:** use a direct loopback connection to a small tool-capable model
+    already loaded in Ollama (port 11434) or
+    LM Studio (loopback port 1234). Set `OPENCLAW_LIVE_EXEC_HISTORY_LOCAL_MODEL` to
+    `ollama/<loaded-model-id>` or `lmstudio/<loaded-instance-id>`, then run
+    `OPENCLAW_LIVE_TEST=0 pnpm test:live:gateway-profiles -t "local model exec history"`
+    with `LIVE` and `OPENCLAW_LIVE_GATEWAY` unset. The model selection enables just this
+    probe; it needs no saved provider credentials, model download, or hosted fallback.
 - Codex on-demand install smoke: `pnpm test:docker:codex-on-demand`
   - Installs the packaged OpenClaw tarball in Docker, runs OpenAI API-key
     onboarding, and verifies the Codex plugin plus `@openai/codex` dependency

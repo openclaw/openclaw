@@ -1,10 +1,3 @@
-/**
- * Saved-result bridge allocation/CPU attribution (synthetic data, no Gateway).
- * Run on each pinned revision: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/code-mode-result-load-measure.ts [--allocations] [--small]
- * Timing and allocation passes are separate; five samples of 2,000 loads each.
- * Each load verifies exact delivered JSON, then releases the real inbox lease.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -21,6 +14,7 @@ import {
 import { resolveCodeModeConfig, toToolSearchConfig } from "../../src/agents/code-mode-runtime.js";
 import { ToolSearchRuntime } from "../../src/agents/tool-search-runtime.js";
 import type { ToolSearchToolContext } from "../../src/agents/tool-search-types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const ctx: ToolSearchToolContext = {
   agentId: "main",
@@ -94,12 +88,7 @@ try {
   await setImmediate();
   gc.length = 0;
   if (allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const samples = [];
   measurementStart = performance.now();
