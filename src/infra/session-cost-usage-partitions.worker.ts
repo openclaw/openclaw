@@ -13,7 +13,6 @@ import {
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
-import { sha256Hex } from "./crypto-digest.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
   encodeSqliteStringSet,
@@ -38,6 +37,7 @@ import {
 import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupFacts,
+  readUsageCostDeferredMetadata,
   USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
@@ -722,13 +722,10 @@ export function readSessionUsageSourceRowsInDatabase(
       return;
     }
     budget.deferredPaths.add(key);
-    budget.deferredMetadata.set(key, {
-      checkpoint: facts.checkpoint,
-      scannedAt: facts.scannedAt,
-      ...(facts.checkpoint.kind === "sqlite"
-        ? { sqliteGenerationHash: sha256Hex(JSON.stringify(facts.checkpoint.generation ?? null)) }
-        : {}),
-    });
+    const deferred = readUsageCostDeferredMetadata(facts);
+    if (deferred) {
+      budget.deferredMetadata.set(key, deferred);
+    }
     if (sourceId !== undefined) {
       bySourceId.delete(sourceId);
     }

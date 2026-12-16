@@ -196,7 +196,9 @@ export type UsageCostFreshnessCheckpoint =
     >
   | Pick<UsageCostSqliteCheckpoint, "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs">;
 
-export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope):
+export function readUsageCostDeferredMetadata(
+  envelope: Pick<UsageCostRollupEnvelope, "checkpoint" | "scannedAt">,
+):
   | {
       checkpoint: UsageCostFreshnessCheckpoint;
       scannedAt: number;

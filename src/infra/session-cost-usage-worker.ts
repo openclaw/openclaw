@@ -947,9 +947,11 @@ export async function executeUsageCostWorker(
           keptKey = prefixed.find((cp) => cp.rollupKey !== filePath)?.rollupKey;
         }
         carried = keptKey ? await loadSqliteRollupEntry(keptKey) : undefined;
-      } else {
+      }
+      if (!carried) {
         const kept =
           row ??
+          (sqliteCheckpoints !== undefined ? await readMetadata(filePath) : undefined) ??
           (archivePrefix
             ? (
                 await readPage({
