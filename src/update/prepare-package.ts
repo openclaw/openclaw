@@ -54,8 +54,8 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
-  const runNpm = (argv: string[], cwd: string, commandEnv = env) =>
-    retryAsync(() => run(argv, cwd, commandEnv), {
+  const runNpm = (args: string[], cwd: string, commandEnv = env) =>
+    retryAsync(() => run([...params.npm, ...args], cwd, commandEnv), {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
@@ -72,10 +72,7 @@ export async function preparePackage(params: {
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
-      await runNpm(
-        [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
-        params.staging,
-      );
+      await runNpm(["pack", params.spec, "--ignore-scripts", "--quiet"], params.staging);
       const [archive, extra] = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
@@ -192,7 +189,6 @@ export async function preparePackage(params: {
       );
       await runNpm(
         [
-          ...params.npm,
           "install",
           "--global=false",
           "--location=project",
