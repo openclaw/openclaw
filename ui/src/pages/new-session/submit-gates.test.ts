@@ -6,10 +6,9 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
-// Keep the intentional silent gates in sync with submit-gates.ts.
 const SILENT_SUBMIT_GATES = ["submitting", "empty-draft"];
 const projectMethods = [
   "sessions.create",
@@ -89,12 +88,7 @@ function unavailableModel(reason: "missing-auth" | "auth-failed" | "cooldown") {
   return { id: "gpt-5.6-luna", provider: "openai", available: false, unavailableReason: reason };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("DraftSubmissionFlow submit gates", () => {
   it.each(["registered", "cloned"] as const)(
@@ -163,10 +157,40 @@ describe("DraftSubmissionFlow submit gates", () => {
       },
     });
     expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
-    // The pending session itself can hold the device's only slot.
     freeSlots = 0;
     await gateway.refreshCloudProfiles();
     expect(place.deviceFolderAvailable).toBe(false);
+    expect(flow.submitBlock()).toBeUndefined();
+  });
+
+  it("keeps device-folder attachments in the draft and names the next step", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "worker-turn",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    const image = {
+      id: "shot",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,aQ==",
+    };
+    flow.attachmentDraft.replace([image]);
+    expectGate(
+      flow,
+      "folder",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
+    );
+    expect(flow.attachmentDraft.attachments).toEqual([image]);
+    flow.attachmentDraft.replace([]);
     expect(flow.submitBlock()).toBeUndefined();
   });
 
@@ -579,35 +603,6 @@ describe("DraftSubmissionFlow submit gates", () => {
       expect(fixture.flow.message).toBe("hello");
     },
   );
-
-  it("offers both recovery paths when a file blocks an existing device folder", async () => {
-    const { flow, gateway, place, context } = deviceFixture(
-      "build-mac",
-      {
-        id: "openclaw",
-        source: "model",
-        cloudPlacementExecutionMode: "worker-turn",
-        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
-      },
-      { deviceFolders: true },
-    );
-    await gateway.refreshCloudProfiles();
-    await vi.waitFor(() => expect(place.devices()).toHaveLength(1));
-    place.selectDevice("build-mac");
-    place.selectDeviceFolder("/srv/fixture-folder");
-
-    const pasted = { id: "pasted", mimeType: "text/plain", origin: "paste" } as const;
-    flow.attachmentDraft.replace([pasted]);
-    expectGate(flow);
-    flow.attachmentDraft.replace([pasted, { id: "file", mimeType: "text/plain", origin: "file" }]);
-    expectGate(flow, "folder", "Remove attached files or switch workspaces.");
-
-    flow.attachmentDraft.replace([pasted]);
-    expectGate(flow);
-    expect(flow.message).toBe("hello");
-    expect(flow.attachmentDraft.attachments).toEqual([pasted]);
-    expect(context.sessions.createResult).not.toHaveBeenCalled();
-  });
 
   it("blocks a retained device choice when the selected runtime cannot dispatch there", async () => {
     const fixture = deviceFixture(

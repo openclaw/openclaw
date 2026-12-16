@@ -31,7 +31,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 vi.mock("node:timers/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof TimerPromises>()),
-  // Promise-based polling must share the fake clock installed before each test.
   setTimeout: (delayMs = 0, value?: unknown, options?: { signal?: AbortSignal }) => {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const signal = options?.signal;
@@ -78,7 +77,6 @@ vi.mock("../../profile-filesystem.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../profile-filesystem.js")>()),
   prepareProfileFilesystem: vi.fn(async () => ({})),
 }));
-// Keep process-discovery timing independent of cross-process profile-lock I/O.
 vi.mock("./chrome.profile-lifecycle-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chrome.profile-lifecycle-lock.js")>()),
   withChromeProfileLifecycleLock: <T>(_profile: string, run: () => Promise<T>) => run(),
@@ -341,7 +339,6 @@ describe("managed Chrome early child exit", () => {
   });
 
   it("rejects a child that exits while the final diagnostic succeeds", async () => {
-    // Expire discovery before polling so this case owns only the final diagnostic race.
     let now = performance.now();
     vi.spyOn(performance, "now").mockImplementation(() => {
       now += 15_000;

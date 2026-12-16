@@ -49,7 +49,6 @@ describe.skipIf(process.platform !== "darwin")("APFS checkout index", () => {
     await fs.rm(destination, { recursive: true });
     await filesystem.copy(source, destination, { commitGuard: () => {} });
     const cloneCompletedAtMs = Date.now();
-    // This fixture's source owns .git; the managed service clones a linked template.
     await fs.rm(path.join(destination, ".git"), { recursive: true });
     await fs.writeFile(path.join(destination, ".git"), marker);
     const sourceIndex = path.join(source, ".git", "index");
@@ -65,7 +64,6 @@ describe.skipIf(process.platform !== "darwin")("APFS checkout index", () => {
     const f = await fixture();
     const deadline = (Math.floor(f.cloneCompletedAtMs / 1_000) + 1) * 1_000;
     await timers.setTimeout(Math.max(0, deadline - Date.now()));
-    // Reject an extra delay rather than relying on a machine-speed assertion.
     const schedule = vi
       .spyOn(timers, "setTimeout")
       .mockRejectedValue(new Error("clone timestamp boundary already passed"));

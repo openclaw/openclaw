@@ -193,7 +193,6 @@ function scheduleDeferredTurnMaintenance(
       );
     } catch (error) {
       params.onDeferredMaintenanceFailure?.(error);
-      // Yielding to a foreground turn is routine, not a scheduling failure.
       if (!isContextEngineAbortRejection(error, maintenance.signal)) {
         log.warn(
           "Failed to schedule deferred context engine maintenance: " + formatErrorMessage(error),
@@ -203,7 +202,6 @@ function scheduleDeferredTurnMaintenance(
   };
   void (async () => {
     try {
-      // Preparation descendants belong to maintenance, and must join before resource disposal.
       await params.runInContext(() => runContextEngineMaintenanceWork(run, maintenance.signal));
     } finally {
       try {
@@ -263,8 +261,6 @@ export async function runContextEngineMaintenance(
     return undefined;
   }
 
-  // Caller memory cannot be reopened by a deferred worker. Keep its manager,
-  // rewrite lock, and lifetime together even when background work is requested.
   const ownsMemoryTranscript =
     params.sessionManager !== undefined && params.sessionManager.getSessionTarget() === undefined;
   const executionMode = ownsMemoryTranscript
@@ -285,7 +281,6 @@ export async function runContextEngineMaintenance(
         );
         return undefined;
       }
-      // The scheduler takes resource custody synchronously before the foreground transfer callback.
       const deferred = scheduleDeferredTurnMaintenance({
         ...params,
         contextEngine,

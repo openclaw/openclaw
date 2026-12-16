@@ -1,4 +1,3 @@
-// Compile-time contract guard for the shipped agent-runtime avatar surface.
 import type { AgentAvatarResolution } from "../../src/plugin-sdk/agent-runtime.js";
 
 const legacyLocalResolution: AgentAvatarResolution = {

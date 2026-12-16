@@ -1,4 +1,3 @@
-// Session binding registry contract tests cover channel session binding across registry fixtures.
 import { expect, it } from "vitest";
 import {
   describeSessionBindingRegistryBackedContract,

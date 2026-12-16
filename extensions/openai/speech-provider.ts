@@ -14,6 +14,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
   resolveOpenAIRealtimeRequestHeaders,
@@ -38,8 +39,6 @@ function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
   );
 }
 
-// Directive routing only: an unscoped token goes to OpenAI when OpenAI is named, the
-// endpoint is custom or the id is a known example. Synthesis sends any configured id.
 function claimsOpenAIDirectiveValue(
   value: string,
   examples: readonly string[],
@@ -122,7 +121,7 @@ function normalizeOpenAIProviderConfig(
         : normalizeOptionalString(raw.apiKey),
     baseUrl,
     model: normalizeOptionalString(raw.model) ?? "gpt-4o-mini-tts",
-    voice: normalizeOptionalString(raw.voice) ?? "coral",
+    voice: normalizeOptionalString(raw.voice) ?? OPENAI_SPEECH_DEFAULTS.voice,
     speed: normalizeOpenAISpeechSpeed(raw.speed, baseUrl),
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat: normalizeOpenAISpeechResponseFormat(raw.responseFormat),
@@ -244,9 +243,7 @@ async function requestOpenAISpeech(
     auditContext: "openai-tts",
   });
   try {
-    // Do not clone a live audio body for capture; an independent reader can spool it.
     if (mode !== "stream" && !debugProxyFetchPatchInstalled) {
-      // Finalization retains capture failures; observe the Promise returned by the SDK view.
       void proxyCaptureSdk
         .captureHttpExchangeAsync({
           url: requestUrl,
@@ -266,7 +263,6 @@ async function requestOpenAISpeech(
     await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
 
     const format = normalizeOptionalLowercaseString(payload.response_format);
-    // Compatible endpoints can use their own format names. Only use a filename-safe suffix.
     const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
     return { response, release, responseFormat: outputFormat, maxBytes };
   } catch (error) {
@@ -405,7 +401,6 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
             : undefined,
       }));
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

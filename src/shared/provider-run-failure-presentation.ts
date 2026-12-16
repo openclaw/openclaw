@@ -1,0 +1,313 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import {
+  CONTEXT_OVERFLOW_ERROR_TITLE,
+  CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
+  formatProviderCyberPolicyText,
+} from "./assistant-error-format.js";
+import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
+import {
+  API_KEY_EXPIRED_ERROR_CODE,
+  FREE_TIER_INLINE_TITLE,
+  PROVIDER_MODELS_TITLES,
+  readProviderModelsTitle,
+  readStoredRequestFailureId,
+  readTypedProviderInlineTitle,
+  REQUEST_REASONS,
+  TLS_CERTIFICATE_INLINE_TITLE,
+  type ProviderRunFailureCapabilities,
+  type RequestFailureFacts,
+  type RequestFailureId,
+} from "./provider-run-failure-shape.js";
+import {
+  formatRunFailurePresentationText,
+  type RunFailurePresentation,
+  type RunFailureRecovery,
+} from "./run-failure-notice.js";
+
+/** The existing wire fields distinguish an inline sentence from a card. Only cards have actions. */
+type ProviderRunFailurePresentation = { title: string } & (
+  | { description?: never; recoveries?: never }
+  | { description: string; recoveries?: readonly RunFailureRecovery[] }
+);
+type RequestFailureCopy = ProviderRunFailurePresentation & {
+  legacyTitle?: string;
+  legacyDescription?: string;
+};
+
+export const ERROR_DETAILS_HINT =
+  "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
+export const ERROR_DETAILS_SEPARATOR = "\n\nError details: ";
+export { API_KEY_EXPIRED_ERROR_CODE } from "./provider-run-failure-shape.js";
+
+export const HARNESS_UPDATE_PRESENTATION = {
+  title: "Harness update required",
+  description:
+    "This model needs a newer version of the harness. Start a new session for help updating it.",
+  recoveries: ["start_new_session"],
+} satisfies RunFailurePresentation;
+
+export function describeRunFailureRecovery(presentation: RunFailurePresentation | undefined) {
+  return (
+    presentation?.description || "An unexpected error stopped the reply before it was complete."
+  );
+}
+
+const SIGN_IN_GUIDANCE =
+  "Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+const FORMAT_REJECTION_COPY = {
+  title: "Request not accepted",
+  description: "The AI service rejected the format of this request.",
+  recoveries: ["start_new_session", "choose_model"],
+  legacyTitle: "The AI service couldn't accept this request.",
+  legacyDescription:
+    "Try a new conversation with /new, or choose another model in the OpenClaw app.",
+} satisfies RequestFailureCopy;
+
+/** Keep the legacy channel string and the desktop presentation with the same classified cause. */
+const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
+  auth: {
+    title: "Couldn't sign in to the AI service.",
+    legacyDescription: SIGN_IN_GUIDANCE,
+  },
+  auth_permanent: {
+    title: "The AI service isn't accepting your login.",
+    legacyDescription: SIGN_IN_GUIDANCE,
+  },
+  format: FORMAT_REJECTION_COPY,
+  rate_limit: {
+    title: "The AI service needs a short break.",
+    // A provider deadline may be much later. The legacy owner renders it when known.
+    legacyDescription: "Please try again in a few minutes.",
+  },
+  overloaded: {
+    title: "The AI service is busy.",
+    description: "The model provider is handling more requests than it can serve right now.",
+    legacyDescription: "Please try again in a moment, or choose another model.",
+    recoveries: ["retry", "choose_model"],
+  },
+  billing: {
+    title: "The AI service reported a billing problem.",
+    description: "Check your account's credit balance and usage limits before trying again.",
+  },
+  server_error: {
+    title: "The AI service is having trouble.",
+    description: "The model provider returned a server error before completing the request.",
+    legacyDescription: "Please try again in a moment.",
+    recoveries: ["retry"],
+  },
+  route_unavailable: {
+    title: "Model unavailable",
+    description: "The model provider cannot serve the selected model right now.",
+    legacyTitle: "The provider cannot serve this model right now.",
+    legacyDescription: "Choose another model.",
+    recoveries: ["choose_model"],
+  },
+  timeout: {
+    title: "The request took too long.",
+    description: "Check the conversation for any completed work before trying again.",
+    recoveries: ["retry"],
+  },
+  tls_certificate: {
+    title: TLS_CERTIFICATE_INLINE_TITLE,
+    legacyDescription: ERROR_DETAILS_HINT,
+  },
+  context_overflow: {
+    title: "Conversation too long",
+    description:
+      "This model cannot process all the messages and instructions in this conversation.",
+    legacyTitle: CONTEXT_OVERFLOW_ERROR_TITLE,
+    legacyDescription: CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
+    recoveries: ["start_new_session", "choose_model"],
+  },
+  model_not_found: {
+    title: "This model was not found.",
+    description: "Choose another model in the OpenClaw app.",
+    legacyDescription: "Choose another model in the OpenClaw app or run `openclaw configure`.",
+    recoveries: ["choose_model"],
+  },
+  session_expired: {
+    title: "Session expired",
+    description: "The AI service can no longer use the session for this conversation.",
+    legacyTitle: "Your AI session expired.",
+    legacyDescription:
+      "Start a new conversation with /new. If it happens again, sign in under Models in the OpenClaw app.",
+    recoveries: ["start_new_session"],
+  },
+  empty_response: {
+    title: "No reply received",
+    description: "The model provider responded without including a message.",
+    legacyTitle: "The AI service returned an empty reply.",
+    legacyDescription: "Please try again.",
+    recoveries: ["retry"],
+  },
+  [API_KEY_EXPIRED_ERROR_CODE]: {
+    title: PROVIDER_MODELS_TITLES[API_KEY_EXPIRED_ERROR_CODE],
+    description: "Create a new key with your model provider and replace the one OpenClaw uses.",
+    legacyTitle: "Your API key has expired.",
+  },
+  api_key_rejected: {
+    title: PROVIDER_MODELS_TITLES.api_key_rejected,
+    description: "Check or replace the key OpenClaw uses.",
+    legacyTitle: "The model provider rejected your API key.",
+  },
+  free_tier_client_restricted: {
+    title: FREE_TIER_INLINE_TITLE,
+  },
+  item_conflict: {
+    title: "Conversation state unavailable",
+    description: "The AI service could not recover its saved state for this conversation.",
+    legacyTitle: "The AI service could not recover saved conversation state (item_conflict).",
+    legacyDescription:
+      "Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.",
+    recoveries: ["retry", "choose_model"],
+  },
+};
+
+function formatLegacyRequestFailureText(copy: RequestFailureCopy): string {
+  return formatRunFailurePresentationText({
+    title: copy.legacyTitle ?? copy.title,
+    description: copy.legacyDescription ?? copy.description,
+  });
+}
+
+export const PROVIDER_SCHEMA_REJECTION_USER_TEXT =
+  formatLegacyRequestFailureText(FORMAT_REJECTION_COPY);
+export const API_KEY_EXPIRED_USER_TEXT = formatLegacyRequestFailureText(
+  REQUEST_FAILURE_COPY[API_KEY_EXPIRED_ERROR_CODE],
+);
+export const ITEM_CONFLICT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.item_conflict)}`;
+export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
+  formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]),
+);
+
+export function renderClassifiedAssistantRequestFailureCopy(
+  facts: RequestFailureFacts,
+): string | undefined {
+  const id = readRequestFailureId(facts);
+  return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
+}
+
+function readRequestFailureId({ reason, status, code }: RequestFailureFacts) {
+  return readStoredRequestFailureId(
+    reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
+    code,
+  );
+}
+
+function readProviderRunFailureShape(
+  observation: unknown,
+  available?: ProviderRunFailureCapabilities,
+) {
+  const facts = asOptionalRecord(observation);
+  const code = facts?.providerErrorCode ?? facts?.code;
+  const policy = formatProviderCyberPolicyText(code);
+  if (policy) {
+    return { kind: "text", title: policy } as const;
+  }
+  const id = readRequestFailureId({
+    reason: facts?.failoverReason,
+    status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
+    code,
+  });
+  if (!id) {
+    return undefined;
+  }
+  const modelTitle = readProviderModelsTitle(id);
+  const modelsTitle = modelTitle && available?.openModelsAvailable?.() ? modelTitle : undefined;
+  const inlineTitle = readTypedProviderInlineTitle(id);
+  if (inlineTitle) {
+    return { kind: "text", title: inlineTitle } as const;
+  }
+  switch (id) {
+    case "free_tier_client_restricted":
+      return modelsTitle || available?.chooseModelAvailable
+        ? ({ kind: "card", id, modelsTitle } as const)
+        : ({ kind: "text", title: FREE_TIER_INLINE_TITLE } as const);
+    case "auth":
+    case "auth_permanent":
+    case "rate_limit":
+    case "billing": {
+      const provider = readStringValue(facts?.provider) ?? "unknown";
+      if (provider) {
+        return { kind: "provider", id, modelsTitle, provider, facts } as const;
+      }
+      return id === "billing"
+        ? ({ kind: "card", id, modelsTitle: undefined } as const)
+        : ({ kind: "text", title: REQUEST_FAILURE_COPY[id].title } as const);
+    }
+    default:
+      return { kind: "card", id, modelsTitle } as const;
+  }
+}
+
+/** Existing chat.errorDetail and recorded cause/observation carry these same facts. */
+export function readProviderRunFailurePresentation(
+  observation: unknown,
+  options?: Pick<
+    NonNullable<Parameters<typeof resolveProviderFailureNotice>[1]>,
+    "names" | "locale" | "timeZone" | "nowMs"
+  > &
+    ProviderRunFailureCapabilities,
+): ProviderRunFailurePresentation | undefined {
+  const shape = readProviderRunFailureShape(observation, options);
+  if (!shape) {
+    return undefined;
+  }
+  if (shape.kind === "text") {
+    return { title: shape.title };
+  }
+  const { id, modelsTitle } = shape;
+  const openModels = modelsTitle ? (["open_models"] as const) : [];
+  if (shape.kind === "provider") {
+    const { provider, facts } = shape;
+    const { sentence } = resolveProviderFailureNotice(
+      {
+        provider,
+        model: readStringValue(facts?.model),
+        failoverReason: shape.id,
+        rateLimitResetAt:
+          typeof facts?.rateLimitResetAt === "number" ? facts.rateLimitResetAt : undefined,
+      },
+      { ...options, surface: "control-ui" },
+    );
+    switch (shape.id) {
+      case "rate_limit":
+        return { title: "Rate limit reached", description: sentence, recoveries: ["choose_model"] };
+      case "billing":
+        return {
+          title: PROVIDER_MODELS_TITLES.billing,
+          description: sentence,
+          recoveries: ["choose_model", ...openModels],
+        };
+      case "auth":
+        return modelsTitle
+          ? { title: modelsTitle, description: sentence, recoveries: openModels }
+          : { title: sentence };
+      case "auth_permanent":
+        return {
+          title: PROVIDER_MODELS_TITLES.auth_permanent,
+          description: sentence,
+          ...(openModels.length ? { recoveries: openModels } : {}),
+        };
+    }
+  }
+  if (id === "free_tier_client_restricted") {
+    return {
+      title: PROVIDER_MODELS_TITLES.free_tier_client_restricted,
+      description: FREE_TIER_INLINE_TITLE,
+      recoveries: [
+        ...(options?.chooseModelAvailable ? (["choose_model"] as const) : []),
+        ...openModels,
+      ],
+    };
+  }
+  const {
+    legacyTitle: _legacyTitle,
+    legacyDescription: _legacyDescription,
+    ...presentation
+  } = REQUEST_FAILURE_COPY[id];
+  return modelsTitle && presentation.description
+    ? { ...presentation, recoveries: openModels }
+    : presentation;
+}

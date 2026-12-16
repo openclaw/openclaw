@@ -248,7 +248,6 @@ export function createTelegramMessageContextRuntime({
     ctx: TelegramContext,
   ): string | undefined => {
     const botInfo = ctx.me ?? opts.botInfo;
-    // Business replies keep the account user in `from`; Telegram authenticates the bot separately.
     const isAuthenticatedSelf =
       botInfo?.id != null &&
       (node.senderId === String(botInfo.id) ||
@@ -266,11 +265,13 @@ export function createTelegramMessageContextRuntime({
     msg: Message,
     providerObservedThread?: TelegramThreadSpec,
     botUserId?: number,
+    editUpdateId?: number,
   ) =>
     messageCache.record({
       accountId,
       chatId: msg.chat.id,
       msg,
+      editUpdateId,
       historyEligible: true,
       ...(botUserId !== undefined ? { botUserId } : {}),
       ...(providerObservedThread ? { providerObservedThread } : {}),
@@ -308,10 +309,6 @@ export function createTelegramMessageContextRuntime({
     }
   };
 
-  // `MessageReactionUpdated` carries no `message_thread_id`, so the reaction handler
-  // recovers the originating topic from the same bounded cache that records inbound
-  // and outbound messages. `undefined` means "thread unknown", never "General": the
-  // caller must not substitute a topic id.
   const resolveCachedMessageThreadSpec = async (params: {
     chatId: number | string;
     messageId: number | string;
@@ -340,6 +337,7 @@ export function createTelegramMessageContextRuntime({
   ): TelegramReplyChainEntry => {
     const {
       sourceMessage: _sourceMessage,
+      editUpdateId: _editUpdateId,
       resolvedMedia: _resolvedMedia,
       promptContextProjectionMarker: _promptContextProjectionMarker,
       threadBinding: _threadBinding,

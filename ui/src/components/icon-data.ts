@@ -5,9 +5,6 @@ import { keyboardIconData, toolIconData } from "./icon-data-tools.ts";
 import { strokeIconData, strokePathData, type IconData } from "./icon-data-types.ts";
 
 const ZAP_POINTS = "13 2 3 14 12 14 11 22 21 10 12 10 13 2";
-// Rear bolt of zapDouble: the stroked zap outline minus the front bolt and a
-// small up-left gap, so the pair keeps its separation on any background
-// without masks, ids, or a background-colored outline.
 const ZAP_DOUBLE_REAR_PATH =
   "M13.99 1.87 13.92 1.62 13.8 1.4 13.62 1.21 13.4 1.08 13.15 1.01 12.9 1.01 12.65 1.06 12.42 1.19 12.23 1.36 2.23 13.36 2.1 13.57 2.02 13.81 2 14.06 2.05 14.31 2.15 14.53 2.31 14.73 2.52 14.88 2.75 14.97 3 15 7.78 15 13.2 8.5 13.99 2.12ZM10.01 21.88 10.01 22.13 10.08 22.38 10.2 22.6 10.38 22.79 10.6 22.92 10.85 22.99 11.1 22.99 11.35 22.94 11.58 22.81 11.77 22.64 12.42 21.86ZM21.77 10.64 21.9 10.43 21.98 10.19 22 9.94 21.95 9.69 21.85 9.47 21.69 9.27 21.48 9.12 21.25 9.03 21 9 17.42 9 16.69 14.83 18.28 14.83Z";
 
@@ -20,7 +17,6 @@ export const iconData = {
     ["line", { x1: "15.41", x2: "8.59", y1: "6.51", y2: "10.49" }],
   ]),
   github: brandIconData.github,
-  // Lucide hat-glasses (ISC).
   incognito: strokeIconData([
     ["path", { d: "M14 18a2 2 0 0 0-4 0" }],
     [
@@ -33,7 +29,6 @@ export const iconData = {
     ["circle", { cx: "17", cy: "18", r: "3" }],
     ["circle", { cx: "7", cy: "18", r: "3" }],
   ]),
-  // Lucide message-circle-dashed (ISC).
   draft: strokePathData(
     "M10.1 2.182a10 10 0 0 1 3.8 0",
     "M13.9 21.818a10 10 0 0 1-3.8 0",
@@ -123,7 +118,6 @@ export const iconData = {
     ["path", { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" }],
     ["polyline", { points: "14 2 14 8 20 8" }],
   ]),
-  // At 18px the fold collides with the plus; keep the cut corner without the fold line.
   fileDiff: strokePathData(
     "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.7.71l3.59 3.58A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z",
     "M9 10h6",
@@ -139,7 +133,6 @@ export const iconData = {
     ["path", { d: "M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" }],
     ["polyline", { points: "22,6 12,13 2,6" }],
   ]),
-  // Queued messages use the rising tray arrow; the clock belongs to automations.
   outbox: strokeIconData([
     ["polyline", { points: "22 12 16 12 14 15 10 15 8 12 2 12" }],
     ["path", { d: "M2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6" }],
@@ -306,7 +299,6 @@ export const iconData = {
     ["path", { d: "M12 7v4" }],
     ["path", { d: "M16 7v9" }],
   ]),
-  // Canonical Blobster outline normalized to the shared 24-unit stroke grid.
   blobster: strokeIconData([
     [
       "path",
@@ -327,7 +319,6 @@ export const iconData = {
     ["path", { d: "M15 13v2" }],
     ["path", { d: "M9 13v2" }],
   ]),
-  // An agent head above lines of text: the instructions an agent works from.
   botText: strokeIconData([
     ["rect", { width: "14", height: "8.5", x: "5", y: "4.5", rx: "2.5" }],
     ["path", { d: "M12 2v2.5" }],
@@ -400,7 +391,6 @@ export const iconData = {
     ["line", { x1: "4", x2: "20", y1: "18", y2: "18" }],
   ]),
   x: strokePathData(...statusIconPaths.x),
-  // Lucide circle-dashed (ISC).
   circleDashed: strokePathData(
     "M10.1 2.182a10 10 0 0 1 3.8 0",
     "M13.9 21.818a10 10 0 0 1-3.8 0",
@@ -412,14 +402,12 @@ export const iconData = {
     "M6.391 20.279a10 10 0 0 1-2.69-2.7",
   ),
   check: strokePathData("M20 6 9 17l-5-5"),
-  // Lucide check-check (ISC).
   checkCheck: strokePathData("M18 6 7 17l-5-5", "m22 10-7.5 7.5L13 16"),
   info: strokeIconData([
     ["circle", { cx: "12", cy: "12", r: "10" }],
     ["path", { d: "M12 16v-4" }],
     ["path", { d: "M12 8h.01" }],
   ]),
-  // Lucide circle-check, circle-alert and loader-circle (ISC).
   circleCheck: strokeIconData([
     ["circle", { cx: "12", cy: "12", r: "10" }],
     ["path", { d: "m9 12 2 2 4-4" }],
@@ -503,21 +491,28 @@ export const iconData = {
     "M10 10.5V6a2 2 0 0 0-4 0v8",
     "M6 14v-2a2 2 0 0 0-4 0v4c0 4.4 3.6 8 8 8h2c4.4 0 8-3.6 8-8v-5a2 2 0 0 0-4 0v2",
   ),
-  // Lucide key (ISC).
   key: strokeIconData([
     ["path", { d: "m2 21 9.6-9.6" }],
     ["path", { d: "m7.5 15.5 2.3 2.3a1 1 0 0 1 0 1.4l-2.1 2.1a1 1 0 0 1-1.4 0L4 19" }],
     ["circle", { cx: "15.5", cy: "7.5", r: "5.5" }],
   ]),
+  // Lucide key-round (ISC).
+  keyRound: strokeIconData([
+    [
+      "path",
+      {
+        d: "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z",
+      },
+    ],
+    ["circle", { cx: "16.5", cy: "7.5", r: ".5", fill: "currentColor" }],
+  ]),
   flag: strokePathData("M5 22V4", "M5 4c5-4 9 4 14 0v11c-5 4-9-4-14 0"),
-  // Lucide rocket (ISC).
   rocket: strokePathData(
     "M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5",
     "M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09",
     "M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z",
     "M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05",
   ),
-  // Lucide drama (ISC).
   drama: strokePathData(
     "M10 11h.01",
     "M14 6h.01",
@@ -532,7 +527,6 @@ export const iconData = {
     ["rect", { width: "18", height: "11", x: "3", y: "11", rx: "2" }],
     ["path", { d: "M7 11V7a5 5 0 0 1 10 0v4" }],
   ]),
-  // Lucide pencil-line (ISC), matching the native 24px/stroke-2 icon contract.
   pencilLine: strokePathData(
     "M13 21h8",
     "m15 5 4 4",
@@ -582,7 +576,6 @@ export const iconData = {
     "M8 10v4",
     "M8 12H3",
   ),
-  // Filled dots opt out of the shared fill="none" stroke shell.
   gripVertical: strokeIconData([
     ["circle", { cx: "9", cy: "6", r: "1.1", fill: "currentColor", stroke: "none" }],
     ["circle", { cx: "9", cy: "12", r: "1.1", fill: "currentColor", stroke: "none" }],
@@ -654,7 +647,6 @@ export const iconData = {
     ["circle", { cx: "16", cy: "16", r: "6" }],
   ]),
   listChecks: strokePathData("m3 17 2 2 4-4", "m3 7 2 2 4-4", "M13 6h8", "M13 12h8", "M13 18h8"),
-  // Lucide list-todo, heart-pulse, plane, scale, workflow, handshake and shapes (ISC).
   listTodo: strokeIconData([
     ["path", { d: "M13 5h8" }],
     ["path", { d: "M13 12h8" }],

@@ -122,8 +122,6 @@ async function readWorkspaceFile(
     if (!before.isFile() || (root && !isPathInside(root, realPath))) {
       throw new Error("Gateway workspace file changed while it was being read");
     }
-    // Reserve from the opened descriptor: path metadata can race replacement,
-    // and concurrent memo hits must consume the same aggregate byte budget.
     const byteLimit = typeof maxBytes === "number" ? maxBytes : maxBytes(Number(before.size));
     if (before.size > BigInt(byteLimit)) {
       return { type: "unsupported" };
@@ -207,15 +205,13 @@ type ActualWorkspaceNode = WorkerWorkspaceManifestEntry | { path: string; type: 
 export async function scanActualWorkspaceManifest(
   params: ActualWorkspaceManifestOptions & {
     onEntry: (entry: ActualWorkspaceNode, identity?: string, reusable?: boolean) => void;
-    // Only repair candidates authenticated against a saved root may retain former inputs.
     legacyDerivedEligibilitySubset?: LegacyDerivedEligibilitySubset;
     unchangedProbe?: boolean;
     btrfsSnapshot?: boolean;
-    // The caller proves content reuse through file identity or immutable template custody.
     reuseFile?: (
       entryPath: string,
       stats: BigIntStats,
-    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | undefined;
+    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | "omit" | undefined;
   },
 ): Promise<void> {
   const startedAtMs = Date.now();
@@ -307,8 +303,6 @@ export async function scanActualWorkspaceManifest(
         }
         scanSignal.throwIfAborted();
         const stats = lstatSync(absolute, { bigint: true });
-        // All discovery workers share the yield: even an included-path depth must
-        // service cancellation messages after at most one batch of synchronous reads.
         if (++metadataReads % discoveryBatchSize === 0) {
           metadataYield = setImmediate().then(() => {
             metadataYield = undefined;
@@ -317,7 +311,6 @@ export async function scanActualWorkspaceManifest(
         return stats;
       }
     : (absolute: string) => fs.lstat(absolute, { bigint: true });
-  // Nested discovery batches must not replace their first failure with a later caller abort.
   let taskFailureWasFirst = false;
   const runScans = async (
     start: number,
@@ -326,8 +319,6 @@ export async function scanActualWorkspaceManifest(
   ): Promise<void> => {
     let next = start;
     const result = await runTasksWithConcurrency({
-      // Keep the queued graph bounded too: each worker claims an index before
-      // awaiting I/O, rather than retaining one task per inventory entry.
       tasks: Array.from({ length: Math.min(scanConcurrency, end - start) }, () => async () => {
         while (next < end && !scanSignal.aborted) {
           await scan(next++);
@@ -336,7 +327,6 @@ export async function scanActualWorkspaceManifest(
       limit: scanConcurrency,
       errorMode: "stop",
       onTaskError: (error) => {
-        // Composite signals can resolve reasons lazily; record ordering at the owner.
         if (!scanController.signal.aborted) {
           taskFailureWasFirst = !params.signal?.aborted;
         }
@@ -386,6 +376,13 @@ export async function scanActualWorkspaceManifest(
       addEntry({ path: relative, type: "symlink", mode: 0o777, target }, Buffer.byteLength(target));
     } else if (stats.isFile()) {
       const reusable = params.reuseFile?.(relative, stats);
+      if (reusable === "omit") {
+        if (realpathSync.native(absolute) !== absolute) {
+          throw new Error("Gateway workspace file changed while it was being read");
+        }
+        addBytes(Number(stats.size));
+        return true;
+      }
       const identity = reusable
         ? undefined
         : workspaceStatIdentity(hashContext?.owner ?? "gateway", stats);
@@ -395,8 +392,6 @@ export async function scanActualWorkspaceManifest(
           ? hashContext?.memo.get(identity)
           : undefined);
       if (sha256) {
-        // Accepted nodes add no changed bytes. Generic memo hits still need to
-        // reject paths crossing a replaced parent before admitting their hash.
         if (!reusable && realpathSync.native(absolute) !== absolute) {
           throw new Error("Gateway workspace file changed while it was being read");
         }
@@ -415,7 +410,6 @@ export async function scanActualWorkspaceManifest(
           hashContext.metrics.memoHitCount += 1;
         }
       } else if (params.unchangedProbe) {
-        // Stop at the first changed file instead of finishing the metadata walk.
         await addFile(relative);
       } else {
         filePaths.push(relative);
@@ -491,13 +485,10 @@ export async function scanActualWorkspaceManifest(
           }
           directories[index] = relative;
         } else {
-          // Unsupported nodes and escaping links still make their directory nonempty;
-          // they stay local and become conflicts if a worker changes the same path.
           hasNonDerivedEntry = true;
           await addLeaf(relative, absolute, stats);
         }
       });
-      // Join sibling I/O before descending, so nested directories share the same bound.
       for (const relative of directories) {
         if (relative === undefined) {
           continue;
@@ -529,8 +520,6 @@ export async function scanActualWorkspaceManifest(
     }
     return {
       hasDerivedEntry,
-      // Preserve real empty directories, but omit a directory whose only
-      // physical contents are excluded derived paths.
       included: hasNonDerivedEntry || !hasDerivedEntry,
     };
   };
@@ -549,8 +538,6 @@ export async function scanActualWorkspaceManifest(
       }
       (depths[depth] ??= []).push(relative);
     }
-    // Siblings are independent, but parent classification needs every deeper
-    // membership result. Join each depth before admitting the next one.
     for (let depth = depths.length - 1; depth >= 0; depth--) {
       const paths = depths[depth];
       if (!paths) {
@@ -571,8 +558,6 @@ export async function scanActualWorkspaceManifest(
       await walk("");
     });
   }
-  // Captures defer file reads; probes hash misses during discovery. Both paths
-  // stop admission and join opened handles before returning or failing.
   await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
   scanSignal.throwIfAborted();
 }

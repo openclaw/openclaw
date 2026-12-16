@@ -9,7 +9,6 @@ import "../../lib/toast-host.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showOwnerDevicesDialog } from "./owner-devices-dialog.tsx";
 
-// Dialogs open only while the enabled feature's lifetime runs.
 let endFeature = () => {};
 beforeEach(() => {
   endFeature = startOpenClawIdFeatureLifetime();
@@ -20,6 +19,24 @@ describe("Signed-in devices actions", () => {
   afterEach(() => {
     cleanupSolid();
   });
+
+  it("offers reopening Signed-in devices when the list is unavailable", async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === "openclawId.people") {
+        throw new Error("Fixture unavailable device list");
+      }
+      return { channel: "tunnel", owner: true };
+    });
+    const done = showOwnerDevicesDialog({ client: { request } as unknown as GatewayBrowserClient });
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"] > div')?.textContent).toBe(
+        "OpenClaw couldn’t load your signed-in devices. Close and reopen Signed-in devices to try again.",
+      ),
+    );
+    document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
+    await done;
+  });
+
   it.each(["local_operator", "tunnel", null])(
     "shows devices and security details without management controls when keyless (%s)",
     async (channel) => {
@@ -77,7 +94,6 @@ describe("approved by", () => {
     "keeps rows until the Gateway confirms removal (%s)",
     async (confirmed) => {
       const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
-      // This browser holds a real owner key for the claw, so it may remove the others.
       vi.stubGlobal("indexedDB", new IDBFactory());
       const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
       const device = (name: string, approvedBy: string, devicePub = `ed25519:${name}`) => ({
@@ -107,7 +123,6 @@ describe("approved by", () => {
           ? { link: { linked: true, clawId: "claw-1", seq: 1, ownerDevices } }
           : { channel: "tunnel" };
       });
-      // Skip browser-only animation; jsdom exercises confirmed list reconciliation.
       vi.stubGlobal("matchMedia", () => ({ matches: true }));
       const done = showOwnerDevicesDialog({
         client: { request } as unknown as GatewayBrowserClient,
@@ -157,7 +172,7 @@ describe("approved by", () => {
         submission.reject(new Error("Connection interrupted"));
         await vi.waitFor(() =>
           expect(toast.querySelector('[role="alert"]')?.textContent).toContain(
-            "Could not confirm that access was removed.",
+            "OpenClaw couldn’t confirm that access was removed. Check whether the device still appears in Signed-in devices before trying again.",
           ),
         );
         expect(toast.querySelector("details")).toBeNull();

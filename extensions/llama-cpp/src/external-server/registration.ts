@@ -1,7 +1,6 @@
 import type { ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 
-/** Both products share endpoint setup, credential persistence, and passive detection. */
 export function createLlamaServerAuthMethod(server: LlamaServerIdentity): ProviderAuthMethod {
   const app = server.id !== LLAMA_CPP_SERVER.id;
   return {
@@ -23,6 +22,12 @@ export function createLlamaServerAuthMethod(server: LlamaServerIdentity): Provid
       methodId: "existing-server",
     },
     appGuidedSetup: {
+      ...(app
+        ? {
+            detectAvailability: async (ctx) =>
+              (await import("./setup.js")).detectLlamaAppAvailability(ctx),
+          }
+        : {}),
       detect: async (ctx) => (await import("./setup.js")).detectLlamaServerSetup(ctx, server),
       prepare: async (ctx) => (await import("./setup.js")).prepareLlamaServerSetup(ctx, server),
     },

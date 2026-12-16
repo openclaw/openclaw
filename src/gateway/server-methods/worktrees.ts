@@ -44,6 +44,10 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
+import {
+  resolveAuthorizedWorktreeRepository,
+  resolveWriteScopedWorktreeRepository,
+} from "../worktree-authorization.js";
 import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
@@ -56,7 +60,6 @@ import type {
   GatewayRequestHandlers,
 } from "./types.js";
 import type { Validator } from "./validation.js";
-import { resolveWorkspacePathContainment } from "./workspace-path-containment.js";
 
 function publicWorktreeRecord(
   { gcRetry: _gcRetry, ...record }: ManagedWorktreeRecord,
@@ -106,21 +109,6 @@ function captureWorktreeMutationGuard(
   }
 }
 
-/** Repository roots a write-scoped client may name; other host paths need operator.admin. */
-async function resolveWriteScopedRepoRoot(
-  repoRoot: string,
-  cfg: OpenClawConfig,
-): Promise<string | undefined> {
-  const containment = await resolveWorkspacePathContainment(repoRoot, cfg);
-  // A stored project row authorizes its canonical repo root for write-scoped clients.
-  return containment?.path ?? (await resolveRecordedProjectByRoot(repoRoot))?.repoRoot;
-}
-
-/**
- * Admits a live managed worktree as a source checkout for a write-scoped client that could
- * create one from the same repository. Session-owned worktrees stay with their conversation,
- * so naming a path never borrows another chat's work.
- */
 export async function resolveWriteScopedManagedWorktree(
   requestedPath: string,
   cfg: OpenClawConfig,
@@ -134,7 +122,9 @@ export async function resolveWriteScopedManagedWorktree(
   if (!record || record.ownerKind === "session") {
     return undefined;
   }
-  return (await resolveWriteScopedRepoRoot(record.repoRoot, cfg)) ? record.path : undefined;
+  return (await resolveWriteScopedWorktreeRepository(record.repoRoot, cfg))
+    ? record.path
+    : undefined;
 }
 
 async function resolveAuthorizedRepoRoot(
@@ -142,19 +132,14 @@ async function resolveAuthorizedRepoRoot(
   opts: Parameters<GatewayRequestHandlers[string]>[0],
 ): Promise<string | undefined> {
   const scopes = Array.isArray(opts.client?.connect.scopes) ? opts.client.connect.scopes : [];
-  if (scopes.includes(ADMIN_SCOPE)) {
-    return repoRoot;
-  }
-  const authorizedRoot = await resolveWriteScopedRepoRoot(
+  const authorizedRoot = await resolveAuthorizedWorktreeRepository(
     repoRoot,
     opts.context.getRuntimeConfig(),
+    scopes,
   );
   if (authorizedRoot) {
     return authorizedRoot;
   }
-  // Shared structured missing-scope contract (same shape as fs.listDir and
-  // sessions.groups.update) so clients can distinguish an authorization denial
-  // from a repository inspection failure instead of parsing prose.
   opts.respond(
     false,
     undefined,
@@ -302,7 +287,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       ...(params.profiles?.length ? { profiles: params.profiles } : {}),
       ...(commitGuard ? { commitGuard, signal: opts.signal } : {}),
       ownerKind: "manual",
-      // Repository hooks and .openclaw/worktree-setup.sh execute repo code.
       runSetupScript: scopes.includes(ADMIN_SCOPE),
     });
     commitGuard?.();
@@ -330,7 +314,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         recorded = true;
       },
     };
-    // Error replies that disclose a recorded removal need the same owner check as success.
     const respondCurrent: typeof respond = (...args) => {
       try {
         commitGuard?.();
@@ -345,9 +328,8 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       if (params.ifLossless) {
         const removed = await managedWorktrees.removeIfLossless(id, guard);
         readingCleanupStatus = true;
-        const cleanup = (await managedWorktrees.listRegistryRecords()).find(
-          (record) => record.id === id,
-        )?.runEndCleanup;
+        const cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+          ?.runEndCleanup;
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
         const result = await managedWorktrees.remove({
@@ -368,8 +350,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
             };
       }
     } catch (error) {
-      // Snapshot failures are a structured outcome: clients decide whether
-      // to retry with force instead of sniffing error strings.
       if (error instanceof WorktreeSnapshotError && !params.expectedOwnerId) {
         respond(true, { removed: false, snapshotError: error.snapshotError }, undefined);
         return;
@@ -410,7 +390,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         ? await resolveMissingSessionWorktreeRecoveryTarget(opts, id, requestedSessionKey)
         : undefined;
     if (nonAdminClient) {
-      // Admission lets operator.sessions.write through; only the owning session's writer restores.
       const ownerSessionKey =
         existingRecord?.ownerKind === "session"
           ? existingRecord.ownerId

@@ -4,11 +4,10 @@ import { en } from "./en.ts";
 
 const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 
-// Session setup messages load with their consumers instead of every UI startup.
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",
-    fullAccessPermissionDenied: "You don’t have permission to turn on Full access.",
+    fullAccessPermissionDenied: "Full access requires admin access.",
     openClawWorker: "Cloud device",
     deviceFolder: "Existing folder",
     deviceFolderOn: "Existing folder on {device}",
@@ -23,7 +22,8 @@ const enNewSessionSetup = {
       "This model can’t work in an existing device folder. Choose an OpenClaw model or another workspace; your folder path is kept.",
     deviceFolderPathRequired:
       "Enter an absolute path to an existing folder on the selected device.",
-    deviceFolderAttachmentsUnsupported: "Remove attached files or switch workspaces.",
+    deviceFolderAttachmentsUnsupported:
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
     requiredWorkerHint: "Say what you’d like to work on.",
     requiredWorker: "Device",
     requiredWorkerUnavailable: runtime.requiredWorkerUnavailable,
@@ -85,7 +85,8 @@ const enNewSessionSetup = {
     gatewayNamed: "This computer · {name}",
     cloudWorker: "Cloud device · {profile}",
     cloudWorkerProvider: "Cloud provider: {provider}",
-    cloudRecoveryUnavailable: "This Gateway connection doesn’t support cloud session recovery.",
+    cloudRecoveryUnavailable:
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
     placementSyncsFolder: "Syncs {folder} to the selected device",
     placementClonesRepository:
       "Clones {folder} on the selected device. No checkout is created on this computer.",
@@ -127,15 +128,16 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t show the folder’s contents.",
+    browserLoadFailed: "Couldn’t show the folder’s contents. Enter the folder path again.",
     hiddenFolder: "Hidden folder",
-    worktreeUnavailable: "The selected folder isn’t a Git checkout",
+    worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
     worktreeBranchesUnavailable: "Branch suggestions are unavailable. Enter a branch or commit.",
     worktreeName: "Name",
     worktreeNamePlaceholder: "From session title",
     worktreeBranchNote: "Creates branch {branch} in a separate checkout.",
-    worktreeNameInvalid: "Use lowercase letters, digits, and dashes.",
+    worktreeNameInvalid:
+      "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.",
     draft: "Draft",
     draftDescription: "Keep this session to yourself until you publish it",
     draftUnavailable:
@@ -153,22 +155,21 @@ const enNewSessionSetup = {
       "Opens the native CLI on the selected device with its own account and settings—not an OpenClaw session.",
     chooseNativeHost: "Choose a device for the native CLI",
     nativeHostsUnavailable:
-      "No native CLI is available. Install it on this computer or connect a device with CLI access, then reconnect to the Gateway.",
+      "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
     terminalNodeFolder: "Existing absolute folder on this device",
-    terminalAttachmentsUnsupported:
-      "Remove attachments before starting a native CLI. Add files from the terminal after it opens.",
+    terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
     cliAgentsGroup: "CLI agents",
-    cliAgentsUnavailable: "CLI agents unavailable",
+    cliAgentsUnavailable: "Couldn’t load CLI agents.",
     placementSetupInterrupted:
       "This session’s device setup was interrupted. Check recent sessions before starting this task again.",
     catalogUnavailable: "Couldn’t use this device or workspace. Refresh and try again.",
     placementNotReady: "The selected runner isn't ready yet. Try again in a moment.",
     nodeUnavailable: "Device unavailable. Choose where to start.",
     terminalCapabilityOverridesUnsupported:
-      "Clear session capability overrides before starting in a terminal.",
+      "You can’t start in a terminal with custom tool settings. Select Reset to clear them.",
     checkout: "Checkout",
     checkoutCurrent: "Current checkout",
     checkoutWorktree: "New worktree",
@@ -227,7 +228,7 @@ const enNewSessionSetup = {
     agentsUnavailable:
       "No agents are available on this Gateway. Ask an admin to add one before starting a session.",
     loadingAgentDefaults: "Refreshing agent defaults…",
-    agentDefaultsUnavailable: "Couldn’t load the agent list.",
+    agentDefaultsUnavailable: "Couldn’t load the agent list. Reload this page to try again.",
     terminalHostUnavailable:
       "Native CLI unavailable on this device. Check that the CLI is installed and the device is connected with its fresh-start command approved, then try again.",
     terminalDisabled: "Enable CLI agents and terminals in Gateway settings to start a native CLI.",
@@ -248,7 +249,8 @@ const enNewSessionSetup = {
     connectMachineFailed: "Couldn’t create the device connection link. Try again.",
     connectMachineMissingUrl:
       "The Gateway didn’t return a connection link. Select Create new code to try again.",
-    connectMachineUnavailable: "Reconnect to create a connection link.",
+    connectMachineUnavailable:
+      "The Gateway is disconnected. Open Connect a device again once it reconnects.",
     connectMachineTeamHint:
       "Installs a background service that connects this device to your team and can run agent sessions.",
     connectMachineCommandOnly: "Command access only (no agent sessions)",

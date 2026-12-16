@@ -18,6 +18,7 @@ import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.OutgoingAttachment
 import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.chat.SESSION_UNREAD_ACK_CAPABILITY
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
@@ -1504,6 +1505,10 @@ class NodeRuntime internal constructor(
   }
 
   private fun completeOperatorConnection() {
+    talkMode.invalidateConfig()
+    if (voiceReplySpeakerLazy.isInitialized()) {
+      voiceReplySpeaker.invalidateConfig()
+    }
     updateStatus {
       operatorConnectionProblem = null
       operatorConnected = true
@@ -1522,9 +1527,6 @@ class NodeRuntime internal constructor(
       refreshBrandingFromGateway()
       refreshWakeWordsFromGateway()
       refreshExecApprovalsFromGateway()
-      if (voiceReplySpeakerLazy.isInitialized()) {
-        voiceReplySpeaker.refreshConfig()
-      }
     }
   }
 
@@ -1748,7 +1750,13 @@ class NodeRuntime internal constructor(
       } catch (err: GatewayRequestRejected) {
         val error = err.gatewayError
         val reason = error.details?.reason
-        val code = if (method == "chat.send" && error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled") reason else error.code
+        val code =
+          when {
+            method != "chat.send" -> error.code
+            error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled" -> reason
+            error.code == "UNAVAILABLE" && reason == "chat-input-failed" -> reason
+            else -> error.code
+          }
         throw WearProxyGatewayException(code, error.message)
       } catch (_: GatewayRequestNotEnqueued) {
         // Only a definite pre-enqueue failure releases the watch's text for editing.
@@ -2186,7 +2194,7 @@ class NodeRuntime internal constructor(
         ack.copy(runId = ack.runId ?: idempotencyKey)
       },
       refreshAfterTerminalSuccess = {
-        chat.refresh()
+        chat.refresh(retryModelDiscovery = false)
       },
       speakAssistantReply = { text ->
         // Voice-tab replies should speak through the dedicated reply speaker.
@@ -2221,6 +2229,7 @@ class NodeRuntime internal constructor(
       },
       onBeforeSpeak = { micCapture.pauseForTts() },
       onAfterSpeak = { micCapture.resumeAfterTts() },
+      isChimeEnabled = { prefs.talkChimeEnabled(it).value },
       captureRelayStopNotification = {
         val ownershipEpoch = voiceCaptureOwnershipEpoch.get()
 
@@ -3790,7 +3799,9 @@ class NodeRuntime internal constructor(
 
   internal fun acknowledgeTalkModeFailure(notice: TalkFailureNotice): Unit = talkMode.acknowledgeFailure(notice)
 
-  fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off)
+  fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
+
+  internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
@@ -4248,7 +4259,17 @@ class NodeRuntime internal constructor(
   private fun setVoiceCaptureMode(
     mode: VoiceCaptureMode,
     persistManualMic: Boolean = true,
+    userEndedTalk: Boolean = false,
+    expectedTalkTarget: SelectedTalkTarget? = null,
   ) {
+    // Microphone handoff can suspend while the user switches chats.
+    val target = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkTarget() else null
+    if (expectedTalkTarget != null && expectedTalkTarget != target) return
+    val talkSessionKey = target?.callKey
+    if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) {
+      talkMode.reportUnsupportedConversation()
+      return
+    }
     var startAfterSuppression: VoiceCaptureMode? = null
     var ownershipEpoch = 0L
     val suppressionUpdate =
@@ -4267,7 +4288,7 @@ class NodeRuntime internal constructor(
         when (captureMode) {
           VoiceCaptureMode.Off -> {
             talkMode.ttsOnAllResponses = false
-            talkMode.stopAllCapture()
+            talkMode.stopAllCapture(userEndedTalk = userEndedTalk)
             stopVoicePlayback()
             micCapture.setMicEnabled(false)
             if (persistManualMic) {
@@ -4333,7 +4354,7 @@ class NodeRuntime internal constructor(
         if (voiceCaptureOwnershipEpoch.get() != ownershipEpoch || _voiceCaptureMode.value != startAfterSuppression) return@launch
         when (startAfterSuppression) {
           VoiceCaptureMode.ManualMic -> micCapture.setMicEnabled(true)
-          VoiceCaptureMode.TalkMode -> talkMode.setEnabled(true)
+          VoiceCaptureMode.TalkMode -> talkMode.setEnabled(true, sessionKey = talkSessionKey, selectedKey = target?.selectedKey)
           else -> Unit
         }
       }
@@ -4773,6 +4794,10 @@ class NodeRuntime internal constructor(
       options,
       tls,
       bootstrapHandoff = auth.bootstrapHandoff,
+      onReady =
+        tls?.takeIf { it.expectedFromSetupCode }?.expectedFingerprint?.let { fingerprint ->
+          { scope.launch(Dispatchers.IO) { prefs.promoteGatewaySetupTlsFingerprint(endpoint.stableId, fingerprint) } }
+        },
     )
   }
 
@@ -4844,7 +4869,7 @@ class NodeRuntime internal constructor(
       connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
       return
     }
-    if (tls != null) {
+    if (tls != null && !tls.expectedFromSetupCode) {
       val storedFingerprint = tls.expectedFingerprint
       intent.handedOff = true
       if (intent.manualTlsTrust && storedFingerprint == null) {
@@ -5847,6 +5872,9 @@ class NodeRuntime internal constructor(
     handleExecApprovalGatewayEvent(event = event, payloadJson = payloadJson)
     micCapture.handleGatewayEvent(event, payloadJson)
     talkMode.handleGatewayEvent(event, payloadJson)
+    if (event == "config.changed" && voiceReplySpeakerLazy.isInitialized()) {
+      voiceReplySpeaker.handleGatewayEvent(event, payloadJson)
+    }
     if (wearRealtimeTalkControllerLazy.isInitialized()) {
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }

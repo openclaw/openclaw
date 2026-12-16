@@ -113,10 +113,10 @@ function targets(approvalId: string) {
   return listWebPushApprovalDeliveryTargets({ approvalId, stateDir: tmpDir });
 }
 
-async function writeLegacy(name: string, contents = "{}") {
+async function writeLegacy(name: string) {
   const legacyPath = path.join(tmpDir, "push", name);
   await fs.mkdir(path.dirname(legacyPath), { recursive: true });
-  await fs.writeFile(legacyPath, contents, "utf8");
+  await fs.writeFile(legacyPath, "{}", "utf8");
   return legacyPath;
 }
 
@@ -258,7 +258,6 @@ function startExpiredWebPushBroadcast(
     return broadcast;
   };
   return {
-    // Bind the gate to the test signal so a stall still reaches the async disposer.
     started: withinTest(
       awaitGateBeforeSettlement(
         started.promise,
@@ -268,7 +267,6 @@ function startExpiredWebPushBroadcast(
       signal,
     ),
     finish,
-    // Join the send before afterEach removes the real SQLite fixture, even when a case fails.
     async [Symbol.asyncDispose]() {
       await finish();
     },

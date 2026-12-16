@@ -38,16 +38,10 @@ export function resolveCodexDynamicToolDirectNames(
   registeredTools: readonly { name: string }[],
   hostSystemAgentActive = false,
 ): string[] {
-  // Tools with catalogMode=direct-only use the model-only namespace. This list
-  // remains for control tools that intentionally live at the dynamic-tool root.
   return [
-    // OpenClaw is the run's only tool and must stay callable when Codex tool
-    // search is unavailable. Exact toolsAllow is the public harness contract.
     ...(hostSystemAgentActive && isSystemAgentOnlyCodexDynamicToolAllowlist(params.toolsAllow)
       ? ["openclaw"]
       : []),
-    // Registration owns persistent layout; a turn may narrow execution without
-    // moving this tool into a namespace and changing the thread fingerprint.
     ...(registeredTools.some((tool) => tool.name === "message") ? ["message"] : []),
   ];
 }

@@ -6,7 +6,6 @@ function decodeUrlUserInfo(value: string): string {
   }
 }
 
-/** Merge URL basic-auth credentials into headers without overriding explicit auth. */
 export function getHeadersWithAuth(url: string, headers: Record<string, string> = {}) {
   const mergedHeaders = { ...headers };
   const parsed = URL.parse(url);
@@ -23,7 +22,6 @@ export function getHeadersWithAuth(url: string, headers: Record<string, string> 
   return { ...mergedHeaders, Authorization: `Basic ${auth}` };
 }
 
-/** Remove URL userinfo after callers have converted it to an Authorization header. */
 export function stripCdpUrlCredentials(url: string): string {
   const parsed = URL.parse(url);
   if (!parsed || (!parsed.username && !parsed.password)) {

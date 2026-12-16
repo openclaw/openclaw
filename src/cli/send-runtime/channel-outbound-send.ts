@@ -51,7 +51,6 @@ export async function sendChannelOutboundMessage(
   const cfg = opts.cfg ?? (await captureRuntimeConfigAsyncReader()());
   const threadId = opts.messageThreadId ?? opts.threadId ?? opts.threadTs ?? undefined;
   const replyToId = resolveRuntimeReplyToId(opts);
-  // Build context lazily so text/media/block branches share identical delivery metadata.
   const buildContext = () => ({
     cfg,
     to,

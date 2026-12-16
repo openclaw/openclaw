@@ -22,7 +22,6 @@ function hasMatchingLoadedOwner(
   );
 }
 
-/** Copies full-only presenters into a matching discovery registry without rerunning plugin code. */
 export function adoptRuntimeWidgetPresenterRegistrations(
   targetRegistry: PluginRegistry,
   runtimeRegistry: PluginRegistry,
@@ -47,7 +46,6 @@ export function adoptRuntimeWidgetPresenterRegistrations(
   return changed ? { ...targetRegistry, widgetPresenters: presenters } : targetRegistry;
 }
 
-/** Returns presenter registrations from the exact request registry when available. */
 export function resolveWidgetPresenters(): readonly PluginWidgetPresenterRegistration[] {
   const registry =
     getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry() ?? undefined;

@@ -180,9 +180,14 @@ does not present old screenshots as newly attached images. If context limits
 remove an image's original message, its image input is omitted too; the saved
 transcript and attachment remain unchanged.
 
-Images returned in Codex tool output, such as a screenshot the agent viewed,
-are attached to a visible final reply. A silent reply (`NO_REPLY`) does not
-post them; generated images still deliver.
+A subagent started with `sessions_spawn` and `context: "fork"` can inspect images
+in the assistant replies it inherited. The original reply must still be visible
+on the active branch of the session that created the image.
+
+Codex keeps images it opens for inspection out of replies on every channel.
+To share an image, the agent can include `MEDIA:<path>` on its own line in a
+visible reply or attach the file with the `message` tool. OpenClaw still delivers
+images that Codex generates, even on a silent reply (`NO_REPLY`).
 
 Sending another attachment does not suppress generated images from the final
 reply. OpenClaw omits a generated image only when it can match confirmed delivery

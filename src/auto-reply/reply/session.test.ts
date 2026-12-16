@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, 
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import { recordInboundSession } from "../../channels/session.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -116,7 +117,6 @@ vi.mock("../../agents/prepared-model-catalog.js", () => ({
   ]),
 }));
 
-// Keep the fixture caller visible when a nested database admission fails.
 const previousStackTraceLimit = Error.stackTraceLimit;
 Error.stackTraceLimit = 64;
 afterAll(() => {
@@ -150,9 +150,6 @@ describe("resolveReplySessionPreprocessingState", () => {
     });
   }
 
-  // A "missing session id" case is unrepresentable post-flip: sessions rows
-  // are NOT NULL on session_id and upsert repairs id-less patches at write
-  // time, so the store can never hand preprocessing such an entry.
   it.each([
     ["missing row", undefined],
     [
@@ -664,7 +661,6 @@ describe("initSessionState thread forking", () => {
     const storePath = path.join(root, "sessions.json");
     const parentSessionKey = "agent:main:slack:channel:c1";
     const threadSessionKey = "agent:main:slack:channel:c1:thread:456";
-    // Set totalTokens well above PARENT_FORK_MAX_TOKENS (100_000)
     await writeSessionStoreFast(storePath, {
       [parentSessionKey]: {
         sessionId: parentSessionId,
@@ -692,12 +688,9 @@ describe("initSessionState thread forking", () => {
       cfg,
     });
 
-    // Should be marked as forked (to prevent re-attempts) but NOT actually forked from parent
     expect(result.sessionEntry.forkedFromParent).toBe(true);
     expect(result.sessionEntry.forkSource).toBeUndefined();
-    // Session ID should NOT match the parent — it should be a fresh UUID
     expect(result.sessionEntry.sessionId).not.toBe(parentSessionId);
-    // Session file should NOT be the parent's file (it was not forked)
     expect(result.sessionEntry.sessionFile).not.toBe(parentSessionFile);
     expect(result.sessionEntry.totalTokens).toBe(0);
     expect(result.sessionEntry.totalTokensFresh).toBe(true);
@@ -882,17 +875,10 @@ describe("initSessionState RawBody", () => {
   ])(
     "preserves $selection policy and workspace across daily rollover (#90119, #159452)",
     async ({ entry, expected }) => {
-      // Regression: a user-set /model override persisted on a session that then
-      // goes stale at the daily reset boundary must survive the implicit
-      // rollover. Previously the carryover was gated on resetTriggered, so the
-      // next non-/new turn dropped the override and reverted to the default
-      // model despite the "Model set to ... for this session" ack.
       const root = await makeCaseDir("openclaw-daily-rollover-model-");
       const storePath = path.join(root, "sessions.json");
       const sessionKey = "agent:main:discord:channel:daily-rollover";
       const existingSessionId = "session-before-daily-reset";
-      // Stale under the configured daily reset (atHour 4): started ~48h ago so
-      // sessionStartedAt < today's reset boundary.
       const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
 
       const preserved = {
@@ -910,12 +896,6 @@ describe("initSessionState RawBody", () => {
         displayName: "Dashboard Chat",
         topicName: "Invoices",
         deviceFolder: { deviceId: "rollover-device", path: "/existing/project" },
-        pendingDeliveryNotice: {
-          createdAt: staleStartedAt,
-          context: { channel: "telegram", to: "chat-1", accountId: "default" },
-          intentId: "intent-rollover",
-          state: "owed",
-        },
       } as const;
       await writeSessionStoreFast(storePath, {
         [sessionKey]: {
@@ -936,7 +916,6 @@ describe("initSessionState RawBody", () => {
 
       const result = await initSessionState({
         ctx: {
-          // Ordinary message — NOT a reset trigger.
           RawBody: "hello again",
           ChatType: "channel",
           SessionKey: sessionKey,
@@ -944,11 +923,9 @@ describe("initSessionState RawBody", () => {
         cfg,
       });
 
-      // The session rolled over implicitly (stale), not via /new.
       expect(result.isNewSession).toBe(true);
       expect(result.resetTriggered).toBe(false);
       expect(result.sessionId).toBe(existingSessionId);
-      // The user override must survive.
       expectEntryFields(result.sessionEntry, expected);
       expect(result.sessionEntry.repositoryWorkspaceId).toBe("repo-workspace-159452");
 
@@ -1048,13 +1025,6 @@ describe("initSessionState RawBody", () => {
   );
 
   it("preserves the session-owned worktree binding across an implicit daily stale rollover (#159452)", async () => {
-    // Regression: a worker-placed session's worktree reference was dropped at
-    // the implicit daily/idle rollover boundary even though the underlying
-    // worktree stays live, so the next worker dispatch failed with "dispatch
-    // requires a session-owned workspace". A session entry cannot carry both
-    // `worktree` and `repositoryWorkspaceId` (worker placement rejects that
-    // combination before dispatch), so this case covers the worktree binding
-    // and proves the placement boundary resolves after rollover.
     const storePath = await makeStorePath("openclaw-daily-rollover-worktree-");
     const sessionKey = "agent:main:dashboard:worktree-rollover";
     const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
@@ -1090,9 +1060,6 @@ describe("initSessionState RawBody", () => {
     const store = readSessionStoreFast(storePath) as Record<string, { worktree?: unknown }>;
     expect(store[sessionKey]?.worktree).toEqual(worktree);
 
-    // Boundary proof: worker placement, which failed with "dispatch requires
-    // a session-owned workspace" before the fix, now resolves the rolled-over
-    // entry against its live worktree.
     setRuntimeConfigSnapshot(cfg, cfg);
     onTestFinished(clearRuntimeConfigSnapshot);
     using placement = await resolveWorkerPlacementSessionTarget({
@@ -1405,7 +1372,6 @@ describe("initSessionState RawBody", () => {
     expect(result.sessionKey).toBe(sourceSessionKey);
     expect(result.sessionId).toBe(sourceSessionId);
     if ("reset" in scenario) {
-      // The bound ACP handler owns reset; preprocessing must not rotate its transport session.
       expect(result.resetTriggered).toBe(false);
       expect(result.isNewSession).toBe(false);
     }
@@ -2537,10 +2503,6 @@ describe("drainFormattedSystemEvents", () => {
 
   it("leaves tagged cron events queued during heartbeat runs instead of re-rendering them (#44922)", async () => {
     try {
-      // A `sessionTarget: "main"` cron systemEvent is enqueued tagged `cron:<jobId>`
-      // and is surfaced by the heartbeat's dedicated reminder prompt. The generic
-      // render must not also emit it as a raw `System:` line during that heartbeat
-      // run, or the model sees the same text twice.
       enqueueSystemEvent("Reminder: rotate API keys", {
         sessionKey: "agent:main:main",
         contextKey: "cron:rotate-keys",
@@ -2561,7 +2523,6 @@ describe("drainFormattedSystemEvents", () => {
 
       expect(result).toContain("Model switched.");
       expect(result).not.toContain("rotate API keys");
-      // The cron event stays queued so the heartbeat path remains its single owner.
       expect(peekSystemEvents("agent:main:main")).toEqual(["Reminder: rotate API keys"]);
     } finally {
       resetSystemEventsForTest();
@@ -2657,6 +2618,91 @@ describe("initSessionState stale threadId fallback", () => {
       to: "+15551234567",
       accountId: "imessage-default",
     });
+  });
+});
+
+describe("initSessionState main DM owner pin", () => {
+  it("keeps the owner's main route when a non-owner DM shares the pinned main session", async () => {
+    const storePath = await makeStorePath("main-dm-owner-pin-");
+    const cfg = { session: { store: storePath } } as OpenClawConfig;
+    const sessionKey = "agent:main:main";
+    const ownerRoute = { channel: "slack", to: "user:U1", accountId: "default" };
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId: "sess-main-dm-owner-pin",
+        updatedAt: Date.now(),
+        deliveryContext: ownerRoute,
+      },
+    });
+    const ctx = {
+      Body: "hello from a paired user",
+      SessionKey: sessionKey,
+      ChatType: "direct",
+      Provider: "slack",
+      Surface: "slack",
+      OriginatingChannel: "slack",
+      OriginatingTo: "user:U2",
+      From: "slack:U2",
+      To: "user:U2",
+      AccountId: "default",
+    };
+
+    await recordInboundSession({
+      storePath,
+      sessionKey,
+      ctx,
+      updateLastRoute: {
+        sessionKey,
+        channel: "slack",
+        to: "user:U2",
+        accountId: "default",
+        mainDmOwnerPin: { ownerRecipient: "u1", senderRecipient: "u2" },
+      },
+      onRecordError: (err) => {
+        throw err;
+      },
+    });
+    expect(readSessionStoreFast(storePath)[sessionKey]?.deliveryContext).toEqual(ownerRoute);
+
+    const result = await initSessionState({ ctx, cfg, pinnedMainDmRouteSessionKey: sessionKey });
+    for (const entry of [result.sessionEntry, readSessionStoreFast(storePath)[sessionKey]]) {
+      expect(entry?.deliveryContext).toEqual(ownerRoute);
+    }
+  });
+
+  it("keeps the owner's main route when a non-owner DM rolls the main session over", async () => {
+    const storePath = await makeStorePath("main-dm-owner-pin-rollover-");
+    const sessionKey = "agent:main:main";
+    const ownerRoute = { channel: "slack", to: "user:U1", accountId: "default" };
+    const staleAt = Date.now() - 2 * 60 * 60 * 1000;
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId: "sess-main-dm-owner-pin-old",
+        updatedAt: staleAt,
+        sessionStartedAt: staleAt,
+        lastInteractionAt: staleAt,
+        deliveryContext: ownerRoute,
+      },
+    });
+
+    const result = await initSessionState({
+      cfg: { session: { store: storePath, reset: { mode: "idle", idleMinutes: 1 } } },
+      ctx: {
+        Body: "hello from a paired user",
+        SessionKey: sessionKey,
+        ChatType: "direct",
+        Provider: "slack",
+        OriginatingChannel: "slack",
+        OriginatingTo: "user:U2",
+        To: "user:U2",
+        AccountId: "default",
+      },
+      pinnedMainDmRouteSessionKey: sessionKey,
+    });
+    expect(result.isNewSession).toBe(true);
+    for (const entry of [result.sessionEntry, readSessionStoreFast(storePath)[sessionKey]]) {
+      expect(entry?.deliveryContext).toEqual(ownerRoute);
+    }
   });
 });
 

@@ -69,7 +69,7 @@ struct QuickChatModelTests {
         var keys: [String] = []
         let model = self.makeModel(sendHandler: { _, _, _, _, idempotencyKey, _ in
             keys.append(idempotencyKey)
-            if keys.count == 1 { throw FakeSendError.rejected }
+            if keys.count == 1 { throw URLError(.networkConnectionLost) }
             return "started"
         })
         await self.prepare(model)
@@ -90,6 +90,14 @@ struct QuickChatModelTests {
         #expect(await model.send())
         try #require(keys.count == 2)
         #expect((keys[0] == keys[1]) == (sentToRecent == retryInRecent))
+
+        if sentToRecent, !retryInRecent {
+            model.selectSessionOverride(recent)
+            #expect(model.text == "hello")
+            #expect(await model.send())
+            try #require(keys.count == 3)
+            #expect(keys[2] == keys[0])
+        }
     }
 
     @Test func `no-op reasoning selection preserves idempotent retry`() async {

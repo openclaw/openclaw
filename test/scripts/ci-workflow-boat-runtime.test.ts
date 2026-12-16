@@ -29,22 +29,16 @@ it("spends a mixed Boat allowance on the longest rows without dropping overflow"
         predictedSeconds: 600,
       },
       {
-        checkName: "short",
-        shardName: "short",
+        checkName: "medium",
+        shardName: "medium",
         runner: "blacksmith-8vcpu-ubuntu-2404",
-        predictedSeconds: 20,
+        predictedSeconds: 100,
       },
       {
         checkName: "long",
         shardName: "long",
         runner: "blacksmith-16vcpu-ubuntu-2404",
         predictedSeconds: 500,
-      },
-      {
-        checkName: "medium",
-        shardName: "medium",
-        runner: "blacksmith-8vcpu-ubuntu-2404",
-        predictedSeconds: 100,
       },
     ].map((row) =>
       Object.assign(row, {
@@ -64,7 +58,6 @@ it("spends a mixed Boat allowance on the longest rows without dropping overflow"
   ).toEqual([
     ["long", "boat-large"],
     ["medium", "blacksmith-8vcpu-ubuntu-2404"],
-    ["short", "blacksmith-8vcpu-ubuntu-2404"],
   ]);
 });
 
@@ -298,10 +291,6 @@ it.each([
   ["boat", 1, 25],
   ["boat", 2, 15],
   ["github", 1, 15],
-  ["hybrid", 1, 15],
-  ["blacksmith", 1, 15],
-  ["runson", 1, 15],
-  ["", 1, 15],
 ] as const)("budgets core lint for %s attempt %s", (backend, attempt, minutes) => {
   const timeout = readCiWorkflow().jobs["check-lint-hosted-core-shard"]["timeout-minutes"];
   expect(

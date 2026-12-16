@@ -77,13 +77,11 @@ export function createGatewaySelfProfile(options: {
                 profile.githubIdentity?.login,
               ),
           email: profile.emails[0],
-          // Refresh our timestamp fallback without replacing a precise presence/upload revision.
           avatarUrl,
         };
         if (!sameSelfUser(options.getSnapshot().selfUser, selfUser)) {
           options.publish(selfUser);
         }
-        // Publishing identity can synchronously stop or replace the connection.
         return isCurrent() ? profile : null;
       })
       .catch((error: unknown) => {
@@ -124,14 +122,12 @@ export function createGatewaySelfProfile(options: {
         (presence.id !== current?.id ||
           (presence.identity && presence.identity.id !== current.identity?.id))
       ) {
-        // Broad readers receive live identity attachment changes through their own presence row.
         selfProfileRequest = null;
         fallbackAvatarUrl = undefined;
         options.publish(presence);
       } else if (presence.id === current?.id) {
         const updated = {
           ...current,
-          // An omitted presence name clears the display name; profile facts stay canonical.
           name: presence.name,
           avatarUrl: presence.avatarUrl ?? current.avatarUrl,
         };

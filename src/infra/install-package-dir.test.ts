@@ -299,7 +299,6 @@ describe("installPackageDir", () => {
       release.resolve();
       const result = await installing;
 
-      // Restoring the old bytes remains allowed after forward authority closes.
       expect.soft(revokedTargetContents).not.toContain("new");
       expect.soft(result.ok).toBe(false);
       if (!result.ok) {
@@ -476,7 +475,6 @@ describe("installPackageDir", () => {
             if (options?.filter && !(await options.filter(sourceEntry, destinationEntry))) {
               return false;
             }
-            // Node recreates a copied junction as a directory symlink.
             if ((await fs.lstat(sourceEntry)).isSymbolicLink()) {
               throw denied();
             }
@@ -598,8 +596,6 @@ describe("installPackageDir", () => {
         return await realRm(...args);
       });
 
-      // Mirrors the Blacksmith repro: npm 11 preserved this stderr with
-      // `--loglevel=error`, while `--silent` returned empty output.
       vi.mocked(runCommandWithTimeout).mockResolvedValue({
         ...npmSuccess,
         stderr:
@@ -673,12 +669,10 @@ describe("installPackageDir", () => {
       await fs.writeFile(path.join(sourceDir, "marker.txt"), "successor");
 
       await withPluginLifecycleLease(leaseOptions, async (lease) => {
-        // A's inode still matches, so only its copied lease can reject this rollback.
         await expect.soft(original.transaction.rollback()).rejects.toThrow();
         await expectText(targetDir, "new");
         expect((await installPackageDir(installOptions)).ok).toBe(true);
         lease.assertOwned();
-        // The active async context is B's, but A's retained handle still owns A's lease.
         await expect.soft(original.transaction.rollback()).rejects.toThrow();
         await expectText(targetDir, "successor");
         await expectText(originalBackup, "old");

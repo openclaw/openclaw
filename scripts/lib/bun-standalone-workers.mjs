@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Only the runtime manifest may declare an embedded worker or child entry. */
 export function discoverStandaloneWorkers({ runtimeRoot, runtimeEntrypoints }) {
   const entries = [
     ...new Set(
@@ -17,7 +16,6 @@ export function discoverStandaloneWorkers({ runtimeRoot, runtimeEntrypoints }) {
   return entries;
 }
 
-/** Give each declared worker an embedded bootstrap while retaining its admission path. */
 export function prepareStandaloneWorkers({
   runtimeRoot,
   outputRoot,
@@ -49,7 +47,6 @@ export function prepareStandaloneWorkers({
         throw new Error(`Unknown standalone worker alias target: ${entry}`);
       }
     }
-    // CJS consumers must share this bundled factory, not require a relocated ESM chunk.
     fs.writeFileSync(
       workerThreadsShim,
       `const path = require("node:path");

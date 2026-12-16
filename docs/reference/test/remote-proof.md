@@ -98,7 +98,7 @@ path; it does not permit raw native callers or untrusted proof to reuse a
 lease across revisions.
 Older or missing receipts require stopping the owned lease and allocating a
 fresh one through the wrapper. `OPENCLAW_TESTBOX_ALLOW_STALE` cannot bypass
-these checks. All providers require Crabbox 0.83.2 or newer.
+these checks. All providers require Crabbox 0.85.1 or newer.
 
 For ordinary provisioned/direct leases, TTL is total lifetime from creation, including hydration; idle timeout is the inactivity window once ready, and the earlier deadline wins. Registered broker leases and delegated/native routes retain their own lifetime contract. Crabbox defaults both to 30 minutes and the maximum to four hours; coordinator owner or organization overrides and trusted direct-provider configuration can allow up to 24 hours. Read effective policy and clamp notices rather than assuming the requested duration was granted. `--keep` skips normal command cleanup but does not prevent expiry. Plain heartbeats and manual desktop use do not extend total TTL; `run` requests bounded auto-extension only while the command executes. Creation-fixed providers need enough TTL at allocation. Extension refusals and budget exhaustion do not authorize another provider or an unlimited chain of leases.
 
@@ -437,6 +437,11 @@ A package-manager proxy can return its interruption status before the wrapper
 finishes. That status or remote lease completion alone does not establish that
 local cleanup finished.
 
+After a successful Linux command exit, the wrapper waits up to two minutes for the
+independent staging writer to finish and record its closure receipt. It returns
+as soon as the writer closes. A timeout or receipt failure leaves the source
+protected. If the receipt arrives later, use the per-ID recovery command below.
+
 Cleanup errors are reported and make an otherwise successful invocation fail;
 an existing nonzero command or cancellation status is preserved. If child
 termination cannot be verified, the wrapper retains its local inputs and reports
@@ -464,7 +469,12 @@ node scripts/crabbox-wrapper.mjs staging recover <id>
 ```
 
 These local commands use the existing Crabbox binary without installing it,
-starting a provider, changing claims, or stopping a lease. Recovery checks the
+starting a provider, changing claims, or stopping a lease. During verification,
+supported POSIX interrupts cancel owned subprocesses and wait for their cleanup
+before releasing recovery's own lock. Let shutdown finish before retrying.
+Synchronous disposal may already have completed when a late interrupt is observed.
+Abrupt recovery loss or unverified child cleanup still leaves the lock protected;
+recovery does not reclaim old locks from PID absence. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
 unchanged staging. The disposable transport index may change its Git cache bytes,

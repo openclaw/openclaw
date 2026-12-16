@@ -1,4 +1,3 @@
-/** Broad plugin loader coverage for manifest discovery, runtime registration, and diagnostics. */
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -105,6 +104,10 @@ const BUNDLED_TELEGRAM_PLUGIN_BODY = channelPluginSource({
 
 export function simplePluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, register() {} };`;
+}
+
+export function writeSimplePlugin(id: string) {
+  return writePlugin({ id, body: simplePluginBody(id) });
 }
 
 export function updatePluginManifest(
@@ -321,6 +324,13 @@ export function loadRegistryFromSinglePlugin(params: {
       },
     },
   });
+}
+
+export function loadAllowedPlugin(
+  plugin: TempPlugin,
+  options?: Parameters<typeof loadRegistryFromSinglePlugin>[0]["options"],
+) {
+  return loadRegistryFromSinglePlugin({ plugin, pluginConfig: { allow: [plugin.id] }, options });
 }
 
 export function loadRegistryFromAllowedPlugins(

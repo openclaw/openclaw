@@ -1,4 +1,3 @@
-// Source-level, synthetic-only count reproduction. This is not Gateway timing proof.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -49,7 +48,6 @@ const env = {
   BUN_RUNTIME_TRANSPILER_CACHE_PATH: path.join(out, "tmp", "bun-cache"),
   OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: path.join(out, "tmp", "vitest-fs-cache"),
 };
-// Owner modules capture environment on import. Setup has no observer and is unmeasured.
 Object.assign(process.env, env);
 const { createSqliteSnapshotStagingTokenSync } = await import(
   pathToFileURL(path.join(repo, "src/infra/sqlite-snapshot-staging.ts")).href
@@ -62,7 +60,6 @@ for (let i = 0; i < 4; i++) {
     fs.writeFileSync(path.join(owned.directory, "first"), payload, { flag: "wx", mode: 0o600 });
     snapshots.push(owned.directory);
   } finally {
-    // Released native owner makes these abandoned but ineligible under the 15-minute grace period.
     owned.release();
   }
 }
@@ -104,7 +101,6 @@ async function run(label, fixture) {
   child.stderr.setEncoding("utf8").on("data", (value) => {
     stderr += value;
   });
-  // Reclaim stops on stdin EOF; retain the pipe until the child finishes its bounded pass.
   const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
   const exit = await new Promise((resolve, reject) => {
     child.once("error", reject);

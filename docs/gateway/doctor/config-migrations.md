@@ -16,6 +16,15 @@ Doctor's interactive, health, or plugin-install flow. Repairs use the normal bac
 and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
+Routine imports use normal startup database admission. A current agent database
+with a usable clean-close seal can import legacy sessions during startup. If
+verification is still needed, the Gateway logs the pending import and can serve
+while the background integrity check runs. The import leaves its source files
+in place until verification and settlement. An empty session index with no
+transcripts requires no import. An unreadable legacy agent directory produces
+a warning and keeps its contents for repair. Required schema migrations and
+explicit Doctor maintenance keep their integrity checks.
+
 Startup preserves an unconfigured implicit primary for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it requires the existing shared
 database's primary `schema_meta.app_version` to name such a release, read before
@@ -349,6 +358,14 @@ contains the retired setting.
 
 ### Provider configuration
 
+Set `models.providers.codex.nativeCodexRouting: true` when provisioning a catalog
+for an explicitly configured native Codex app-server provider. Doctor and
+Gateway startup then keep the catalog and its config, session, and automation
+references on `codex`. A reference such as `codex/broker/vendor/model` still
+selects the native provider `broker` and model ID `vendor/model`. The setting
+does not configure the native provider itself. Without it, the legacy
+OpenAI/Codex migration is unchanged, even for model IDs containing slashes.
+
 Runtime config reads require per-model context budgets and current GitHub Copilot
 settings. Doctor migrates retired provider-level `contextTokens` and
 `contextWindow` values into explicit model entries, preserves existing per-model
@@ -470,12 +487,15 @@ their transcript retention references and historical token metrics. Replacing
 these supported readers with a durable migration would add more than 300 net
 production lines; retain the readers until the format leaves the support window.
 
-The last verified creating release is `v2026.9.3`. Preservation also counts as
-writing: `v2026.9.7` retains existing checkpoints during transcript rewind and
-branch operations. The scheduled retirement date is **January 1, 2027**, subject
-to verifying that no later shipped release writes or preserves the format.
-At that point, delete the readers directly instead of adding a temporary Doctor
-migration. Keep this record current if another preservation writer ships.
+`v2026.9.5` created checkpoints during compaction. `v2026.9.6` removed that
+writer. In `v2026.12.12`, rewinding a session in place writes its existing
+checkpoints back to the session entry. Forking leaves them on the original
+session and omits them from the new one.
+
+Preserving checkpoints counts as writing them under the [retention policy](#retention-policy).
+Keep the readers past **January 1, 2027** if any supported release still
+writes or preserves the format. Once the last such release leaves the support
+window, remove the readers without adding a temporary Doctor migration.
 
 Retained transcript nodes with empty entry metadata remain supported runtime
 state; this deferral does not require a Doctor rewrite of those nodes.
@@ -745,11 +765,12 @@ entries become objects with stable IDs. Obsolete `commandText` and unrecognized
 source labels remain in the backup; current command-use metadata, socket
 credentials, and the row's update timestamp are preserved.
 
-Runtime readers require the current policy format and report `openclaw doctor --fix`
-guidance for a legacy row without replacing it. The update-time Doctor pass
-runs the same migration. Repeating Doctor leaves the normalized row and its IDs
-unchanged. Published SDK and operator input normalization remain available at
-the input boundary.
+Runtime readers refuse legacy policy and tell you to run `openclaw doctor --fix`.
+`openclaw update` runs the same migration. Repeating Doctor leaves the normalized
+row and its IDs unchanged.
+
+Use `agents.main` in policies you submit. The Gateway, node host, and local CLI
+reject writes that include `agents.default`.
 
 ## Template provenance schema
 

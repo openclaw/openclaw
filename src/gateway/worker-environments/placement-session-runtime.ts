@@ -140,7 +140,6 @@ export async function resolveWorkerPlacementSessionRuntimeAsync(
   );
 }
 
-/** Preserve qualified parent precedence and sentinel physical ownership during async selection. */
 export async function readWorkerPlacementModelSource(
   params: Pick<
     Parameters<typeof resolveWorkerPlacementSessionRuntimeAsync>[0],
@@ -241,8 +240,6 @@ export function resolveWorkerPlacementModelRuntime(
     isCliProvider(sessionRuntimeOverride, params.cfg, params.metadataSnapshot)
       ? sessionRuntimeOverride
       : undefined;
-  // When a non-CLI override is active the dispatch path skips CLI aliasing
-  // entirely and runs the embedded runtime; the guard must not reject that.
   const cliExecutionProvider =
     pinnedCliRuntime ??
     (sessionRuntimeOverride
@@ -290,7 +287,6 @@ export function resolveWorkerPlacementExecutionMode(
   return resolveWorkerPlacementCapabilities(runtime).executionMode;
 }
 
-/** Projects the same configured runtime choice a new default-model dashboard session will persist. */
 export function resolveDefaultWorkerPlacementExecutionMode(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -322,7 +318,6 @@ export function projectWorkerPlacementAgentRuntime(
   const workspaceEnvironment = getRegisteredAgentHarness(runtime.id)?.harness.workspaceEnvironment;
   return {
     ...identity,
-    // Registered harness metadata can be a managed view; rows own the JSON they freeze.
     ...(workspaceEnvironment ? { workspaceEnvironment: { ...workspaceEnvironment } } : {}),
     cloudPlacementSupported: executionMode !== undefined,
     ...(executionMode ? { cloudPlacementExecutionMode: executionMode } : {}),

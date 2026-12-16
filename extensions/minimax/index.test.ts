@@ -106,27 +106,6 @@ function payloadStream(payload: Record<string, unknown>): StreamFn {
   };
 }
 
-function captureFastModel(
-  provider: ProviderPlugin,
-  fastMode: boolean | "ultrafast" | (() => boolean | "ultrafast"),
-) {
-  const model = { ...m31Model, id: "MiniMax-M2.7", provider: provider.id };
-  let resolvedId = "";
-  const stream = provider.wrapStreamFn?.({
-    provider: provider.id,
-    modelId: model.id,
-    extraParams: { fastMode },
-    streamFn: (resolved) => {
-      resolvedId = resolved.id ?? "";
-      return createAssistantMessageEventStream();
-    },
-  });
-  return () => {
-    void stream?.(model, { messages: [] }, {});
-    return resolvedId;
-  };
-}
-
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -344,7 +323,6 @@ describe("minimax provider hooks", () => {
   it.each([
     ["minimax", "MiniMax-M3", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "adaptive"],
-    ["minimax", "MiniMax-M2.7", "off"],
     ["minimax", "MiniMax-M3.1-Flash-BOGUS", "adaptive"],
   ])("defaults %s/%s thinking to %s", (providerId, modelId, defaultLevel) => {
     const provider = providerId === "minimax" ? apiProvider : portalProvider;
@@ -352,6 +330,51 @@ describe("minimax provider hooks", () => {
       defaultLevel,
     });
   });
+
+  it("accepts the adaptive M3 profile default through the cold and registered policies", () => {
+    for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
+      expect(
+        resolve?.({
+          provider: "minimax",
+          modelId: "MiniMax-M3",
+          agentRuntime: "openclaw",
+          modelProfileDefaultThinkingLevel: "adaptive",
+        }),
+      ).toStrictEqual({
+        levels: [{ id: "off" }, { id: "adaptive" }],
+        defaultLevel: "adaptive",
+        requestedDefaultLevel: "adaptive",
+      });
+    }
+  });
+
+  it.each([
+    ["minimax", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3", undefined, "adaptive"],
+    ["minimax", "MiniMax-M3", "native-fixture", "adaptive"],
+    ["minimax-portal", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax-cn", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax", "minimax-m3", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3-preview", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3.1-Flash-Preview", "openclaw", "max"],
+    ["minimax", "MiniMax-M3.1-Flash-Future", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3.2", "openclaw", "adaptive"],
+  ] as const)(
+    "does not apply an off profile default to %s/%s on %s",
+    (provider, modelId, agentRuntime, defaultLevel) => {
+      const registered = provider === "minimax-portal" ? portalProvider : apiProvider;
+      for (const resolve of [resolveThinkingProfile, registered.resolveThinkingProfile]) {
+        const profile = resolve?.({
+          provider,
+          modelId,
+          agentRuntime,
+          modelProfileDefaultThinkingLevel: "off",
+        });
+        expect(profile?.defaultLevel).toBe(defaultLevel);
+        expect(profile).not.toHaveProperty("requestedDefaultLevel");
+      }
+    },
+  );
 
   it.each(["low", "medium", "max"] as const)(
     "accepts profile %s through both cold and registered MiniMax policies",
@@ -385,7 +408,6 @@ describe("minimax provider hooks", () => {
     ["minimax-portal", "MiniMax-M3.1-Flash", "openclaw", "max"],
     ["minimax", "MiniMax-M3.1-Flash-Preview", "openclaw", "max"],
     ["minimax", "MiniMax-M3", "openclaw", "adaptive"],
-    ["minimax", "MiniMax-M2.7", "openclaw", "off"],
     ["minimax", "MiniMax-M3.1-Flash", "codex", "max"],
     ["minimax", "MiniMax-M3.1-Flash", undefined, "max"],
   ] as const)(
@@ -467,8 +489,8 @@ describe("minimax provider hooks", () => {
               });
         const selectedThinkingLevel =
           thinkingLevel ?? profile?.requestedDefaultLevel ?? profile?.defaultLevel ?? undefined;
-        if (selectedThinkingLevel === "ultra") {
-          throw new Error("MiniMax does not expose ultra effort");
+        if (selectedThinkingLevel === "ultra" || selectedThinkingLevel === "persistent") {
+          throw new Error(`MiniMax does not expose ${selectedThinkingLevel} mode`);
         }
         const expectedEffort =
           profileDefault !== undefined && provider.id === "minimax-portal" && !thinkingLevel
@@ -525,7 +547,6 @@ describe("minimax provider hooks", () => {
               apiKey: "synthetic-minimax-key",
               maxTokens: requestedMaxTokens,
               reasoning: selectedThinkingLevel === "adaptive" ? undefined : selectedThinkingLevel,
-              // M3.1 uses adaptive effort; manual budgets must not disable signed replay.
               thinkingBudgets:
                 modelMaxTokens === m31Model.maxTokens
                   ? { low: 0, medium: 0, high: 0, max: 0 }
@@ -595,16 +616,6 @@ describe("minimax provider hooks", () => {
     });
     void wrapped?.({ ...m31Model, api: "openai-completions" }, { messages: [] }, {});
     expect(payload).toEqual({ thinking: { type: "disabled" } });
-  });
-
-  it("owns ultrafast stream wrapping for MiniMax transports", async () => {
-    let fastMode: boolean | "ultrafast" = "ultrafast";
-    const apiModel = captureFastModel(apiProvider, fastMode);
-    const portalModel = captureFastModel(portalProvider, () => fastMode);
-    expect(apiModel()).toBe("MiniMax-M2.7-highspeed");
-    expect(portalModel()).toBe("MiniMax-M2.7-highspeed");
-    fastMode = false;
-    expect(portalModel()).toBe("MiniMax-M2.7");
   });
 
   it("prefers minimax-portal oauth when resolving MiniMax usage auth", async () => {

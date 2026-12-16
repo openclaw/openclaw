@@ -25,7 +25,6 @@ describe("parseSessionDiffPatch", () => {
   it("numbers rows and inserts gap markers between hunks", () => {
     const { lines, truncated } = parseSessionDiffPatch(PATCH, gap);
     expect(truncated).toBe(false);
-    // Leading gap: first hunk starts at old line 3.
     expect(lines[0]).toEqual({
       kind: "skip",
       text: "2 unmodified lines",
@@ -35,7 +34,6 @@ describe("parseSessionDiffPatch", () => {
     expect(lines[2]).toEqual({ kind: "del", lineNo: 4, text: "old line" });
     expect(lines[3]).toEqual({ kind: "add", lineNo: 4, text: "new line" });
     expect(lines[4]).toEqual({ kind: "add", lineNo: 5, text: "added line" });
-    // Gap between hunk 1 (old lines 3-4 consumed) and hunk 2 (old line 160).
     expect(lines[5]).toEqual({
       kind: "skip",
       text: "155 unmodified lines",

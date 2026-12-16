@@ -114,8 +114,6 @@ function createMediaDisabledConfig(): OpenClawConfig {
 }
 
 async function createTempMediaFile(fileName: string, content: Buffer | string) {
-  // Many tests reuse identical fixture buffers; cache by content hash to keep
-  // setup cheap while each case still gets a stable local path.
   const contentHash = crypto.createHash("sha256").update(content).digest("hex");
   const cacheKey = `${fileName}:${contentHash}`;
   const cachedPath = tempMediaFileCache.get(cacheKey);
@@ -259,8 +257,6 @@ describe("applyMediaUnderstanding", () => {
     runFfmpegMock.mockReset();
     convertHeicToJpegMock.mockReset().mockResolvedValue(Buffer.from("jpeg-normalized"));
     runExecMock.mockReset();
-    // Extraction stays real unless a case overrides it; the mock exists so
-    // scanned-PDF render outcomes can be produced without the extract plugin.
     extractFileContentFromBufferMock
       .mockReset()
       .mockImplementation(actualExtractFileContentFromBuffer);
@@ -849,7 +845,6 @@ describe("applyMediaUnderstanding", () => {
     const result = await applyMediaUnderstanding({
       ctx,
       cfg: createMediaDisabledConfig(),
-      // Preprocessing does not yet own the final reply tool surface.
       selfServeLocalPaths: false,
     });
 

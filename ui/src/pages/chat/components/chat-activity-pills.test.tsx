@@ -66,17 +66,17 @@ it("reports a pursuing goal only after execution is confirmed and opens its curr
   expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
 });
 
-it("keeps an unconfirmed goal resume openable", () => {
+it("keeps a pending goal resume openable", () => {
   const onOpen = vi.fn();
   const view = mountPills({
     goal: {
       value: goal,
       executionConfirmed: false,
-      recovery: { pending: false, goalId: goal.id, action: "resume", onCheck: async () => false },
+      pending: { goalId: goal.id, action: "resume" },
       onOpen,
     },
   });
-  const button = view.button("Couldn’t confirm the goal resumed: Verify the release");
+  const button = view.button("Resuming goal…: Verify the release");
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
@@ -120,7 +120,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
     const status =
       refresh === "pending"
         ? "Updating saved progress"
-        : "Couldn’t update progress. Try again; your last plan is saved.";
+        : "Couldn’t update progress. Your last plan is saved. Try again.";
     expect(view.button(`Task progress, ${status}`)).toBeTruthy();
   }
   view.update({ progress });
