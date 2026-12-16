@@ -28,6 +28,12 @@ const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
   "close-and-restart",
 );
 
+export function forgetStickySessionFallback(sessionId: string | undefined): void {
+  if (sessionId) {
+    stickyFallbacks.delete(sessionId);
+  }
+}
+
 export function takeStickySessionFallback(
   params: { sessionId?: string; stickySessionFallback?: boolean; stickyRefusalFallback?: boolean },
   candidates: ModelFallbackCandidate[],

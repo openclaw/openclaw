@@ -274,3 +274,18 @@ it("shows the refusal when every model refuses", async () => {
   expect(payloadTexts(run).join("\n")).toContain("category: bio");
   expect(payloadTexts(run)).not.toContain("fallback ok");
 });
+
+it("does not keep a fallback that also declined", async () => {
+  runEmbeddedAttemptMock.mockImplementation(async (params) => {
+    const attempt = params as EmbeddedAttemptParams;
+    return safetyRefusal(attempt.provider === "openai" ? "bio" : "reasoning_extraction")(attempt);
+  });
+  const session = { sessionId: "session:declined-fallback" };
+
+  await runCommand("declined-fallback", { ...session, runId: "run:declined-1" });
+  expect(providedBy()).toEqual(["openai", "groq"]);
+
+  runEmbeddedAttemptMock.mockClear();
+  await runCommand("declined-fallback", { ...session, runId: "run:declined-2" });
+  expect(providedBy()[0]).toBe("openai");
+});
