@@ -456,15 +456,19 @@ it.for([
         configPersistence: "caller",
       });
 
+      // A failed pass keeps the caller's settings unchanged.
       const migrated = { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
       const kept = { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
-      const updated = fails ? kept : migrated;
-      expect(result.config.plugins?.entries).toEqual({
-        broken: { enabled: true, config: updated },
-        current: { enabled: true, config: kept },
-        renamed: { enabled: true, config: updated },
-        updated: { enabled: true, config: updated },
-      });
+      expect(result.config.plugins?.entries).toEqual(
+        fails
+          ? cfg.plugins.entries
+          : {
+              broken: { enabled: true, config: migrated },
+              current: { enabled: true, config: kept },
+              renamed: { enabled: true, config: migrated },
+              updated: { enabled: true, config: migrated },
+            },
+      );
       expect(result.configChanges).toEqual(
         fails ? [] : ["Updated plugin settings for the new plugin versions."],
       );
