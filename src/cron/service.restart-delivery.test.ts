@@ -309,6 +309,7 @@ it.for([
   ["cold paused provider backoff", 3, 3],
   ["paused provider backoff, hours before resume", 0, 3],
   ["paused provider backoff, hours after resume", 0, 3],
+  ["paused provider backoff, clear idle after resume", 0, 3],
 ] as const)(
   "bounds one-shot restart recovery: %s",
   async ([scenario, coldAt, expectedRuns], { signal }) => {
@@ -352,10 +353,12 @@ it.for([
     let abandoned: Promise<void> | undefined;
     try {
       await first.cron.start();
+      const clearIdle = scenario.endsWith("clear idle after resume");
       const job = await first.cron.add(
         cronTestInput({
           schedule: { kind: "at", at: new Date(clock.clock.now() + 1000).toISOString() },
           delivery: { mode: "none" },
+          ...(clearIdle ? { idleOnly: true } : {}),
         }),
       );
       for (let attempt = 0; attempt <= expectedRuns; attempt++) {
@@ -422,6 +425,9 @@ it.for([
             await current.cron.update(job.id, { enabled: true });
             if (scenario.endsWith("hours after resume")) {
               await current.cron.update(job.id, { activeHours });
+            }
+            if (clearIdle) {
+              await current.cron.update(job.id, { idleOnly: null });
             }
             expect((await current.cron.readJob(job.id))?.state.nextRunAtMs).toBe(retry);
           }
