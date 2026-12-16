@@ -22,7 +22,10 @@ const OLDEST_SEED = "seed-alpha";
 const REFUSED_PROMPT = "Summarize the stability data for batch 7.";
 
 function seedAnswer(marker: string): string {
-  return `${marker} ${"Stability log entry. ".repeat(2_000)}`;
+  return Array.from(
+    { length: 1_500 },
+    (_, index) => `${marker} reading ${index}: ${(index * 37) % 1_009} kPa`,
+  ).join("\n");
 }
 
 function bioRefusal(): string {
@@ -157,6 +160,7 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
       const second = await turn("And batch 8?");
 
       expect(seeded.map((seed) => seed.models)).toEqual([[PRIMARY], [PRIMARY]]);
+      expect(seeded.map((seed) => seed.status)).toEqual(["ok", "ok"]);
       expect(first.models).toEqual([PRIMARY, FALLBACK]);
       expect(handoff.primarySentOldestSeed).toBe(true);
       expect(handoff.fallbackSentOldestSeed).toBe(false);

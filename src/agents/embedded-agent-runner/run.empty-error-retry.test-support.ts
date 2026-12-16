@@ -229,6 +229,7 @@ describe("runEmbeddedAgent silent-error retry", () => {
     });
     mockedRunEmbeddedAttempt.mockResolvedValue(
       makeAttemptResult({
+        agentHarnessId: "openclaw",
         assistantTexts: [],
         lastAssistant: refusal,
         currentAttemptAssistant: refusal,
