@@ -442,7 +442,7 @@ export function scanClosedMockFactories(
   source: ts.SourceFile,
   resolve: ModuleResolver,
 ): ClosedMockFactory[] {
-  const writes = collectBindingWrites(source);
+  let writes: ReturnType<typeof collectBindingWrites> | undefined;
   const viNames = new Set(["vi", "vitest"]);
   for (const statement of source.statements) {
     if (
@@ -479,7 +479,13 @@ export function scanClosedMockFactories(
         !ts.isObjectLiteralExpression(unwrap(factory)) &&
         targets.length > 0 &&
         !isolationException(source, node) &&
-        !preservesRealModule(factory, targets, resolve, viNames, writes)
+        !preservesRealModule(
+          factory,
+          targets,
+          resolve,
+          viNames,
+          (writes ??= collectBindingWrites(source)),
+        )
       ) {
         const nodes = factoryIdentityNodes(factory, writes);
         const hash = createHash("sha256");

@@ -62,6 +62,34 @@ describe("first-party mock export ratchet", () => {
     });
   });
 
+  it("collects whole-file writes only once when a mock needs binding analysis", () => {
+    using parser = createNativeTypeScriptParser();
+    const sources = parser.parseSourceFiles([
+      {
+        fileName: "skipped.ts",
+        text: [
+          'vi.mock("third-party", () => ({}));',
+          'vi.mock("./value.js");',
+          'vi.mock("./value.js", { spy: true });',
+          "// mock-isolation: keep fixture isolated",
+          'vi.mock("./value.js", () => ({}));',
+        ].join("\n"),
+      },
+      {
+        fileName: "checked.ts",
+        text: 'vi.mock("./value.js", () => ({})); vi.doMock("./value.js", () => ({}));',
+      },
+    ]);
+    for (const [index, source] of sources.entries()) {
+      const traversal = vi.spyOn(source, "forEachChild");
+      const findings = scanClosedMockFactories(source, (specifier) =>
+        specifier.startsWith(".") ? [specifier] : [],
+      );
+      expect(findings).toHaveLength(index === 0 ? 0 : 2);
+      expect(traversal).toHaveBeenCalledTimes(index === 0 ? 1 : 2);
+    }
+  });
+
   it("blocks new exact sites and baseline expansion, honors the index, and only prunes debt", () => {
     const root = temporary.make("openclaw-mock-exports-");
     const write = (file: string, text: string) => fs.writeFileSync(file, text);
