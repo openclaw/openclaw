@@ -40,12 +40,20 @@ struct OnboardingAIPicker {
     let localAuthOptions: [Model.AuthOption]
     /// Sign-in options no row owns, behind More providers.
     let moreAuthOptions: [Model.AuthOption]
-    /// Downloads for local model apps the Gateway has not detected, beside Check again.
+    /// Downloads for local model apps the Gateway has not detected, beside Refresh apps.
     let localInstalls: [Model.RecommendedInstall]
     let otherInstalls: [Model.RecommendedInstall]
 
-    var hasOtherLocalOptions: Bool {
-        !self.localPrepareOptions.isEmpty || !self.localAuthOptions.isEmpty || !self.localInstalls.isEmpty
+    private var hasDetectedSetup: Bool {
+        !self.detectedPrepareOptions.isEmpty || !self.detectedAuthOptions.isEmpty
+    }
+
+    var hasLocalSetup: Bool {
+        self.hasDetectedSetup || !self.localPrepareOptions.isEmpty || !self.localAuthOptions.isEmpty
+    }
+
+    var hasMoreSetup: Bool {
+        self.hasDetectedSetup || !self.moreAuthOptions.isEmpty
     }
 
     /// The usual rows, shown before the Gateway answers so the page never starts empty.
@@ -114,7 +122,7 @@ struct OnboardingAIPicker {
             localInstalls.append(Model.RecommendedInstall(
                 id: option.id,
                 label: option.label,
-                hint: provider == "llama-app" ? String(localized: "Download Llama") : option.hint ?? "",
+                hint: option.hint ?? "",
                 website: website,
                 icon: option.icon ?? "",
                 brandId: option.brandId))

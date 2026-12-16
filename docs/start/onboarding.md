@@ -142,9 +142,10 @@ host are tagged **On this Mac**, or **On your Gateway**
 when the Gateway runs elsewhere. Nothing is tested,
 installed, or saved until you pick an entry. Picking an entry, or a sign-in
 under **More providers**, replaces the list with that provider's card: its
-sign-in steps, key form, and live AI test. The local model card
-links to available downloads. After you install an app and load a model,
-choose **Check again**. **Choose another AI** returns to the list. **More
+sign-in steps, key form, and live AI test. On the local model card, **Setup**
+connects to an app or server. **Download apps** opens provider websites for
+apps the Gateway hasn't detected. After installing an app and loading a model,
+choose **Refresh apps**. **Choose another AI** returns to the list. **More
 providers** lists the other supported sign-in options. OpenClaw runs a live AI
 test and finishes setup automatically once the connection is verified.
 

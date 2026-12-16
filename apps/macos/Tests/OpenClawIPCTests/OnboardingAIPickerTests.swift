@@ -195,7 +195,11 @@ struct OnboardingAIPickerTests {
         #expect(picker.localPrepareOptions.map(\.id) == ["llama-app", "ollama", "llama-cpp"])
         #expect(picker.localPrepareOptions.first?.actionLabel == "Connect Llama")
         #expect(picker.localPrepareOptions.first?.hint == "Connect to Llama (llama.app)")
-        #expect(picker.localInstalls.first?.hint == String(localized: "Download Llama"))
+        #expect(picker.hasLocalSetup)
+        #expect(!picker.hasMoreSetup)
+        let links = picker.localInstalls.compactMap(OnboardingAppDownload.init)
+        #expect(links.map(\.title) == ["Llama", "Ollama"].map { String(format: String(localized: "Download %@"), $0) })
+        #expect(links.map(\.host) == ["llama.app", "ollama.com"])
         #expect(picker.localInstalls.map(\.website) == ["https://llama.app/", "https://ollama.com/download"])
 
         let combined = OnboardingAIPicker(
@@ -204,7 +208,23 @@ struct OnboardingAIPickerTests {
         #expect(combined.localInstalls.map(\.id) == ["llama-app", "ollama"])
     }
 
-    @Test func `running apps without eligible models keep setup but never get download cards`() throws {
+    @Test func `downloads alone do not create setup headings or expose invalid websites`() throws {
+        let installs: [Model.RecommendedInstall] = try Self.decode("""
+        [
+          {"id":"lmstudio","label":"LM Studio","hint":"","website":"https://lmstudio.ai/download","icon":""},
+          {"id":"ollama","label":"Ollama","hint":"","website":"http://localhost/","icon":""},
+          {"id":"codex-cli","label":"Codex","hint":"","website":"not a URL","icon":""}
+        ]
+        """)
+        let picker = OnboardingAIPicker(
+            candidates: [], authOptions: [], manualProviders: [], prepareOptions: [], recommendedInstalls: installs)
+        #expect(!picker.hasLocalSetup)
+        #expect(!picker.hasMoreSetup)
+        #expect(picker.localInstalls.compactMap(OnboardingAppDownload.init).map(\.id) == ["lmstudio"])
+        #expect(picker.otherInstalls.compactMap(OnboardingAppDownload.init).isEmpty)
+    }
+
+    @Test func `running apps without eligible models keep setup but never get download links`() throws {
         let idle: [Model.UnavailableCandidate] = try Self.decode("""
         [
           {"id":"llama-app","label":"Llama","detail":"running","reason":"No eligible model"},
@@ -229,7 +249,8 @@ struct OnboardingAIPickerTests {
         #expect(picker.rows.first?.detected == false)
         #expect(picker.detectedPrepareOptions.map(\.id) == ["llama-app", "ollama", "lmstudio"])
         #expect(picker.unavailableWithoutSetup.isEmpty)
-        #expect(!picker.hasOtherLocalOptions)
+        #expect(picker.hasLocalSetup)
+        #expect(picker.hasMoreSetup)
         #expect(picker.localInstalls.isEmpty)
         #expect(picker.otherInstalls.isEmpty)
     }
@@ -263,7 +284,8 @@ struct OnboardingAIPickerTests {
         #expect(picker.localAuthOptions.isEmpty)
         #expect(picker.unavailableWithoutSetup.map(\.id) == ["pi-cli"])
         #expect(picker.otherInstalls.isEmpty)
-        #expect(picker.hasOtherLocalOptions)
+        #expect(picker.hasLocalSetup)
+        #expect(picker.hasMoreSetup)
         #expect(picker.localPrepareOptions.map(\.id) == ["ollama"])
         #expect(picker.localInstalls.map(\.id) == ["ollama"])
     }

@@ -1025,6 +1025,55 @@ struct OnboardingAISetupTests {
         await gateway.shutdown()
     }
 
+    @Test(arguments: [360, 520])
+    func `provider disclosure exposes setup downloads and refresh at both widths`(_ width: Int) async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingProviderDisclosureTests"))
+            let session = makeAISetupRequestSession(handler: { task, request in
+                guard request.method == "openclaw.setup.detect" else { return }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                  "candidates":[],"manualProviders":[{"id":"key","label":"API key"}],
+                  "authOptions":[{"id":"other","label":"Other provider","kind":"oauth","featured":false}],
+                  "recommendedInstalls":[{"id":"codex-cli","label":"Codex","hint":"Install",
+                    "website":"https://example.invalid/download","icon":""}],
+                  "workspace":"/tmp/openclaw-workspace","setupComplete":false}}
+                """.utf8)))
+            })
+            let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+            await model.detectConnections()
+            _ = AppKitTestSupport.application
+            let hosting = NSHostingView(rootView: OnboardingAISetupView(
+                model: model, returnToGatewayAuthentication: {}, retryConfiguredGatewayProbe: { _ in }
+            ))
+            hosting.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: width == 360 ? 240 : 540)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            defer {
+                window.orderOut(nil)
+                window.contentView = nil
+                window.close()
+            }
+            window.orderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await pressOnboardingEntryButton("More providers", in: hosting)
+            try await TestWait.state("provider setup and external download are separate") {
+                let surface = try await inspectAISetupAccessibility(hosting)
+                return surface.labels.contains("Setup") && surface.labels.contains("Download apps") &&
+                    surface.actions["Download Codex"] == true && surface.actions["Refresh apps"] == true
+            }
+            try await pressOnboardingEntryButton("Fewer providers", in: hosting)
+            try await TestWait.state("provider choices collapsed") {
+                let surface = try await inspectAISetupAccessibility(hosting)
+                return surface.actions["More providers"] == true && !surface.labels.contains("Download apps")
+            }
+            await gateway.shutdown()
+        }
+    }
+
     @Test func `remote custom endpoint shows host-side credential handoff`() async throws {
         let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingRemoteCustomHandoffTests"))
         let recorder = AISetupRequestRecorder()

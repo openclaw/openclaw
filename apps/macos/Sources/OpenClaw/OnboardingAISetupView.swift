@@ -44,45 +44,20 @@ enum ClaudeCodeSignIn {
     }
 }
 
-private struct OnboardingRecommendedInstallCard: View {
-    let install: OnboardingAISetupModel.RecommendedInstall
+struct OnboardingAppDownload: Identifiable {
+    let id: String
+    let title: String
+    let url: URL
+    let host: String
 
-    var body: some View {
-        if let website = OnboardingProviderAuthLink.safeURL(self.install.website) {
-            Link(destination: website) { self.content }
-                .buttonStyle(.plain)
-                .environment(\.openURL, AppActivation.shared.openURLAction)
-        } else {
-            self.content.disabled(true)
-        }
-    }
-
-    private var content: some View {
-        HStack(alignment: .top, spacing: 10) {
-            OnboardingProviderArtwork(
-                icon: self.install.icon,
-                brandCandidates: [self.install.brandId, self.install.id],
-                fallbackSymbol: "arrow.down.circle")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(self.install.label)
-                    .font(.callout.weight(.semibold))
-                Text(self.install.hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                if let host = OnboardingProviderAuthLink.displayHost(self.install.website) {
-                    Text(host)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "arrow.up.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 2)
-        }
-        .openClawSelectableRowChrome(selected: false)
+    init?(_ install: OnboardingAISetupModel.RecommendedInstall) {
+        guard let website = OnboardingProviderAuthLink.safeURL(install.website),
+              let host = OnboardingProviderAuthLink.displayHost(install.website)
+        else { return nil }
+        self.id = install.id
+        self.title = String(format: String(localized: "Download %@"), install.label)
+        self.url = website
+        self.host = host
     }
 }
 
@@ -124,26 +99,15 @@ struct OnboardingAISetupView: View {
 
     var body: some View {
         ScrollViewReader { scroll in
-            VStack(spacing: 6) {
-                ScrollView {
-                    self.content
-                        .padding(.vertical, 4)
-                        .padding(.trailing, 12)
-                }
-                .scrollIndicators(.automatic)
-                // Pinned below the list so it never scrolls out of sight.
-                if self.showsMoreProvidersLink {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Button("More providers") {
-                            withAnimation(.easeInOut(duration: 0.15)) { self.showMoreProviders.toggle() }
-                            if self.showMoreProviders {
-                                withAnimation { scroll.scrollTo("more-providers", anchor: .top) }
-                            }
-                        }
-                        .buttonStyle(.link)
-                    }
+            ScrollView {
+                self.content
+                    .padding(.vertical, 4)
                     .padding(.trailing, 12)
+            }
+            .scrollIndicators(.automatic)
+            .onChange(of: self.showMoreProviders) { _, expanded in
+                if expanded {
+                    withAnimation { scroll.scrollTo("more-providers-toggle", anchor: .top) }
                 }
             }
             .onChange(of: self.model.manualError) { _, error in
@@ -160,12 +124,6 @@ struct OnboardingAISetupView: View {
                 withAnimation(.easeInOut(duration: 0.15)) { self.openRow = nil }
             }
         }
-    }
-
-    private var showsMoreProvidersLink: Bool {
-        self.model.providerCatalogLoaded && self.model.configuredGatewayAuthIssue == nil &&
-            (self.model.phase == .ready || self.model.phase == .testing) &&
-            self.openRow == nil && self.model.activeAuthOption == nil
     }
 
     private var content: some View {
@@ -251,9 +209,12 @@ struct OnboardingAISetupView: View {
                 if !picker.rows.isEmpty {
                     self.rowList(picker.rows)
                 }
-                if self.model.providerCatalogLoaded, self.showMoreProviders {
-                    self.moreProviders(picker)
-                        .id("more-providers")
+                if self.model.providerCatalogLoaded {
+                    self.moreProvidersToggle
+                        .id("more-providers-toggle")
+                    if self.showMoreProviders {
+                        self.moreProviders(picker)
+                    }
                 }
             }
         }
@@ -321,23 +282,58 @@ struct OnboardingAISetupView: View {
     }
 
     private func pickerRow(_ row: OnboardingAIPicker.Row) -> some View {
-        Button {
+        self.pickerButton(chevron: "chevron.right") {
             self.select(row)
         } label: {
+            self.rowHeader(row, open: false)
+        }
+        .disabled(!self.canSelect(row))
+        .accessibilityIdentifier("onboarding-ai-row-\(Self.accessibilityName(for: row.id))")
+    }
+
+    private var moreProvidersToggle: some View {
+        self.pickerButton(chevron: self.showMoreProviders ? "chevron.up" : "chevron.down") {
+            withAnimation(.easeInOut(duration: 0.15)) { self.showMoreProviders.toggle() }
+        } label: {
+            OnboardingProviderArtwork(
+                icon: nil,
+                brandCandidates: [],
+                fallbackSymbol: "ellipsis",
+                wellSize: 36,
+                iconSize: 20)
+                .accessibilityHidden(true)
+            Group {
+                if self.showMoreProviders {
+                    Text("Fewer providers")
+                } else {
+                    Text("More providers")
+                }
+            }
+            .font(.callout.weight(.semibold))
+        }
+        .background(OnboardingSurface(cornerRadius: 12))
+        .accessibilityIdentifier("onboarding-ai-more-providers")
+    }
+
+    private func pickerButton(
+        chevron: String,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> some View) -> some View
+    {
+        Button(action: action) {
             HStack(spacing: 12) {
-                self.rowHeader(row, open: false)
+                label()
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
+                Image(systemName: chevron)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!self.canSelect(row))
-        .accessibilityIdentifier("onboarding-ai-row-\(Self.accessibilityName(for: row.id))")
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     private var chooseAnotherLink: some View {
@@ -567,9 +563,9 @@ struct OnboardingAISetupView: View {
             ForEach(picker.localCandidates) { candidate in
                 self.candidateRow(candidate)
             }
-            self.detectedSetupChoices(picker)
-            if picker.hasOtherLocalOptions {
-                self.moreOptionsHeading
+            if picker.hasLocalSetup {
+                self.setupHeading
+                self.detectedSetupChoices(picker)
             }
             ForEach(picker.localPrepareOptions) { option in
                 self.providerPrepareRow(option, detected: false)
@@ -577,17 +573,14 @@ struct OnboardingAISetupView: View {
             ForEach(picker.localAuthOptions) { option in
                 self.providerAuthRow(option)
             }
-            self.installCards(picker.localInstalls)
-            self.checkAgainButton
+            self.downloadSection(picker.localInstalls)
+            self.refreshAppsButton
         }
     }
 
-    @ViewBuilder
-    private var moreOptionsHeading: some View {
-        Divider()
-        Text("More options")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+    private var setupHeading: some View {
+        Text("Setup")
+            .font(.callout.weight(.semibold))
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -620,30 +613,52 @@ struct OnboardingAISetupView: View {
     }
 
     @ViewBuilder
-    private func installCards(_ installs: [OnboardingAISetupModel.RecommendedInstall]) -> some View {
-        if !installs.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
-                ForEach(installs) { install in
-                    OnboardingRecommendedInstallCard(install: install)
-                }
+    private func downloadSection(_ installs: [OnboardingAISetupModel.RecommendedInstall]) -> some View {
+        let links = installs.compactMap(OnboardingAppDownload.init)
+        if !links.isEmpty {
+            Divider().padding(.top, 4)
+            Text("Download apps")
+                .font(.callout.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { self.downloadLinks(links) }
+                    .fixedSize()
+                VStack(alignment: .leading, spacing: 8) { self.downloadLinks(links) }
             }
+            .environment(\.openURL, AppActivation.shared.openURLAction)
         }
     }
 
-    private var checkAgainButton: some View {
-        Button("Check again") { self.model.retryFromScratch() }
+    private func downloadLinks(_ links: [OnboardingAppDownload]) -> some View {
+        ForEach(links) { link in
+            Link(destination: link.url) {
+                HStack(spacing: 3) {
+                    Text(link.title).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.link)
+            .help(link.url.absoluteString)
+            .accessibilityHint(Text(link.host))
+            .accessibilityIdentifier("onboarding-ai-download-\(link.id)")
+        }
+    }
+
+    private var refreshAppsButton: some View {
+        Button("Refresh apps") { self.model.retryFromScratch() }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(self.model.isBusy || self.model.discovering)
+            .padding(.top, 4)
     }
 
     private func moreProviders(_ picker: OnboardingAIPicker) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            self.detectedSetupChoices(picker)
-            if !picker.detectedPrepareOptions.isEmpty || !picker.detectedAuthOptions.isEmpty,
-               !picker.moreAuthOptions.isEmpty || !picker.otherInstalls.isEmpty
-            {
-                self.moreOptionsHeading
+            if picker.hasMoreSetup {
+                self.setupHeading
+                self.detectedSetupChoices(picker)
             }
             ForEach(picker.moreAuthOptions) { option in
                 self.providerAuthRow(option)
@@ -664,8 +679,8 @@ struct OnboardingAISetupView: View {
             if !picker.unavailableWithoutSetup.isEmpty {
                 self.unavailableCandidatesSection(picker.unavailableWithoutSetup)
             }
-            self.installCards(picker.otherInstalls)
-            self.checkAgainButton
+            self.downloadSection(picker.otherInstalls)
+            self.refreshAppsButton
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
