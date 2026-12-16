@@ -140,7 +140,7 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
-  const interruptSuperseded = async (runId: string) => {
+  const interruptRun = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
       await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
     }
@@ -160,7 +160,7 @@ export async function prepareUpdate(params: {
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
     if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
-      await interruptSuperseded(supersededTrial.runId);
+      await interruptRun(supersededTrial.runId);
       await removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
@@ -290,11 +290,7 @@ export async function prepareUpdate(params: {
           break;
         }
         for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
+          await interruptRun(run.runId);
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
@@ -354,10 +350,12 @@ export async function prepareUpdate(params: {
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
       if (pin && params.requestedChannel && params.requestedChannel !== pin.previousChannel) {
+        if (Date.now() >= deadline) {
+          return await timedOut();
+        }
         await writeUpdateChannel(params.requestedChannel);
         undoPinChannel = true;
       }
-      // An expired budget restores the channel written above in finally.
       if (pin && Date.now() >= deadline) {
         return await timedOut();
       }
@@ -658,7 +656,7 @@ export async function prepareUpdate(params: {
       }
       undoPinChannel = false;
       if (superseded) {
-        await interruptSuperseded(superseded);
+        await interruptRun(superseded);
       }
       return { status: "pending", record };
     } catch (error) {
