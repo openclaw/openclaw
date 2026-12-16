@@ -495,6 +495,35 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
+  it("keeps a confirmed send and its replay successful when thread discovery fails", async () => {
+    const context = makeContext();
+    const resolveConfirmedThread = vi.fn(() => {
+      throw new Error("thread address unavailable");
+    });
+    registerMessageActionPlugin({ id: "slack", threading: { resolveConfirmedThread } });
+    const result = { ok: true, messageId: "delivered", receipt: { threadId: "77" } };
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
+    const request = {
+      channel: "slack",
+      action: "send",
+      params: { target: "channel:current", threadId: "77", message: "hi" },
+      idempotencyKey: "thread-discovery-warning",
+    };
+    for (const requestId of ["first", "replay"]) {
+      const { respond, promise } = startRequest(request, { context, requestId });
+      await promise;
+      expect(respond).toHaveBeenCalledOnce();
+      expect(firstRespondCall(respond).slice(0, 3)).toEqual([
+        true,
+        { ...result, threadDiscoveryWarning: expect.stringContaining("Keep the thread ID") },
+        undefined,
+      ]);
+    }
+    expect(resolveConfirmedThread).toHaveBeenCalledOnce();
+    expect(resolveConfirmedThread).toHaveBeenCalledWith({ action: "send", params: request.params, result });
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+  });
+
   it("dedupes omitted and explicit default message.action accounts", async () => {
     const context = makeContext();
     const actionDeferred = createDeferred<{ details: { action: string } }>();

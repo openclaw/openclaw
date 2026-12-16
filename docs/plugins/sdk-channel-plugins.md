@@ -978,6 +978,17 @@ Use `actions.describeOperatorThreadActions` to report enabled administrator oper
 
 ### Known threads
 
+If a successful action confirms a thread address, implement
+`threading.resolveConfirmedThread({ action, params, result })`. Return a directory
+entry with the full destination in `id` and the native thread ID in `threadId`.
+Use the provider result to verify placement. Return `undefined` when the result
+does not confirm a thread, including after a send falls back to the parent.
+
+The Gateway checks the resulting route for the selected account and agent before
+registering it. If registration fails after delivery, the action still succeeds.
+Keep the address from the result when you see `threadDiscoveryWarning`. Retrying
+a successful action with a new idempotency key can send the message twice.
+
 Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin.
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
