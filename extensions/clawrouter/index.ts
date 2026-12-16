@@ -493,14 +493,14 @@ export default defineSingleProviderPluginEntry({
         if (!providerConfig || !model) {
           return undefined;
         }
+        const input = model.input.filter((entry) => entry === "text" || entry === "image");
         return {
           ...model,
           api: model.api ?? providerConfig.api,
           baseUrl: model.baseUrl ?? providerConfig.baseUrl,
           provider: PROVIDER_ID,
-          input: model.input.filter(
-            (entry): entry is "text" | "image" => entry === "text" || entry === "image",
-          ),
+          input,
+          ...(input.length !== model.input.length ? { catalogInput: model.input } : {}),
         };
       },
       normalizeConfig: ({ providerConfig }) => {

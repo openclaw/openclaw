@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { supportsDictationAudio } from "@openclaw/ai/internal/model-request-body";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { streamSimple } from "../llm/stream.js";
@@ -43,11 +44,30 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
   }>({ pluginId: "clawrouter", artifactBasename: "index.js" });
   await withOpenClawTestState({ label: "clawrouter-native-facts" }, async (state) => {
     const catalogRequests: string[] = [];
+    let audio = false;
+    const responses = catalogProvider("openai", ["gpt-6.1-sol", "gpt-6-unknown"], "llm.responses");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       catalogRequests.push(new Request(input).url);
       return Response.json({
         providers: [
-          catalogProvider("openai", ["gpt-6.1-sol", "gpt-6-unknown"], "llm.responses"),
+          {
+            ...responses,
+            models: [
+              ...responses.models,
+              {
+                id: "openai/voice-fixture",
+                upstream: "voice-fixture",
+                capabilities: ["llm.responses", "llm.chat"],
+                nativeCapabilities: {
+                  version: "clawrouter.native-capabilities.v1",
+                  endpoints: {
+                    responses: { input: audio ? ["text", "image", "audio"] : ["text", "image"] },
+                    chat_completions: { input: ["text", "audio"] },
+                  },
+                },
+              },
+            ],
+          },
           catalogProvider(
             "anthropic",
             ["claude-opus-5-5", "claude-haiku-4-5", "claude-opus-6"],
@@ -176,6 +196,29 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
         supportsTemperature: undefined,
         image: {},
       });
+    }
+    for (const enabled of [true, false]) {
+      audio = enabled;
+      clearLiveCatalogCacheForTests();
+      const before = catalogRequests.length;
+      const { model } = await resolveModelAsync(
+        "clawrouter",
+        "openai/voice-fixture",
+        state.agentDir(),
+        cfg,
+        {
+          workspaceDir: state.workspaceDir,
+          preparedModelRuntime,
+          allowBundledStaticCatalogFallback: true,
+        },
+      );
+      if (!model) {
+        throw new Error("Missing refreshed ClawRouter model");
+      }
+      expect(catalogRequests.length).toBeGreaterThan(before);
+      expect(model.api).toBe("openai-responses");
+      expect(model.input).toEqual(["text", "image"]);
+      expect(supportsDictationAudio(model)).toBe(audio);
     }
     expect(new Set(catalogRequests)).toEqual(
       new Set(["https://clawrouter.openclaw.ai/v1/catalog"]),
