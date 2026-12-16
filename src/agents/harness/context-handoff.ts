@@ -441,7 +441,8 @@ function selectHandoff<T>(input: {
   const candidates = replay?.lookupIds ?? allIds.slice(-MAX_POINTER_IDS);
   const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? candidates : [];
-  let bytes = fitsPointer ? input.maxBytes - widest(pointerIds) : -1;
+  const reservedBytes = Math.max(widest(pointerIds), replay?.reservedBytes ?? 0);
+  let bytes = fitsPointer ? input.maxBytes - reservedBytes : -1;
   const take = (item: HandoffItem<T>) => {
     if (item.bytes > bytes) {
       return false;
@@ -491,7 +492,7 @@ function selectHandoff<T>(input: {
     values,
     omitted,
     ...(goalEntryIds?.length && goalEntryIds.length === countOf(items[goal]!) && selected.has(goal)
-      ? { anchor: { goalEntryIds, total, lookupIds } }
+      ? { anchor: { goalEntryIds, total, lookupIds, reservedBytes } }
       : {}),
     pointer: !fitsPointer
       ? undefined

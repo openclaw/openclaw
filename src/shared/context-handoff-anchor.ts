@@ -5,6 +5,7 @@ export type HandoffAnchor = {
   goalEntryIds: readonly string[];
   total: number;
   lookupIds?: readonly string[];
+  reservedBytes?: number;
 };
 
 export function handoffRecord(message: object) {
@@ -25,9 +26,15 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
     total >= ids.length
   ) {
     const lookupIds = anchor?.lookupIds;
+    const reservedBytes = anchor?.reservedBytes;
     return {
       goalEntryIds: ids,
       total,
+      ...(typeof reservedBytes === "number" &&
+      Number.isSafeInteger(reservedBytes) &&
+      reservedBytes > 0
+        ? { reservedBytes }
+        : {}),
       ...(Array.isArray(lookupIds) &&
       lookupIds.length <= MAX_POINTER_IDS &&
       lookupIds.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id))

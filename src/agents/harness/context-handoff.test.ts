@@ -207,13 +207,17 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   expect(reload(rewind.slice(2))).not.toContainEqual(goal);
 });
 
-function projectWindow(branch: AgentMessage[], maxEvents: number) {
+function projectWindow(
+  branch: AgentMessage[],
+  maxEvents: number,
+  entryId = (message: AgentMessage) => `id-${Reflect.get(message, "timestamp")}`,
+) {
   const entries: ContextEntry[] = branch.map((message, seq) => ({
     type: "message",
     message,
     seq,
-    id: `id-${Reflect.get(message, "timestamp")}`,
-    parentId: seq ? `id-${Reflect.get(branch[seq - 1]!, "timestamp")}` : null,
+    id: entryId(message),
+    parentId: seq ? entryId(branch[seq - 1]!) : null,
     timestamp: new Date(clock).toISOString(),
   }));
   const context = projectSessionModelContext(
@@ -230,6 +234,38 @@ function projectWindow(branch: AgentMessage[], maxEvents: number) {
     .filter(isIndexedSessionEntry)
     .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
 }
+
+it("keeps the packing allowance when fewer lookup IDs are rendered than reserved", () => {
+  const entryId = (message: AgentMessage) =>
+    String(Reflect.get(message, "timestamp")).padStart(36, "0");
+  const history = [
+    userTurn("goal"),
+    reply(A, "a".repeat(25000)),
+    userTurn("middle"),
+    reply(A, "a".repeat(18950)),
+    userTurn("last"),
+    reply(A, "a".repeat(20)),
+  ];
+  const view = (messages: AgentMessage[]) =>
+    selectView({
+      messages,
+      pendingStart: messages.length,
+      route: B,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      entryId,
+      maxBytes: 20000,
+      pointer: () => ({ sessionKey: "s", historyTool: true }),
+    });
+  const first = view(history)!;
+  expect(first.omitted).toBe(3);
+  const reloaded = projectWindow(
+    [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), first.record!)],
+    7,
+    entryId,
+  );
+  expect(view(reloaded)?.messages.slice(0, first.messages.length)).toEqual(first.messages);
+});
 
 it.each([true, false])(
   "keeps the original pointer after the remaining history fits the cap (lookup: %s)",
