@@ -102,6 +102,7 @@ export function buildOpenAICompatibleTranscriptionProvider(
   return buildTranscriptionProvider(runtime, {
     id: "openai-compatible",
     label: "OpenAI-compatible Realtime Transcription",
+    resolveConfig: () => ({ model: compatibleEndpoint()?.model }),
     isConfigured: ({ selectedExplicitly }) =>
       selectedExplicitly === true && Boolean(compatibleEndpoint()),
     isConfiguredAsync: async ({ selectedExplicitly }) =>
@@ -157,6 +158,9 @@ function buildTranscriptionProvider(
         throw new Error(
           "Set OPENAI_COMPATIBLE_TRANSCRIPTION_URL to a wss: or loopback ws: endpoint and OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL to the served model",
         );
+      }
+      if (endpoint && req.providerConfig.model !== endpoint.model) {
+        throw new Error("Compatible transcription model changed before connection");
       }
       const resampler = endpoint ? createStreamingPcmResampler(8_000, 24_000) : undefined;
       const config = {
@@ -447,12 +451,14 @@ function buildTranscriptionProvider(
           );
         },
         connectTimeoutMs: 10_000,
-        maxReconnectAttempts: 5,
+        maxReconnectAttempts: endpoint ? 0 : 5,
         reconnectDelayMs: 1000,
         connectTimeoutMessage: "OpenAI realtime transcription connection timeout",
         connectClosedBeforeReadyMessage:
           "OpenAI realtime transcription connection closed before ready",
-        reconnectLimitMessage: "OpenAI realtime transcription reconnect limit reached",
+        reconnectLimitMessage: endpoint
+          ? "Dictation interrupted. Please start a new recording."
+          : "OpenAI realtime transcription reconnect limit reached",
         sendAudio: (audio, transport) => {
           const sent = transport.sendJson({
             type: "input_audio_buffer.append",
