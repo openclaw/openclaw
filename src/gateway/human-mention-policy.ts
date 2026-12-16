@@ -241,23 +241,25 @@ export function createHumanMentionPolicy(params: {
     if (scopes.includes(ADMIN_SCOPE)) {
       return profile;
     }
+    const visibility = resolveSessionVisibility(target.entry);
     const access = resolveSessionMemberAccess({
       policy,
       scopes,
       creator: isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
       admin: false,
       member: readSessionMemberFacts(profile.profileId, target),
-      visibility: resolveSessionVisibility(target.entry),
+      visibility,
       incognito: target.entry.incognito,
     });
-    if (access.canRead) {
-      return profile;
+    if (
+      !access.canRead &&
+      !(canInvite && policy?.sessions.others === "invited" && visibility !== "draft")
+    ) {
+      return undefined;
     }
-    return canInvite &&
-      policy?.sessions.others === "invited" &&
-      resolveSessionVisibility(target.entry) !== "draft"
-      ? { ...profile, inviteCeiling: access.invitedAccessCeiling }
-      : undefined;
+    const inviteCeiling =
+      canInvite && access.role === "viewer" && policy?.sessions.maxInvitedAccess;
+    return inviteCeiling ? { ...profile, inviteCeiling } : profile;
   }
 
   function resolveContext(

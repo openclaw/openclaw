@@ -57,6 +57,30 @@ it("omits invitation options when an admin mentions a guest creator or guest rea
   }, cfg);
 });
 
+it.each(["view", "suggest"] as const)(
+  "keeps participation choices for a nonmember with %s access across sessions",
+  (others) => {
+    const cfg = mentionRoles({
+      guest: {
+        agents: "*",
+        scopes: ["operator.sessions.read"],
+        sessions: { others, maxInvitedAccess: "send" },
+      },
+    });
+    return withInbox(async (f) => {
+      setUserProfileRole(f.bob.id, "guest");
+      expect(
+        await f.call("users.mentionable", { sessionKey: SESSION_KEY, query: "Bob" }, f.aliceClient),
+      ).toMatchObject({
+        ok: true,
+        payload: {
+          users: [{ profileId: f.bob.id, inviteAccessOptions: ["read", "suggest", "send"] }],
+        },
+      });
+    }, cfg);
+  },
+);
+
 it("ranks only current-chat speakers by sent recency, then silent members and stable directory fallback", async () => {
   await withInbox(async (f) => {
     const scope = { agentId: "main", sessionKey: SESSION_KEY };
