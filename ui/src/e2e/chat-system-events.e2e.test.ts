@@ -282,10 +282,22 @@ suite.define(() => {
       }
     }
     const notices = serverNoticeScenarios.flatMap((scenario) => scenario.notices);
+    notices.push(
+      serverNotice(
+        "cloud-workspace-history-note",
+        'These files exceed the 64 MiB limit and stayed in the sandbox.\n\n- "video.mp4"\n- "recording.wav"',
+        "skipped-files",
+      ),
+    );
     await withNotices(notices, async (thread) => {
       const failures = thread.locator("openclaw-chat-run-failure-notice");
-      await expect.poll(() => failures.count()).toBe(5);
+      await expect.poll(() => failures.count()).toBe(6);
       expect(await failures.locator("button").count()).toBe(0);
+      const files = failures.getByLabel("Some files were too large to save");
+      expect(await files.isVisible()).toBe(false);
+      await failures.locator("summary", { hasText: "Show details" }).press("Enter");
+      await expect.poll(() => files.isVisible()).toBe(true);
+      expect(await files.textContent()).toMatch(/video\.mp4.*recording\.wav/su);
       const text = await thread.textContent();
       expect(text).toContain("needs your input");
       expect(text).toContain("Send the missing images again.");
