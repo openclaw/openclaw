@@ -1697,6 +1697,8 @@ describe("systemd service install and uninstall", () => {
     "bun inherited mode gateway",
     "bun no env gateway",
     "bun cwd dotenv gateway",
+    "bun relative cwd gateway",
+    "bun matching relative cwd gateway",
     "browser",
     "browser after gateway",
   ])(
@@ -1708,13 +1710,21 @@ describe("systemd service install and uninstall", () => {
       const installed = path.join(path.dirname(unitPath), name);
       const gateway = !kind.startsWith("browser");
       const bun = kind.startsWith("bun ");
+      const relativeCwd = kind.includes("relative cwd");
+      const runtimeCwd = path.join(env.HOME!, "runtime-cwd");
       const owned = [
         "gateway",
         "bun gateway",
         "bun benign dotenv gateway",
         "bun test local gateway",
         "bun no env gateway",
+        "bun matching relative cwd gateway",
       ].includes(kind);
+      if (relativeCwd) {
+        const requestedCwd = owned ? runtimeCwd : env.HOME!;
+        env.OPENCLAW_STATE_DIR = path.join(requestedCwd, "state");
+        env.OPENCLAW_CONFIG_PATH = path.join(requestedCwd, "config.json");
+      }
       const savedProfile =
         kind === "default gateway" ? "" : kind === "other profile gateway" ? "other" : "browser";
       const savedState = path.join(
@@ -1727,7 +1737,8 @@ describe("systemd service install and uninstall", () => {
         `HOME=${env.HOME}`,
         ...(["inherited state gateway", "runtime env gateway"].includes(kind)
           ? []
-          : [`OPENCLAW_STATE_DIR=${savedState}`]),
+          : [`OPENCLAW_STATE_DIR=${relativeCwd ? "state" : savedState}`]),
+        ...(relativeCwd ? ["OPENCLAW_CONFIG_PATH=config.json"] : []),
         ...(savedProfile ? [`OPENCLAW_PROFILE=${savedProfile}`] : []),
         ...(kind === "bun production local dotenv gateway"
           ? ["BUN_ENV=production", "NODE_ENV=test"]
@@ -1736,12 +1747,11 @@ describe("systemd service install and uninstall", () => {
             : []),
       ];
       const runtimeEnv = path.join(env.HOME!, "runtime.env");
-      const runtimeCwd = path.join(env.HOME!, "runtime-cwd");
       const gatewayProgramArguments = bun
         ? [
             "/usr/bin/bun",
-            ...(kind === "bun no env gateway" ? ["--no-env-file"] : []),
-            ...(kind === "bun cwd dotenv gateway" ? ["--cwd", runtimeCwd] : []),
+            ...(kind === "bun no env gateway" || relativeCwd ? ["--no-env-file"] : []),
+            ...(kind === "bun cwd dotenv gateway" || relativeCwd ? ["--cwd", runtimeCwd] : []),
             path.join(env.HOME!, "openclaw.mjs"),
             "gateway",
             "run",
@@ -1758,7 +1768,7 @@ describe("systemd service install and uninstall", () => {
       if (kind === "runtime env gateway") {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
       }
-      if (bun && kind !== "bun gateway") {
+      if (bun && kind !== "bun gateway" && !relativeCwd) {
         const filename =
           kind === "bun production local dotenv gateway"
             ? ".env.production.local"

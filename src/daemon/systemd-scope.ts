@@ -299,6 +299,17 @@ type SystemdGatewayCommand = GatewayServiceCommandConfig & {
   knownLauncher: boolean;
 };
 
+function resolveSystemdGatewayWorkingDirectory(
+  command: GatewayServiceCommandConfig,
+  defaultDirectory: string,
+): string {
+  const { runtimeCwd } = resolveRuntimeScriptPosition(command.programArguments);
+  if (runtimeCwd === null) {
+    throw new Error("The service working directory could not be inspected.");
+  }
+  return path.resolve(command.workingDirectory || defaultDirectory, runtimeCwd || ".");
+}
+
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
@@ -327,7 +338,10 @@ async function readSystemdGatewayCommand(
   }
   const serviceEnv = { ...command.environment };
   const accountHome = () => os.userInfo().homedir;
-  const cwd = command.workingDirectory || (target.scope === "system" ? "/" : accountHome());
+  const cwd = resolveSystemdGatewayWorkingDirectory(
+    command,
+    target.scope === "system" ? "/" : accountHome(),
+  );
   for (const key of [
     "HOME",
     "USERPROFILE",
@@ -504,11 +518,7 @@ export async function assertSystemdGatewayInstallationIdentity(
     isBunRuntime(command.programArguments[0] ?? "") &&
     !command.programArguments.slice(0, entry).includes("--no-env-file")
   ) {
-    const { runtimeCwd } = resolveRuntimeScriptPosition(command.programArguments);
-    if (runtimeCwd === null) {
-      throw new Error(inspectionFailed);
-    }
-    const cwd = path.resolve(command.workingDirectory || home, runtimeCwd || ".");
+    const cwd = resolveSystemdGatewayWorkingDirectory(command, home);
     let modes = ["development"];
     for (const key of ["BUN_ENV", "NODE_ENV"]) {
       if (Object.hasOwn(command.environmentValueSources ?? {}, key)) {
