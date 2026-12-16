@@ -28,8 +28,11 @@ export function readChatSessionCommands(host: ChatPageHost) {
   return catalog && catalog.scope === commandScope(host) ? catalog.commands : undefined;
 }
 
-export async function refreshChatCommands(host: ChatPageHost) {
-  if (selectedChatSessionRow(host)?.sendDisabledReason) {
+export async function refreshChatCommands(host: ChatPageHost, options: { publish?: boolean } = {}) {
+  if (
+    host.chatMetadataIsPresented?.() === false ||
+    selectedChatSessionRow(host)?.sendDisabledReason
+  ) {
     return;
   }
   const scope = commandScope(host);
@@ -38,10 +41,12 @@ export async function refreshChatCommands(host: ChatPageHost) {
   pendingRefreshes.set(host, refresh);
   return refreshSlashCommands({
     client,
+    publish: options.publish,
     agentId: resolveChatAgentId(host),
     sessionKey: host.sessionKey,
     sessionSkillScope: resolveSessionSkillScope(host),
     shouldApply: () =>
+      host.chatMetadataIsPresented?.() !== false &&
       pendingRefreshes.get(host) === refresh &&
       host.client === client &&
       commandScope(host) === scope,
@@ -61,5 +66,5 @@ export function invalidateChatCommands(host: ChatPageHost) {
     agentId: resolveChatAgentId(host) ?? undefined,
     sessionKey: host.sessionKey,
   });
-  void refreshChatCommands(host);
+  void refreshChatCommands(host, { publish: false });
 }
