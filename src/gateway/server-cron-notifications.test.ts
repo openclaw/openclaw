@@ -11,6 +11,7 @@ import {
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
+import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
 import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -681,6 +682,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       for (const detail of [
         "Failed.\n\nError details: Upstream refused this request",
         "Upstream refused synthetic-private-reason",
+        setupTimeoutErrorMessage(),
       ]) {
         for (const enabled of [undefined, false]) {
           const cfg = {
@@ -688,7 +690,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           };
           setRuntimeConfigSnapshot(cfg);
           const expected =
-            enabled === false
+            enabled === false && !detail.startsWith("cron: ")
               ? detail.startsWith("Failed.")
                 ? "Failed."
                 : "Your request couldn't be completed."
@@ -719,10 +721,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           mocks.fetchWithSsrFGuard.mockClear();
           await sendFailureWebhook({
             job: cronNotificationJob(job),
-            payload: { text: detail },
+            payload: { text: `Automation "job" failed\nCause: timeout\nLast error: ${detail}` },
             resolveCronAgent: () => ({ agentId: "main", cfg }),
           });
-          expect(webhookRequestBody().message).toBe(expected);
+          expect(webhookRequestBody().message).toBe(
+            `Automation "job" failed\nCause: timeout\nLast error: ${expected}`,
+          );
           expect(evt.error).toBe(detail);
           expect(job.state.lastError).toBe(detail);
         }

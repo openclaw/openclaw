@@ -244,13 +244,29 @@ function appendCronFailureAlertDetails(
   return text;
 }
 
+function cronErrorWithoutProviderDetails(text: string, agentTurn: boolean): string {
+  const stripped = stripProviderErrorDetails(text);
+  return !agentTurn || stripped !== text || text.startsWith("cron: ")
+    ? stripped
+    : renderProviderErrorWithoutDetails(text);
+}
+
+function cronAlertWithoutProviderDetails(text: string, agentTurn: boolean): string {
+  const stripped = stripProviderErrorDetails(text);
+  return !agentTurn || stripped !== text
+    ? stripped
+    : text.replace(
+        /^(Last error: )(.+)$/mu,
+        (_line, label: string, value: string) =>
+          `${label}${cronErrorWithoutProviderDetails(value, true)}`,
+      );
+}
+
 function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
   let evt = event;
   if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
     const externalError = (text: string) =>
-      job?.payload.kind === "agentTurn"
-        ? renderProviderErrorWithoutDetails(text)
-        : stripProviderErrorDetails(text);
+      cronErrorWithoutProviderDetails(text, job?.payload.kind === "agentTurn");
     evt = {
       ...evt,
       ...(evt.error ? { error: externalError(evt.error) } : {}),
@@ -496,9 +512,10 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobName: params.job.name,
           message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
             ? (params.payload.text ?? "")
-            : params.job.payloadKind === "agentTurn"
-              ? renderProviderErrorWithoutDetails(params.payload.text ?? "")
-              : stripProviderErrorDetails(params.payload.text ?? ""),
+            : cronAlertWithoutProviderDetails(
+                params.payload.text ?? "",
+                params.job.payloadKind === "agentTurn",
+              ),
           runAtMs: params.runAtMs,
         },
       });

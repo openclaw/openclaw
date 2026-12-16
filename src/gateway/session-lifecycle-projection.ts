@@ -1,3 +1,4 @@
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   deriveSessionLifecycleSnapshot,
   resolveSessionLifecycleTerminal,
@@ -8,6 +9,7 @@ import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-stat
 import { resolveSessionRunError } from "../sessions/session-run-error-format.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import {
+  isProviderErrorDetailsEnabled,
   renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
@@ -45,12 +47,19 @@ export function resolveLifecycleFailureSummary(
     : undefined;
 }
 
+function resolveHistoryLifecycleFailureSummary(event: LifecycleEventLike): string | undefined {
+  return resolveLifecycleFailureSummary(
+    event,
+    isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "history"),
+  );
+}
+
 export function deriveGatewaySessionLifecycleSnapshot(
   params: Omit<Parameters<typeof deriveSessionLifecycleSnapshot>[0], "lastRunError">,
 ) {
   return deriveSessionLifecycleSnapshot({
     ...params,
-    lastRunError: resolveLifecycleFailureSummary(params.event),
+    lastRunError: resolveHistoryLifecycleFailureSummary(params.event),
   });
 }
 
@@ -65,7 +74,7 @@ export function deriveGatewaySessionLifecycleProjectionPatch(params: {
   } = derivePersistedSessionLifecyclePatch({
     ...params,
     currentLifecycleGeneration: getAgentRunLifecycleGeneration(),
-    lastRunError: resolveLifecycleFailureSummary(params.event),
+    lastRunError: resolveHistoryLifecycleFailureSummary(params.event),
   });
   return patch;
 }

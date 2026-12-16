@@ -428,6 +428,9 @@ it("strips IPv6, bracketed hosts, host ports and single-segment private paths", 
       "server_error",
     ),
   ).toContain("429: Rate limit reached");
+  expect(
+    appendProviderErrorDetail("Failed.", "Overloaded. Retry after 12:30", "server_error"),
+  ).toBe("Failed.\n\nError details: Overloaded. Retry after 12:30");
 });
 
 it("preserves provider details in shared formatting when direct delivery opts out", () => {

@@ -323,7 +323,7 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "messages.providerErrorDetails.group":
     "Show a short provider error detail in group and channel replies (default: false). Overrides messages.groupChat.providerErrorDetails when set.",
   "messages.providerErrorDetails.history":
-    "Keep the provider error details shown live in newly saved failure notices (default: true). False saves generic notices without the details line; existing saved notices are unchanged.",
+    "Keep provider error details in newly saved failure notices and session snapshots (default: true). Independent of the direct and group settings: true saves details even when live replies hide them, and false saves generic notices without the details line. Existing saved notices are unchanged.",
   "messages.providerErrorDetails.cronWebhooks":
     "Include provider error details in cron completion and failure webhooks (default: true). Does not change local cron run history.",
   "messages.groupChat.providerErrorDetails":
