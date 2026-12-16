@@ -36,9 +36,9 @@ export async function getSessionEntryAsync(
     return undefined;
   }
   const result = structuredClone(projectPluginSessionEntry(entry));
-  if (params.threadTitleFor && result.topicName) {
+  if (params.threadTitleFor) {
     const route = directThreadTitleRef(params.threadTitleFor);
-    if (!route || route !== sessionThreadTitleRoute(result)) {
+    if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
       if (result.displayName === result.topicName) {
         delete result.displayName;
       }
@@ -48,6 +48,12 @@ export async function getSessionEntryAsync(
       delete result.topicName;
       delete result.topicNameSource;
       delete result.topicNameRoute;
+    }
+    const saved = route ? entry.otherThreadTitles?.[route] : undefined;
+    if (saved && !result.topicName) {
+      result.topicName = saved.topicName;
+      result.topicNameSource = saved.topicNameSource;
+      result.topicNameRoute = route;
     }
   }
   return result;
@@ -86,11 +92,11 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
-export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(entry: T): T {
+export function copyMutableSessionEntry(entry: InternalSessionEntry | null): SessionEntry | null {
   if (!entry) {
     return entry;
   }
-  const copied = { ...entry };
+  const copied = projectPluginSessionEntry(entry);
   const pending: object[] = [copied];
   while (pending.length) {
     const parent = pending.pop()!;

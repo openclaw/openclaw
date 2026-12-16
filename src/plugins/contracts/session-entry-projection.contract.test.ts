@@ -220,6 +220,7 @@ describe("plugin session extension SessionEntry projection", () => {
       "custom-icon": "icon",
       "topic-title-origin": "topicNameSource",
       "topic-title-route": "topicNameRoute",
+      "inactive-topic-titles": "otherThreadTitles",
       "context-window-source": "contextTokensSource",
       "sandbox-policy": "sandbox",
       "pending-final-text": "pendingFinalDeliveryText",
