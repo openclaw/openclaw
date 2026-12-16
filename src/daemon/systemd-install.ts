@@ -234,7 +234,12 @@ async function withSystemdInstall<T>(
   }
   const env = { ...args.env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   return await withGatewayServiceOperationLock(env, async (assertCurrent) => {
-    const environment = await resolveLegacySystemdInstallEnvironment(target, env, args.environment);
+    const environment = await resolveLegacySystemdInstallEnvironment(
+      target,
+      env,
+      args.environment,
+      stagedUnit,
+    );
     await assertSystemdInstallAllowed(env, stagedUnit);
     assertCurrent();
     return await install({ ...args, env, environment });

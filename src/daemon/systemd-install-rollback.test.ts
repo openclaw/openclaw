@@ -169,24 +169,31 @@ it.skipIf(process.platform !== "linux")(
       definitionPaths: [legacy],
     };
     await seedCompletedRuntimePinMigration(profile);
-    native.read.mockResolvedValue(command);
     native.exec.mockResolvedValue(nativeExit("LoadState=loaded"));
-    const receipt = await reconcileGatewayServiceDefinition({
-      env: profile,
-      root: process.cwd(),
-      command,
-      expectedCommand: command,
-      warn: vi.fn(),
-      install: async (definitionTransaction) => {
-        await stageSystemdService({
-          env: profile,
-          stdout: new PassThrough(),
-          programArguments,
-          environment: command.environment,
-          definitionTransaction,
-        });
-      },
-    });
+    const stage = (launcher?: "command") => {
+      const inspected = launcher ? { ...command, managedOverrides: { launcher } } : command;
+      native.read.mockResolvedValue(inspected);
+      return reconcileGatewayServiceDefinition({
+        env: profile,
+        root: process.cwd(),
+        command: inspected,
+        expectedCommand: command,
+        warn: vi.fn(),
+        install: async (definitionTransaction) => {
+          await stageSystemdService({
+            env: profile,
+            stdout: new PassThrough(),
+            programArguments,
+            environment: command.environment,
+            definitionTransaction,
+          });
+        },
+      });
+    };
+    const before = await fs.readFile(legacy);
+    await expect(stage("command")).rejects.toThrow("ExecStart override");
+    expect(await fs.readFile(legacy)).toEqual(before);
+    const receipt = await stage();
     expect(receipt.files[0]?.sourcePath).toBe(legacy);
     expect(
       parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8")).OPENCLAW_SYSTEMD_UNIT,

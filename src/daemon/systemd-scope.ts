@@ -821,7 +821,8 @@ export async function resolveLegacySystemdInstallUnit(
 export async function resolveLegacySystemdInstallEnvironment(
   target: SystemdServiceReadTarget,
   env: GatewayServiceEnv,
-  environment?: GatewayServiceEnv,
+  environment: GatewayServiceEnv | undefined,
+  stagedUnit: string | undefined,
 ) {
   const unitPath = resolveSystemdUnitPath(env);
   const command = await readSystemdGatewayCommand(env, { ...target, unitPath });
@@ -835,6 +836,14 @@ export async function resolveLegacySystemdInstallEnvironment(
     const status = formatCliCommand("openclaw gateway status", env);
     throw new Error(
       `A different service file is in use. OpenClaw left this file unchanged. Run ${status} to see the active file.`,
+    );
+  }
+  if (
+    stagedUnit &&
+    hasGatewayServiceLauncherOverride(command, { includeWorkingDirectory: false })
+  ) {
+    throw new Error(
+      "A systemd drop-in replaces this profile’s startup command. Check the ExecStart override before updating. The service was left unchanged.",
     );
   }
   if (!isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)])) {
