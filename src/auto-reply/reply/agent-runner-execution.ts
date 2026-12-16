@@ -35,6 +35,7 @@ import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { bindAgentRunTerminalWriteSettlement } from "../../infra/agent-run-terminal-writes.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
@@ -659,6 +660,7 @@ async function executeAgentTurnOutcome(
   }
   let modelContextLease: AppContextTurnParams["mcpAppContextLease"];
   const prepareMcpAppModelContext = async () => {
+    using _ = observeDiagnosticsTimelinePhases("reply.app_context_lease");
     modelContextLease = await leaseMcpAppModelContextForSessionTurn({
       agentId: executionParams.followupRun.run.agentId,
       sessionId: executionParams.followupRun.run.sessionId,

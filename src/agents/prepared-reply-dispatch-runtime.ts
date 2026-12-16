@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolvePublishedModelCatalogOwner } from "./prepared-model-catalog-owner.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
@@ -165,12 +166,16 @@ export class PreparedReplyDispatchPublicationOwner {
         assertPreparedModelRuntimeAdmissionCanWait(pendingOwner);
       }
       if (!demandPrepared) {
+        using _ = observeDiagnosticsTimelinePhases("reply.runtime_ready");
         await this.host.ensureReady(params);
         demandPrepared = true;
         continue;
       }
       const pending = replacement ?? pendingOwner?.pending;
       if (pending) {
+        using _ = observeDiagnosticsTimelinePhases(
+          replacement ? "reply.runtime_replacement" : "reply.runtime_owner",
+        );
         await racePromiseWithAbortSignal<void | PreparedModelRuntimeSnapshot>(pending, abortSignal);
         continue;
       }
@@ -178,6 +183,7 @@ export class PreparedReplyDispatchPublicationOwner {
       if (!runtime) {
         if (this.host.isStartupPending()) {
           assertPreparedModelRuntimeAdmissionCanWait();
+          using _ = observeDiagnosticsTimelinePhases("reply.runtime_publication");
           await racePromiseWithAbortSignal(this.#changed.promise, abortSignal);
           continue;
         }

@@ -25,7 +25,7 @@ import * as agentDispatch from "./chat-send-agent-dispatch.js";
 import { handleChatSend } from "./chat-send-handler.js";
 import * as workspace from "./session-create-project.js";
 
-test.each(["admission_wait", "workspace_readiness"] as const)(
+test.each(["admission_wait", "workspace_readiness", "run_start", "abort"] as const)(
   "attributes accepted dispatch %s without charging model execution",
   async (phase) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -60,7 +60,7 @@ test.each(["admission_wait", "workspace_readiness"] as const)(
               ...params.session.entry!,
               pendingProjectGitUrl: "https://example.com/synthetic.git",
             };
-          } else {
+          } else if (phase === "admission_wait") {
             const admission = params.admission.gatewayWorkAdmission;
             params.admission.gatewayWorkAdmission = {
               ...admission,
@@ -86,7 +86,11 @@ test.each(["admission_wait", "workspace_readiness"] as const)(
       });
       const model = vi
         .spyOn(dispatch, "dispatchInboundMessageWithProjectedDispatcher")
-        .mockImplementation(async () => {
+        .mockImplementation(async ({ replyOptions }) => {
+          if (phase === "run_start") {
+            clock += 2_500;
+            replyOptions?.onPreparedAgentRunStart?.({ runId, transcriptStart: null });
+          }
           modelStarted.resolve();
           await modelDone.promise;
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
@@ -122,6 +126,9 @@ test.each(["admission_wait", "workspace_readiness"] as const)(
           release.resolve();
         }
         await modelStarted.promise;
+        if (phase === "abort") {
+          dispatchSpy.mock.calls[0]![0].admission.activeRunAbort.controller.abort();
+        }
         clock += 6_000;
         modelDone.resolve();
         if (phase === "workspace_readiness") {
@@ -131,6 +138,19 @@ test.each(["admission_wait", "workspace_readiness"] as const)(
         }
         await finished.promise;
         await waitForDiagnosticEventsDrained();
+        if (phase === "run_start" || phase === "abort") {
+          const lines = vi
+            .mocked(context.logGateway.info)
+            .mock.calls.map(([line]) => line)
+            .filter((line) => line.startsWith("slow chat send") && line.includes("stage=startup"));
+          expect(lines).toEqual([expect.stringContaining(`sessionId=${sessionId} runId=${runId}`)]);
+          expect(lines[0]).toContain(
+            phase === "run_start" ? "slow chat send 3500ms" : "slow chat send 7000ms",
+          );
+          expect(lines[0]).toContain(phase === "run_start" ? "handoff=started" : "handoff=aborted");
+          expect(lines[0]).not.toContain("synthetic startup timing input");
+          return;
+        }
         const spans = events.filter(
           (event) =>
             event.type === "diagnostic.phase.completed" &&

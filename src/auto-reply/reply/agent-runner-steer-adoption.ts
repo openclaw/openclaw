@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -7,6 +8,7 @@ import {
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
+import { recordDiagnosticsTimelineDuration } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import type {
@@ -202,6 +204,7 @@ export async function runActiveReplySteer(
     }
     return queueCapRejected;
   };
+  const steerStartedAt = performance.now();
   const fallback = async (
     reason: ActiveReplySteerFallbackReason,
     activeRunId?: string,
@@ -209,6 +212,12 @@ export async function runActiveReplySteer(
     runtimeReason?: MessageInjectionRuntimeReason,
   ): Promise<"handled"> => {
     assertReadCurrent();
+    if (reason === "reply-owner-ended") {
+      recordDiagnosticsTimelineDuration(
+        "reply.steer.reply-owner-ended",
+        performance.now() - steerStartedAt,
+      );
+    }
     parked.fallback();
     custodyFinished = true;
     const queueCapRejected = recordFollowupAdmission(reason);

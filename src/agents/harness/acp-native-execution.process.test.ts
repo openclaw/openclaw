@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -21,7 +22,9 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { startChatSendDiagnostics } from "../../gateway/server-methods/chat-send-diagnostics.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
+import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
@@ -39,6 +42,7 @@ import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
 } from "../embedded-agent-runner/runs.js";
+import { runWithModelFallback } from "../model-fallback-runner.js";
 import {
   attemptFor,
   registerNative,
@@ -362,6 +366,107 @@ it.for(["complete", "revoke"] as const)(
       },
       {},
       { holdPromptReply: true, receiptEndpoint: receipts.endpoint },
+    );
+  },
+);
+
+it.for(["reject", "stop", "timeout"] as const)(
+  "attributes native ACP load before prompt delivery: %s",
+  { timeout: 60000 },
+  async (cause, { signal }) => {
+    await withNativeAttempt(
+      async ({ state, config, native, attempt }) => {
+        const seed = await runAgentHarnessAttempt(attempt.input);
+        expect(seed.terminal.kind).toBe("ok");
+        const before = await peerStates(native.peerDirectory);
+        expect(before).toMatchObject([{ history: [expect.any(String)] }]);
+        await native.service.stop?.(native.context);
+        await native.service.start(native.context);
+        const next = await attemptFor(state, config, "opencode", "full");
+        const controller = new AbortController();
+        const info = vi.fn();
+        const diagnostics = startChatSendDiagnostics({ info });
+        diagnostics.setRunIdentity(next.input.sessionId, next.input.runId);
+        diagnostics.acknowledge();
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        const providers: string[] = [];
+        let failure: unknown;
+        let now = performance.now();
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        const run = withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
+          runWithModelFallback({
+            cfg: undefined,
+            provider: next.input.provider,
+            model: next.input.modelId,
+            manifestPlugins: [],
+            fallbacksOverride: ["fixture-backup/answer"],
+            abortSignal: controller.signal,
+            run: async (provider) => {
+              providers.push(provider);
+              if (provider === "fixture-backup") {
+                diagnostics.finish();
+                return "backup";
+              }
+              const { terminal } = await runAgentHarnessAttempt({
+                ...next.input,
+                abortSignal: controller.signal,
+                timeoutMs: 123_456,
+              });
+              if (terminal.kind === "failed") {
+                failure = terminal.error;
+                throw terminal.error;
+              }
+              return terminal.kind;
+            },
+          }),
+        );
+        const release = path.join(native.peerDirectory, "session-load-release");
+        try {
+          await fixtureEnteredBeforeSettlement(native.peerDirectory, "session-load", run, signal);
+          if (cause === "stop") {
+            controller.abort();
+          } else if (cause === "timeout") {
+            const expire = timers.mock.calls.find(([, ms]) => ms === 123_456)?.[0];
+            assert(typeof expire === "function");
+            expire();
+          }
+          now += 33_000;
+          expect(providers).toEqual([next.input.provider]);
+          await fs.writeFile(release, "release");
+          const result = await withinTest(run, signal);
+          diagnostics.finish();
+          if (cause === "reject") {
+            expect(failure).toMatchObject({ detailCode: "SESSION_RESUME_REQUIRED" });
+          }
+          expect(result.result).toBe(
+            cause === "reject" ? "backup" : cause === "stop" ? "aborted" : "timeout",
+          );
+          expect(providers).toEqual(
+            cause === "reject" ? [next.input.provider, "fixture-backup"] : [next.input.provider],
+          );
+          expect(await peerStates(native.peerDirectory)).toEqual(before);
+          expect(info).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("detail.reply.acp_prompt_ready=33000ms"),
+          );
+          const line: string = info.mock.calls[0]![0];
+          expect(line).toContain(`runId=${next.input.runId}`);
+          expect(line).toContain("detail.reply.model_context=");
+          expect(line).toContain("detail.reply.adapter=");
+          expect(line.includes("detail.reply.acp_resume_required=33000ms")).toBe(
+            cause === "reject",
+          );
+          expect(line).not.toContain("synthetic load rejection");
+          expect(line).not.toContain(next.input.prompt);
+        } finally {
+          clock.mockRestore();
+          timers.mockRestore();
+          await fs.writeFile(release, "release");
+          await Promise.allSettled([run]);
+          next.close();
+        }
+      },
+      {},
+      { rejectHeldLoad: true, receiptEndpoint: receipts.endpoint },
     );
   },
 );

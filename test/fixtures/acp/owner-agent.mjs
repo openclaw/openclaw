@@ -136,6 +136,10 @@ agent()
   })
   .onRequest(methods.agent.session.load, async ({ params: { sessionId, mcpServers } }) => {
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
+    if (process.argv.includes("--reject-held-load")) {
+      await holdControl("session-load", sessionId);
+      throw new Error("synthetic load rejection");
+    }
     state.loadedMcpServers = mcpServers;
     if (forgetConfigOnLoad) {
       Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });

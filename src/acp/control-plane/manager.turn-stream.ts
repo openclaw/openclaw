@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import type {
   AcpRuntime,
   AcpRuntimeEvent,
@@ -5,6 +6,10 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { runWithAgentToolSourceExecutionScope } from "../../agents/agent-tool-source-execution-guard.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import {
+  observeDiagnosticsTimelinePhases,
+  recordDiagnosticsTimelineDuration,
+} from "../../infra/diagnostics-timeline.js";
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
 import { resolveAcpToolTerminalOutcome } from "../tool-status.js";
@@ -149,6 +154,7 @@ export async function consumeAcpTurnStream(params: {
     return await emitCancelledAcpTurn(params.onEvent);
   }
   if (params.runtime.startTurn) {
+    const startedAt = performance.now();
     const startTurn = params.runtime.startTurn.bind(params.runtime);
     const { turn } = await runWithAgentToolSourceExecutionScope(params.source, async () => {
       params.source?.();
@@ -176,6 +182,15 @@ export async function consumeAcpTurnStream(params: {
         promptReadinessOpen = false;
         if (promptNotificationStarted) {
           await readinessPromise;
+        } else if (
+          !params.turn.signal?.aborted &&
+          result.status === "failed" &&
+          result.error.detailCode === "SESSION_RESUME_REQUIRED"
+        ) {
+          recordDiagnosticsTimelineDuration(
+            "reply.acp_resume_required",
+            performance.now() - startedAt,
+          );
         }
         return { kind: "result" as const, result };
       },
@@ -203,8 +218,10 @@ export async function consumeAcpTurnStream(params: {
     );
 
     if (readinessPromise) {
+      using wait = observeDiagnosticsTimelinePhases("reply.acp_prompt_ready");
       const readiness = await Promise.race([readinessPromise, resultPromise]);
       if (readiness.kind === "prompt-start-error") {
+        wait.mark("reply.acp_start_settlement");
         await turn.closeStream({ reason: "turn-prompt-start-error" }).catch(() => {});
         const terminalOutcome = await resultPromise;
         if (terminalOutcome.kind === "result" && terminalOutcome.result.status === "completed") {

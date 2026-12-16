@@ -212,6 +212,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     isEnqueued: queuedFollowup.isEnqueued,
     isTerminal: queuedFollowup.isTerminal,
   };
+  const finishDispatch = () =>
+    diagnostics.finish(
+      dispatchDisposition,
+      activeRunAbort.controller.signal.aborted ? "aborted" : "settled",
+    );
   const dispatchErrorLifecycle = createChatSendDispatchErrorLifecycle({
     admission,
     hasObservedSideEffects: () =>
@@ -429,7 +434,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             transcriptStart,
           ) => {
             queuedFollowup.onRunStarted(runId);
-            diagnostics.finish();
+            diagnostics.finish(undefined, "started");
             replyDispatchRun = options;
             if (activeRunAbort.markExecutionStarted()) {
               admission.armOperatorRunCancellation();
@@ -620,7 +625,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
     .then(async (dispatchResult) => {
-      diagnostics.finish(dispatchDisposition);
+      finishDispatch();
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
         const notices = replyDispatch.deliveredReplies
           .map(({ input }) => readChatSendReplyPayload(input))
@@ -799,7 +804,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       );
     })
     .catch((error: unknown) => {
-      diagnostics.finish(dispatchDisposition);
+      finishDispatch();
       return dispatchErrorLifecycle.handleError(error);
     });
   trackSessionControllerSourceWork(admission.sourceRef.input, dispatch);
