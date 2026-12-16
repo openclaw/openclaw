@@ -449,7 +449,10 @@ promptly on a hosted runner instead of queuing against that deleted allocation.
 Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
 recover earlier allocations before creating a replacement. GitHub reruns its
 Watch, startup watchdog, and cleanup dependents in the same attempt; do not rerun
-Watch separately afterward. Recovery uses the same authenticated receipts as the nightly
+Watch separately afterward. If the watchdog cancelled the parent, inspect both
+watcher results and rerun the provisioning job for every interrupted role that
+lacks a valid result. Recovering only one role does not restore the other role’s
+missing decision or diagnostics. Recovery uses the same authenticated receipts as the nightly
 runner, including original job logs after full reruns remove artifacts. Missing or
 invalid allocation evidence still requires manual reconciliation.
 
