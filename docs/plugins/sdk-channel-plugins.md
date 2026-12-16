@@ -930,11 +930,6 @@ Discovery checks each operation against the account's enabled actions.
 A reply mode, a binding or a channel's ordinary send action alone cannot
 advertise thread support.
 
-For controls that need a verified operator, use
-`actions.requiresDirectOperatorOwner(action)` to select the exact actions.
-The CLI requests Gateway admin scope only for a direct owner invocation. Agent and tool calls keep their existing scopes. Check the sender,
-account and target permissions in the plugin before making changes.
-
 Choose `threading.threadAddressing` by how a normal reply affects placement.
 
 - Use `"address"` (the default) when the destination already identifies the
@@ -978,6 +973,12 @@ addresses before dispatch. The existing `resolveCliActionRequest` hook still
 handles plugin options and channels without a reply declaration. For
 creation, `operations.create` selects the advertised action after the hook
 has translated the options.
+
+For controls that need a verified operator, use
+`actions.requiresDirectOperatorOwner(action)` to select the exact actions.
+The CLI requests Gateway admin scope only for a direct owner invocation.
+Agent and tool calls keep their existing scopes. Check the sender,
+account and target permissions in the plugin before making changes.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 

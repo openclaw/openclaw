@@ -23,7 +23,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
-import type { MessageActionInput } from "./message-action-contracts.js";
+import {isDirectMessageOperator,type MessageActionInput} from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
@@ -203,10 +203,9 @@ export async function prepareMessageRoute(params: {
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
-  const directOperator = input.conversationReadOrigin === "direct-operator" && !input.toolContext && !input.messageActionAuthorization;
   if (input.threadImport && (!delegatesActionToGateway ||
       action !== "thread-list" || !channelPlugin.directory?.prepareThreadListing ||
-      !channelPlugin.actions?.handleAction || !directOperator)) {
+      !channelPlugin.actions?.handleAction || !isDirectMessageOperator(input))) {
     throw new Error("Import requires a Gateway, a supported thread directory and a direct operator request.");
   }
   if (
