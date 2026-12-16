@@ -179,7 +179,8 @@ function resolveActivePickup(
     reachable === true &&
     (!exactPickup ||
       !isRecurringTimeSchedule(schedule) ||
-      isCronWithinActiveHours(activeHours, pending, userTimezone))
+      (isCronWithinActiveHours(activeHours, runAt, userTimezone) &&
+        (pending === runAt || isCronWithinActiveHours(activeHours, pending, userTimezone))))
   ) {
     return runAt;
   }

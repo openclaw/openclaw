@@ -88,9 +88,7 @@ async function executeScheduler(
         }
       }
     }
-    if (!failed) {
-      connection.noticeUserTimezone = userTimezone;
-    }
+    connection.noticeUserTimezone = failed ? undefined : userTimezone;
   }
   if (connection.lease) {
     return connection.lease.execute(command);

@@ -1065,33 +1065,42 @@ async function sendWebhook(cron: CronService, text = "Parcel arrived") {
 }
 
 it.each([
-  { timezone: "America/New_York", unrelatedInboxFailure: false },
-  { timezone: "America/New_York", unrelatedInboxFailure: true },
-  { timezone: "UTC", unrelatedInboxFailure: false },
+  { timezone: "America/New_York", unrelatedInboxFailure: false, scenario: "normal" },
+  { timezone: "America/New_York", unrelatedInboxFailure: true, scenario: "unrelated inbox" },
+  { timezone: "UTC", unrelatedInboxFailure: false, scenario: "manual before pickup" },
+  { timezone: "America/New_York", unrelatedInboxFailure: true, scenario: "partial refresh revert" },
+  { timezone: "UTC", unrelatedInboxFailure: false, scenario: "restart past missed slot" },
 ])(
-  "delivers a waiting webhook after the user timezone changes ($timezone; unrelated inbox failure: $unrelatedInboxFailure)",
-  async ({ timezone, unrelatedInboxFailure }) => {
+  "delivers a waiting webhook after the user timezone changes ($timezone; unrelated inbox failure: $unrelatedInboxFailure; $scenario)",
+  async ({ timezone, unrelatedInboxFailure, scenario }) => {
     const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
     const sameTimezone = timezone === "UTC";
+    const revert = scenario === "partial refresh revert";
+    const restart = scenario === "restart past missed slot";
     const due = at(sameTimezone ? "09:15" : "14:15");
     const turns: string[][] = [];
     let now = at(sameTimezone ? "08:14" : "14:14");
-    const { cron, state } = openNoticeService(
-      () => now,
-      (notices) => {
-        turns.push(notices);
-      },
-    );
+    const open = () => {
+      const service = openNoticeService(
+        () => now,
+        (notices) => {
+          turns.push(notices);
+        },
+      );
+      service.state.deps.resolveUserTimezone = () =>
+        getRuntimeConfig().agents?.defaults?.userTimezone;
+      return service;
+    };
+    let { cron, state } = open();
     const config = getRuntimeConfig();
     const setTimezone = (userTimezone: string) =>
       setRuntimeConfigSnapshot({
         ...config,
         agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
       });
-    state.deps.resolveUserTimezone = () => getRuntimeConfig().agents?.defaults?.userTimezone;
     try {
-      setTimezone("America/Chicago");
-      const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
+      setTimezone(revert ? "America/New_York" : "America/Chicago");
+      let { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
       const job = await cron.add(
         cronTestInput({
           ...receiver,
@@ -1123,8 +1132,26 @@ it.each([
           },
         );
       }
+      if (revert) {
+        setTimezone("America/Chicago");
+        await wake(state);
+        await waitForCronRunQueue(state);
+      }
+      if (restart) {
+        cron.stop();
+        await cron.waitForIdle();
+        resetSystemEventsForTest();
+      }
       setTimezone(timezone);
-      if (sameTimezone) {
+      if (restart) {
+        now = at("09:05");
+        ({ cron, state } = open());
+        state.deps.cronConfig = { skipMissedJobs: true };
+        ({ wake } = await captureCronSchedulerWakeForTest(() => cron.start()));
+        now = at("09:06");
+        await cron.run(job.id, "force");
+        expect(turns).toEqual([[]]);
+      } else if (sameTimezone) {
         now = at("08:15");
         await wake(state);
         await waitForCronRunQueue(state);
