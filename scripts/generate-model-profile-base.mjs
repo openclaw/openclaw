@@ -169,6 +169,16 @@ const profileSources = /** @type {const} */ ([
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
   ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
+  [
+    "XAI_REALTIME_CONVERSATION",
+    "extensions/xai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "xai",
+      task: "realtime",
+      classId: "openclaw:xai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
   [
