@@ -222,6 +222,7 @@ const closedAcpKeys = () =>
 test("sessions.reset preempts the controller run and clears queues", async () => {
   const { activeRun, storePath } = await seedWaitingActiveMainSession();
   const parentGrant = RESET_PARENT_GRANT_FIXTURE;
+  const otherThreadTitles = { other: {topicName: "Trip", topicNameSource: "explicit"} } as const;
   const preferences = {
     responseUsage: "tokens",
     pinnedAt: 123,
@@ -236,7 +237,7 @@ test("sessions.reset preempts the controller run and clears queues", async () =>
   } satisfies Partial<InternalSessionEntry>;
   await upsertSessionEntryCore(
     { storePath, sessionKey: "agent:main:main" },
-    { ...parentGrant, ...preferences },
+    { ...parentGrant, ...preferences, otherThreadTitles },
   );
   for (const sessionKey of ["main", "agent:main:main", "sess-main"]) {
     enqueueSystemEvent(`stale event via ${sessionKey}`, { sessionKey });
@@ -251,12 +252,14 @@ test("sessions.reset preempts the controller run and clears queues", async () =>
     },
   });
   expect(reset.payload?.entry).not.toHaveProperty("sessionDiffBaselineCapture");
+  expect(reset.payload?.entry).not.toHaveProperty("otherThreadTitles");
   expect(
     loadSessionEntry({ agentId: "main", sessionKey: "agent:main:main", storePath }),
   ).toMatchObject({
     sessionId: "sess-main",
     ...parentGrant,
     ...preferences,
+    otherThreadTitles,
     sessionDiffBaselineCapture: {
       version: 1,
       captureId: expect.any(String),

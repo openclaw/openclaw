@@ -88,6 +88,12 @@ it.each([
       threadTitleFor: { channel: "telegram", accountId: "work", peerId: "42001", threadId: "77" },
     });
     expect(saved?.sessionId).toBe(state.sessionId);
+    expect(saved).not.toHaveProperty("otherThreadTitles");
+    const alerts = await getSessionEntryAsync({
+      storePath, sessionKey, readConsistency: "latest",
+      threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "42001", threadId: "77" },
+    });
+    expect(alerts?.topicName).toBe(owner === "alerts" ? "Budget" : undefined);
     for (const entry of [state.sessionEntry, saved]) {
       expect(entry?.topicName).toBe(expected);
       expect(entry?.displayName).toBe(expected);
