@@ -98,7 +98,26 @@ function history() {
   return messages;
 }
 
-type Sample = { top: number; blocks: Record<string, number> };
+type BlockDiagnostic = {
+  row: string;
+  prepared: string | null;
+  preparing: string | null;
+  position: string;
+  clip: string;
+  rowTop: number;
+  rowHeight: number;
+  rowSize: string | undefined;
+  tag: string;
+};
+type Sample = {
+  top: number;
+  time: number;
+  max: number;
+  columnMargin: string;
+  virtualTop: string;
+  blocks: Record<string, number>;
+  details: Record<string, BlockDiagnostic>;
+};
 
 suite.define(() => {
   it.each([
@@ -226,6 +245,7 @@ suite.define(() => {
           channel.port1.addEventListener("message", () => {
             const view = element.getBoundingClientRect();
             const blocks: Record<string, number> = {};
+            const details: Record<string, BlockDiagnostic> = {};
             for (const row of element.querySelectorAll<HTMLElement>(".chat-virtual-row")) {
               const style = getComputedStyle(row);
               if (style.opacity === "0") {
@@ -248,10 +268,31 @@ suite.define(() => {
                     ids.set(block, id);
                   }
                   blocks[id] = rect.top;
+                  details[id] = {
+                    row: row.dataset.index ?? "",
+                    prepared: row.getAttribute("data-prepared-row"),
+                    preparing: row.getAttribute("data-preparing-row"),
+                    position: style.position,
+                    clip: style.clip,
+                    rowTop: box.top,
+                    rowHeight: box.height,
+                    rowSize: row.dataset.rowSize,
+                    tag: block.tagName,
+                  };
                 }
               }
             }
-            state.samples.push({ top: element.scrollTop, blocks });
+            state.samples.push({
+              top: element.scrollTop,
+              time: performance.now(),
+              max: element.scrollHeight - element.clientHeight,
+              columnMargin:
+                element.querySelector<HTMLElement>(".chat-virtual-sizer")?.style.marginTop ?? "",
+              virtualTop:
+                element.querySelector<HTMLElement>(".chat-virtual-block")?.style.top ?? "",
+              blocks,
+              details,
+            });
             if (state.active) {
               requestAnimationFrame(() => channel.port2.postMessage(0));
             }
@@ -298,17 +339,33 @@ suite.define(() => {
           ).scrollSamples;
           state.active = false;
           let against = 0;
+          let worst: unknown = null;
           for (let index = 1; index < state.samples.length; index++) {
             const before = state.samples[index - 1]!.blocks;
             const after = state.samples[index]!.blocks;
             for (const key of Object.keys(before)) {
               if (key in after) {
+                if (before[key]! - after[key]! > against) {
+                  const previous = state.samples[index - 1]!;
+                  const current = state.samples[index]!;
+                  const frame = (sample: Sample) => ({
+                    time: sample.time,
+                    top: sample.top,
+                    max: sample.max,
+                    columnMargin: sample.columnMargin,
+                    virtualTop: sample.virtualTop,
+                    y: sample.blocks[key],
+                    detail: sample.details[key],
+                  });
+                  worst = { before: frame(previous), after: frame(current) };
+                }
                 against = Math.max(against, before[key]! - after[key]!);
               }
             }
           }
           return {
             against,
+            worst,
             first: state.samples[0]?.top,
             frames: state.samples.length,
             last: state.samples.at(-1)?.top,
@@ -321,7 +378,10 @@ suite.define(() => {
           `Scroll offsets before sampling, at the first frame, and at the last frame: ${start}, ${result.first}, ${result.last}`,
         ).toBeGreaterThan(0);
         expect(result.lowest).toBeLessThan(start - 5000);
-        expect(result.against).toBeLessThan(2);
+        expect(
+          result.against,
+          `Largest reverse movement (${engine} ${context.browser()?.version()}): ${JSON.stringify(result.worst)}`,
+        ).toBeLessThan(2);
       } finally {
         await (engine === "chromium" ? suite.closeBrowserContext(context) : context.close());
       }
