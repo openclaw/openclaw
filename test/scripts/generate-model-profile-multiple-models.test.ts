@@ -74,8 +74,7 @@ it.each(["low", "medium"])(
     expect([...outputs.keys()].toSorted()).toEqual([
       manifestPath,
       "src/agents/model-profiles/base.generated.ts",
-      "src/agents/model-profiles/group.generated.ts",
-      "src/agents/model-profiles/other.generated.ts",
+      "src/agents/model-profiles/providers.generated.ts",
       tablePath,
     ]);
     manifest.modelCatalog.providers.fixture.models[0]!.compat.defaultThinkingLevel = "high";
