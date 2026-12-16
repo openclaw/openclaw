@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -291,10 +292,8 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
       }
       const filename = path.join(dist, entry.name);
       const source = await fs.readFile(filename, "utf8");
-      // Rolldown records source modules in emitted regions, independent of chunk names.
-      const present = owners.filter(
-        (owner) =>
-          source.includes("//!" + owner + "\n") || source.includes("//#region " + owner + "\n"),
+      const present = Array.from(bundledModuleRegions(source), (match) => match[1]).filter(
+        (owner) => owners.includes(owner),
       );
       if (present.length) {
         chunks[pathToFileURL(filename).href] = present;
