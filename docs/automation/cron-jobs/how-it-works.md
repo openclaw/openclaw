@@ -26,7 +26,7 @@ How the Gateway scheduler runs a job, what it keeps between runs, and how a repe
 - When webhook notices are overdue, each run takes the oldest notices that fit and repeating jobs pick up the rest. A one-shot or run-once watcher stays disabled with notices left; change it to a repeating schedule and enable it to receive them. Disabling or removing a job discards its waiting notices.
 - Per-run runtime budget: `--timeout-seconds` when set. Otherwise isolated agent-turn jobs get a 60-minute watchdog, command jobs 10 minutes, and script payloads 5 minutes. This deadline covers setup, execution, and delivery, is separate from the per-model-attempt `agents.defaults.timeoutSeconds` (default 48 hours), and is not reset by a fallback. Waiting for session or lane capacity pauses it.
 - On Gateway startup, overdue jobs that need agent execution are rescheduled instead of replayed immediately. Startup does not wait for catch-up command or script runs. Catch-up results appear in run history.
-- Cron slots that pass during a run are not replayed at restart; slots missed after it finishes can catch up. Set `cron.skipMissedJobs` to skip missed recurring slots.
+- Cron slots that pass during a successful or skipped scheduled run are not replayed at restart; slots missed after it finishes can catch up. Set `cron.skipMissedJobs` to skip missed recurring slots.
 - Jobs whose agents are still preparing stay queued without blocking other agents.
 - Up to eight jobs run at once. When all eight are busy and more are due, one more starts per queue drain if at least 1 GiB of memory is free (container limits count), up to 16. Condition checks do not use these slots.
 - A provider rate limit or overload can withhold the extra slots for that provider. Its jobs then wait without holding a slot; other providers and command or script jobs can still run. Each quiet minute restores one slot, a Gateway warning records each reduction, and a restart clears the backoff.
@@ -40,8 +40,8 @@ How the Gateway scheduler runs a job, what it keeps between runs, and how a repe
     - Isolated runs with the self-cleanup grant can read scheduler status, their own job and its run history, and remove only their own job.
     - If the first result is only an interim status (`on it`, `pulling everything together`) and no subagent owns the final answer, OpenClaw re-prompts once for the real result. Run totals include both prompts.
     - Execution denials (including node-host `UNAVAILABLE` wrappers around `SYSTEM_RUN_DENIED` or `INVALID_REQUEST`) are reported as failures, not green runs. Agent failures with no reply payload count as job errors.
-    - On `timeoutSeconds`, the scheduler aborts the run, allows a short cleanup window, then clears the session so queued chat work is not stuck.
-    - Isolated agent setup times out after 60 seconds, extended a minute at a time (up to four minutes) while the Gateway main thread is CPU-bound. A shorter job timeout wins. Memory checkpoints and compaction count as active work.
+    - On `timeoutSeconds`, the scheduler aborts the run, allows a short cleanup window, then force-clears the run's session ownership so queued chat work is not stuck.
+    - For jobs with a time limit, isolated agent setup times out after 60 seconds, extended a minute at a time (up to four minutes) while the Gateway main thread is CPU-bound. A shorter job timeout wins. Memory checkpoints and compaction count as active work.
     - A setup timeout starts with `cron: agent setup timed out before runner start`; a stall after runner entry starts with `cron: agent run stalled before execution start`. Check run history for a later attempt and use `openclaw logs --follow` for the last phase.
 
   </Accordion>
