@@ -171,7 +171,6 @@ it("retains measured storage work after bounding a large changed-test plan", asy
       ? Object.assign({}, job, { predictedSeconds: 200, predictedTestSeconds: 200 })
       : job,
   );
-  // Timing refreshes must not decide whether this regression exercises bounding.
   expect(
     original.find((job) => planFiles(job).includes(target))?.predictedTestSeconds,
   ).toBeGreaterThan(150);
