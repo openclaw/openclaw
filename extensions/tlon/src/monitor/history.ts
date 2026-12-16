@@ -1,15 +1,13 @@
+import { scot } from "@urbit/aura";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { asNullableRecord as asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeTlonPostId } from "../targets.js";
 import { extractMessageText } from "./utils.js";
 
-function formatUd(id: string | number): string {
-  const str = String(id).replace(/\./g, "");
-  const chunks: string[] = [];
-  for (let end = str.length; end > 0; end -= 3) {
-    chunks.push(str.slice(Math.max(0, end - 3), end));
-  }
-  return chunks.toReversed().join(".");
+function threadPath(channelNest:string,parentId:string) {
+  const root=normalizeTlonPostId(parentId);
+  return root && /^chat\/~?[a-z-]+\/[a-z0-9-]+$/i.test(channelNest) ? `/channels/v4/${channelNest}/posts/post/id/${scot("ud",BigInt(root))}` : undefined;
 }
 
 type TlonHistoryEntry = {
@@ -104,13 +102,12 @@ export async function fetchThreadRootAuthor(
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<string | null> {
-  if (!/^chat\/~?[a-z-]+\/[a-z0-9-]+$/i.test(channelNest) || !/^\d+(?:\.\d{3})*$/.test(parentId)) {
+  const path = threadPath(channelNest,parentId);
+  if (!path) {
     return null;
   }
   try {
-    const data = asRecord(
-      await api.scry(`/channels/v4/${channelNest}/posts/post/id/${formatUd(parentId)}.json`),
-    );
+    const data = asRecord(await api.scry(`${path}.json`));
     const essay = asRecord(data?.essay);
     return typeof essay?.author === "string" ? essay.author : null;
   } catch (error: unknown) {
@@ -125,13 +122,12 @@ export async function fetchThreadHistory(
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<TlonHistoryEntry[]> {
+  const path=threadPath(channelNest,parentId);
+  if(!path) {
+    return [];
+  }
   try {
-    const formattedParentId = formatUd(parentId);
-    runtime?.log?.(
-      `[tlon] Thread history - parentId: ${parentId} -> formatted: ${formattedParentId}`,
-    );
-
-    const scryPath = `/channels/v4/${channelNest}/posts/post/id/${formattedParentId}/replies/newest/20.json`;
+    const scryPath = `${path}/replies/newest/20.json`;
     runtime?.log?.(`[tlon] Fetching thread history: ${scryPath}`);
 
     const data: unknown = await api.scry(scryPath);
@@ -171,7 +167,7 @@ export async function fetchThreadHistory(
   } catch (error: unknown) {
     runtime?.log?.(`[tlon] Error fetching thread history: ${formatErrorMessage(error)}`);
     try {
-      const altPath = `/channels/v4/${channelNest}/posts/post/id/${formatUd(parentId)}.json`;
+      const altPath = `${path}.json`;
       runtime?.log?.(`[tlon] Trying alternate path: ${altPath}`);
       const data = asRecord(await api.scry(altPath));
       const dataSeal = asRecord(data?.seal);

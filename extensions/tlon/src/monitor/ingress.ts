@@ -12,6 +12,7 @@ import {
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getTlonRuntime } from "../runtime.js";
+import { normalizeTlonPostId } from "../targets.js";
 import { UrbitAuthError, UrbitHttpError } from "../urbit/errors.js";
 
 const TLON_INGRESS_PAYLOAD_VERSION = 1;
@@ -72,18 +73,21 @@ export function decodeTlonChannelsEvent(event: unknown) {
   const reply = asRecord(rPost?.reply);
   const replySet = asRecord(asRecord(reply?.["r-reply"])?.set);
   const memo = asRecord(replySet?.memo);
-  const content = memo ?? asRecord(set?.essay);
-  const messageId = readString(memo ? reply : post, "id");
+  const content = reply ? memo : asRecord(set?.essay);
+  const messageId = readString(reply ?? post, "id");
   if (!nest || !messageId || !content) {
     return null;
   }
-  return {
-    nest,
-    messageId,
-    content,
-    isThreadReply: Boolean(memo),
-    messageSet: memo ? replySet : set,
-  };
+  const parentId = reply ? normalizeTlonPostId(readString(post, "id") ?? "") : undefined;
+  if (reply) {
+    const seal = asRecord(replySet?.seal);
+    if (!parentId || [seal?.["parent-id"], seal?.parent].some(
+      (id) => id != null && ((typeof id !== "string" && typeof id !== "number") || normalizeTlonPostId(id) !== parentId),
+    )) {
+      return null;
+    }
+  }
+  return {nest,messageId,content,parentId};
 }
 
 export function decodeTlonChatEvent(event: unknown) {

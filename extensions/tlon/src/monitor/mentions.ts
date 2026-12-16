@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
-import { readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TlonSettingsStore } from "../settings.js";
 import { normalizeShip } from "../targets.js";
 import type { TlonResolvedAccount } from "../types.js";
@@ -24,28 +23,22 @@ export async function prepareTlonGroupAdmission(params: {
   botShipName: string;
   botNickname: string | null;
   messageContent: unknown;
-  messageSeal: Record<string, unknown> | null;
-  isThreadReply: boolean;
+  parentId?: string;
   hasParticipatedInThread: (parentId: string) => boolean;
   getSettings: () => TlonSettingsStore;
   runtime: RuntimeEnv;
 }) {
-  const { cfg, account, channelNest, botShipName, runtime } = params;
-  const parentId =
-    readStringField(params.messageSeal, "parent-id") ??
-    readStringField(params.messageSeal, "parent") ??
-    null;
+  const { cfg, account, channelNest, botShipName, runtime, parentId } = params;
   const mentionText = extractMessageText(params.messageContent, true);
   const mentioned = isBotMentioned(mentionText, botShipName, params.botNickname ?? undefined);
   const configuredThreadMention =
     resolveChannelAuthorization(cfg, channelNest, params.getSettings())
       .requireMentionInBotThreads ?? account.requireMentionInBotThreads;
   const botParticipatedInThread = Boolean(
-    params.isThreadReply && parentId && params.hasParticipatedInThread(parentId),
+    parentId && params.hasParticipatedInThread(parentId),
   );
   const threadRootAuthor =
     !mentioned &&
-    params.isThreadReply &&
     parentId &&
     (configuredThreadMention !== undefined || botParticipatedInThread)
       ? await fetchThreadRootAuthor(params.api, channelNest, parentId, runtime)
@@ -102,7 +95,6 @@ export async function prepareTlonGroupAdmission(params: {
   }
   return {
     ...admission,
-    parentId,
     isAdmissionAllowed: () => {
       const current = resolveCurrentAdmission();
       return current.senderAllowed && !current.mentionDecision.shouldSkip;
