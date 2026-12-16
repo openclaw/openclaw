@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createApiKeyCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Context, Model, ProviderStreamOptions } from "../llm/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
@@ -40,9 +41,14 @@ function describeImage(provider: string, model: string, overrides: Partial<Image
   return describeImageWithModelCore({ ...imageRequestDefaults(), provider, model, ...overrides });
 }
 function mockGoogleCompletion(text: string) {
-  mockImageModel({ provider: "google", id: "gemini-2.5-flash", api: "google-generative-ai" });
+  mockImageModel({
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: "google-interactions",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  });
   completeMock.mockResolvedValue(
-    imageCompletion("google-generative-ai", "google", "gemini-2.5-flash", text),
+    imageCompletion("google-interactions", "google", "gemini-2.5-flash", text),
   );
 }
 
@@ -66,18 +72,29 @@ describe("describeImageWithModelCore", () => {
       return {
         provider: "google",
         id: "gemini-3-flash-preview",
+        api: "google-interactions",
         input: ["text", "image"],
         baseUrl: "https://generativelanguage.googleapis.com/v1beta",
       };
     });
     discoverModelsMock.mockReturnValue({ find: findMock });
     completeMock.mockResolvedValue(
-      imageCompletion("google-generative-ai", "google", "gemini-3-flash-preview", "flash ok"),
+      imageCompletion("google-interactions", "google", "gemini-3-flash-preview", "flash ok"),
     );
+    getApiKeyForModelMock.mockResolvedValueOnce({
+      apiKey: "test-token",
+      source: "profile:google:default",
+      mode: "api_key",
+      profileId: "google:default",
+    });
 
     const result = await describeImage("google", "gemini-3.1-flash-preview", {
       profile: "google:default",
       preferredProfile: "google:preferred",
+      authStore: {
+        version: 1,
+        profiles: { "google:default": createApiKeyCredential("google", "test-token") },
+      },
     });
 
     expect(result).toEqual({ text: "flash ok", model: "gemini-3-flash-preview" });
@@ -92,7 +109,7 @@ describe("describeImageWithModelCore", () => {
       1,
       expect.objectContaining({
         profileId: "google:default",
-        preferredProfile: "google:preferred",
+        lockedProfile: true,
       }),
     );
     expect(setRuntimeApiKeyMock).toHaveBeenCalledWith("google", "test-token");
@@ -252,6 +269,14 @@ describe("describeImageWithModelCore", () => {
           };
       const text = supplied ? "parent runtime" : "workspace ok";
       mockGoogleCompletion(text);
+      if (supplied) {
+        getApiKeyForModelMock.mockResolvedValueOnce({
+          apiKey: "test-token",
+          source: "profile:google:default",
+          mode: "api_key",
+          profileId: "google:default",
+        });
+      }
       const preparedModelRuntime = supplied
         ? {
             agentDir,
@@ -269,6 +294,10 @@ describe("describeImageWithModelCore", () => {
               agentDir: "/tmp/request-agent",
               workspaceDir: "/tmp/request-workspace",
               preparedModelRuntime,
+              authStore: {
+                version: 1,
+                profiles: { "google:default": createApiKeyCredential("google", "test-token") },
+              },
             }
           : { agentId: "vision-agent" }),
       });
