@@ -23,7 +23,7 @@ import {
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
 import { resolveGatewayTaskScriptPath } from "../../daemon/paths.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
-import { isNodeRuntime } from "../../daemon/runtime-binary.js";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
   resolveReplacementServiceNode,
@@ -190,10 +190,18 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         emitMessage({ ok: true, result: "already-installed", message: "Gateway unchanged." });
         return;
       }
+      const { operands } = resolveRuntimeScriptPosition(saved.programArguments);
+      const dependencies = [
+        saved.programArguments[0],
+        command.workingDirectory,
+        ...operands.map(({ value }) => value),
+      ];
       if (
         command.sourcePath !== resolveGatewayTaskScriptPath(env) ||
         Object.keys(saved.environment ?? {}).some((key) => key.toUpperCase() === "PATH") ||
-        (command.workingDirectory && isPathInside(previousRoot, command.workingDirectory)) ||
+        dependencies.some(
+          (file) => file && path.isAbsolute(file) && isPathInside(previousRoot, file),
+        ) ||
         (await readTaskFile(command.sourcePath)).split(/\r?\n/).some((line) => {
           const parsed = stripTrailingCmdRedirections(line);
           return parsed !== null && line.slice(parsed.length).includes(">");
