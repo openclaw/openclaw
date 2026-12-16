@@ -1,5 +1,5 @@
 name: OpenClaw Performance
-run-name: Cron native loss — corrected armed-worker fixture
+run-name: Cron committed reply — focused shutdown custody proof
 
 on:
   workflow_dispatch:
@@ -9,8 +9,8 @@ permissions:
 
 jobs:
   empty-startup-proof:
-    name: Verify the corrected native-loss fixture
-    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/cron-native-loss-final-proof-20261217' && github.run_attempt == 1
+    name: Verify committed scheduler reply custody
+    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/cron-committed-reply-proof-20261217' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -40,7 +40,12 @@ jobs:
           cache-mode: "off"
           frozen-lockfile: "true"
 
-      - name: Verify original and replacement native loss
+      - name: Reproduce shutdown before committed reply adoption
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-red
+
+      - name: Verify all four stop and recovery windows
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-green
@@ -49,7 +54,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cron-native-loss-proof-${{ github.run_id }}
+          name: cron-committed-reply-proof-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/empty-startup-proof/source.json
             ${{ runner.temp }}/empty-startup-proof/results.json

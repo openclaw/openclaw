@@ -35,8 +35,8 @@ def verify():
             assert git("rev-parse", f"{revision}:{path}") == blob
     for pair in MANIFEST["changes"]:
         assert git("diff", "--name-only", pair["before"], pair["after"]).splitlines() == pair["paths"]
-    # Only two named test files change. All production and installation inputs
-    # remain byte-identical to the prior green run; rerun only its failed file.
+    # The negative changes only the regression; the correction changes two
+    # named owners. Dependency and toolchain inputs remain identical.
     OUT.mkdir(mode=0o700)
     (OUT / "source.json").write_text(json.dumps(MANIFEST, sort_keys=True) + "\n")
     (OUT / "results.json").write_text("{}\n")
@@ -49,15 +49,33 @@ def qualifies(report, titles):
     if report.get("success") is not True or len(files) != 1 or files[0].get("message"):
         return False
     if any(report.get(key) != value for key, value in {
-        "numTotalTests": 2, "numPassedTests": 2,
+        "numTotalTests": len(titles), "numPassedTests": len(titles),
         "numFailedTests": 0, "numPendingTests": 0,
     }.items()):
         return False
     tests = files[0].get("assertionResults", [])
     return (
-        len(tests) == 2
+        len(tests) == len(titles)
         and {test.get("title") for test in tests} == set(titles)
         and all(test.get("status") == "passed" and not test.get("failureMessages") for test in tests)
+    )
+
+
+def qualifies_red(report, case):
+    if report.get("success") is not False or report.get("numFailedTests") != 1:
+        return False
+    files = report.get("testResults", [])
+    if len(files) != 1 or files[0].get("message"):
+        return False
+    failed = [test for test in files[0].get("assertionResults", []) if test.get("status") == "failed"]
+    if len(failed) != 1 or failed[0].get("title") != case["title"]:
+        return False
+    messages = failed[0].get("failureMessages", [])
+    return (
+        bool(messages)
+        and bool(messages[0].splitlines())
+        and all("Test timed out" not in message for message in messages)
+        and messages[0].splitlines()[0].strip() == "Error: " + case["expectedFailure"]
     )
 
 
@@ -78,7 +96,10 @@ def run_case(name):
     try:
         report = json.loads((OUT / (name + ".json")).read_text())
         record.update({key: report[key] for key in ("numTotalTests", "numPassedTests", "numFailedTests", "numPendingTests")})
-        record["qualifiedCases"] = qualifies(report, case["titles"])
+        if "expectedFailure" in case:
+            record["expectedFailure"] = qualifies_red(report, case)
+        else:
+            record["qualifiedCases"] = qualifies(report, case["titles"])
         record["cases"] = [
             {"title": test["title"], "status": test["status"], "durationMs": test.get("duration")}
             for file in report.get("testResults", []) for test in file.get("assertionResults", [])
@@ -90,7 +111,11 @@ def run_case(name):
                     print("\n".join(test.get("failureMessages", []))[:10000])
     except (OSError, ValueError, KeyError, TypeError):
         record["qualifiedCases"] = False
-    passed = result.returncode == 0 and record["qualifiedCases"]
+    passed = (
+        result.returncode == 1 and record.get("expectedFailure", False)
+        if "expectedFailure" in case
+        else result.returncode == 0 and record["qualifiedCases"]
+    )
     record["passed"] = passed
     record_result(name, record)
     return 0 if passed else 1
