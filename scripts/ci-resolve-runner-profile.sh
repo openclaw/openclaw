@@ -101,7 +101,7 @@ try {
 } catch {
   console.error('::warning::Boat limits unavailable; using GitHub-hosted CI.');
 }
-console.log(budget);
+process.stdout.write(`${budget}\n`);
 JS
       )"
       echo "Boat admission: up to $boat_node_job_limit Node jobs; remaining jobs use $runner_profile CI."

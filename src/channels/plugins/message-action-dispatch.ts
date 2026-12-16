@@ -9,6 +9,7 @@ import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gatew
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
+import { assertChannelEnabled } from "../account-config-enabled.js";
 import { scheduledDiscordReadAccount } from "../scheduled-discord-read.js";
 import { normalizeConversationReadInvocationOrigin } from "./conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "./helpers.js";
@@ -289,6 +290,7 @@ function prepareMessageActionReadContext(
   if (!actionPolicy) {
     return undefined;
   }
+  assertChannelEnabled(ctx.cfg, normalizeMessageChannel(ctx.channel) ?? ctx.channel);
   const registration = resolveChannelPluginRegistration(ctx.channel);
   if (!registration) {
     return undefined;

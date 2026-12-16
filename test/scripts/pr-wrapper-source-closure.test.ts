@@ -86,6 +86,7 @@ it("retains wrapper runtime dependencies and Darwin inputs inside excluded names
       file === "scripts/lib/database-worker-compat.mts" ||
       file.startsWith("test/scripts/pr-ci-sweeper") ||
       file.startsWith("test/helpers/") ||
+      file.startsWith("test/vitest/") ||
       file.startsWith("src/test-utils/") ||
       /^test\/scripts\/pr-.*\.test\.ts$/u.test(file),
   );

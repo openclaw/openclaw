@@ -109,13 +109,40 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   }
 });
 
+it("skips the canary watchdog after failed provisioning but still cleans up and fails the canary", () => {
+  const cleanupSteps: workflow.WorkflowStep[] = nightly.jobs.cleanup_boat_nightly_runner.steps;
+  const context = {
+    eventName: "workflow_dispatch" as const,
+    inputs: { operation: "runner-canary" },
+    additionalNeeds: { boat_nightly_runner: { result: "failure" as const, outputs: {} } },
+    steps: { canary_wait: { outcome: "skipped" as const, outputs: {} } },
+  };
+  const admits = (name: string) =>
+    workflow.evaluateWorkflow(
+      "${{ " + workflow.requiredWorkflowStep(cleanupSteps, name).if + " }}",
+      context,
+    );
+  expect(admits("Await the managed runner canary")).toBe(false);
+  expect(admits("Cancel an unfinished canary before cleanup")).toBe(false);
+  expect(admits("Cleanup nightly runner")).toBe(true);
+  expect(admits("Require successful canary completion")).toBe(true);
+  const verdict = workflow.requiredWorkflowStep(
+    cleanupSteps,
+    "Require successful canary completion",
+  );
+  expect(
+    workflow.runWorkflowShellScript(verdict.run!, { env: { CANARY_SUCCEEDED: "" } }).status,
+  ).toBe(1);
+});
+
 it.each([
-  ["watch", "queued", true],
-  ["watch", "queued", false],
-  ["watch", "in_progress", false],
-  ["cancel", "in_progress", true],
-  ["cancel", "in_progress", false],
-] as const)("bounds canary %s from %s (completes=%s)", async (phase, status, completes) => {
+  ["watch", "queued", true, undefined],
+  ["watch", "queued", false, undefined],
+  ["watch", "in_progress", false, undefined],
+  ["cancel", "in_progress", true, undefined],
+  ["cancel", "in_progress", false, undefined],
+  ["cancel", "in_progress", false, "wrong-label"],
+] as const)("bounds canary %s from %s (completes=%s)", async (phase, status, completes, label) => {
   const cleanup = nightly.jobs.cleanup_boat_nightly_runner;
   const cleanupSteps: workflow.WorkflowStep[] = cleanup.steps;
   const step = cleanupSteps.find((candidate) =>
@@ -123,6 +150,18 @@ it.each([
       ? candidate.id === "canary_wait"
       : candidate.name === "Cancel an unfinished canary before cleanup",
   )!;
+  if (phase === "cancel") {
+    expect(
+      workflow.evaluateWorkflow("${{ " + step.if + " }}", {
+        eventName: "workflow_dispatch",
+        inputs: { operation: "runner-canary" },
+        additionalNeeds: {
+          boat_nightly_runner: { result: "success", outputs: { nightly_label: "owned-label" } },
+        },
+        steps: { canary_wait: { outputs: { terminal: "false" } } },
+      }),
+    ).toBe(true);
+  }
   const outputs = new Map<string, unknown>();
   const failures: string[] = [];
   let now = 0;
@@ -163,7 +202,7 @@ it.each([
                   {
                     name: "Verify Boat runner scheduling",
                     head_sha: "source",
-                    labels: ["owned-label"],
+                    labels: [label ?? "owned-label"],
                     status: completes && calls++ > 0 ? "completed" : status,
                     conclusion: "success",
                     runner_id: 7,
@@ -177,7 +216,9 @@ it.each([
       },
     },
   });
-  if (phase === "cancel" && !completes) {
+  if (label) {
+    await expect(execution).rejects.toThrow("Canary job does not match this workflow's runner.");
+  } else if (phase === "cancel" && !completes) {
     await expect(execution).rejects.toThrow("Canary cancellation did not settle");
   } else {
     await execution;
@@ -188,7 +229,7 @@ it.each([
     expect(failures).toHaveLength(completes ? 0 : 1);
   }
   expect(cancelled).toBe(phase === "cancel");
-  expect(now).toBe(completes ? 5_000 : 300_000);
+  expect(now).toBe(label ? 0 : completes ? 5_000 : 300_000);
   expect(cleanup.needs).not.toContain("runner_canary");
   const cancel = cleanupSteps.findIndex(
     (candidate) => candidate.name === "Cancel an unfinished canary before cleanup",

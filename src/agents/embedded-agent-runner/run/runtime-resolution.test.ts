@@ -1,10 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
+import {
+  anthropicModel,
+  captureAnthropicRequest,
+  registerParityHostLifecycle,
+  textBlock,
+  userMessage,
+} from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { resolveSupportedThinkingLevel } from "../../../auto-reply/thinking.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../../model-profile-thinking.test-support.js";
+import { resolveThinkingSelection } from "../../model-thinking-default.js";
+import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import {
   resolveInitialThinkLevel,
   resolveRequestStreamTransportOverrides,
@@ -33,6 +44,92 @@ describe("resolveRequestStreamTransportOverrides", () => {
 });
 
 describe("resolveInitialThinkLevel", () => {
+  describe("Cloudflare AI Gateway Sonnet 4.6", () => {
+    registerParityHostLifecycle();
+
+    it.each([
+      ["no preference", undefined, undefined, ["adaptive", "high"], ["medium", "medium"]],
+      ["configured low", "low", undefined, ["low", "low"], ["low", "low"]],
+      ["explicit off over low", "low", "off", ["off", undefined], ["off", undefined]],
+    ] as const)(
+      "preserves catalog and standalone Messages requests with %s",
+      async (
+        _name,
+        thinkingDefault,
+        requested,
+        [catalogLevel, catalogEffort],
+        [standaloneLevel, standaloneEffort],
+      ) => {
+        const model = {
+          ...anthropicModel,
+          provider: "cloudflare-ai-gateway",
+          baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic",
+          maxTokens: 64_000,
+        };
+        const { provider, id: modelId } = model;
+        const config = thinkingDefault ? { agents: { defaults: { thinkingDefault } } } : {};
+        const preparedModelProfile = prepareCandidateModelProfile({
+          provider,
+          modelId,
+          wireModelId: modelId,
+          runtime: "openclaw",
+          config,
+        });
+        const { resolved } = preparedModelProfile.modelProfile;
+        expect(resolved.profileId).toBe("openclaw/base");
+        expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toBeUndefined();
+        expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toBeUndefined();
+
+        const route = { provider, agentRuntime: "openclaw", preparedModelProfile };
+        const selected = resolveThinkingSelection({
+          ...route,
+          model: modelId,
+          catalog: [model],
+          cfg: config,
+          level: requested,
+        });
+        expect(selected).toStrictEqual({
+          requestedLevel: catalogLevel,
+          level: catalogLevel,
+          supported: true,
+        });
+        const initial = resolveInitialThinkLevel({ ...route, modelId, model, config, requested });
+        expect(initial).toBe(standaloneLevel);
+        const admitted = resolveSupportedThinkingLevel({
+          ...route,
+          model: modelId,
+          catalogResolver: () => model,
+          level: initial,
+        });
+        expect(admitted).toBe(standaloneLevel);
+
+        for (const [level, effort] of [
+          [selected.level, catalogEffort],
+          [admitted, standaloneEffort],
+        ] as const) {
+          const thinking = mapThinkingLevelForProvider(level, model);
+          const { payload } = await captureAnthropicRequest("transport", {
+            model,
+            context: { messages: [userMessage("Hi")] },
+            reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(thinking)),
+          });
+          expect(payload).toStrictEqual({
+            model: "claude-sonnet-4-6",
+            messages: [{ role: "user", content: [textBlock("Hi", { type: "ephemeral" })] }],
+            max_tokens: 32_000,
+            stream: true,
+            ...(effort === undefined
+              ? { thinking: { type: "disabled" } }
+              : {
+                  thinking: { type: "adaptive", display: "summarized" },
+                  output_config: { effort },
+                }),
+          });
+        }
+      },
+    );
+  });
+
   it.each(["low", "high"] as const)(
     "uses the marked row's prepared %s intent while retaining explicit overrides",
     (level) => {
