@@ -47,7 +47,10 @@ import {
   resolveSessionSystemPromptSeries,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
+import {
+  buildSessionPermissionNotice,
+  retireUserRowPromptUpdates,
+} from "../session-prompt-update.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -366,7 +369,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
-            permissionNotice,
+            permissionNotice:
+              permissionNotice ?? buildSessionPermissionNotice(attempt.permissionMode),
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;

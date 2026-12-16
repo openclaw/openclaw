@@ -19,7 +19,10 @@ import {
   prepareSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
 } from "../../agents/embedded-agent-runner/session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
+import {
+  buildSessionPermissionNotice,
+  retireUserRowPromptUpdates,
+} from "../../agents/embedded-agent-runner/session-prompt-update.js";
 import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
@@ -294,6 +297,7 @@ export async function prepareWorkerTurnPrompt(params: {
       routeKey,
       systemPrompt: systemPromptText,
       entries,
+      permissionNotice: buildSessionPermissionNotice(turn.permissionMode),
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
     params.history = retireUserRowPromptUpdates(params.history, entries, pinned.restart);

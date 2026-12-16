@@ -52,6 +52,7 @@ import {
   WATCHED_SESSIONS_HEADING,
 } from "../../watched-sessions-prompt.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "../sandbox-info.js";
+import { buildSessionPermissionNotice } from "../session-prompt-update.js";
 import type { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { resolvePromptModeForSession } from "./attempt-prompt-helpers.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -578,9 +579,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           ...promptInputs,
           embeddedSystemPrompt,
         });
-        const permissionNotice = permissionChanged
-          ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
-          : undefined;
+        const permissionNotice = permissionChanged ? buildSessionPermissionNotice(mode) : undefined;
         const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;

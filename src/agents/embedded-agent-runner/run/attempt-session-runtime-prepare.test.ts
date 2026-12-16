@@ -1058,7 +1058,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const resumed = await resumedRuntime.prepareSystemPromptUpdate!("## Policy\nB", true);
       expect(resumed).toMatchObject({ restart: true });
       expect(resumed.systemPrompt).toBe("## Policy\nB");
-      expect(resumed.update).toBeUndefined();
+      expect(resumed.update?.content).toContain("permission mode is configured defaults");
       expect(agentState.messages).toEqual([]);
       expectDefined(resumed.commit, "in-history prompt commit")();
       await persistSessionSystemPrompt(resumedRuntime.sessionPromptState, appendCustomEntryAsync);
@@ -1232,6 +1232,23 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const restored = await prepare(pinned, true);
     expect(restored.systemPrompt).toBe(pinned);
     expect(restored.update?.content).toContain("## Tools\nread");
+    restored.commit?.();
+    await persist(runtime);
+
+    for (const mode of ["workspace", "guarded", undefined] as const) {
+      fixture.input.attempt.permissionMode = mode;
+      const nextRuntime = await fixture.prepare();
+      const next = await nextRuntime.prepareSystemPromptUpdate!(prompt, true);
+      expect(next.systemPrompt).toBe(pinned);
+      expect(next.update?.content).toContain(`permission mode is ${mode ?? "configured defaults"}`);
+      next.commit?.();
+      recordUpdate(next.update!);
+      await persist(nextRuntime);
+      const unchangedRuntime = await fixture.prepare();
+      const unchanged = await unchangedRuntime.prepareSystemPromptUpdate!(prompt, true);
+      expect(unchanged.systemPrompt).toBe(pinned);
+      expect(unchanged.update).toBeUndefined();
+    }
   });
 
   it("prepares the session runtime in ownership-safe order and keeps prompt state live", async () => {
