@@ -460,7 +460,9 @@ new account. Adding a named account does not replace the root identity.
   `accountId: "ada"` in a binding's `match`.
 - `channels.buzz.accounts.ada.enabled: false` disables only Ada. `channels remove`
   does not support disabling or deleting Buzz accounts.
-- Editing one named account reloads only that account.
+- Editing one named account reloads only that account. Changing shared Buzz
+  settings or `accounts.default`, or removing an account, reloads the whole
+  channel.
 
 ### Bot key storage
 

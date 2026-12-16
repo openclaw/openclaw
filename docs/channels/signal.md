@@ -69,7 +69,7 @@ Minimal config:
 
 Multi-account: use `channels.signal.accounts` with per-account config and optional `name`. Each named account owns its `transport` and does not inherit the top-level one; the top-level transport belongs only to the implicit `default` account. Shared keys follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
-Account keys use the normalized IDs shown by status (`Work Phone` runs as `work-phone`). If several keys normalize to the same ID, the exact key wins and Doctor reports the collision. Deletion refuses to remove an account when another stored key would then select a different identity, and names both keys.
+Account keys use the normalized IDs shown by status (`Work Phone` runs as `work-phone`). If several keys normalize to the same ID, the exact key wins and Doctor reports the collision. Deletion refuses to remove an account when another stored key would then select a different identity, and names both keys. Legacy aliases without their own number keep their inherited behavior; Doctor cleans up unambiguous keys but refuses a rename that would activate previously ignored settings.
 
 ## What it is
 
