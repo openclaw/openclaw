@@ -324,27 +324,28 @@ describe("device-pair /pair qr", () => {
     expect(text).toContain("If this code leaks or you are done, run /pair cleanup");
   });
 
-  it("requires QR channel senders to be own entries", async () => {
+  it.each([
+    { channel: "matrix", senderId: "@owner:example.test", senderIsOwner: true },
+    {
+      channel: "__proto__",
+      senderId: "prototype-channel",
+      gatewayClientScopes: INTERNAL_ADMIN_SCOPES,
+    },
+  ])("returns a text setup code without attempting QR media on $channel", async (context) => {
     const loadAdapter = vi.fn(async () => undefined);
     const text = requireText(
-      await runPair(
-        {
-          channel: "__proto__",
-          senderId: "prototype-channel",
-          gatewayClientScopes: INTERNAL_ADMIN_SCOPES,
-        },
-        {
-          runtime: {
-            channel: { outbound: { loadAdapter } },
-          } as unknown as OpenClawPluginApi["runtime"],
-        },
-      ),
+      await runPair(context, {
+        runtime: {
+          channel: { outbound: { loadAdapter } },
+        } as unknown as OpenClawPluginApi["runtime"],
+      }),
     );
     expect(pluginApiMocks.writeQrPngTempFile).not.toHaveBeenCalled();
     expect(loadAdapter).not.toHaveBeenCalled();
     expect(pluginApiMocks.revokeDeviceBootstrapToken).not.toHaveBeenCalled();
     expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalledTimes(1);
-    expect(text).toContain("QR image delivery is not available on this channel");
+    expect(text.split("\n", 1)[0]).toBe("OpenClaw couldn’t send the pairing QR image.");
+    expect(text).toContain("2) Paste the setup code below and tap Connect");
     expect(text).toContain("Setup code:");
     expect(text).toContain("IMPORTANT: After pairing finishes, run /pair cleanup.");
     expect(text).not.toContain("```");

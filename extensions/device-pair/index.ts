@@ -600,7 +600,7 @@ export default definePluginEntry({
 
           return {
             text:
-              "QR image delivery is not available on this channel, so I generated a pasteable setup code instead.\n\n" +
+              "OpenClaw couldn’t send the pairing QR image.\n\n" +
               formatSetupReply(payload, authLabel),
           };
         }
