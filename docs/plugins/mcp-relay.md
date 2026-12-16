@@ -47,7 +47,7 @@ or a default agent, use:
         config: {
           relayUrl: "https://mcp.openclaw.ai",
           agentId: "main",
-          agentInstructions: "Treat requests from connected apps as concise consultations.",
+          systemPrompt: "Treat requests from connected apps as concise consultations.",
         },
       },
     },
@@ -58,11 +58,26 @@ or a default agent, use:
 `relayUrl` must be an HTTPS origin without credentials, a path, query, or
 fragment. Local development also accepts `http://localhost:<port>` and
 `http://127.0.0.1:<port>`. `agentId` is optional and selects the default agent for
-new conversations when the client does not choose one. `agentInstructions` is
-optional guidance for turns sent through the Relay `message.send` operation. It
-applies to that turn only, including when the app continues an existing
-conversation, and does not change the app's permissions or later Control UI or
-channel turns in the same conversation.
+new conversations when the client does not choose one.
+
+### System prompt for connected apps
+
+`systemPrompt` adds operator-configured system guidance to messages arriving
+through the Relay's `message.send` operation. For example, use
+"This request comes from another harness through MCP. Return a concise handoff
+with results, evidence, and blockers."
+
+Omitting `conversationId` creates a new conversation and applies the guidance to
+its opening message. Supplying an ID applies it when continuing that conversation.
+The guidance is additive: existing conversation instructions and app permissions
+are preserved. Omit the setting or leave it blank to disable it (maximum 8,000
+characters).
+
+Selection uses host-composed Relay operation provenance, not message text or the
+shared grant. Control UI and channel requests do not select this contribution.
+This uses ordinary system-context hooks, not an ephemeral-history mechanism:
+runtimes may retain earlier context, and earlier replies can influence later
+turns. It does not authenticate which external harness wrote the message.
 
 <a id="connect-chatgpt-or-claude" />
 
@@ -203,7 +218,7 @@ Sending a message or requesting a reply can wait up to 50 seconds. If the run is
 still active, the client receives `running` and can request the reply again with
 the returned conversation and run IDs. Messages use ordinary operator input;
 the transcript does not add a visible `mcp-relay` source label. The Gateway keeps
-host-bound operation provenance separately so optional `agentInstructions` can
+host-bound operation provenance separately so optional `systemPrompt` can
 remain limited to Relay `message.send` turns.
 
 Replies come from the run's terminal reply snapshot. A successful run with no

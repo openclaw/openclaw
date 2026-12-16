@@ -6,12 +6,12 @@ import {
 } from "./src/gateway-methods.js";
 import type { RelayService } from "./src/service.js";
 
-export function resolveMcpRelayAgentInstructions(
+export function resolveMcpRelaySystemPrompt(
   instructions: string | undefined,
   sourceTool: string | undefined,
 ) {
   return instructions && sourceTool === "plugin:mcp-relay:message.send"
-    ? { prependContext: instructions }
+    ? { appendSystemContext: instructions }
     : undefined;
 }
 
@@ -23,12 +23,9 @@ export default definePluginEntry({
   register(api) {
     let service: RelayService | undefined;
     const configured = parseMcpRelayConfig(api.pluginConfig);
-    if (configured.agentInstructions) {
+    if (configured.systemPrompt) {
       api.on("before_prompt_build", (_event, context) =>
-        resolveMcpRelayAgentInstructions(
-          configured.agentInstructions,
-          context.inputProvenance?.sourceTool,
-        ),
+        resolveMcpRelaySystemPrompt(configured.systemPrompt, context.inputProvenance?.sourceTool),
       );
     }
     api.registerCli(

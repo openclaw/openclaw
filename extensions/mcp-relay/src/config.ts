@@ -6,7 +6,7 @@ const DEFAULT_RELAY_URL = "https://mcp.openclaw.ai";
 export type McpRelayConfig = {
   relayUrl: string;
   agentId?: string;
-  agentInstructions?: string;
+  systemPrompt?: string;
 };
 
 export function parseMcpRelayConfig(raw: unknown): McpRelayConfig {
@@ -16,10 +16,10 @@ export function parseMcpRelayConfig(raw: unknown): McpRelayConfig {
   }
   if (
     Object.keys(value).some(
-      (key) => key !== "relayUrl" && key !== "agentId" && key !== "agentInstructions",
+      (key) => key !== "relayUrl" && key !== "agentId" && key !== "systemPrompt",
     )
   ) {
-    throw new Error("MCP relay config supports only relayUrl, agentId, and agentInstructions.");
+    throw new Error("MCP relay config supports only relayUrl, agentId, and systemPrompt.");
   }
   const relayUrl = "relayUrl" in value ? value.relayUrl : DEFAULT_RELAY_URL;
   if (
@@ -43,21 +43,19 @@ export function parseMcpRelayConfig(raw: unknown): McpRelayConfig {
   if (agentId !== undefined && (typeof agentId !== "string" || !agentId.trim())) {
     throw new Error("agentId must be a nonempty agent ID. Omit it to use the Gateway default.");
   }
-  const agentInstructions = "agentInstructions" in value ? value.agentInstructions : undefined;
+  const systemPrompt = "systemPrompt" in value ? value.systemPrompt : undefined;
   if (
-    agentInstructions !== undefined &&
-    (typeof agentInstructions !== "string" ||
-      !agentInstructions.trim() ||
-      agentInstructions.length > 8_000)
+    systemPrompt !== undefined &&
+    (typeof systemPrompt !== "string" || systemPrompt.length > 8_000)
   ) {
     throw new Error(
-      "agentInstructions must be a nonempty string of at most 8000 characters. Omit it to disable Relay-specific guidance.",
+      "systemPrompt must be a string of at most 8000 characters. Omit or leave it blank to disable Relay-specific guidance.",
     );
   }
   return {
     relayUrl: url.origin,
     ...(agentId === undefined ? {} : { agentId }),
-    ...(agentInstructions === undefined ? {} : { agentInstructions }),
+    ...(systemPrompt?.trim() ? { systemPrompt: systemPrompt.trim() } : {}),
   };
 }
 
