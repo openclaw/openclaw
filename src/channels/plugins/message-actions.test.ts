@@ -458,8 +458,8 @@ function discoveryPlugin(
   };
 }
 
-function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>, id = "demo") {
-  activate(discoveryPlugin(id, () => description));
+function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>) {
+  activate(discoveryPlugin("demo", () => description));
 }
 
 function activateCapabilities() {
