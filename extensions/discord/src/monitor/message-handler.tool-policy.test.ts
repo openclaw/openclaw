@@ -1,4 +1,8 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  DiscordGuildChannelConfig,
+  DiscordGuildEntry,
+  OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
@@ -109,20 +113,26 @@ it.each([
   });
 });
 
-it.each([
+type ThreadOpenerCase = {
+  name: string;
+  arrival: Record<string, DiscordGuildChannelConfig>;
+  current?: Record<string, DiscordGuildChannelConfig>;
+  guildTools?: DiscordGuildEntry["tools"];
+  bindings: Parameters<typeof setDiscordPolicyBindings>[1];
+  expected: ReturnType<typeof resolveDiscordGroupToolPolicy>;
+};
+
+it.each<ThreadOpenerCase>([
   {
     name: "a grant removed before the turn starts",
     arrival: { "246": { autoThread: true, toolsBySender: { "id:111": { allow: ["write"] } } } },
     current: { "246": { autoThread: true, tools: { deny: ["write"] } } },
-    guildTools: undefined,
     bindings: [],
     expected: { deny: ["write"] },
   },
   {
     name: "a resolved name key",
     arrival: { general: { autoThread: true, tools: { deny: ["exec"] } } },
-    current: undefined,
-    guildTools: undefined,
     bindings: [{ guildKey: "145", channelKey: "general", channelId: "246" }],
     expected: { deny: ["exec"] },
   },
@@ -132,8 +142,6 @@ it.each([
       "246": { autoThread: true, tools: { deny: ["exec"] } },
       "777": { tools: { allow: ["write"] } },
     },
-    current: undefined,
-    guildTools: undefined,
     bindings: [],
     expected: { allow: ["write"] },
   },
@@ -143,22 +151,19 @@ it.each([
       "246": { autoThread: true, tools: { deny: ["exec"] } },
       general: { tools: { allow: ["write"] } },
     },
-    current: undefined,
-    guildTools: undefined,
     bindings: [],
     expected: { deny: ["exec"] },
   },
   {
     name: "a guild tools setting",
     arrival: { "246": { autoThread: true, tools: { deny: ["exec"] } } },
-    current: undefined,
     guildTools: { allow: ["*"] },
     bindings: [],
     expected: { deny: ["exec"] },
   },
 ])("applies the posting channel policy to a message that opens a thread: $name", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = (channels: Record<string, object>): OpenClawConfig => ({
+    const config = (channels: Record<string, DiscordGuildChannelConfig>): OpenClawConfig => ({
       session: { store: state.path("sessions.json") },
       channels: {
         discord: {

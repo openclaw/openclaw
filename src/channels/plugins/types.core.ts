@@ -164,7 +164,7 @@ export type ChannelGroupContext = {
 
 export type ChannelDirectToolPolicyContext = Omit<
   ChannelGroupContext,
-  "groupId" | "groupChannel" | "groupSpace"
+  "groupId" | "groupParentId" | "groupChannel" | "groupSpace"
 > & {
   conversationId: string;
 };
