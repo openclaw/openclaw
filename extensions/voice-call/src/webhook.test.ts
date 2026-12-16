@@ -599,7 +599,9 @@ it.each(["outbound-api", "inbound"] as const)(
 
 it("serves realtime stream XML for inbound Plivo answers on the plain webhook URL", async () => {
   const parseWebhookEvent = vi.fn(() => ({ events: [] }));
-  const buildPlivoStreamPayload = vi.fn(() => streamResponse());
+  const buildPlivoStreamPayload = vi.fn(
+    (_req: IncomingMessage, _params: URLSearchParams, _callUuid: string) => streamResponse(),
+  );
   const { server, processEvent } = fixture(
     {
       provider: "plivo",
