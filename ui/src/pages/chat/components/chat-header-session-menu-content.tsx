@@ -332,9 +332,31 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       {t("quickSettings.personal.browserOnly")}
     </div>,
   );
+  function bubbleOptions(): MenuEntry[] {
+    return props.bubbleModeEnabled
+      ? [
+          {
+            id: "view:speech-bubbles",
+            label: t("chat.view.speechBubbles"),
+            class: "session-menu__item",
+            labelClass: "session-menu__text",
+            type: "checkbox" as const,
+            checked: isChatBubbleMode(
+              props.settings,
+              props.session.target?.key ?? "",
+              true,
+              props.mainKey,
+            ),
+            disabled: props.onboarding,
+            attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
+            closeOnSelect: false,
+          },
+        ]
+      : [];
+  }
   function viewOptions(): MenuEntry[] {
     if (props.paneTitle !== undefined) {
-      return [...viewActions()];
+      return [...bubbleOptions(), ...viewActions()];
     }
     return [
       ...VIEW_SETTINGS.map(([value, key, label, onboarding, defaultValue]) => ({
@@ -351,26 +373,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
         closeOnSelect: false,
       })),
-      ...(props.bubbleModeEnabled
-        ? [
-            {
-              id: "view:speech-bubbles",
-              label: t("chat.view.speechBubbles"),
-              class: "session-menu__item",
-              labelClass: "session-menu__text",
-              type: "checkbox" as const,
-              checked: isChatBubbleMode(
-                props.settings,
-                props.session.target?.key ?? "",
-                true,
-                props.mainKey,
-              ),
-              disabled: props.onboarding,
-              attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
-              closeOnSelect: false,
-            },
-          ]
-        : []),
+      ...bubbleOptions(),
       ...viewActions(),
       ...(props.viewContent ? [content("native-header-actions", props.viewContent)] : []),
       ...(props.preferencesBrowserOnly ? [browserOnlyInfo] : []),
@@ -479,7 +482,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     if (props.paneTitle !== undefined) {
       return [
         ...quickActions(),
-        ...(viewActions().length ? [group("view", t("chat.view.menu"), "eye")] : []),
+        ...(props.bubbleModeEnabled || viewActions().length
+          ? [group("view", t("chat.view.menu"), "eye")]
+          : []),
         ...(props.versions ? [versionsGroup(props.versions)] : []),
       ];
     }
