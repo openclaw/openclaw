@@ -73,7 +73,22 @@ const profileSources = /** @type {const} */ ([
     "extensions/xai/model-profiles/speech.yml",
     { provider: "xai", task: "speech-synthesis" },
   ],
+  [
+    "XAI_REALTIME_TRANSCRIPTION",
+    "extensions/xai/model-profiles/realtime-transcription.yml",
+    {
+      provider: "xai",
+      task: "transcription",
+      classId: "openclaw:xai-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  [
+    "VYDRA_SPEECH",
+    "extensions/vydra/model-profiles/speech.yml",
+    { provider: "vydra", task: "speech-synthesis" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
@@ -98,8 +113,13 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
+  [
+    "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
+    "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
+  ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
@@ -136,6 +156,13 @@ const audioContracts = {
   realtime: "realtimeVoiceProviders",
 };
 
+/** @param {AudioDefaultsAssociation} association */
+function audioContract(association) {
+  return association.task === "transcription" && association.mode === "batch"
+    ? "mediaUnderstandingProviders"
+    : audioContracts[association.task];
+}
+
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
 function serverVadDefaults(vad) {
   return {
@@ -165,8 +192,28 @@ function projectAudioDefaults(association, behavior) {
       },
     };
   }
-  if (association.task === "transcription") {
+  if (
+    association.task === "transcription" &&
+    association.mode === "batch" &&
+    association.segmentation === undefined
+  ) {
+    const prompt = behavior?.transcription?.prompt;
+    const text = prompt && "text" in prompt ? prompt.text : undefined;
+    return { section: "transcription", mode: association.mode, defaults: { prompt: { text } } };
+  }
+  if (association.task === "transcription" && association.mode === undefined) {
     const segmentation = behavior?.transcription?.segmentation;
+    if (association.segmentation === "commit-strategy") {
+      const mode =
+        segmentation?.mode === "server-vad" || segmentation?.mode === "manual"
+          ? segmentation.mode
+          : undefined;
+      return {
+        section: "transcription",
+        mode: "streaming",
+        defaults: { segmentation: { mode } },
+      };
+    }
     if (association.segmentation === "endpointing") {
       const endpointingMs =
         segmentation?.mode === "endpointing" ? segmentation.endpointingMs : undefined;
@@ -267,7 +314,7 @@ function audioDefaults(resolved, association) {
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
     const path = `/behavior/${section}/${field}`;
-    return field !== "inputAudio" && typeof value === "object"
+    return field !== "inputAudio" && field !== "prompt" && typeof value === "object"
       ? Object.keys(value).map((key) => `${path}/${key}`)
       : [path];
   });
@@ -377,7 +424,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       );
       // A plugin can own speech without offering a chat provider, or vice versa.
       const providers = audio
-        ? manifest.contracts?.[audioContracts[manifestDefault.task]]
+        ? manifest.contracts?.[audioContract(manifestDefault)]
         : manifest.providers;
       if (
         manifest.id !== match[1] ||
@@ -437,22 +484,34 @@ export async function generateModelProfileModules(sources = profileSources) {
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
     const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
     const manifest = JSON.parse(original);
+    const { providerCatalogEntry } = manifest;
+    const keys = [manifest.id, provider, ...models];
+    if (providerCatalogEntry !== undefined) {
+      keys.push(providerCatalogEntry);
+    }
+    const catalogs = manifest.modelCatalog?.providers;
+    const providerKeys = Object.keys(catalogs ?? {}).filter(
+      (key) => key.trim().toLowerCase() === provider,
+    );
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
       !defaultThinkingLevel ||
-      !manifest.id ||
-      !manifest.providerCatalogEntry ||
-      !manifest.providers?.includes(provider)
+      keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
+      !Array.isArray(manifest.providers) ||
+      !manifest.providers.includes(provider) ||
+      providerKeys.length !== 1 ||
+      providerKeys[0] !== provider ||
+      !Array.isArray(catalogs[provider]?.models)
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
     let changed = false;
     for (const model of models) {
-      const rows = manifest.modelCatalog?.providers?.[provider]?.models?.filter(
-        (row) => row.id === model,
+      const rows = catalogs[provider].models.filter(
+        (row) => typeof row?.id === "string" && row.id.trim() === model,
       );
-      if (rows?.length !== 1) {
+      if (rows.length !== 1 || rows[0].id !== model) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       if (
@@ -468,7 +527,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       manifestDefaults.push({
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
-        providerCatalogEntry: manifest.providerCatalogEntry,
+        providerCatalogEntry,
         provider,
         model,
         defaultThinkingLevel,

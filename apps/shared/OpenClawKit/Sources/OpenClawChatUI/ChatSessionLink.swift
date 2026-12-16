@@ -1,8 +1,8 @@
 import Foundation
 
 /// The session URL grammar used by the Control UI and the Gateway's sessionLinkRule.
-public struct OpenClawChatSessionLink: Equatable, Sendable {
-    public enum Reference: Equatable, Sendable {
+public struct OpenClawChatSessionLink: Hashable, Sendable {
+    public enum Reference: Hashable, Sendable {
         case main
         case key(String)
         case slug(key: String, slug: String)

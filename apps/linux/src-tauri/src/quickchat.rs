@@ -346,21 +346,7 @@ impl QuickChatState {
                 "openclawAbort": {"aborted": true, "runId": run_id},
             })]
         };
-        let command_separator = |c: char| c == ':' || c.is_whitespace();
-        let side_question = retry
-            .and_then(|draft| draft.message.split_once(command_separator))
-            .is_some_and(|(command, _)| {
-                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
-            });
-        if side_question
-            && gateway
-                .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation)
-                .await?
-                == Some(ConfirmedTerminalReply::Stopped)
-        {
-            return Ok(stopped_reply());
-        }
-        if !result.completed_run() {
+        if result.side_question || !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
                 deadline.into(),
                 gateway.chat_run_result(run_id.to_owned(), result.gateway_generation, 0),
@@ -372,6 +358,12 @@ impl QuickChatState {
                     if let Some(message) = side_reply(&receipt["payloads"]) {
                         return Ok(vec![message]);
                     }
+                }
+                if result.side_question
+                    && ConfirmedTerminalReply::from_receipt(&receipt)
+                        == Some(ConfirmedTerminalReply::Stopped)
+                {
+                    return Ok(stopped_reply());
                 }
             }
         }
@@ -1828,7 +1820,12 @@ mod tests {
 
     #[tokio::test]
     async fn acknowledged_reconnect_recovers_retained_side_answers_without_resending() {
-        for (status, is_error) in [("ok", false), ("ok", true), ("timeout", false)] {
+        for (status, is_error) in [
+            ("ok", false),
+            ("ok", true),
+            ("timeout", false),
+            ("error", false),
+        ] {
             let mut fixture = RpcFixture::new().await;
             let state = QuickChatState::new(true);
             let send = start_send(&state, &fixture, "/btw What is 17 times 19?");
@@ -1861,7 +1858,7 @@ mod tests {
                                         "isError": is_error,
                                     }]})
                                 } else {
-                                    json!({"runId": run, "status": status})
+                                    json!({"runId": run, "status": status, "stopReason": "rpc"})
                                 }
                             }
                             "chat.history" => history_page(json!([]), "physical", false, None),
@@ -1878,6 +1875,15 @@ mod tests {
                     json!({"role": "assistant", "content": [{"type": "text", "text": "323"}]})
                 };
                 assert_eq!(recovered.unwrap(), vec![expected]);
+            } else if status == "error" {
+                assert_eq!(
+                    recovered.unwrap(),
+                    vec![json!({
+                        "role": "assistant",
+                        "content": [],
+                        "openclawAbort": {"aborted": true, "runId": run},
+                    })]
+                );
             } else {
                 assert!(recovered.is_err());
             }

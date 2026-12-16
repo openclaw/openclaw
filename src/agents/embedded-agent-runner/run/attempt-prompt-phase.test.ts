@@ -79,6 +79,39 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it("installs automatic request-boundary compaction on an enabled user turn", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+    input.attempt.trigger = "user";
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
+    );
+  });
+
+  it.each([
+    { enabled: false, trigger: "user", operation: "attempt" },
+    { enabled: true, trigger: "memory", operation: "attempt" },
+    { enabled: true, trigger: "user", operation: "settled-tool-finalization" },
+  ] as const)(
+    "omits automatic compaction for $trigger with enabled=$enabled and operation=$operation",
+    async ({ enabled, trigger, operation }) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      input.prepared.sessionRuntime.agentSession.compactionEnabled = enabled;
+      input.attempt.trigger = trigger;
+      input.attempt.operation = operation;
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(mocks.submitPrompt.mock.calls[0]?.[0]).not.toHaveProperty("compactBeforeRequest");
+    },
+  );
+
   it.each(["", "Required engine instructions. 中文。"])(
     "reuses assembly pressure through foreground preparation (%s)",
     async (systemPromptAddition) => {
