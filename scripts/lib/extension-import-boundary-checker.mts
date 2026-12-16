@@ -184,8 +184,10 @@ export function createExtensionImportBoundaryChecker<Entry = BoundaryViolation>(
   const maxSourceBytes = normalizeMaxSourceBytes(params.maxSourceBytes);
 
   const collectInventory = createCachedAsync(async () => {
-    using parser: { api?: API; [Symbol.dispose](): void } = {
+    using parser: { api?: API; closed: boolean; [Symbol.dispose](): void } = {
+      closed: false,
       [Symbol.dispose]() {
+        this.closed = true;
         this.api?.close();
       },
     };
@@ -205,6 +207,10 @@ export function createExtensionImportBoundaryChecker<Entry = BoundaryViolation>(
           (!source.includes("\\") || !ESCAPED_BUNDLED_PLUGIN_PATH_PREFIX_RE.test(source))
         ) {
           return [];
+        }
+        // pMap can reject while another file read is still pending.
+        if (parser.closed) {
+          throw new Error("Native TypeScript parser is closed");
         }
         using parsed = (parser.api ??= new API({
           cwd: repoRoot,
