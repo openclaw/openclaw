@@ -545,7 +545,7 @@ it("admits a refreshed custom chat size without replacing a configured window", 
           ...route,
           config,
           agentDir: input.agentDir,
-          workspaceDir: lease.snapshot.workspaceDir,
+          workspaceDir: fixture.workspaceDir,
           preparedModelRuntime: lease.snapshot,
         });
         expect(resolution.modelRegistry.find(route.provider, route.modelId)?.parameterCount).toBe(
