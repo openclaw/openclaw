@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getChannelPlugin } from "../../../channels/plugins/index.js";
+import * as selection from "../../../infra/outbound/channel-selection.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -38,6 +40,42 @@ describe("registerMessageThreadCommands", () => {
       ]),
     );
     messageCliMocks.command.mockClear();
+  });
+
+  it("selects the configured channel before adapting replies and normalizes attachment paths", async () => {
+    const plugin = getChannelPlugin("topic-chat");
+    if (!plugin) {
+      throw new Error("missing test plugin");
+    }
+    const select = vi
+      .spyOn(selection, "resolveMessageChannelSelection")
+      .mockResolvedValueOnce({ channel: plugin.id, plugin });
+    try {
+      await createMessageCliProgram("topic-chat").parseAsync(
+        [
+          "message",
+          "thread",
+          "reply",
+          "-t",
+          "room-1:topic:77",
+          "-m",
+          "hello",
+          "--media",
+          "./diagram.png",
+          "--dry-run",
+        ],
+        { from: "user" },
+      );
+      const call = messageCliMocks.command.mock.calls[0]?.[0];
+      expect(call).toMatchObject({
+        action: "send",
+        channel: plugin.id,
+        mediaUrls: ["./diagram.png"],
+      });
+      expect(call).not.toHaveProperty("media");
+    } finally {
+      select.mockRestore();
+    }
   });
 
   it.each([

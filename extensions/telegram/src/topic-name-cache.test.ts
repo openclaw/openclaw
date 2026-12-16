@@ -48,6 +48,29 @@ describe("topic-name-cache", () => {
     await expect(getTopicMetadata(-100123, 43)).resolves.toBeUndefined();
   });
 
+  it("applies icon removal after learning a topic from its creation reply", async () => {
+    const chat = { id: 42, type: "private" as const, first_name: "User" };
+    await resolveTelegramForumTopicMetadata({
+      msg: {
+        message_id: 10,
+        date: 2,
+        chat,
+        forum_topic_edited: { icon_custom_emoji_id: "" },
+        reply_to_message: {
+          message_id: 7,
+          date: 1,
+          chat,
+          forum_topic_created: { name: "Builds", icon_color: 7322096, icon_custom_emoji_id: "123" },
+        },
+      },
+      scope: "cold",
+      threadId: 7,
+    });
+    const topic = await getTopicMetadata(42, 7, "cold");
+    expect(topic?.name).toBe("Builds");
+    expect(topic).not.toHaveProperty("iconCustomEmojiId");
+  });
+
   it("keeps edits through delayed creation and icon-only service messages across reopen", async () => {
     const scope = "private";
     const chat = { id: 42, type: "private" as const, first_name: "User" };

@@ -792,6 +792,31 @@ describe("client-created DM topic adoption through the inbound handler", () => {
         }),
     );
 
+  it("names an adopted implicit topic from its first unthreaded message", async () => {
+    const cfg = dmTopicsConfig(false);
+    const label = vi.spyOn(replyRuntime, "generateConversationLabel").mockResolvedValue("Greeting");
+    try {
+      const bot = await createBot(
+        false,
+        true,
+        {
+          channels: { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } },
+        },
+        true,
+      );
+      await admitSpooledUpdates(bot, updates(700).slice(0, 2));
+      await vi.waitFor(() =>
+        expect(apiCalls.mock.calls).toContainEqual([
+          "editForumTopic",
+          expect.objectContaining({ message_thread_id: 700, name: "Greeting" }),
+        ]),
+      );
+      expect(label).toHaveBeenCalledTimes(1);
+    } finally {
+      label.mockRestore();
+    }
+  });
+
   it("routes the adopted root message into the created topic and a later one to root", async () => {
     harness.replySpy.mockImplementation(async (ctx) => ({ text: `re:${ctx.RawBody}` }));
     const bot = await createBot(false, true, dmTopicsConfig(false), true);

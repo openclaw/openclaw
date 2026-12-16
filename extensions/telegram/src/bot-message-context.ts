@@ -40,6 +40,7 @@ import {
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
+import { getTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
@@ -304,7 +305,9 @@ export const buildTelegramMessageContext = async ({
 
   const isDmTopic =
     threadSpec.scope === "dm" &&
-    (msg.is_topic_message === true || isTelegramForumServiceMessage(msg));
+    (msg.is_topic_message === true ||
+      isTelegramForumServiceMessage(msg) ||
+      getTelegramAdoptedDmThreadId(msg) !== undefined);
   if (!isGroup && isDmTopic && dmThreadId != null) {
     const topic = await resolveTopicMetadata(dmThreadId, true);
     topicName = topic.topicName;

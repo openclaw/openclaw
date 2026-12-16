@@ -133,15 +133,29 @@ function isGatewayOwnedMessageAction(
   return executionMode === "gateway";
 }
 
-function resolveThreadRequest(action: string, args: Record<string, unknown>) {
+async function resolveCliRequest(action: string, args: Record<string, unknown>) {
   if (action === "thread-create" || action === "thread-reply") {
     const { channel } = resolveMessageSecretScope(args);
-    const request = channel
-      ? getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({ action, args })
-      : undefined;
-    if (request) {
-      return request;
+    let plugin = channel ? getChannelPlugin(channel) : undefined;
+    if (!channel) {
+      const { resolveMessageChannelSelection } =
+        await import("../../infra/outbound/channel-selection.js");
+      const selection = await resolveMessageChannelSelection({
+        cfg: await captureRuntimeConfigAsyncReader()(),
+        channel: typeof args.channel === "string" ? args.channel : undefined,
+      });
+      plugin = selection.plugin;
+      args = { ...args, channel: selection.channel };
     }
+    const request = plugin?.actions?.resolveCliActionRequest?.({ action, args });
+    if (request) {
+      ({ action, args } = request);
+    }
+  }
+  // Gateway sends resolve attachments relative to the CLI's working directory.
+  if (action === "send" && args.media !== undefined) {
+    const { media, ...rest } = args;
+    return { action, args: { ...rest, mediaUrls: Array.isArray(media) ? media : [media] } };
   }
   return { action, args };
 }
@@ -202,7 +216,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       await runCommandWithRuntime(
         defaultRuntime,
         async () => {
-          const { action, args: opts } = resolveThreadRequest(requestedAction, options);
+          const { action, args: opts } = await resolveCliRequest(requestedAction, options);
           validateMessageNumericOptions(opts);
           if (action === "poll" && opts.pollAnonymous === true && opts.pollPublic === true) {
             throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
@@ -422,9 +436,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           false,
         ),
     )
-    .action(({ media, ...opts }) =>
-      helpers.runMessageAction("send", { ...opts, mediaUrls: media }),
-    );
+    .action((opts) => helpers.runMessageAction("send", opts));
   helpers
     .withMessageBase(
       message.command("broadcast").description("Broadcast a message to multiple targets"),

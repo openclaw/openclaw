@@ -28,6 +28,16 @@ export async function resolveTelegramForumTopicMetadata(params: {
   if (created?.name) {
     await recordCreation(created, msg.from?.id);
   }
+  // Seed a cold cache from the creation message before applying a newer icon or status edit.
+  const reply = msg.reply_to_message;
+  const replyCreated = reply?.forum_topic_created;
+  if (reply && replyCreated?.name) {
+    const replyCreatorUserId = reply.message_id === threadId ? reply.from?.id : undefined;
+    const topic = await getTopicMetadata(chatId, threadId, scope);
+    if (!topic || (topic.creatorUserId === undefined && replyCreatorUserId !== undefined)) {
+      await recordCreation(replyCreated, replyCreatorUserId);
+    }
+  }
   const edited = msg.forum_topic_edited;
   const patch = edited
     ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
@@ -38,16 +48,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
     await updateTopicMetadata(chatId, threadId, patch, scope);
   }
 
-  let topic = await getTopicMetadata(chatId, threadId, scope);
-  const reply = msg.reply_to_message;
-  const replyCreated = reply?.forum_topic_created;
-  if (reply && replyCreated?.name) {
-    const replyCreatorUserId = reply.message_id === threadId ? reply.from?.id : undefined;
-    if (!topic || (topic.creatorUserId === undefined && replyCreatorUserId !== undefined)) {
-      await recordCreation(replyCreated, replyCreatorUserId);
-      topic = await getTopicMetadata(chatId, threadId, scope);
-    }
-  }
+  const topic = await getTopicMetadata(chatId, threadId, scope);
   return {
     topicName: topic?.name,
     implicitName: topic?.implicitName,

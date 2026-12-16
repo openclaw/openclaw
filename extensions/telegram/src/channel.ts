@@ -76,6 +76,7 @@ import {
 import { resolveTelegramOutboundDirectBaseSessionKey } from "./conversation-route.js";
 import {
   listTelegramDirectoryGroupsFromConfig,
+  listTelegramDirectoryGroupsLive,
   listTelegramDirectoryPeersFromConfig,
 } from "./directory-config.js";
 import { telegramDoctor } from "./doctor.js";
@@ -592,7 +593,8 @@ export const telegramPlugin = createChatChannelPlugin({
     },
     directory: createChannelDirectoryAdapter({
       listPeers: async (params) => listTelegramDirectoryPeersFromConfig(params),
-      listGroups: async (params) => listTelegramDirectoryGroupsFromConfig(params),
+      listGroups: listTelegramDirectoryGroupsFromConfig,
+      listGroupsLive: listTelegramDirectoryGroupsLive,
     }),
     actions: telegramMessageActions,
     message: telegramMessageAdapter,

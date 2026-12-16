@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, expect, it, vi } from "vitest";
@@ -122,6 +123,31 @@ describeTelegramDispatch("DM topic label recovery", () => {
     ]);
     expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ name: "Manual invoice title" });
     expect(edit).not.toHaveBeenCalled();
+  });
+
+  it("settles an implicit name when Telegram already has the generated title", async () => {
+    replyWith("Done");
+    generateTopicLabel.mockResolvedValue("New Thread");
+    const bot = createBot();
+    const description = "Bad Request: TOPIC_NOT_MODIFIED";
+    vi.spyOn(bot.api, "editForumTopic").mockRejectedValueOnce(
+      new GrammyError(
+        description,
+        { ok: false, error_code: 400, description },
+        "editForumTopic",
+        {},
+      ),
+    );
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicMetadata(123, 777, { name: "New Thread", implicitName: true }, scope);
+    const context = topicContext("Review an invoice", "New Thread");
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await vi.waitFor(async () =>
+      expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ implicitName: false }),
+    );
   });
 
   it.each(["empty", "model error", "Telegram error"])(

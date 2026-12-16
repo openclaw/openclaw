@@ -43,6 +43,7 @@ import {
   buildTelegramNativeQuoteCandidate,
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
+import { isTelegramTopicNotModifiedError } from "./network-errors.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
@@ -548,7 +549,14 @@ export const dispatchTelegramMessage = async (
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }
-        await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+        try {
+          await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+        } catch (err) {
+          // An unchanged title still settles an implicit name. Otherwise each turn retries it.
+          if (!isTelegramTopicNotModifiedError(err)) {
+            throw err;
+          }
+        }
         await updateTopicMetadata(
           dispatchContext.chatId,
           topicThreadId,

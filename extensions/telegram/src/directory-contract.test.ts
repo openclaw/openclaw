@@ -6,6 +6,8 @@ import {
   listTelegramDirectoryGroupsFromConfig,
   listTelegramDirectoryPeersFromConfig,
 } from "../directory-contract-api.js";
+import { listTelegramDirectoryGroupsLive } from "./directory-config.js";
+import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 describe("Telegram directory contract", () => {
   it("lists peers/groups from config", async () => {
     const cfg = {
@@ -28,13 +30,14 @@ describe("Telegram directory contract", () => {
     await expectDirectoryIds(listTelegramDirectoryGroupsFromConfig, cfg, ["-1001"]);
   });
 
+  const http = useTelegramHttpFixture();
   it("lists exact, enabled topic addresses without wildcard probes or cross-account results", async () => {
     const cfg: OpenClawConfig = {
       channels: {
         telegram: {
           accounts: {
             work: {
-              botToken: "tok-work",
+              ...http.cfg.channels.telegram,
               direct: {
                 "456": { topics: { "77": {}, "*": {} } },
                 "*": { topics: { "88": {} } },
@@ -54,7 +57,7 @@ describe("Telegram directory contract", () => {
                 "*": { topics: { "98": {} } },
               },
             },
-            home: { botToken: "tok-home", groups: { "-1001": { topics: { "66": {} } } } },
+            home: { ...http.cfg.channels.telegram, groups: { "-1001": { topics: { "66": {} } } } },
           },
         },
       },
@@ -67,11 +70,26 @@ describe("Telegram directory contract", () => {
     await expect(listTelegramDirectoryGroupsFromConfig(work)).resolves.toEqual([
       { kind: "group", id: "-1001" },
       { kind: "group", id: "-1002" },
+    ]);
+    for (const query of ["-1002:", "-1003:", ":topic:"]) {
+      await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([]);
+    }
+    expect(http.requests).toHaveLength(0);
+    const query = "-1001:";
+    http.responseFor = () => ({ id: -1001, type: "supergroup", is_forum: true });
+    await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([
       { kind: "group", id: "-1001:topic:23" },
     ]);
     await expect(
-      listTelegramDirectoryGroupsFromConfig({ cfg, accountId: "home", query: ":topic:", limit: 1 }),
+      listTelegramDirectoryGroupsLive({ cfg, accountId: "home", query, limit: 1 }),
     ).resolves.toEqual([{ kind: "group", id: "-1001:topic:66" }]);
+    http.responseFor = () => ({ id: -1001, type: "supergroup", is_direct_messages: true });
+    await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([
+      { kind: "group", id: "-1001:direct-topic:23" },
+    ]);
+    http.responseFor = () => ({ id: -1001, type: "supergroup" });
+    await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([]);
+    expect(http.requests.map(({ method }) => method)).toEqual(Array(4).fill("getChat"));
   });
 
   it("keeps fallback semantics when accountId is omitted", async () => {
