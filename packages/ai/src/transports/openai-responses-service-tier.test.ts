@@ -271,6 +271,12 @@ it("keeps the recording only for a definitively rejected ClawRouter tier", async
       )({ ...request, input: invalid }),
     ).rejects.toThrow("cannot be replayed");
   }
+  const strict = { ...routed, compat: { ...routed.compat, supportsStore: false } };
+  const strictBody = await prepareResponsesBody(
+    strict,
+    buildBaseOptions(routed, { ...options }),
+  )({ ...request, store: true });
+  expect(JSON.parse(new TextDecoder().decode(strictBody.body))).not.toHaveProperty("store");
   const encodeBody = prepareResponsesBody(routed, buildBaseOptions(routed, { ...options }));
   await createResponsesStreamWithRecovery({
     client,

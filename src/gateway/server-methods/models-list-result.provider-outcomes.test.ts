@@ -3,6 +3,7 @@ import { assert, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import { buildPreparedModelCatalogSnapshot } from "../../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../agents/plugin-model-catalog.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
@@ -471,3 +472,62 @@ it.each([
     }
   },
 );
+
+it.each([
+  { transport: "websocket", supported: false },
+  { transport: "websocket-cached", supported: false },
+  { transport: "auto", supported: false },
+  { transport: "auto", override: "sse", supported: true },
+  { transport: "sse", override: "auto", supported: false },
+  { override: "auto", agent: "sse", supported: true },
+  { transport: "auto", baseUrl: "https://router.example/v1", supported: true },
+  { transport: "auto", proxy: true, supported: true },
+  { catalogTransport: "websocket", supported: false },
+  { providerTransport: "auto", supported: false },
+  { supported: true },
+])("projects Responses dictation using the selected transport: %j", async (test) => {
+  const key = `openai/${openaiModel.id}`;
+  const baseUrl = test.baseUrl ?? openaiModel.baseUrl;
+  const config: OpenClawConfig = {
+    models: {
+      providers: {
+        openai: {
+          baseUrl,
+          models: [],
+          ...(test.proxy ? { request: { proxy: { mode: "env-proxy" } } } : {}),
+          ...(test.providerTransport ? { params: { transport: test.providerTransport } } : {}),
+        },
+      },
+    },
+    agents: {
+      defaults: {
+        models: {
+          [key]: {
+            agentRuntime: { id: "openclaw" },
+            ...(test.transport ? { params: { transport: test.transport } } : {}),
+          },
+        },
+      },
+      entries: {
+        main: {
+          ...(test.override ? { models: { [key]: { params: { transport: test.override } } } } : {}),
+          ...(test.agent ? { params: { transport: test.agent } } : {}),
+        },
+      },
+    },
+  };
+  const entry: ModelCatalogEntry = {
+    ...openaiModel,
+    baseUrl,
+    input: ["text", "audio"],
+    ...(test.catalogTransport ? { params: { transport: test.catalogTransport } } : {}),
+  };
+  const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
+  const projector = decisions(snapshot, emptyAuthStore, config);
+  const available = { availability: true, routeResolution: null } as const;
+  vi.spyOn(projector, "evaluateEntry").mockReturnValue(available);
+  vi.spyOn(projector, "evaluateNative").mockReturnValue(available);
+  const { models } = await buildModelsListResult(preloaded(config, snapshot, projector));
+  expect(models[0]).toMatchObject({ available: true, agentRuntime: { id: "openclaw" } });
+  expect(models[0]?.dictationAudio).toBe(test.supported || undefined);
+});

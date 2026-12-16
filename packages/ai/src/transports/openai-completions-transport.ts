@@ -271,7 +271,11 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   };
 }
 
-function prepareCompletionsBody(model: Model, options?: OpenAICompletionsOptions) {
+function prepareCompletionsBody(
+  model: Model,
+  supportsStore: boolean,
+  options?: OpenAICompletionsOptions,
+) {
   const recording = modelDictationRecording.get(options);
   if (!recording) {
     return prepareModelRequestBody(options);
@@ -311,7 +315,7 @@ function prepareCompletionsBody(model: Model, options?: OpenAICompletionsOptions
     }
     return {
       ...payload,
-      store: false,
+      store: supportsStore ? false : undefined,
       messages: payload.messages.map((item: unknown) =>
         item === source
           ? {
@@ -481,7 +485,7 @@ export function streamOpenAICompletionsRequest(
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
-      const encodeBody = prepareCompletionsBody(model, options);
+      const encodeBody = prepareCompletionsBody(model, builtParams.store !== undefined, options);
       const nextParams = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
         options?.signal,
@@ -713,7 +717,8 @@ export function streamOpenAICompletionsRequest(
       if (
         !options?.signal?.aborted &&
         output.stopReason !== "error" &&
-        output.stopReason !== "aborted"
+        output.stopReason !== "aborted" &&
+        !(output.stopReason === "length" && output.content.length === 0)
       ) {
         modelDictationRecording.get(options)?.onCompleted();
       }

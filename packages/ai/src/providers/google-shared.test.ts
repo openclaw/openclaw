@@ -91,9 +91,9 @@ const usageChunk = (usageMetadata: GenerateContentResponse["usageMetadata"], ter
   usageMetadata,
 });
 
-it.each([true, false])(
+it.each(["stop", "error", "length"] as const)(
   "sends SDK dictation once and completes only on success (%s)",
-  async (success) => {
+  async (reason) => {
     const source = user("hello");
     const options = { apiKey: "test-key", onPayload: vi.fn((_payload: unknown) => undefined) };
     const onCompleted = vi.fn();
@@ -103,10 +103,12 @@ it.each([true, false])(
       onCompleted,
     });
     googleSdk.generateContentStream.mockClear().mockImplementationOnce(async function* () {
-      if (!success) {
+      if (reason === "error") {
         throw new Error("send failed");
       }
-      yield response(finished([textPart("ok")]));
+      yield response(
+        reason === "length" ? finished([], FinishReason.MAX_TOKENS) : finished([textPart("ok")]),
+      );
     });
     const send = () =>
       streamGoogle(
@@ -114,8 +116,8 @@ it.each([true, false])(
         { messages: [source] },
         options,
       ).result();
-    expect((await send()).stopReason).toBe(success ? "stop" : "error");
-    expect(onCompleted).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect((await send()).stopReason).toBe(reason);
+    expect(onCompleted).toHaveBeenCalledTimes(reason === "stop" ? 1 : 0);
     expect(options.onPayload.mock.calls[0]?.[0]).not.toHaveProperty("contents.0.parts.1");
     expect(googleSdk.generateContentStream.mock.calls[0]?.[0]).toMatchObject({
       contents: [

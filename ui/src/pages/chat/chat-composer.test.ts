@@ -551,6 +551,7 @@ it("automatically includes unchanged dictation only on eligible sessions", async
   await waitForSolid(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
   for (const session of [
     { ...selectedSession, agentRuntime: { id: "codex", source: "session" as const } },
+    { ...selectedSession, thinkingLevel: "persistent" },
     { ...selectedSession, invitedAccess: "send" as const, sharingRole: "member" as const },
   ]) {
     renderComposerInto(view.container, { ...view.props, selectedSession: session });

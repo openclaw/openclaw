@@ -19,7 +19,10 @@ import {
   recordOpenAIResponsesItemRecovery,
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-item-recovery.js";
-import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
+import {
+  readCompatPayloadBoolean,
+  readOpenAIRequestServiceTier,
+} from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
@@ -62,7 +65,8 @@ export function prepareResponsesBody(model: Model, options?: object) {
       const content = source.content;
       return {
         ...payload,
-        store: false,
+        store:
+          readCompatPayloadBoolean(model.compat, "supportsStore") === false ? undefined : false,
         input: payload.input.map((item: unknown) =>
           item === source
             ? {

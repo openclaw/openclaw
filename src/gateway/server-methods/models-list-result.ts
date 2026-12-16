@@ -25,6 +25,10 @@ import {
   prepareLogicalVisibleModelCatalog,
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import {
+  resolveAliasedParamValue,
+  resolveModelExtraParamSources,
+} from "../../agents/model-extra-params.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
 import { modelKey } from "../../agents/model-ref-shared.js";
 import {
@@ -50,10 +54,15 @@ import {
 } from "../../agents/prepared-model-runtime.errors.js";
 import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
+import { sanitizeConfiguredModelProviderRequest } from "../../agents/provider-request-config.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { createThinkingCatalogResolver } from "../../auto-reply/thinking.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../../config/model-provider-config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -392,6 +401,35 @@ export async function prepareModelsListResult({
         ({ agentRuntime }) => agentRuntime,
       ),
     );
+    const supportsRecording = (entry: ModelCatalogEntry, choice: ModelChoice) => {
+      if (entry.api !== "openai-responses" || !entry.input?.includes("audio")) {
+        return supportsDictationAudio(entry);
+      }
+      const { provider, id: modelId } = entry;
+      const configured = resolveMergedModelProviderConfig(cfg, provider);
+      const request = sanitizeConfiguredModelProviderRequest(configured?.request);
+      const model = findConfiguredProviderModel(configured, provider, modelId);
+      const { defaultParams, modelParams, agentModelParams, agentParams } =
+        resolveModelExtraParamSources({ config: cfg, provider, modelId, agentId });
+      return supportsDictationAudio(entry, {
+        transport:
+          configured?.localService || request?.proxy || request?.tls
+            ? "sse"
+            : resolveAliasedParamValue(
+                [
+                  entry.params,
+                  configured?.params,
+                  model?.params,
+                  defaultParams,
+                  modelParams,
+                  agentModelParams,
+                  agentParams,
+                ],
+                ["transport"],
+              ),
+        persistent: choice.thinkingDefault === "persistent",
+      });
+    };
     const createPublicProjector = (
       decisions: ReturnType<typeof createModelCatalogDecisions>,
       modelCatalog: ModelCatalogEntry[],
@@ -537,7 +575,7 @@ export async function prepareModelsListResult({
           ...preparedEntry,
           ...(projectedAvailability === true &&
           runtimeId === OPENCLAW_AGENT_RUNTIME_ID &&
-          supportsDictationAudio(entry) &&
+          supportsRecording(entry, preparedEntry) &&
           (!route || (route.api === entry.api && route.baseUrl === entry.baseUrl))
             ? { dictationAudio: true as const }
             : {}),

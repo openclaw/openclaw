@@ -405,7 +405,9 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw new Error("An unknown error occurred");
   }
 
-  params.onCompleted?.();
+  if (!(params.output.stopReason === "length" && params.output.content.length === 0)) {
+    params.onCompleted?.();
+  }
   params.output.usage.contextUsage ??= { state: "unavailable" };
   params.stream.push({
     type: "done",

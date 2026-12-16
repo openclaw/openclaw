@@ -141,6 +141,7 @@ export function createChatComposerContext(
     !isCommandOnlyInput(visibleDraft) &&
     (session?.placement?.state ?? "local") === "local" &&
     !isSendOnlyParticipant(session) &&
+    session?.thinkingLevel !== "persistent" &&
     recordingRoute?.available === true &&
     recordingRoute.dictationAudio === true,
   );

@@ -43,7 +43,11 @@ describe.each([
         res.end("data: [DONE]\n\n");
       },
       async (baseUrl) => {
-        const model = makeCompletionsModel({ baseUrl, catalogInput: ["text", "audio"] });
+        const model = makeCompletionsModel({
+          baseUrl,
+          catalogInput: ["text", "audio"],
+          compat: { supportsStore: true },
+        });
         expect((await collectStream(run(model, context, options))).result.stopReason).toBe("stop");
         expect(recording.onCompleted).toHaveBeenCalledOnce();
         expect(JSON.stringify([observed, context])).not.toContain(audio);
@@ -69,6 +73,30 @@ describe.each([
       },
       { messages: [text, text] },
     ]);
+  });
+  it("omits unsupported store and preserves the spent recording on an empty length stop", async () => {
+    const { context, options, recording } = fixture();
+    let sent: unknown;
+    await withServer(
+      (_req, res, body) => {
+        sent = JSON.parse(body);
+        startSse(res);
+        writeSse(res, makeCompletionsChunk({}, "length"));
+        res.end("data: [DONE]\n\n");
+      },
+      async (baseUrl) => {
+        const model = makeCompletionsModel({
+          baseUrl,
+          catalogInput: ["text", "audio"],
+          compat: { supportsStore: false },
+        });
+        const { result } = await collectStream(run(model, context, options));
+        expect(result).toMatchObject({ stopReason: "length", content: [] });
+      },
+    );
+    expect(sent).toHaveProperty("messages.1.content.1.input_audio.data", audio);
+    expect.soft(sent).not.toHaveProperty("store");
+    expect(recording.onCompleted).not.toHaveBeenCalled();
   });
   it("does not replay an uncertain request", async () => {
     const { context, options, recording } = fixture();
