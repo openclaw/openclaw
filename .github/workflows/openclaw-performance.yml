@@ -1,5 +1,5 @@
 name: OpenClaw Performance
-run-name: Cold state-registry migration proof
+run-name: Empty startup owners — independent red and green proof
 
 on:
   workflow_dispatch:
@@ -8,75 +8,80 @@ permissions:
   contents: read
 
 jobs:
-  strict-registry-cold-read:
-    name: Check cold registry reads and predecessor migrations
-    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/state-registry-strict-read-proof-20261217'
+  empty-startup-proof:
+    name: Verify empty catalog and cron owners
+    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/empty-startup-pair-proof-20261217' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      BASELINE: 28cf172f8e442c89b4b17ceebb207e7ddda84901
-      CANDIDATE: 6f45170b611c8634cdbb053531d3dbd58054a896
-      OWNER: src/state/openclaw-state-db-schema-repair.ts
-      REGRESSION: src/state/openclaw-state-db-migration-tables.test.ts
-      REGISTRY: src/state/openclaw-agent-db-registry-listing.settled.test.ts
-      NO_COLOR: '1'
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+      NO_COLOR: "1"
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
     steps:
-      - name: Check out the reviewed candidate and baseline
+      - name: Check out the signed proof
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 6f45170b611c8634cdbb053531d3dbd58054a896
-          fetch-depth: 4
+          ref: ${{ github.sha }}
+          fetch-depth: 1
           persist-credentials: false
 
-      - name: Verify source identities and changed paths
+      - name: Bind exact sources and shared installation inputs
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test "$(git rev-parse HEAD~3)" = "$BASELINE"
-          printf '%s\n' "$REGISTRY" "$REGRESSION" "$OWNER" > "$RUNNER_TEMP/expected"
-          git diff --name-only "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/changed"
-          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/changed"
+          cp scripts/fixtures/empty-startup-proof.py scripts/fixtures/empty-startup-proof.json "$RUNNER_TEMP/"
+          python3 "$RUNNER_TEMP/empty-startup-proof.py" verify
 
-      - name: Set up frozen test dependencies
+      - name: Install frozen dependencies once
         id: setup
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: '24.22.1'
-          install-bun: 'false'
-          cache-mode: 'off'
-          frozen-lockfile: 'true'
+          node-version: "24.22.1"
+          install-bun: "false"
+          cache-mode: "off"
+          frozen-lockfile: "true"
 
-      - name: Observe the canonical SQL line split on the baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-          git restore --source="$BASELINE" --worktree -- "$OWNER"
-          git diff --exit-code "$BASELINE" -- "$OWNER"
-          git diff --exit-code "$CANDIDATE" -- "$REGRESSION" "$REGISTRY"
-          node -e 'const s = require("node:fs").readFileSync("src/state/openclaw-state-schema.sql", "utf8"); console.log({bytes: Buffer.byteLength(s), splitElements: s.split("\n").length, tableNames: [...s.matchAll(/^CREATE TABLE IF NOT EXISTS (\w+) \(/gmu)].length});'
-          set +e
-          pnpm test "$REGISTRY" -t 'reads an admitted registry without enumerating' --reporter=verbose > "$RUNNER_TEMP/baseline.log" 2>&1
-          status=$?
-          set -e
-          tail -n 75 "$RUNNER_TEMP/baseline.log" | cut -c1-520
-          test "$status" -ne 0
-          grep -Eq 'expected 1 to be 0' "$RUNNER_TEMP/baseline.log"
-
-      - name: Verify the admitted registry's cold import and read
+      - name: Reproduce the empty catalog digest
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
-        run: |
-          set -euo pipefail
-          git restore --source="$CANDIDATE" --worktree -- "$OWNER"
-          git diff --exit-code "$CANDIDATE"
-          pnpm test "$REGISTRY" "$REGRESSION" --reporter=verbose
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" digest-red
 
-      - name: Verify changed-file formatting
+      - name: Test the fixed catalog owners
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
-        run: |
-          set -euo pipefail
-          pnpm exec oxfmt --write "$OWNER" "$REGRESSION" "$REGISTRY"
-          git diff --exit-code -- "$OWNER" "$REGRESSION" "$REGISTRY"
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" digest-green
+
+      - name: Reproduce the retained empty cron worker
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-red
+
+      - name: Reproduce refused cron lease recovery
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-refusal-red
+
+      - name: Test the fixed cron owners
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" cron-green
+
+      - name: Check catalog formatting independently
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" format digest
+
+      - name: Check cron formatting independently
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/empty-startup-proof.py" format cron
+
+      - name: Preserve source binding and independent results
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: empty-startup-proof-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/empty-startup-proof/source.json
+            ${{ runner.temp }}/empty-startup-proof/results.json
+          if-no-files-found: error
+          retention-days: 7
