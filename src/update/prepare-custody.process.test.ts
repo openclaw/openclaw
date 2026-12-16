@@ -13,12 +13,7 @@ import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
-import {
-  executable,
-  repository,
-  retainPreparationFixture,
-  root,
-} from "./prepare.test-support.js";
+import { executable, repository, retainPreparationFixture, root } from "./prepare.test-support.js";
 import { acquireUpdateLock, readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 
 const exec = promisify(execFile);
@@ -34,8 +29,9 @@ type Driver = {
 };
 type WriterIdentity = { pids: number[]; cwd: string };
 
-it.each(["killed", "completed"] as const)(
+it.for(["killed", "completed"] as const)(
   "preserves preparation custody when its parent is %s",
+  { timeout: 90_000 },
   async (disposition, { signal }) => {
     vi.stubEnv("HOME", root);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -48,6 +44,7 @@ it.each(["killed", "completed"] as const)(
     const labels = ["first", "second"];
     const identityFile = (label: string) => path.join(root, `${label}.writer.json`);
     const pnpmFile = (label: string) => path.join(root, `${label}.pnpm.pid`);
+    const failures: unknown[] = [];
     try {
       const writerSource = `
   ${fixtureReceiptClientSource(receipts.endpoint)}
@@ -124,15 +121,19 @@ it.each(["killed", "completed"] as const)(
       );
 
       async function start(label: string): Promise<Driver> {
-        const child = spawn(node, ["--import", path.join(sourceRoot, "scripts/tsx.mjs"), driverFile], {
-          cwd: sourceRoot,
-          env: {
-            ...process.env,
-            OPENCLAW_TEST_UPDATE_ROOT: root,
-            OPENCLAW_TEST_UPDATE_OWNER: label,
+        const child = spawn(
+          node,
+          ["--import", path.join(sourceRoot, "scripts/tsx.mjs"), driverFile],
+          {
+            cwd: sourceRoot,
+            env: {
+              ...process.env,
+              OPENCLAW_TEST_UPDATE_ROOT: root,
+              OPENCLAW_TEST_UPDATE_OWNER: label,
+            },
+            stdio: ["ignore", "ignore", "pipe"],
           },
-          stdio: ["ignore", "ignore", "pipe"],
-        });
+        );
         let stderr = "";
         child.stderr?.on("data", (chunk: Buffer) => {
           stderr = (stderr + chunk.toString()).slice(-8192);
@@ -155,7 +156,9 @@ it.each(["killed", "completed"] as const)(
 
       async function observeWriter(label: string) {
         await receipts.waitFor(identityFile(label), "ready");
-        const identity = JSON.parse(await fs.readFile(identityFile(label), "utf8")) as WriterIdentity;
+        const identity = JSON.parse(
+          await fs.readFile(identityFile(label), "utf8"),
+        ) as WriterIdentity;
         const pids = [...identity.pids, Number(await fs.readFile(pnpmFile(label), "utf8"))];
         for (const pid of pids) {
           expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
@@ -170,7 +173,9 @@ it.each(["killed", "completed"] as const)(
         Promise.race([
           observeWriter("first"),
           first.result.then((outcome) => {
-            throw new Error(`Preparation ended before writer readiness: ${JSON.stringify(outcome)}`);
+            throw new Error(
+              `Preparation ended before writer readiness: ${JSON.stringify(outcome)}`,
+            );
           }),
         ]),
         signal,
@@ -186,7 +191,9 @@ it.each(["killed", "completed"] as const)(
       }
       receipts.release(identityFile("first"), "probe");
       await withinTest(receipts.waitFor(identityFile("first"), "wrote"), signal);
-      expect(await fs.readFile(path.join(identity.cwd, "custody-probe"), "utf8")).toBe("writer-alive");
+      expect(await fs.readFile(path.join(identity.cwd, "custody-probe"), "utf8")).toBe(
+        "writer-alive",
+      );
       if (disposition === "killed") {
         const second = await start("second");
         const observation = await withinTest(
@@ -210,94 +217,117 @@ it.each(["killed", "completed"] as const)(
         expect(await withinTest(first.result, signal)).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending" });
         expect(await readUpdateLock()).toBeNull();
-        const next = await acquireUpdateLock({ runId: "next", deadlineMs: 60_000 }, resolvePrefix());
+        const next = await acquireUpdateLock(
+          { runId: "next", deadlineMs: 60_000 },
+          resolvePrefix(),
+        );
         expect(next.acquired).toBe(true);
         if (next.acquired) {
           await next.release();
         }
       }
       expect((await git(target.checkout, "status", "--porcelain")).stdout).toBe(checkoutStatus);
-    } finally {
-      try {
-        const incomplete = new Set<string>();
-        const errors: unknown[] = [];
-        for (const label of labels) {
-          try {
-            receipts.release(identityFile(label), "probe");
-            receipts.release(identityFile(label), "finish");
-          } catch (error) {
-            errors.push(error);
-          }
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      const incomplete = new Set<string>();
+      const errors: unknown[] = [];
+      for (const label of labels) {
+        try {
+          receipts.release(identityFile(label), "probe");
+          receipts.release(identityFile(label), "finish");
+        } catch (error) {
+          errors.push(error);
         }
-        for (const driver of drivers) {
-          if (
-            driver.child.pid !== undefined &&
-            (driver.child.exitCode !== 0 || driver.child.signalCode !== null) &&
-            !observedWriters.has(driver.label)
-          ) {
-            incomplete.add(driver.label);
-          }
-          try {
-            await stopChildProcess(driver.child, 5_000, { force: true });
-            await driver.exited;
-          } catch (error) {
-            errors.push(error);
-          }
+      }
+      for (const driver of drivers) {
+        if (
+          driver.child.pid !== undefined &&
+          (driver.child.exitCode !== 0 || driver.child.signalCode !== null) &&
+          !observedWriters.has(driver.label)
+        ) {
+          incomplete.add(driver.label);
         }
-        const remaining = new Set(capturedProcesses.keys());
-        const optionalText = (file: string) => fs.readFile(file, "utf8").catch((error: unknown) => {
+        try {
+          await stopChildProcess(driver.child, 5_000, { force: true });
+          await driver.exited;
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      const remaining = new Set(capturedProcesses.keys());
+      const optionalText = (file: string) =>
+        fs.readFile(file, "utf8").catch((error: unknown) => {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") {
             return undefined;
           }
           throw error;
         });
-        for (const label of labels) {
-          try {
-            const pnpm = await optionalText(pnpmFile(label));
-            if (pnpm !== undefined) {
-              remaining.add(Number(pnpm));
-            }
-            const raw = await optionalText(identityFile(label));
-            if (raw !== undefined) {
-              for (const pid of (JSON.parse(raw) as WriterIdentity).pids) {
-                remaining.add(pid);
-              }
-            } else if (pnpm !== undefined) {
-              incomplete.add(label);
-            }
-          } catch (error) {
-            errors.push(error);
+      for (const label of labels) {
+        try {
+          const pnpm = await optionalText(pnpmFile(label));
+          if (pnpm !== undefined) {
+            remaining.add(Number(pnpm));
           }
-        }
-        const settlements = await Promise.allSettled([...remaining].map(async (pid) => {
-          expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
-          await vi.waitUntil(() => {
-            if (isPidDefinitelyDead(pid)) {
-              return true;
+          const raw = await optionalText(identityFile(label));
+          if (raw !== undefined) {
+            for (const pid of (JSON.parse(raw) as WriterIdentity).pids) {
+              remaining.add(pid);
             }
-            const captured = capturedProcesses.get(pid);
-            const current = getFileLockProcessStartTime(pid);
-            return captured != null && current !== null && captured !== current;
-          }, { timeout: 10_000, interval: 10 });
-        }));
-        for (const settled of settlements) {
-          if (settled.status === "rejected") {
-            errors.push(settled.reason);
+          } else if (pnpm !== undefined) {
+            incomplete.add(label);
           }
+        } catch (error) {
+          errors.push(error);
         }
-        if (incomplete.size) {
-          errors.push(new Error(`Incomplete child inventory: ${[...incomplete].join(", ")}`));
-        }
-        if (errors.length) {
-          throw new AggregateError(errors, "Fixture processes did not settle");
-        }
-      } catch (error) {
-        retainPreparationFixture();
-        throw new Error(`Fixture process settlement failed; retained ${root}`, { cause: error });
-      } finally {
-        await receipts.close();
       }
+      const settlements = await Promise.allSettled(
+        [...remaining].map(async (pid) => {
+          expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+          await vi.waitUntil(
+            () => {
+              if (isPidDefinitelyDead(pid)) {
+                return true;
+              }
+              const captured = capturedProcesses.get(pid);
+              const current = getFileLockProcessStartTime(pid);
+              return captured != null && current !== null && captured !== current;
+            },
+            { timeout: 10_000, interval: 10 },
+          );
+        }),
+      );
+      for (const settled of settlements) {
+        if (settled.status === "rejected") {
+          errors.push(settled.reason);
+        }
+      }
+      if (incomplete.size) {
+        errors.push(new Error(`Incomplete child inventory: ${[...incomplete].join(", ")}`));
+      }
+      if (errors.length) {
+        throw new AggregateError(errors, "Fixture processes did not settle");
+      }
+    } catch (error) {
+      retainPreparationFixture();
+      failures.push(
+        new Error(`Fixture process settlement failed; retained ${root}`, { cause: error }),
+      );
+    }
+    try {
+      await receipts.close();
+    } catch (error) {
+      retainPreparationFixture();
+      failures.push(error);
+    }
+    if (failures.length === 1) {
+      throw failures[0];
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Preparation test and cleanup failed", {
+        cause: failures[0],
+      });
     }
   },
-  90_000,
 );
