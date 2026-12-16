@@ -2098,7 +2098,6 @@ jobs:
           echo "- Plugin npm ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}, ${PACKAGE_NAME}@${PACKAGE_VERSION}: immutable version check passed; ${PUBLISH_ROUTE} publish step failed. Reconcile before a failed-only rerun." >> "$GITHUB_STEP_SUMMARY"
           result="$(mktemp "$RUNNER_TEMP/readback.XXXXXXXX")"
           state="unresolved; inspect the registry readback error"
-          # Leave time to report an unresolved read. The verifier's stdout is preflight advice, not recovery guidance.
           if timeout --kill-after=5s 150s node scripts/plugin-npm-prepared-release.mjs registry \
             --package-name "$PACKAGE_NAME" --version "$PACKAGE_VERSION" \
             --publish-tag "$PUBLISH_TAG" --route npm-readback \
@@ -2108,10 +2107,7 @@ jobs:
               already_published=false) state="not visible; retry readback, not publication" ;;
             esac
           fi
-          {
-            echo "- ${PACKAGE_NAME}@${PACKAGE_VERSION}: ${state}."
-            echo "- Confirm provenance separately. This observation does not authorize another write."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "- ${PACKAGE_NAME}@${PACKAGE_VERSION}: ${state}. Confirm provenance separately; no new write authorized." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record plugin trusted publisher checkpoint
         if: steps.publication_evidence.outputs.publish_route == 'npm-token-bootstrap'

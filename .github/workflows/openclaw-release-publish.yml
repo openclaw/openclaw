@@ -1573,10 +1573,7 @@ jobs:
       - name: Report approval attestation failure
         if: failure() && steps.attest_receipt.outcome == 'failure'
         run: |
-          {
-            echo "- Publisher ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}: receipt written; attestation failed before child dispatch in this attempt."
-            echo "- Check prior attempts and any existing npm writes before a failed-only rerun. Keep approval, attestation and provenance required."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Publisher ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}: receipt written; attestation failed before child dispatch. Reconcile prior attempts and npm writes before a failed-only rerun." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain original fast-track request and validation evidence
         if: inputs.fast_track_request != ''

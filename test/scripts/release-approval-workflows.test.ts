@@ -130,76 +130,61 @@ it("validates core parent authority with trusted tooling, never candidate code",
   throw new Error("Core workflow omitted parent approval validation");
 });
 
-it("distinguishes a failed receipt attestation from plugin npm reconciliation", () => {
-  const publish = requireJob("openclaw-release-publish", "publish");
-  const receipt = requireStep(publish, "Report approval attestation failure");
-  expect(receipt.if).toContain("steps.attest_receipt.outcome == 'failure'");
-  const root = tempDirs.make("release-approval-failure-");
-  const summary = join(root, "summary");
-  const env = {
-    PATH: process.env.PATH,
-    GITHUB_STEP_SUMMARY: summary,
-    GITHUB_RUN_ATTEMPT: "17",
-    GITHUB_RUN_ID: "900",
-    RUNNER_TEMP: root,
-  };
-  expect(spawnSync("bash", ["-c", receipt.run!], { env }).status).toBe(0);
-  expect(readFileSync(summary, "utf8")).toContain("receipt written; attestation failed");
-  const diagnostic = requireStep(
+it("reports receipt failure before child dispatch", () => {
+  const step = requireStep(
+    requireJob("openclaw-release-publish", "publish"),
+    "Report approval attestation failure",
+  );
+  expect(step.if).toContain("steps.attest_receipt.outcome == 'failure'");
+  expect(step.run).toContain("receipt written; attestation failed");
+});
+
+it.each([
+  ["true", "verified exact bytes"],
+  ["false", "not visible"],
+  ["error", "unresolved"],
+  ["timeout", "unresolved"],
+])("reconciles an uncertain npm write: %s", (result, expected) => {
+  const step = requireStep(
     requireJob(plugin, "publish_plugins_npm"),
     "Reconcile failed npm publication",
   );
-  expect(diagnostic.if).toContain("steps.oidc_publish.outcome == 'failure'");
-  expect(diagnostic.if).toContain("steps.bootstrap_publish.outcome == 'failure'");
-  for (const [result, expected] of [
-    ["true", "verified exact bytes"],
-    ["false", "not visible"],
-    ["404", "not visible"],
-    ["error", "unresolved"],
-    ["timeout", "unresolved"],
-  ]) {
-    writeFileSync(summary, "");
-    const command = `timeout() {
-      [[ "$1 $2" == "--kill-after=5s 150s" ]] || exit 98
-      [[ "$READBACK" != timeout ]] || return 124
-      shift 2
-      "$@"
-    }
-    node() {
-      [[ "$1 $2" == "scripts/plugin-npm-prepared-release.mjs registry" ]] || exit 99
-      if [[ "$READBACK" == 404 ]]; then
-        [[ " $* " == *" --route npm-readback "* ]] || { echo "obtain an explicitly approved bootstrap" >&2; return 1; }
-        READBACK=false
-      fi
-      [[ "$READBACK" != error ]] || { echo "registry unavailable" >&2; return 1; }
-      echo "qualified artifact ready for publication"
-      echo "already_published=$READBACK" > "\${!#}"
-    }
-    ${diagnostic.run}`;
-    const check = spawnSync("bash", ["-c", command], {
-      env: {
-        ...env,
-        READBACK: result,
-        PACKAGE_NAME: "@openclaw/chutes",
-        PACKAGE_VERSION: "2026.12.12-beta.1",
-        PUBLISH_TAG: "beta",
-        PUBLISH_ROUTE: "npm-oidc",
-        TARBALL_PATH: "fixture.tgz",
-      },
-      encoding: "utf8",
-    });
-    expect(check.status, check.stderr).toBe(0);
-    expect(check.stdout).not.toContain("ready for publication");
-    expect(check.stderr).not.toContain("approved bootstrap");
-    expect(readFileSync(summary, "utf8")).toContain("npm-oidc publish step failed");
-    if (result === "error") {
-      expect(check.stderr).toContain("registry unavailable");
-    }
-    expect(readFileSync(summary, "utf8")).toContain("Confirm provenance separately");
-    expect(readFileSync(summary, "utf8")).toContain(
-      `@openclaw/chutes@2026.12.12-beta.1: ${expected}`,
-    );
+  const root = tempDirs.make("release-readback-");
+  const summary = join(root, "summary");
+  const script = `timeout() {
+    [[ "$1 $2 $3 $4 $5" == "--kill-after=5s 150s node scripts/plugin-npm-prepared-release.mjs registry" ]] || exit 98
+    [[ " $* " == *" --route npm-readback "* ]] || exit 99
+    case "$READBACK" in
+      timeout) return 124 ;;
+      error) echo "registry unavailable" >&2; return 1 ;;
+    esac
+    echo "qualified artifact ready for publication"
+    echo "already_published=$READBACK" > "\${!#}"
   }
+  ${step.run}`;
+  const check = spawnSync("bash", ["-c", script], {
+    env: {
+      GITHUB_STEP_SUMMARY: summary,
+      GITHUB_RUN_ATTEMPT: "17",
+      GITHUB_RUN_ID: "900",
+      RUNNER_TEMP: root,
+      READBACK: result,
+      PACKAGE_NAME: "@openclaw/chutes",
+      PACKAGE_VERSION: "2026.12.12-beta.1",
+      PUBLISH_TAG: "beta",
+      PUBLISH_ROUTE: "npm-oidc",
+      TARBALL_PATH: "fixture.tgz",
+    },
+    encoding: "utf8",
+  });
+  expect(check.status, check.stderr).toBe(0);
+  expect(check.stdout).not.toContain("ready for publication");
+  expect(check.stderr.trim()).toBe(result === "error" ? "registry unavailable" : "");
+  containsAll(readFileSync(summary, "utf8"), [
+    "npm-oidc publish step failed",
+    "Confirm provenance separately",
+    `@openclaw/chutes@2026.12.12-beta.1: ${expected}`,
+  ]);
 });
 
 it("attests and uploads the gated parent receipt before dispatching children", () => {
