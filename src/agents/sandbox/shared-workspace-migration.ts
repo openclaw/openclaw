@@ -343,7 +343,34 @@ export async function assertLegacySharedWorkspaceRetired(
         }
       }
       const runtimeSource = (source: string) => getSandboxHostPathPolicyKey(source);
-      return { sources, daemonSource, runtimeSource, namespaced: namespace !== undefined };
+      const verifiedRuntimeSource = (source: string): string | undefined => {
+        const sourceKey = runtimeSource(source);
+        if (!namespace) {
+          return sourceKey;
+        }
+        for (const mount of namespace
+          .filter(
+            (candidate) => candidate.type === "bind" && isPathInside(candidate.source, source),
+          )
+          .toSorted((left, right) => right.source.length - left.source.length)) {
+          const gatewayPath = path.posix.join(
+            mount.destination,
+            path.posix.relative(mount.source, source),
+          );
+          if (daemonSource(gatewayPath) !== sourceKey) {
+            continue;
+          }
+          return daemonSource(resolveSandboxHostPathViaExistingAncestor(gatewayPath));
+        }
+        return undefined;
+      };
+      return {
+        sources,
+        daemonSource,
+        runtimeSource,
+        verifiedRuntimeSource,
+        namespaced: namespace !== undefined,
+      };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     let listed: Awaited<ReturnType<typeof inventory.list>>;
@@ -409,8 +436,8 @@ export async function assertLegacySharedWorkspaceRetired(
         }
         runtime = undefined;
       }
-      const { sources, daemonSource, runtimeSource, namespaced } = (comparison ??=
-        await loadComparison());
+      const { sources, daemonSource, runtimeSource, verifiedRuntimeSource, namespaced } =
+        (comparison ??= await loadComparison());
       const layoutOwner = runtime;
       const ownerAgentId = layoutOwner
         ? parseAgentSessionKey(layoutOwner.entry.sessionKey)?.agentId
@@ -499,9 +526,11 @@ export async function assertLegacySharedWorkspaceRetired(
             return false;
           }
           const sourceKey = runtimeSource(mount.source);
+          const verifiedSource = verifiedRuntimeSource(mount.source);
           if (
             ownsRequestedWorkspace &&
-            sources.some((candidate) => isPathInside(candidate, sourceKey))
+            verifiedSource !== undefined &&
+            sources.some((candidate) => isPathInside(candidate, verifiedSource))
           ) {
             return false;
           }
@@ -515,8 +544,11 @@ export async function assertLegacySharedWorkspaceRetired(
           ) {
             return false;
           }
+          const comparisonSource = verifiedSource ?? sourceKey;
           const mountOverlaps = sources.some(
-            (candidate) => isPathInside(sourceKey, candidate) || isPathInside(candidate, sourceKey),
+            (candidate) =>
+              isPathInside(comparisonSource, candidate) ||
+              isPathInside(candidate, comparisonSource),
           );
           if (!mountOverlaps && !runtime) {
             throw new Error(
@@ -525,7 +557,11 @@ export async function assertLegacySharedWorkspaceRetired(
           }
           return (
             mountOverlaps ||
-            Boolean(!ownsRequestedWorkspace && runtime && relevant(runtime, recorded))
+            Boolean(
+              (!ownsRequestedWorkspace || verifiedSource === undefined) &&
+              runtime &&
+              relevant(runtime, recorded),
+            )
           );
         })
       ) {

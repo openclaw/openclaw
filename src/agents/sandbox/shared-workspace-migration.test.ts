@@ -1199,7 +1199,15 @@ it("preserves an expressly configured legacy custom bind", async () => {
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
-it.each(["exact", "ancestor", "unverified"] as const)(
+it.each([
+  "exact",
+  "ancestor",
+  "unverified",
+  "secondary-unverified",
+  "secondary-parent",
+  "secondary-symlink",
+  "secondary-configured",
+] as const)(
   "reuses only an exact translated private workspace in a containerized Gateway (%s)",
   async (sourceKind) => {
     using owner = acquireSandboxGatewayOwner(state.root);
@@ -1223,7 +1231,7 @@ it.each(["exact", "ancestor", "unverified"] as const)(
       {
         Type: "bind",
         Source:
-          sourceKind === "exact"
+          sourceKind === "exact" || sourceKind.startsWith("secondary-")
             ? translated
             : sourceKind === "ancestor"
               ? path.posix.dirname(translated)
@@ -1239,11 +1247,22 @@ it.each(["exact", "ancestor", "unverified"] as const)(
         RW: false,
       },
     ];
+    if (sourceKind.startsWith("secondary-")) {
+      let secondary = "/daemon-alias";
+      if (sourceKind === "secondary-parent") {
+        secondary = path.posix.dirname(translated);
+      } else if (sourceKind === "secondary-symlink") {
+        await fs.symlink(root, path.join(state.root, "parent-alias"), "dir");
+        secondary = "/daemon-data/parent-alias";
+      } else if (sourceKind === "secondary-configured") {
+        config.agents!.defaults!.sandbox!.docker = { binds: ["/daemon-alias:/secondary:ro"] };
+      }
+      mounts.push({ Type: "bind", Source: secondary, Destination: "/secondary", RW: false });
+    }
+    const retained = sourceKind === "exact" || sourceKind === "secondary-configured";
     expect((await prepare())?.workspaceDir).toBe(layout.workspaceDir);
-    expect(legacyExists).toBe(sourceKind === "exact");
-    expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(
-      sourceKind === "exact" ? 0 : 1,
-    );
+    expect(legacyExists).toBe(retained);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(retained ? 0 : 1);
   },
 );
 
