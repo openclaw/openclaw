@@ -180,9 +180,9 @@ export async function handleChatHistoryRequest({
       physicalPaths: rowProjection.physicalPaths,
       resolveGatewayContext: context.resolveGatewayContext,
     };
+    const describesPage = (candidate: typeof entry) => sessionId === candidate?.sessionId;
     const isCurrentSession =
-      sessionId === entry?.sessionId &&
-      (!retainedSessionId || selection.currentRecord?.entry.sessionId === retainedSessionId);
+      describesPage(entry) && (!retainedSessionId || describesPage(selection.currentRecord?.entry));
     const historyEntry = isCurrentSession ? entry : undefined;
     const currentFailure = () =>
       pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
@@ -191,7 +191,7 @@ export async function handleChatHistoryRequest({
     // metadata does not describe this page; keep checking the selected failure event.
     const failureEntry = () => {
       const current = selection.currentRecord?.entry;
-      return retainedSessionId && current?.sessionId !== retainedSessionId ? undefined : current;
+      return retainedSessionId && !describesPage(current) ? undefined : current;
     };
     const failureView = captureSessionEntryView(failureEntry(), ["lastRunId", "lastRunError"]);
     const failureChanged = () =>
