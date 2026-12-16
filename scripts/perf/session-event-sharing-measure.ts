@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
@@ -16,7 +15,7 @@ import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import { createSessionRowProjection } from "../../src/gateway/session-row-projection.js";
 import { createTestGatewayScheduler } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -195,9 +194,7 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
           let sampledBytes: number | undefined;
           if (values.allocations) {
             const { profile } = await inspector.post("HeapProfiler.stopSampling");
-            const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-              node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-            sampledBytes = sum(profile.head);
+            sampledBytes = sumSampledHeapBytes(profile.head);
             inspector.disconnect();
           }
           digest = createHash("sha256");
