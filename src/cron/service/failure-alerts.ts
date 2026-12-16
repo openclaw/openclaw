@@ -31,7 +31,7 @@ import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
-import { formatCronTriggerFailure } from "../script-failure.js";
+import { formatCronScriptFailure } from "../script-failure.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
@@ -60,12 +60,13 @@ const REJECTED_API_KEY_HINT =
 const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
-const INTERNAL_TRIGGER_FAILURE_PREFIX = formatCronTriggerFailure("internal_error", "");
-const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronTriggerFailure(
+const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
+  "trigger",
   "internal_error",
   SCHEDULED_PARENT_UNAVAILABLE_ERROR,
 );
-const LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronTriggerFailure(
+const LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
+  "trigger",
   "internal_error",
   "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
 );
@@ -572,22 +573,20 @@ function streakErrorHashInput(
   error: string | undefined,
   detail: CronFailureNotificationDetail | undefined,
 ): string | undefined {
-  // The typed trigger incident is already stable. Preserve legacy streak inputs without
+  // The typed script incident is already stable. Preserve legacy streak inputs without
   // changing the error stored in job state or history.
-  if (
-    detail?.kind === "script-failure" &&
-    detail.source === "trigger" &&
-    detail.code === "internal_error" &&
-    error?.startsWith(INTERNAL_TRIGGER_FAILURE_PREFIX)
-  ) {
-    if (error === PARENT_UNAVAILABLE_TRIGGER_ERROR) {
-      return LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR;
-    }
-    const message = error.slice(INTERNAL_TRIGGER_FAILURE_PREFIX.length).trimEnd();
-    if (message === message.trimStart()) {
-      const legacyMessage = operatorRefusalHashInput(message);
-      if (legacyMessage !== undefined && legacyMessage !== message) {
-        return formatCronTriggerFailure("internal_error", legacyMessage);
+  if (detail?.kind === "script-failure" && detail.code === "internal_error" && error) {
+    const prefix = formatCronScriptFailure(detail.source, detail.code, "");
+    if (error.startsWith(prefix)) {
+      if (error === PARENT_UNAVAILABLE_TRIGGER_ERROR) {
+        return LEGACY_PARENT_UNAVAILABLE_TRIGGER_ERROR;
+      }
+      const message = error.slice(prefix.length).trimEnd();
+      if (message === message.trimStart()) {
+        const legacyMessage = operatorRefusalHashInput(message);
+        if (legacyMessage !== undefined && legacyMessage !== message) {
+          return formatCronScriptFailure(detail.source, detail.code, legacyMessage);
+        }
       }
     }
   }

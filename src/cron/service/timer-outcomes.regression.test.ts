@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createCronRegressionState as createCronServiceState,
   createDefaultIsolatedRunner,
@@ -17,10 +17,11 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { buildScheduledExecutionContext } from "../execution-context.js";
+import { CronOperatorSourceError } from "../operator-source-error.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
-import { cronScriptFailureMetadata } from "../script-failure.js";
+import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
 import { prAutoFixFailureCode } from "../session-pr-auto-fix.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
@@ -201,7 +202,7 @@ it.each([
   },
 );
 
-it.each([
+const wrappedRefusalCases = [
   {
     cause: "github-not-linked",
     action: "inspect this PR",
@@ -214,49 +215,79 @@ it.each([
     legacy:
       "I did not search your sessions. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
   },
-] as const)(
-  "uses the shared legacy hash input for a wrapped $cause refusal",
-  ({ cause, action, legacy }) => {
-    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
-      delivery: { mode: "none" },
-      failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
-    });
-    const details = cronScriptFailureMetadata("trigger", "internal_error");
-    const diagnostic = " | Synthetic delivery detail";
-    const current = operatorRefusalText(cause, action);
-    apply({ status: "error", error: triggerError(legacy + diagnostic), ...details });
-    const signature = job.state.failureAlertIncident?.signature;
-    apply({ status: "error", error: triggerError(current + diagnostic), ...details });
-    expect(job.state.failureAlertIncident?.signature).toBe(signature);
-    expect(job.state.lastError).toBe(triggerError(current + diagnostic));
-    const alerts = () => deferredNotifications.filter((entry) => entry.kind === "failure-alert");
-    expect(alerts()).toHaveLength(1);
+] as const;
+describe.each(["trigger", "payload"] as const)("wrapped %s refusals", (source) => {
+  it.each(wrappedRefusalCases)(
+    "uses the shared legacy hash input for $cause",
+    ({ cause, action, legacy }) => {
+      const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+        delivery: { mode: "none" },
+        failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+      });
+      const details = cronScriptFailureMetadata(source, "internal_error");
+      const wrapped = (text: string) => formatCronScriptFailure(source, "internal_error", text);
+      const diagnostic = " | Synthetic delivery detail";
+      const current = operatorRefusalText(cause, action);
+      apply({ status: "error", error: wrapped(legacy + diagnostic), ...details });
+      const signature = job.state.failureAlertIncident?.signature;
+      apply({ status: "error", error: wrapped(current + diagnostic), ...details });
+      expect(job.state.failureAlertIncident?.signature).toBe(signature);
+      expect(job.state.lastError).toBe(wrapped(current + diagnostic));
+      const alerts = () => deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+      expect(alerts()).toHaveLength(1);
 
-    // A new route can alert immediately without restarting the failure count.
-    job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098681" };
-    apply({ status: "error", error: triggerError(current + diagnostic), ...details });
-    expect(alerts()).toHaveLength(2);
-    expect(alerts().at(-1)?.payload.text).toContain("failed 3 times in a row");
+      // A new route can alert immediately without restarting the failure count.
+      job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098681" };
+      apply({ status: "error", error: wrapped(current + diagnostic), ...details });
+      expect(alerts()).toHaveLength(2);
+      expect(alerts().at(-1)?.payload.text).toContain("failed 3 times in a row");
 
-    apply({ status: "error", error: triggerError(current + " | Changed diagnostic"), ...details });
-    expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
-      `${sha256Hex(triggerError(legacy + " | Changed diagnostic"))}@3`,
-    );
-    apply({
-      status: "error",
-      error: triggerError(operatorRefusalText(cause, "check this item")),
-      ...details,
-    });
-    expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
-      `${sha256Hex(triggerError(legacy.replace(action, "check this item")))}@4`,
-    );
-  },
-);
+      apply({ status: "error", error: wrapped(current + " | Changed diagnostic"), ...details });
+      expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+        `${sha256Hex(wrapped(legacy + " | Changed diagnostic"))}@3`,
+      );
+      apply({
+        status: "error",
+        error: wrapped(operatorRefusalText(cause, "check this item")),
+        ...details,
+      });
+      expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+        `${sha256Hex(wrapped(legacy.replace(action, "check this item")))}@4`,
+      );
+    },
+  );
+});
 
 const sandboxRefusal = operatorRefusalText(
   "automation-script-source-unsupported",
   "authorize this script",
 );
+
+it("keeps the same refusal in trigger and payload failures as distinct incidents and streaks", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+  });
+  const fail = (source: "trigger" | "payload") =>
+    apply({
+      status: "error",
+      error: formatCronScriptFailure(source, "internal_error", sandboxRefusal),
+      ...cronScriptFailureMetadata(source, "internal_error"),
+    });
+  fail("trigger");
+  fail("trigger");
+  const before = job.state.failureAlertIncident?.signature;
+  fail("payload");
+  const [notified, streak] = (job.state.failureAlertIncident?.signature ?? "").split("~");
+  const legacy = sandboxRefusal.replace(/^OpenClaw did not /u, "I did not ");
+  expect(notified).not.toBe(before?.split("~")[0]);
+  expect(streak).toBe(
+    `${sha256Hex(formatCronScriptFailure("payload", "internal_error", legacy))}@2`,
+  );
+  const alerts = deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+  expect(alerts).toHaveLength(2);
+  expect(alerts.at(-1)?.payload.text).not.toContain("times in a row");
+});
+
 it.each([
   {
     name: "unrecognized message",
@@ -264,14 +295,33 @@ it.each([
   },
   { name: "extra indentation", error: triggerError(" " + sandboxRefusal) },
   {
-    name: "non-trigger wrapper",
+    name: "payload wrapper under trigger detail",
     error: `cron script payload failed (internal_error): ${sandboxRefusal}`,
   },
   { name: "missing type", error: triggerError(sandboxRefusal), metadata: {} },
   {
-    name: "payload detail",
+    name: "trigger wrapper under payload detail",
     error: triggerError(sandboxRefusal),
     metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "payload detail for the trigger-only paused-parent alias",
+    error: formatCronScriptFailure("payload", "internal_error", currentParentUnavailable),
+    metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "payload with unrelated refusal lookalike",
+    error: formatCronScriptFailure(
+      "payload",
+      "internal_error",
+      "OpenClaw did not authorize this script. Provider unavailable.",
+    ),
+    metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "operator-source recovery envelope",
+    error: new CronOperatorSourceError(new Error(sandboxRefusal)).message,
+    metadata: { errorClassification: { kind: "permanent" } as const },
   },
   {
     name: "different trigger code",

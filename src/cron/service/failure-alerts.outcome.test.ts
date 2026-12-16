@@ -16,7 +16,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { markCronJobActive } from "../active-jobs.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../agent-id.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
-import { cronScriptFailureMetadata, formatCronTriggerFailure } from "../script-failure.js";
+import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { createCronScriptRuntime } from "../trigger-script.js";
@@ -44,128 +44,162 @@ describe("cron failure alert outcome write-back", () => {
   const dueAt = Date.parse("2026-08-01T15:00:00.000Z");
   const endedAt = dueAt + 10;
 
-  it("continues a persisted sandbox refusal streak after restarting with new trigger wording", async () => {
-    const store = fixtures.makeStorePath();
-    const job: CronStoredJob = createAlertJob({ id: "stored-sandbox-refusal", dueAt });
-    delete job.state.runningAtMs;
-    job.payload = { kind: "command", argv: ["never-executed"] };
-    job.trigger = { script: "return { fire: true }" };
-    job.sourceConversation = { sessionKey: "agent:main:dashboard:parent", sessionId: "parent" };
-    job.delivery = { mode: "none" };
-    job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" };
-    const sandboxGuidance =
-      "This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.";
-    const historicalText = `I did not authorize this script. ${sandboxGuidance}`;
-    const currentText = `OpenClaw did not authorize this script. ${sandboxGuidance}`;
-    const legacy = formatCronTriggerFailure("internal_error", historicalText);
-    const current = formatCronTriggerFailure("internal_error", currentText);
-    let now = dueAt - 1_000;
-    const mint = vi.fn(async () => {
-      throw new Error("Parent sandbox must refuse before minting");
-    });
-    const runCommandJob = vi.fn(async () => {
-      throw new Error("Refused trigger must not execute the command");
-    });
-    const makeState = (preUpgrade: boolean) => {
-      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
-        await onDeliverySettled({ delivered: true, status: "delivered" });
+  it.each(["trigger", "payload"] as const)(
+    "continues a persisted sandbox refusal streak after restarting with new %s wording",
+    async (source) => {
+      const store = fixtures.makeStorePath();
+      const job: CronStoredJob = createAlertJob({ id: `stored-${source}-refusal`, dueAt });
+      delete job.state.runningAtMs;
+      if (source === "trigger") {
+        job.payload = { kind: "command", argv: ["never-executed"] };
+        job.trigger = { script: "return { fire: true }" };
+      } else {
+        job.payload = { kind: "script", script: "throw new Error('sandbox must refuse first')" };
+      }
+      job.sourceConversation = { sessionKey: "agent:main:dashboard:parent", sessionId: "parent" };
+      job.delivery = { mode: "none" };
+      job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" };
+      const sandboxGuidance =
+        "This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.";
+      const historicalText = `I did not authorize this script. ${sandboxGuidance}`;
+      const currentText = `OpenClaw did not authorize this script. ${sandboxGuidance}`;
+      const wrapError = (error: string) =>
+        source === "trigger"
+          ? `cron trigger evaluation failed (internal_error): ${error}`
+          : `cron script payload failed (internal_error): ${error}`;
+      const legacy = wrapError(historicalText);
+      const current = wrapError(currentText);
+      let now = dueAt - 1_000;
+      const mint = vi.fn(async () => {
+        throw new Error("Parent sandbox must refuse before minting");
       });
-      const state = createAlertState({
-        storePath: store.storePath,
-        nowMs: () => now,
-        sendCronFailureAlert: send,
+      const runCommandJob = vi.fn(async () => {
+        throw new Error("Refused trigger must not execute the command");
       });
-      state.deps.admitScheduledOccurrence = async () => ({
-        childParent: { sandbox: "required", assertCurrent() {} },
-        mint,
-        release() {},
-      });
-      state.deps.evaluateCronTrigger = preUpgrade
-        ? async () => ({ kind: "error", code: "internal_error", error: historicalText })
-        : createCronScriptRuntime({ config: {} }).evaluateTrigger;
-      state.deps.runCommandJob = runCommandJob;
-      return { state, send };
-    };
-    const readJob = async () => (await loadCronStore(store.storePath)).jobs[0]!;
-    const readErrors = () =>
-      readCronRunHistoryPageForTests({
-        storeKey: cronStoreKey(store.storePath),
-        jobId: job.id,
-        sortDir: "asc",
-      }).entries.map((entry) => entry.error);
-    const runSandboxFailure = async (
-      runtime: ReturnType<typeof makeState>,
-      at: number,
-      expected: string,
-    ) => {
-      now = at;
-      const stored = await readJob();
-      const result = await executeJobCore(runtime.state, stored, undefined, {
-        migrationPending: false,
-      });
-      expect(result).toMatchObject({
-        status: "error",
-        error: expected,
-        failureNotificationDetail: {
-          kind: "script-failure",
-          source: "trigger",
+      const makeState = (preUpgrade: boolean) => {
+        const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+          await onDeliverySettled({ delivered: true, status: "delivered" });
+        });
+        const state = createAlertState({
+          storePath: store.storePath,
+          nowMs: () => now,
+          sendCronFailureAlert: send,
+        });
+        state.deps.admitScheduledOccurrence = async () => ({
+          childParent: { sandbox: "required", assertCurrent() {} },
+          mint,
+          release() {},
+        });
+        const scripts = createCronScriptRuntime({ config: {} });
+        const historical = {
+          kind: "error",
           code: "internal_error",
-        },
-      });
-      await finalizeCompletedCronRunOutcomes(runtime.state, [
-        {
-          jobId: stored.id,
-          job: stored,
-          activeJobMarker: markCronJobActive(stored.id),
-          ...authorCronRunCompletion(stored, result),
-          startedAt: now - 10,
-          endedAt: now,
-        },
-      ]);
-      await Promise.all(runtime.send.mock.results.map(({ value }) => value));
-      return await readJob();
-    };
+          error: historicalText,
+        } as const;
+        if (source === "trigger") {
+          state.deps.evaluateCronTrigger = preUpgrade
+            ? async () => historical
+            : scripts.evaluateTrigger;
+        } else {
+          state.deps.runScriptJob = async (request) => {
+            const execution = preUpgrade ? historical : await scripts.executePayload(request);
+            expect(execution.kind).toBe("error");
+            if (execution.kind !== "error") {
+              throw new Error("A sandboxed parent must refuse the script payload");
+            }
+            return {
+              status: "error",
+              error: formatCronScriptFailure("payload", execution.code, execution.error),
+              ...cronScriptFailureMetadata("payload", execution.code),
+            };
+          };
+        }
+        state.deps.runCommandJob = runCommandJob;
+        return { state, send };
+      };
+      const readJob = async () => (await loadCronStore(store.storePath)).jobs[0]!;
+      const readErrors = () =>
+        readCronRunHistoryPageForTests({
+          storeKey: cronStoreKey(store.storePath),
+          jobId: job.id,
+          sortDir: "asc",
+        }).entries.map((entry) => entry.error);
+      const runSandboxFailure = async (
+        runtime: ReturnType<typeof makeState>,
+        at: number,
+        expected: string,
+      ) => {
+        now = at;
+        const stored = await readJob();
+        const result = await executeJobCore(runtime.state, stored, undefined, {
+          migrationPending: false,
+        });
+        expect(result).toMatchObject({
+          status: "error",
+          error: expected,
+          failureNotificationDetail: {
+            kind: "script-failure",
+            source,
+            code: "internal_error",
+          },
+        });
+        await finalizeCompletedCronRunOutcomes(runtime.state, [
+          {
+            jobId: stored.id,
+            job: stored,
+            activeJobMarker: markCronJobActive(stored.id),
+            ...authorCronRunCompletion(stored, result),
+            startedAt: now - 10,
+            endedAt: now,
+          },
+        ]);
+        await Promise.all(runtime.send.mock.results.map(({ value }) => value));
+        return await readJob();
+      };
 
-    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const before = makeState(true);
-    await startCronService(before.state);
-    await runSandboxFailure(before, endedAt, legacy);
-    const saved = await runSandboxFailure(before, endedAt + 60_000, legacy);
-    expect(before.send).toHaveBeenCalledOnce();
-    expect(saved.state.consecutiveErrors).toBe(2);
-    expect(saved.state.failureAlertIncident?.signature).toMatch(
-      new RegExp(`^[a-f0-9]{64}~${sha256Hex(legacy)}@0$`),
-    );
-    expect(readErrors()).toEqual([legacy, legacy]);
-    stopCronService(before.state);
-    await before.state.schedulerDrain;
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      const before = makeState(true);
+      await startCronService(before.state);
+      await runSandboxFailure(before, endedAt, legacy);
+      const saved = await runSandboxFailure(before, endedAt + 60_000, legacy);
+      expect(before.send).toHaveBeenCalledOnce();
+      expect(saved.state.consecutiveErrors).toBe(2);
+      expect(saved.state.failureAlertIncident?.signature).toMatch(
+        new RegExp(`^[a-f0-9]{64}~${sha256Hex(legacy)}@0$`),
+      );
+      expect(readErrors()).toEqual([legacy, legacy]);
+      stopCronService(before.state);
+      await before.state.schedulerDrain;
 
-    const after = makeState(false);
-    try {
-      await startCronService(after.state);
-      expect(after.state.store?.jobs.find((entry) => entry.id === job.id)?.state).toMatchObject({
-        failureAlertIncident: saved.state.failureAlertIncident,
-        lastFailureAlertAtMs: endedAt,
-        lastError: legacy,
-        consecutiveErrors: 2,
-      });
-      const reminderAt = endedAt + 24 * 60 * 60_000;
-      const quiet = await runSandboxFailure(after, reminderAt - 1, current);
-      expect(after.send).not.toHaveBeenCalled();
-      expect(quiet.state.lastFailureAlertAtMs).toBe(endedAt);
-      expect.soft(quiet.state.failureAlertIncident).toEqual(saved.state.failureAlertIncident);
-      const reminded = await runSandboxFailure(after, reminderAt, current);
-      expect(after.send).toHaveBeenCalledOnce();
-      expect.soft(after.send.mock.lastCall?.[0].payload.text).toContain("failed 4 times in a row");
-      expect(reminded.state.lastError).toBe(current);
-      expect(readErrors()).toEqual([legacy, legacy, current, current]);
-      expect(runCommandJob).not.toHaveBeenCalled();
-      expect(mint).not.toHaveBeenCalled();
-    } finally {
-      stopCronService(after.state);
-      await after.state.schedulerDrain;
-    }
-  });
+      const after = makeState(false);
+      try {
+        await startCronService(after.state);
+        expect(after.state.store?.jobs.find((entry) => entry.id === job.id)?.state).toMatchObject({
+          failureAlertIncident: saved.state.failureAlertIncident,
+          lastFailureAlertAtMs: endedAt,
+          lastError: legacy,
+          consecutiveErrors: 2,
+        });
+        const reminderAt = endedAt + 24 * 60 * 60_000;
+        const quiet = await runSandboxFailure(after, reminderAt - 1, current);
+        expect(after.send).not.toHaveBeenCalled();
+        expect(quiet.state.lastFailureAlertAtMs).toBe(endedAt);
+        expect.soft(quiet.state.failureAlertIncident).toEqual(saved.state.failureAlertIncident);
+        const reminded = await runSandboxFailure(after, reminderAt, current);
+        expect(after.send).toHaveBeenCalledOnce();
+        expect
+          .soft(after.send.mock.lastCall?.[0].payload.text)
+          .toContain("failed 4 times in a row");
+        expect(reminded.state.lastError).toBe(current);
+        expect(readErrors()).toEqual([legacy, legacy, current, current]);
+        expect(runCommandJob).not.toHaveBeenCalled();
+        expect(mint).not.toHaveBeenCalled();
+      } finally {
+        stopCronService(after.state);
+        await after.state.schedulerDrain;
+      }
+    },
+  );
 
   async function runFailure(params: { id: string; sendCronFailureAlert: SendCronFailureAlert }) {
     const store = fixtures.makeStorePath();

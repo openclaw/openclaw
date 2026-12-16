@@ -4,8 +4,18 @@ import type {
   CronTriggerFailureCode,
 } from "./types.js";
 
-export function formatCronTriggerFailure(code: CronTriggerFailureCode, error: string): string {
-  return `cron trigger evaluation failed (${code}): ${error}`;
+type CronScriptFailureSource = Extract<
+  CronFailureNotificationDetail,
+  { kind: "script-failure" }
+>["source"];
+
+export function formatCronScriptFailure(
+  source: CronScriptFailureSource,
+  code: CronTriggerFailureCode,
+  error: string,
+): string {
+  const label = source === "trigger" ? "cron trigger evaluation" : "cron script payload";
+  return `${label} failed (${code}): ${error}`;
 }
 
 function classifyCronScriptFailure(
@@ -24,7 +34,7 @@ function classifyCronScriptFailure(
 }
 
 export function cronScriptFailureMetadata(
-  source: Extract<CronFailureNotificationDetail, { kind: "script-failure" }>["source"],
+  source: CronScriptFailureSource,
   code: CronTriggerFailureCode,
 ) {
   const errorClassification = classifyCronScriptFailure(code);
