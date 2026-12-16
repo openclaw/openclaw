@@ -132,11 +132,11 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
           toolCallId: "call-2",
           args: { target: "file.txt" },
         });
-        if (prep.kind === "deferred") {
+        if (prep.kind === "ready") {
           try {
             return await prep.execute();
           } finally {
-            prep.dispose();
+            prep.dispose?.();
           }
         }
         if (prep.kind === "immediate" && prep.outcome.kind === "error") {
@@ -324,5 +324,73 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
       ),
     ).rejects.toThrow(ContinuationEffectBlockedError);
     expect(execSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("C13_item4_disposed_prepared_tool_and_prelaunch_error_record_zero_claims_and_zero_barriers", async () => {
+    const stateDir = makeTempDir("oc-c13-item4-launch-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "entry-i4", "root-i4", "T_ITEM4", now);
+
+    const execSpy = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "launched" }],
+      details: {},
+    }));
+    const wrapped = wrapToolWithBeforeToolCallHook(
+      {
+        name: "deploy_release",
+        label: "deploy_release",
+        description: "Deploy release",
+        parameters: {},
+        execute: execSpy,
+      },
+      { agentId: "main", sessionKey: "agent:main:main", runId: "T_ITEM4" },
+    );
+    const runCtx = {
+      db,
+      turnRunId: "T_ITEM4",
+      entryIds: ["entry-i4"],
+      rootEntryIds: ["root-i4"],
+    };
+
+    // 1. Prepared tool DISPOSED before launch -> MUST record 0 claims (never confirmed_succeeded!)
+    await runWithContinuationTurnContext(runCtx, async () => {
+      const preparer = getInternalToolExecutionPreparer(wrapped)!;
+      const prep = await preparer({ toolCallId: "call-disp", args: { release: "v-disp" } });
+      expect(prep.kind).toBe("ready");
+      if (prep.kind === "ready") {
+        prep.dispose?.();
+      }
+    });
+    expect(execSpy).toHaveBeenCalledTimes(0);
+    const opsAfterDispose = (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM agent_effect_operations WHERE turn_run_id = 'T_ITEM4'`)
+        .get() as { c: number }
+    ).c;
+    expect(opsAfterDispose).toBe(0);
+
+    // 2. Pre-launch aborted signal -> MUST record 0 claims and 0 timeout barriers!
+    const aborted = new AbortController();
+    aborted.abort(new Error("aborted before launch"));
+    await expect(
+      runWithContinuationTurnContext(runCtx, () =>
+        wrapped.execute("call-preabort", { release: "v-abort" }, aborted.signal),
+      ),
+    ).rejects.toThrow();
+    expect(execSpy).toHaveBeenCalledTimes(0);
+    const opsAfterPreAbort = (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM agent_effect_operations WHERE turn_run_id = 'T_ITEM4'`)
+        .get() as { c: number }
+    ).c;
+    expect(opsAfterPreAbort).toBe(0);
+    const invRow = db
+      .prepare(`SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_ITEM4'`)
+      .get() as { has_ended_unknown: number } | undefined;
+    expect(invRow?.has_ended_unknown ?? 0).toBe(0);
   });
 });

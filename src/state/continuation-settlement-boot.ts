@@ -390,7 +390,7 @@ export function readDurableRunTerminalEvidence(
      FROM transcript_events
      WHERE session_id IN (${placeholders})
        AND seq >= ?
-     ORDER BY seq DESC
+     ORDER BY seq ASC
      LIMIT ?`,
   );
   let scannedRows = 0;

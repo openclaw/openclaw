@@ -514,6 +514,19 @@ export function wrapToolWithBeforeToolCallHook(
               assertGatewayToolPolicy(executeParams);
               admitExecution?.();
               onImplementationStart?.();
+              const claimToolName = tool.name || "tool";
+              const continuationClaim = isProvenReadOnlyTool(claimToolName)
+                ? undefined
+                : claimActiveContinuationEffect({
+                    effectKind: "tool",
+                    conflictScopeKey: `tool:${claimToolName}`,
+                    payload: { toolName: claimToolName, args: executeParams },
+                    routeHint: {
+                      agentId: inputContext?.agentId,
+                      sessionKey: inputContext?.sessionKey,
+                      turnRunId: inputContext?.runId,
+                    },
+                  });
               recordToolExecutionStarted(toolCallId, ctx?.runId);
               liveness = startToolExecutionLiveness(
                 eventBase,
@@ -541,9 +554,19 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return trace
+                  const runProm = trace
                     ? runWithDiagnosticTraceContext(trace, () => forwardedExecute(...args))
                     : forwardedExecute(...args);
+                  return Promise.resolve(runProm).then(
+                    (res) => {
+                      completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
+                      return res;
+                    },
+                    (err: unknown) => {
+                      recordActiveContinuationTimeoutBarrier(continuationClaim);
+                      throw err;
+                    },
+                  );
                 });
               });
             });
@@ -646,22 +669,9 @@ export function wrapToolWithBeforeToolCallHook(
   };
   const executeWithHooks = wrappedTool.execute;
   const prepareExecution = createInternalExecutionPreparer(async (params, control) => {
-    const claimToolName = tool.name || "tool";
-    const continuationClaim = isProvenReadOnlyTool(claimToolName)
-      ? undefined
-      : claimActiveContinuationEffect({
-          effectKind: "tool",
-          conflictScopeKey: `tool:${claimToolName}`,
-          payload: { toolName: claimToolName, args: params.args },
-          routeHint: {
-            agentId: inputContext?.agentId,
-            sessionKey: inputContext?.sessionKey,
-            turnRunId: inputContext?.runId,
-          },
-        });
     recordToolExecutionTracked(params.toolCallId, inputContext?.runId);
     try {
-      const result = (await Reflect.apply(executeWithHooks, wrappedTool, [
+      return (await Reflect.apply(executeWithHooks, wrappedTool, [
         params.toolCallId,
         params.args,
         params.signal,
@@ -669,11 +679,6 @@ export function wrapToolWithBeforeToolCallHook(
         ...(params.executionArgs ?? []),
         control,
       ])) as Awaited<ReturnType<AnyAgentTool["execute"]>>;
-      completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");
-      return result;
-    } catch (err) {
-      recordActiveContinuationTimeoutBarrier(continuationClaim);
-      throw err;
     } finally {
       // Timeout observers may consume this while the call is still pending.
       clearTrackedToolExecution(params.toolCallId, inputContext?.runId);
