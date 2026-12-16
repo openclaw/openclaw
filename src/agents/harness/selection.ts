@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   bindTurnObjectScope,
   registerTurnObject,
@@ -354,6 +355,9 @@ export async function runAgentHarnessAttempt(
               readRunOperatorAuthority(params),
               params.cyberAccessProgram,
             );
+          }
+          if (!selection.builtIn) {
+            await scheduledNoticePrompt(internalParams.runId)?.();
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);

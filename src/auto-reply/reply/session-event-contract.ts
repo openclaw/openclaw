@@ -53,6 +53,7 @@ export type SessionEventOutcome = {
       | "errorClassification"
       | "failureNotificationDetail"
       | "rateLimitResetAt"
+      | "terminalAuthRecovery"
     >;
   terminalOutcome?: AgentRunTerminalOutcome;
   interruptedByRestart?: boolean;
@@ -121,6 +122,10 @@ export type SessionEventOptions = {
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
+  /** Conversation scope the producer verified, read by channel group tool policy. */
+  groupSpace?: string;
+  groupParentId?: string;
+  groupChannel?: string;
   restartReplyToId?: string;
   restartProgress?: {
     startTyping?: (

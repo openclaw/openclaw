@@ -52,6 +52,7 @@ function timingRun(id: number, logs: CiTimingRun["logs"]): CiTimingRun {
     createdAt: `2026-08-${String(20 + id).padStart(2, "0")}T23:00:00Z`,
     logs,
     completeInventory: true,
+    selectedInventory: false,
   };
 }
 
@@ -85,6 +86,28 @@ function compactLog(seconds: number, key = "core-unit-src-security-2") {
     "2026-08-27T23:00:00Z [shard:unfinished] begin",
     `${end} [shard:orphan] end (exit 0)`,
   ].join("\n");
+}
+
+function selectedCompactFixture(
+  seconds: number,
+  includePatterns = ["selected.test.ts"],
+  parentShardName = "dispatch-fixture",
+) {
+  const configs = ["test/vitest/vitest.gateway-server.config.ts"];
+  const env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
+  const timingKey = splitTimingGeneration({
+    configs,
+    env,
+    parentShardName,
+    stripes: [includePatterns],
+  }).timingKeys[0]!;
+  return {
+    timingKey,
+    text: [
+      `2026-08-27T23:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([{ shard_name: parentShardName, timing_key: timingKey, configs, env, includePatterns }])}`,
+      compactLog(seconds, timingKey),
+    ].join("\n"),
+  };
 }
 
 function packedReleaseFixture() {
@@ -234,7 +257,11 @@ type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
   failedRequest?: FailedSamplerRequest | FailedSamplerRequest[];
-  inventoryWait?: { runId: number } & ({ waitForRunIds: number[] } | { waitForLogJobId: number });
+  inventoryWait?: { runId: number } & (
+    | { waitForRunIds: number[] }
+    | { waitForLogJobId: number }
+    | { page: number; waitForPages: number[] }
+  );
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -315,10 +342,13 @@ if (args[1] === "--help") {
   const match = endpoint.pathname.match(/\\/runs\\/(\\d+)(?:\\/attempts\\/(\\d+))?\\/jobs$/);
   if (!match) process.exit(2);
   const key = match[1] + ":" + (match[2] || "all");
-  if (Number(match[1]) === fixture.inventoryWait?.runId) {
-    const expected = fixture.inventoryWait.waitForRunIds === undefined
-      ? ["/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"]
-      : fixture.inventoryWait.waitForRunIds.map(id => "/runs/" + id + "/attempts/1/jobs?");
+  if (Number(match[1]) === fixture.inventoryWait?.runId &&
+      (fixture.inventoryWait.page === undefined || page === fixture.inventoryWait.page)) {
+    const expected = fixture.inventoryWait.waitForPages !== undefined
+      ? fixture.inventoryWait.waitForPages.map(page => "/runs/" + match[1] + "/attempts/" + match[2] + "/jobs?per_page=100&page=" + page)
+      : fixture.inventoryWait.waitForRunIds === undefined
+        ? ["/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"]
+        : fixture.inventoryWait.waitForRunIds.map(id => "/runs/" + id + "/attempts/1/jobs?");
     const deadline = performance.now() + 5000;
     const signal = new Int32Array(new SharedArrayBuffer(4));
     while (true) {
@@ -972,14 +1002,59 @@ describe("CI timing sampler provenance", () => {
     expect(requests.some((url) => url.endsWith("/jobs/111/logs"))).toBe(false);
   });
 
+  it("keeps selected release generations from repricing their unqualified parent", () => {
+    const parentShardName = "changed-core-runtime-config";
+    const selections = [
+      { includePatterns: ["a.test.ts", "b.test.ts"], seconds: 1800 },
+      { includePatterns: ["a.test.ts"], seconds: 50 },
+    ].map(({ includePatterns, seconds }) =>
+      Object.assign(selectedCompactFixture(seconds, includePatterns, parentShardName), { seconds }),
+    );
+    const input = {
+      packedReleaseRuns: samplerRuns([11, 12], { event: "workflow_dispatch" }),
+      baseline: compactBaseline({ [parentShardName]: 50 }),
+      jobs: [
+        ...pair().jobs,
+        ...[11, 12].flatMap((id) =>
+          selections
+            .map(({ text }, index) =>
+              samplerJob(id * 10 + index, id, {
+                completed_at: "2026-08-27T23:30:00Z",
+                log: text,
+              }),
+            )
+            .concat(samplerJob(id * 10 + 2, id, { log: compactLog(900, "unqualified") })),
+        ),
+      ],
+    };
+    const fixture = makeFixture(input);
+    invoke(fixture);
+    const timings = readTimings(fixture);
+    expect(timings.compactGroupSeconds.blacksmith[parentShardName]).toBe(50);
+    expect(timings.compactGroupSeconds.blacksmith.unqualified).toBeUndefined();
+    for (const { timingKey, seconds } of selections) {
+      expect(timings.compactGroupSeconds.blacksmith[timingKey]).toBe(seconds);
+    }
+    expect(timings.source).not.toContain("pull_request merge-ref");
+    const captured = makeFixture(input);
+    invoke(captured, false, 2, [], "capture");
+    invoke(captured, false, 2, [], "replay");
+    expect(captured.contents()).toBe(fixture.contents());
+  });
+
   it("counts packed release contributors across profiles only once per run", () => {
     const fixture = makeFixture({
       packedReleaseRuns: samplerRuns([11, 12], { event: "workflow_dispatch" }),
       jobs: [
         ...pair().jobs,
-        ...[11, 12].map((id) => samplerJob(id * 10, id, { log: compactLog(id === 11 ? 40 : 60) })),
-        samplerJob(121, 12, { labels: ["ubuntu-24.04"], log: compactLog(80) }),
-        samplerJob(122, 12, { labels: ["boat-xlarge"], log: boatLog(compactLog(100)) }),
+        ...[11, 12].map((id) =>
+          samplerJob(id * 10, id, { log: selectedCompactFixture(id === 11 ? 40 : 60).text }),
+        ),
+        samplerJob(121, 12, { labels: ["ubuntu-24.04"], log: selectedCompactFixture(80).text }),
+        samplerJob(122, 12, {
+          labels: ["boat-xlarge"],
+          log: boatLog(selectedCompactFixture(100).text),
+        }),
       ],
     });
     const result = invoke(fixture);
@@ -988,20 +1063,21 @@ describe("CI timing sampler provenance", () => {
       "Independent main compact contributors: 2 (Blacksmith: 2; GitHub: 0; Boat: 0).",
     );
     expect(readTimings(fixture).compactGroupSeconds).toEqual({
-      blacksmith: { "core-unit-src-security-2": 30 },
+      blacksmith: { "core-unit-src-security-2": 20, [selectedCompactFixture(50).timingKey]: 50 },
       github: {},
       boat: {},
     });
   });
 
   it("collects full-dispatch compact runtime spans without repricing single-run or failed siblings", () => {
+    const { timingKey } = selectedCompactFixture(30);
     const log = (runtime: "node" | "bun") =>
       [
         "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME_POLICY: dual-all",
         "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME: " + runtime,
-        compactLog(
-          runtime === "node" ? 30 : 40,
-          (runtime === "bun" ? "bun:" : "") + "dispatch-fixture",
+        selectedCompactFixture(runtime === "node" ? 30 : 40).text.replaceAll(
+          `[shard:${timingKey}]`,
+          `[shard:${runtime === "bun" ? "bun:" : ""}${timingKey}]`,
         ),
       ].join("\n");
     const fixture = makeFixture({
@@ -1032,7 +1108,7 @@ describe("CI timing sampler provenance", () => {
     expect(result.stdout).toContain("Independent packed release contributors: 2;");
     expect(readTimings(fixture).compactGroupSeconds.github).toEqual({
       retained: 90,
-      "dispatch-fixture": 30,
+      [timingKey]: 30,
     });
     expect(fixture.requestUrls().some((url) => url.endsWith("/jobs/111/logs"))).toBe(true);
     expect(fixture.requestUrls().some((url) => url.endsWith("/jobs/121/logs"))).toBe(false);
@@ -1222,6 +1298,7 @@ describe("CI timing sampler provenance", () => {
     const runs = pullRequests.map((pullRequestMergeRef, index) => ({
       ...compactRun(index + 1, samplerToolingLog((index + 1) * 10), "blacksmith-8vcpu-ubuntu-2404"),
       pullRequestMergeRef,
+      selectedInventory: pullRequestMergeRef,
       completeInventory: !pullRequestMergeRef,
     }));
     expect(refitTestTimings(runs.slice(0, 1), previous).timings.toolingFileSeconds).toEqual(
@@ -1706,11 +1783,11 @@ describe("CI timing sampler provenance", () => {
     );
   });
 
-  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+  it("samples a 214-job attempt with three metadata reads and keeps its last timing job", () => {
     const fixture = makeFixture({
       jobs: [1, 2].flatMap((runId) =>
-        Array.from({ length: 193 }, (_, index) =>
-          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        Array.from({ length: 214 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 213 ? {} : { name: "check-lint" }),
         ),
       ),
     });
@@ -1723,13 +1800,51 @@ describe("CI timing sampler provenance", () => {
       const pages = requests
         .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
         .map((url) => new URL(url, "https://api.github.com").searchParams);
-      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
-      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100", "100"]);
+      expect(pages.map((params) => Number(params.get("page"))).toSorted((a, b) => a - b)).toEqual([
+        1, 2, 3,
+      ]);
     }
     expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
-      "repos/fixture/repo/actions/jobs/1192/logs",
-      "repos/fixture/repo/actions/jobs/2192/logs",
+      "repos/fixture/repo/actions/jobs/1213/logs",
+      "repos/fixture/repo/actions/jobs/2213/logs",
     ]);
+  });
+
+  it("overlaps required job pages without changing captured evidence", () => {
+    const jobs = [1, 2].flatMap((runId) =>
+      Array.from({ length: 214 }, (_, index) =>
+        samplerJob(runId * 1000 + index, runId, index === 213 ? {} : { name: "check-lint" }),
+      ),
+    );
+    const ordinary = makeFixture({ jobs });
+    const ordinaryResult = invoke(ordinary, false, 2, [], "capture");
+    const delayed = makeFixture({
+      jobs,
+      inventoryWait: { runId: 1, page: 2, waitForPages: [3] },
+    });
+    const delayedResult = invoke(delayed, false, 2, [], "capture");
+    expect(delayed.captureContents()).toBe(ordinary.captureContents());
+    expect(delayedResult.stdout).toBe(ordinaryResult.stdout);
+    expect(delayed.requestUrls().toSorted()).toEqual(ordinary.requestUrls().toSorted());
+  });
+
+  it("keeps earlier page validation ahead of a prefetched page failure", () => {
+    const jobs = Array.from({ length: 214 }, (_, index) =>
+      samplerJob(1000 + index, 1, {
+        name: "check-lint",
+        ...(index === 100 ? { head_sha: "b".repeat(40) } : {}),
+      }),
+    );
+    const fixture = makeFixture({
+      jobs: [...jobs, samplerJob(21, 2)],
+      inventoryWait: { runId: 1, page: 2, waitForPages: [3] },
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=3",
+        message: "gh: Forbidden (HTTP 403)",
+      },
+    });
+    reject(fixture, /does not match its cohort/u);
   });
 
   it("deduplicates overlapping run and job pages without treating retries as extra runs", () => {
@@ -1811,12 +1926,42 @@ describe("CI timing sampler provenance", () => {
     reject(fixture, "Run page exceeds", false);
   });
 
-  it("keeps the 25-page job budget across all captured attempts", () => {
-    const fixture = createSamplerFixture({ runs: [samplerRun(1, { run_attempt: 26 })], jobs: [] });
+  it.each([false, true])("keeps the 25-page job budget across attempts (paged: %s)", (paged) => {
+    const jobs = paged
+      ? [214, 2400].flatMap((length, index) =>
+          Array.from({ length }, (_, offset) =>
+            samplerJob((index + 1) * 10_000 + offset, 1, {
+              run_attempt: index + 1,
+              name: "check-lint",
+            }),
+          ),
+        )
+      : [];
+    const fixture = createSamplerFixture({
+      runs: [samplerRun(1, { run_attempt: paged ? 2 : 26 })],
+      jobs,
+    });
     reject(fixture, "Job pagination limit reached", false);
     const jobRequests = fixture.requestUrls().filter((url) => url.includes("/jobs?"));
-    expect(jobRequests).toHaveLength(25);
-    expect(jobRequests.at(-1)).toContain("/attempts/25/jobs?");
+    const expected = paged
+      ? [
+          ...Array.from(
+            { length: 3 },
+            (_, page) =>
+              `repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=${page + 1}`,
+          ),
+          ...Array.from(
+            { length: 22 },
+            (_, page) =>
+              `repos/fixture/repo/actions/runs/1/attempts/2/jobs?per_page=100&page=${page + 1}`,
+          ),
+        ]
+      : Array.from(
+          { length: 25 },
+          (_, attempt) =>
+            `repos/fixture/repo/actions/runs/1/attempts/${attempt + 1}/jobs?per_page=100&page=1`,
+        );
+    expect(jobRequests.toSorted()).toEqual(expected.toSorted());
   });
 });
 

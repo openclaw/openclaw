@@ -102,11 +102,13 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   conversationId?: string;
   messageThreadId?: string | number;
   groupId?: string;
+  groupParentId?: string;
   groupChannel?: string;
   groupSpace?: string;
   memberRoleIds?: string[];
   spawnedBy?: string;
   senderId?: string;
+  senderAliases?: readonly string[];
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;

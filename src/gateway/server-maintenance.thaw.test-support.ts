@@ -11,11 +11,17 @@ import {
   waitForAbort,
 } from "./server-channels.test-support.js";
 import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
+import * as worktreeMaintenance from "./worktree-maintenance.js";
 
 export async function createChannelThawScenario(
   deps: Parameters<typeof startGatewayMaintenanceTimers>[0],
   healthFirst = false,
 ) {
+  vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
+    request: vi.fn(),
+    notifyArchive: vi.fn(),
+    stop: async () => {},
+  });
   vi.spyOn(process, "cpuUsage").mockReturnValue({ user: 0, system: 0 });
   let now = 1_000_000;
   const wallClock = vi.spyOn(Date, "now").mockImplementation(() => now);

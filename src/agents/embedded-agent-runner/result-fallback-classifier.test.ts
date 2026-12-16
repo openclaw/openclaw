@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { FailoverError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { resolveEmbeddedCyberFailoverConfig } from "./embedded-cyber-failover.js";
-import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
+import {
+  classifyEmbeddedAgentRunResultForModelFallback,
+  classifyEmbeddedRunnerResultForModelFallback,
+} from "./result-fallback-classifier.js";
 import { buildPayloads } from "./run/payloads.test-helpers.js";
 
 const supplementalSpeechPayload = {
@@ -74,12 +78,43 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       expect(payload?.text).toContain(
         billing ? "billing" : "on the final model after 9 automatic retries",
       );
-      expect(payload?.text).not.toContain("221ms");
+      expect(payload?.text?.split("\n\nError details: ")[1]).toBe(
+        "rate limit exceeded. Please try again in 221ms.",
+      );
       if (billing) {
         expect(payload?.text).not.toContain("automatic retries");
       }
     },
   );
+
+  it("keeps the requested model's reason when its fallback times out", async () => {
+    const failure: unknown = await runWithModelFallback({
+      cfg: undefined,
+      provider: "external",
+      model: "primary",
+      fallbacksOverride: ["external/fallback"],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => ({
+        payloads: buildPayloads({
+          provider,
+          lastAssistant: makeAssistantMessageFixture({
+            provider,
+            model,
+            errorMessage:
+              model === "primary"
+                ? '502 {"error":{"message":"Upstream gateway failed"}}'
+                : "Request timed out.",
+          }),
+        }),
+        meta: { durationMs: 1 },
+      }),
+      classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(FailoverError);
+    expect(appendFailoverErrorDetail("⚠️ Failed.", failure)).toBe(
+      "⚠️ Failed.\n\nError details: Upstream gateway failed",
+    );
+  });
 
   it("defaults embedded cyber failover to automatic same-model retry", () => {
     expect(resolveEmbeddedCyberFailoverConfig(undefined)).toEqual({
@@ -697,5 +732,68 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       code: "incomplete_result",
       preserveResultOnExhaustion: true,
     });
+  });
+});
+
+describe("classifyEmbeddedRunnerResultForModelFallback", () => {
+  const safetyRefusalResult = (
+    refusal: { provider?: string; category?: string },
+    overrides: { harness?: string; replayInvalid?: boolean } = {},
+  ) => ({
+    payloads: [{ isError: true, text: "The provider refused this request." }],
+    meta: {
+      durationMs: 1,
+      ...(overrides.replayInvalid ? { replayInvalid: true } : {}),
+      agentMeta: {
+        sessionId: "session-refusal",
+        provider: "claude-proxy",
+        model: "claude-opus",
+        agentHarnessId: overrides.harness ?? "openclaw",
+        providerRefusal: refusal,
+      },
+      error: { kind: "incomplete_turn" as const, message: "provider refusal", fallbackSafe: false },
+    },
+  });
+  const classify = (
+    classifier: typeof classifyEmbeddedAgentRunResultForModelFallback,
+    result: ReturnType<typeof safetyRefusalResult>,
+  ) => classifier({ provider: "claude-proxy", model: "claude-opus", result });
+
+  it.each([
+    { label: "a bio", refusal: { provider: "claude-proxy", category: "bio" } },
+    { label: "a cyber", refusal: { provider: "claude-proxy", category: "cyber" } },
+    { label: "an uncategorized", refusal: { provider: "claude-proxy" } },
+  ])("sends $label replay-safe safety refusal to the next model", ({ refusal }) => {
+    expect(
+      classify(classifyEmbeddedRunnerResultForModelFallback, safetyRefusalResult(refusal)),
+    ).toMatchObject({
+      reason: "unknown",
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+  });
+
+  it("leaves the exported harness classifier's terminal refusal contract unchanged", () => {
+    expect(
+      classify(
+        classifyEmbeddedAgentRunResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category: "bio" }),
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    { label: "misalignment", category: "misalignment" },
+    { label: "reasoning_extraction", category: "reasoning_extraction" },
+    { label: "a model-authored refusal", category: "refusal" },
+    { label: "another harness", category: "bio", harness: "codex" },
+    { label: "replay-unsafe work", category: "bio", replayInvalid: true },
+  ])("keeps $label out of safety refusal failover", ({ category, ...overrides }) => {
+    expect(
+      classify(
+        classifyEmbeddedRunnerResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category }, overrides),
+      ),
+    ).toBeNull();
   });
 });

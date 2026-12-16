@@ -61,7 +61,7 @@ export type OwnerApprovalRequest = {
   uncertain?: boolean;
   memberDevice?: { accountId: string; peerKey: string };
 };
-export type OwnerApprovalState = {
+type OwnerApprovalState = {
   requests: OwnerApprovalRequest[];
   error: string | null;
   ready: boolean;

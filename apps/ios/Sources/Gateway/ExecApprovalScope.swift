@@ -23,6 +23,21 @@ enum ExecApprovalScope: Codable, Equatable {
         }
     }
 
+    init?(_ scope: PluginApprovalPresentationScope) {
+        switch scope {
+        case let .messageSend(value):
+            self.init(ApprovalScope.messageSend(value))
+        case let .payment(value):
+            self.init(ApprovalScope.payment(value))
+        case let .externalPost(value):
+            self.init(ApprovalScope.externalPost(value))
+        case let .standingGrant(value):
+            self.init(ApprovalScope.standingGrant(value))
+        case .participantSessionGrant:
+            return nil
+        }
+    }
+
     var summary: String {
         switch self {
         case let .standingGrant(automation, _, expiresInDays):

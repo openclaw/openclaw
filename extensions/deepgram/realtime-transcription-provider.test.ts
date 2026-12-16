@@ -14,6 +14,36 @@ const provider = buildDeepgramRealtimeTranscriptionProvider({
 });
 const savedKeyLookup = { provider: "deepgram", cfg: {}, profileTypes: ["api_key"] };
 
+it("uses the current endpoint for each new stream without pinning an environment default", async () => {
+  const first = await createSocketServer(() => {}, "/first");
+  const second = await createSocketServer(() => {}, "/second");
+  vi.stubEnv("DEEPGRAM_BASE_URL", first.baseUrl);
+  const retained = provider.resolveConfig?.({ cfg: {}, rawConfig: { apiKey: "fixture" } }) ?? {};
+  const explicit =
+    provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: { apiKey: "fixture", baseUrl: first.baseUrl },
+    }) ?? {};
+  expect(provider.local).toBeUndefined();
+  const connect = async (providerConfig: typeof retained) => {
+    const session = provider.createSession({ providerConfig });
+    try {
+      await session.connect();
+    } finally {
+      session.close();
+    }
+  };
+  await connect(retained);
+  vi.stubEnv("DEEPGRAM_BASE_URL", second.baseUrl);
+  await connect(retained);
+  await connect(explicit);
+  expect(first.requests.map((row) => row.url.pathname)).toEqual(["/first/listen", "/first/listen"]);
+  expect(second.requests.map((row) => row.url.pathname)).toEqual(["/second/listen"]);
+  vi.stubEnv("DEEPGRAM_BASE_URL", undefined);
+  expect(provider.local).toBe(false);
+  expect(retained.baseUrl).toBeUndefined();
+});
+
 async function createScenario(onConnection: (ws: WebSocket) => void, endpointingMs?: number) {
   const { baseUrl, requests } = await createSocketServer(onConnection, "/deepgram/v1");
   const callbacks = {

@@ -3,7 +3,6 @@ import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-cat
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { preparedRequestSuffix } from "../provider-options.js";
-import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
   isOpenAIGpt6Model,
@@ -14,6 +13,7 @@ import {
   resolveOpenAIRequestReasoning,
 } from "../providers/openai-request-reasoning.js";
 import { resolveOpenAIResponsesTextFormat } from "../providers/openai-response-format.js";
+import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { resolveOpenAIStrictToolSetting } from "../providers/openai-tool-schema.js";
@@ -250,8 +250,8 @@ export function buildOpenAIResponsesParams(
       ]),
     );
   }
-  const cacheRetention = resolveCacheRetention(options?.cacheRetention);
   const compat = getCompat(model);
+  const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options, compat);
   const promptCacheKey = compat.supportsPromptCacheKey
     ? resolvePromptCacheKey(options, cacheRetention)
     : undefined;

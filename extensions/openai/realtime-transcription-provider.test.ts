@@ -12,6 +12,8 @@ import {
   emitJson,
 } from "./realtime-transcription-provider.test-support.js";
 
+type ProfileModule = typeof import("./model-profiles/realtime-transcription.generated.js");
+const profileFixture = vi.hoisted(() => vi.fn<() => Record<string, unknown> | undefined>());
 const { FakeWebSocket, providerAuthMocks, ssrfMocks } = await vi.hoisted(async () => {
   const { createTranscriptionMockWebSocket } =
     await import("./realtime-transcription-socket.test-support.js");
@@ -25,6 +27,16 @@ const { FakeWebSocket, providerAuthMocks, ssrfMocks } = await vi.hoisted(async (
     },
     ssrfMocks: {
       fetchWithSsrFGuard: vi.fn(),
+    },
+  };
+});
+
+vi.mock("./model-profiles/realtime-transcription.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<ProfileModule>();
+  return {
+    ...actual,
+    get OPENAI_REALTIME_TRANSCRIPTION_DEFAULTS() {
+      return profileFixture() ?? actual.OPENAI_REALTIME_TRANSCRIPTION_DEFAULTS;
     },
   };
 });
@@ -110,6 +122,7 @@ function createSecret(
 describe("buildOpenAIRealtimeTranscriptionProvider", () => {
   beforeEach(() => {
     FakeWebSocket.instances = [];
+    profileFixture.mockReset();
     providerAuthMocks.isProviderAuthProfileConfigured.mockReset();
     providerAuthMocks.isProviderAuthProfileConfiguredAsync.mockReset();
     providerAuthMocks.resolveProviderAuthProfileApiKey.mockReset();
@@ -119,8 +132,195 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
 
   afterEach(() => {
     socketHarness.close();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
+
+  it.each([
+    {
+      label: "defaults",
+      openai: {},
+      transcription: { model: "gpt-4o-transcribe" },
+      threshold: 0.5,
+      silence: 800,
+    },
+    {
+      label: "zero VAD overrides and explicit model and hints",
+      openai: {
+        model: " gpt-4o-mini-transcribe ",
+        sttModel: "whisper-1",
+        language: " de ",
+        prompt: " OpenClaw ",
+        vadThreshold: 0,
+        silenceDurationMs: 0,
+        prefixPaddingMs: 0,
+      },
+      transcription: { model: "gpt-4o-mini-transcribe", language: "de", prompt: "OpenClaw" },
+      threshold: 0,
+      silence: 0,
+    },
+    {
+      label: "legacy model, blank hints and invalid VAD overrides",
+      openai: {
+        model: " ",
+        sttModel: "whisper-1",
+        language: "",
+        prompt: " ",
+        vadThreshold: 1.1,
+        silenceDurationMs: 0.5,
+      },
+      transcription: { model: "whisper-1" },
+      threshold: 0.5,
+      silence: 800,
+    },
+  ])("sends $label to client_secrets and session.update", async (scenario) => {
+    const { openai, transcription, threshold, silence } = scenario;
+    const resolveHeaders = vi.spyOn(openAIRealtimeHost, "resolveProviderRequestHeaders");
+    const createTransport = vi.spyOn(
+      openAIRealtimeHost,
+      "createRealtimeTranscriptionWebSocketSession",
+    );
+    providerAuthMocks.resolveProviderAuthProfileApiKey.mockResolvedValue("test-profile-key");
+    const release = vi.fn();
+    ssrfMocks.fetchWithSsrFGuard.mockResolvedValue({
+      response: Response.json({ value: "test-session-key" }),
+      release,
+    });
+    const provider = buildOpenAIRealtimeTranscriptionProvider();
+    expect(provider).toMatchObject({
+      id: "openai",
+      aliases: ["openai-realtime"],
+      defaultModel: "gpt-4o-transcribe",
+    });
+    const rawConfig = { providers: { openai } };
+    const providerConfig = provider.resolveConfig?.({ cfg: {}, rawConfig }) ?? rawConfig;
+    const socket = await connectFakeSession(provider.createSession({ providerConfig }));
+    const session = {
+      type: "transcription",
+      audio: {
+        input: {
+          format: { type: "audio/pcmu" },
+          transcription,
+          turn_detection: {
+            type: "server_vad",
+            threshold,
+            prefix_padding_ms: 300,
+            silence_duration_ms: silence,
+          },
+        },
+      },
+    };
+    expect(mockCallArg(ssrfMocks.fetchWithSsrFGuard)).toMatchObject({
+      url: "https://api.openai.com/v1/realtime/client_secrets",
+      init: { method: "POST", body: JSON.stringify({ session }) },
+    });
+    expect(release).toHaveBeenCalledOnce();
+    expect(createTransport).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ providerId: "openai" }),
+    );
+    expect(resolveHeaders).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        provider: "openai",
+        capability: "audio",
+        transport: "http",
+        baseUrl: "https://api.openai.com/v1/realtime/client_secrets",
+      }),
+    );
+    expect(resolveHeaders).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        provider: "openai",
+        capability: "audio",
+        transport: "websocket",
+        baseUrl: "wss://api.openai.com/v1/realtime?intent=transcription",
+      }),
+    );
+    expect(socket.url).toBe("wss://api.openai.com/v1/realtime?intent=transcription");
+    expect(socket.sent).toEqual([JSON.stringify({ type: "session.update", session })]);
+    expect(parseSent(socket)).toEqual([{ type: "session.update", session }]);
+  });
+
+  it("forwards PCMU unchanged and skips the final commit below 100 ms", async () => {
+    const { session, socket } = await connectSession();
+    const audio = Buffer.alloc(799, 0xff);
+    session.sendAudio(audio);
+    session.close();
+
+    expect(parseSent(socket).slice(1)).toEqual([
+      { type: "input_audio_buffer.append", audio: audio.toString("base64") },
+    ]);
+    expect(socket.closed).toBe(true);
+  });
+
+  it.each([
+    { tailBytes: 799, acknowledged: false },
+    { tailBytes: 800, acknowledged: false },
+    { tailBytes: 799, acknowledged: true },
+    { tailBytes: 800, acknowledged: true },
+  ])(
+    "times a $tailBytes-byte PCMU tail (VAD acknowledged: $acknowledged)",
+    async ({ tailBytes, acknowledged }) => {
+      profileFixture.mockReturnValueOnce({
+        inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
+        segmentation: {
+          mode: "server-vad",
+          threshold: 0.25,
+          prefixPaddingMs: 125,
+          silenceDurationMs: 450,
+        },
+      });
+      const { session, socket, onError, transcripts } = await connectSession();
+      expect(parseSent(socket)[0]).toMatchObject({
+        session: {
+          audio: {
+            input: {
+              format: { type: "audio/pcmu" },
+              turn_detection: {
+                type: "server_vad",
+                threshold: 0.25,
+                prefix_padding_ms: 125,
+                silence_duration_ms: 450,
+              },
+            },
+          },
+        },
+      });
+      const firstAudio = Buffer.alloc(800, 0xfe);
+      const tailAudio = Buffer.alloc(tailBytes, 0xff);
+      session.sendAudio(firstAudio);
+      session.sendAudio(tailAudio);
+      emitJson(socket, {
+        type: "input_audio_buffer.speech_stopped",
+        item_id: "first",
+        audio_end_ms: 100,
+      });
+      if (acknowledged) {
+        emitCommitted(socket, "first", null);
+        emitCompleted(socket, "first", "first words");
+      }
+      session.close();
+      expect(parseSent(socket).slice(1)).toEqual([
+        { type: "input_audio_buffer.append", audio: firstAudio.toString("base64") },
+        { type: "input_audio_buffer.append", audio: tailAudio.toString("base64") },
+        ...(tailBytes === 800 ? [{ type: "input_audio_buffer.commit" }] : []),
+      ]);
+      expect(socket.closed).toBe(acknowledged && tailBytes === 799);
+      if (!acknowledged) {
+        emitCommitted(socket, "first", null);
+        emitCompleted(socket, "first", "first words");
+      }
+      if (tailBytes === 800) {
+        emitCommitted(socket, "tail", "first");
+        emitCompleted(socket, "tail", "tail words");
+      }
+      expect(transcripts).toEqual(
+        tailBytes === 800 ? ["first words", "tail words"] : ["first words"],
+      );
+      expect(socket.closed).toBe(true);
+      expect(onError).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves explicit zero-valued VAD settings", () => {
     const provider = buildOpenAIRealtimeTranscriptionProvider();

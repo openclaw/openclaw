@@ -285,8 +285,11 @@ merging a nested value such as voice settings.
     For asynchronous provider jobs, `pollProviderOperation` from
     `openclaw/plugin-sdk/provider-http` shares the bounded polling loop while
     the plugin supplies its request, completion/failure checks, and wait function.
-    `pollProviderOperationJson` adds the standard HTTP JSON transport.
-    Keep vendor authentication and deadline scope in the provider adapter.
+    Pass the operation `deadline` to keep polling until it expires; `maxAttempts`
+    is the fallback when there is no finite deadline.
+    `pollProviderOperationJson` adds the standard HTTP JSON transport and forwards
+    its deadline automatically. Keep vendor authentication and deadline scope
+    in the provider adapter.
 
     Reuse `createProviderOperationTimeoutError(deadline)` when a custom body
     reader exhausts that same deadline. It preserves the operation label and

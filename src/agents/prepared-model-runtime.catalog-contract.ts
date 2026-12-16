@@ -61,6 +61,7 @@ export type PreparedModelRuntimeCatalogAccessParams = {
   agentFacts: PreparedModelRuntimeAgentFacts;
   nativeConfigFingerprint: string;
   retainNativeInventory?: boolean;
+  initialConfiguredCatalog?: ModelCatalogSnapshot;
   catalogFacts: PreparedModelRuntimeCatalogFacts;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   isCurrent: () => boolean;

@@ -7,6 +7,7 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
+import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
@@ -15,7 +16,10 @@ import {
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
@@ -44,13 +48,13 @@ export function resolveReplyScheduledToolPolicy(
   });
 }
 
-export function resolveModelFallbackOptions(
+export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
-  const modelFallbackAvailability = resolveModelFallbackAvailability({
+  return resolveModelFallbackAvailability({
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
@@ -74,6 +78,26 @@ export function resolveModelFallbackOptions(
           subagentSpawnLineage: run.subagentSpawnLineage,
         }),
   });
+}
+
+export function resolveModelFallbackOptions(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+) {
+  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
+  if (
+    modelFallbackAvailability.kind === "disabled_by_model_override" &&
+    run.modelOverrideSource === "user" &&
+    // A parent can pin a different model on a visible child. Only a direct chat
+    // turn can use the chat picker's backups for that otherwise strict pin.
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+  ) {
+    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
+    if (models.length > 0) {
+      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
+    }
+  }
   return {
     cfg: config,
     provider: run.provider,

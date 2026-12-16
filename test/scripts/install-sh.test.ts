@@ -3863,23 +3863,45 @@ CLI
       test -s prepared || { echo "skipped confirmed stopped Gateway"; exit 1; }
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       mv matching-profile.json service-env.json
-      rm "$release/src/update/git-reinstall.ts"
-      mkdir -p "$release/dist"
-      touch "$release/dist/index.js"
-      cp linked/dist/entry.js "$release/dist/entry.js"
-      printf '{"commit":"%s"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
-      rm prepared "$prefix/releases/.trial"
-      ln -sfn "$PWD/linked" "$GIT_DIR"
-      EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > fallback.log || { cat fallback.log; exit 1; }
-      grep -Fxq "$release/dist/entry.js update" runtime-calls || { cat fallback.log; exit 1; }
-      test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
-      grep -Fq "Skipping gateway health check" fallback.log
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).not.toContain("accepted absent launcher");
     expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
     expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
     expect(result.stdout).not.toContain("lost service allowed publication");
+  });
+
+  it("reinstalls with the saved LaunchAgent runtime when the release lacks the update helper", () => {
+    const result = runInstallShell(`
+      ${stoppedGitSetup}
+      ${legacyGitCheckout}
+      ${savedGitProfile}
+      (cd "$project"; OPENCLAW_STATE_DIR="$HOME/service state" node --import tsx/esm --input-type=module -e '
+        import { execFileSync } from "node:child_process";
+        import { statSync } from "node:fs";
+        import { importConfigMachineState } from "./src/state/config-machine-state-write.ts";
+        import { closeOpenClawStateDatabase } from "./src/state/openclaw-state-db.ts";
+        const checkout = process.argv[1];
+        const gitDir = execFileSync("git", ["-C", checkout, "rev-parse", "--absolute-git-dir"], {encoding:"utf8"}).trimEnd();
+        const id = statSync(gitDir, {bigint:true});
+        const key = "update.gitCheckout";
+        try {
+          if (!importConfigMachineState([[key, {checkout, inode:String(id.ino), created:String(id.birthtimeNs)}]]).imported.includes(key)) process.exitCode = 1;
+        } finally {
+          closeOpenClawStateDatabase();
+        }
+      ' "$HOME/linked") || exit 1
+      rm "$release/src/update/git-reinstall.ts"
+      mkdir -p "$release/dist"
+      touch "$release/dist/index.js"
+      cp linked/dist/entry.js "$release/dist/entry.js"
+      printf '{"commit":"%s"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
+      EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > fallback.log || { cat fallback.log; exit 1; }
+      grep -Fxq "$release/dist/entry.js update" runtime-calls || { cat fallback.log; exit 1; }
+      test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
+      grep -Fq "Skipping gateway health check" fallback.log
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("validates stopped Gateway launchers, pending builds and legacy releases", () => {

@@ -29,7 +29,6 @@ import * as nodeSqlite from "./node-sqlite.js";
 import { compareValidSemver } from "./semver.js";
 import { readSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
-import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import { planAgentDatabaseMigration } from "./state-migrations.agent-database-plan.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
@@ -123,7 +122,8 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(plan.pending).toBe(alwaysWork.length > 0 ? "work" : "none");
   expect(plan.discovery).toEqual({ discovery: "none", "misplaced-copies": "none" });
   expect(Object.entries(conditions).filter(([, answer]) => answer !== "none")).toEqual(alwaysWork);
-  expect(Object.keys(conditions)).toHaveLength(18);
+  // Automatic plans never check integrity; only a checked Doctor plan adds that condition.
+  expect(Object.keys(conditions)).toHaveLength(17);
   if (alwaysWork.length === 0) {
     const reported: string[][] = [];
     const report = (targets: readonly { path: string }[]) =>
@@ -245,18 +245,6 @@ const guards: Array<{
       sql(f.databasePath, "SELECT count(*) FROM sqlite_schema WHERE name = ?", dropped),
   },
   {
-    condition: "integrity",
-    create: (f) => {
-      const key = String(sql(f.databasePath, "SELECT session_key FROM session_nodes"));
-      const index = String(
-        sql(f.databasePath, `${firstIndex} AND sql LIKE '%(session_key)%' ORDER BY name`),
-      );
-      corruptSqliteIndexKey(f.databasePath, index, key, `${key.slice(0, -1)}~`);
-    },
-    repaired: (f) =>
-      sql(f.databasePath, "SELECT integrity_check = 'ok' FROM pragma_integrity_check"),
-  },
-  {
     condition: "schema-additive",
     create: (f) => sql(f.databasePath, "DROP TABLE session_reactions"),
     repaired: (f) =>
@@ -300,7 +288,7 @@ const guards: Array<{
 
 const unread = new Set(
   alwaysWork.length > 0
-    ? ["transcript-archives", "archive-files", "integrity", ...alwaysWork.map(([c]) => c)]
+    ? ["transcript-archives", "archive-files", ...alwaysWork.map(([c]) => c)]
     : [],
 );
 it.each(guards.filter((guard) => !unread.has(guard.condition)))(

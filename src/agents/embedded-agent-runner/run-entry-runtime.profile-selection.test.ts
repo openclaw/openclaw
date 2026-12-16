@@ -17,6 +17,38 @@ describe("central candidate planner profile selection", () => {
     expect(result.preparedModelProfile).toBeDefined();
     expect(result.preparedModelProfile?.modelProfile.resolved.selection.source).toBe("class");
   });
+
+  it("uses the refreshed total without displacing the exact model profile", async () => {
+    const target = { provider: "zai", model: "glm-5.2" };
+    const row = { provider: target.provider, id: target.model, contextWindow: 128_000 };
+    const input = { cfg: {}, requested: target, agentId: "main" };
+    const plan = createRunEntryCandidatePlanner({ ...input, thinking: { catalog: [row] } });
+    const initial = await plan(target.provider, target.model, "openclaw");
+    expect(initial.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+      profileId: "openclaw/zai-glm-5-2",
+      selection: { source: "model" },
+    });
+    expect(initial.preparedModelProfile?.modelProfile.resolved.context).not.toHaveProperty(
+      "modelSizeClass",
+    );
+    const refresh = createRunEntryCandidatePlanner({
+      ...input,
+      thinking: {
+        catalog: [row],
+        pinnedLevel: "high",
+        preparedModelProfile: initial.preparedModelProfile,
+        loadCatalog: async () => [{ ...row, parameterCount: 20_000_000_001 }],
+      },
+    });
+    const next = await refresh(target.provider, target.model, "openclaw");
+    expect(next.preparedModelProfile).not.toBe(initial.preparedModelProfile);
+    expect(next.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+      profileId: "openclaw/zai-glm-5-2",
+      selection: { source: "model" },
+      context: { modelSizeClass: "medium" },
+    });
+  });
+
   it("honors configured selection and reuses the unchanged prepared profile", async () => {
     const plan = planner({ agents: { defaults: { modelProfile: "openclaw/base" } } });
     const first = await plan(requested.provider, requested.model, "openclaw");
