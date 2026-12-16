@@ -1,7 +1,5 @@
-import fs from "node:fs/promises";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assert, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import {
   deleteSessionEntryLifecycle,
   persistSessionTranscriptTurn,
@@ -12,33 +10,12 @@ import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
-import { loadSessionCostSummariesFromCache } from "./session-cost-usage-cache-runtime.js";
-import {
-  acquireUsageLock,
-  createUsageCacheWrite as rollup,
-  createUsagePartitionWrites as partitions,
-} from "./session-cost-usage-cache.fixtures.test-support.js";
-import { readSessionCostUsageRollupRows as readRows } from "./session-cost-usage-cache.test-support.js";
-import {
-  createUsageTranscriptEntry,
-  overviewRows,
-} from "./session-cost-usage-fixtures.test-support.js";
-import {
-  LEGACY_USAGE_COST_PARTITION_SCOPE,
-  USAGE_COST_PARTITION_SCOPE,
-  usageCostPartitionKey,
-} from "./session-cost-usage-partitions.js";
-import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
-import {
-  observeUsageWorkerReads,
-  withUsageWorkerPreload,
-} from "./session-cost-usage-worker-io.test-support.js";
-import {
-  discoverAllSessions,
-  loadSessionCostSummary,
-  loadSessionUsageOverviewFromCache,
-} from "./session-cost-usage.js";
+import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
+
+const SOURCE_FACTS = `SELECT s.session_id, s.applied_seq, s.agent_id, s.created_actor_type,
+    s.created_actor_id, s.private, s.family_key,
+    (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq
+  FROM session_usage_sources s ORDER BY s.session_id`;
 
 it("keeps each usage source's applied seq and session facts, and fills stores written before them", async () => {
   await withOpenClawTestState({ label: "usage-source-facts" }, async (state) => {

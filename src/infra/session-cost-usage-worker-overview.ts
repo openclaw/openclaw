@@ -670,6 +670,7 @@ export async function projectUsageCostQuartersInWorker(params: {
       const current = local.size ? readChecked(db) : overviewRead;
       let index = 0;
       let loaded = new Map<string, SessionUsageSourceRowsEntry>();
+      let windowDeferred = new Set<string>();
       let through = 0;
       for (const family of families) {
         params.throwIfCancelled();
@@ -682,12 +683,19 @@ export async function projectUsageCostQuartersInWorker(params: {
             const windowKeys = paths
               .slice(index, through)
               .filter((key): key is string => key !== undefined);
+            windowDeferred = new Set<string>();
             loaded = readSessionUsageSourceRowsInDatabase(db, {
               rollupKeys: windowKeys,
               pricingFingerprint: operation.pricingFingerprint,
               startMs: operation.startMs,
               endMs: operation.endMs,
               includeUntimestamped: operation.includeUntimestamped,
+              budget: {
+                remainingBytes: USAGE_CACHE_READ_BYTES,
+                deferredPaths: windowDeferred,
+                deferredMetadata: new Map(),
+              },
+              throwIfCancelled: params.throwIfCancelled,
             });
             for (const entry of loaded.values()) {
               counts.refreshedAt = Math.max(counts.refreshedAt, entry.facts.scannedAt);
@@ -706,6 +714,11 @@ export async function projectUsageCostQuartersInWorker(params: {
                 };
           const sourceEntry = key === undefined ? undefined : loaded.get(key);
           index++;
+          if (key !== undefined && windowDeferred.has(key)) {
+            incomplete = true;
+            counts.deferred += 1;
+            continue;
+          }
           if (key === undefined || !sourceEntry || !file) {
             incomplete = true;
             counts.pending += 1;

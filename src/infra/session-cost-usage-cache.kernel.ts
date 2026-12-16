@@ -387,7 +387,7 @@ function isRetiredSessionCostUsageCacheEntry(
 
 export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConnection): boolean {
   const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
-  const sqlite = !isPostgresSqlConnection(db);
+  const sqlite = !isPostgresSqlConnection(db) && hasSessionUsageTables(db);
   return (
     executeSqliteQuerySync(
       db,
@@ -401,7 +401,7 @@ export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConne
 }
 
 export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
-  const sqlite = !isPostgresSqlConnection(db);
+  const sqlite = !isPostgresSqlConnection(db) && hasSessionUsageTables(db);
   return withSqliteDatabaseWriteScope(db, [], () => {
     executeSqliteQuerySync(
       db,

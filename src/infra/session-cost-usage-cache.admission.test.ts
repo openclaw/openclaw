@@ -41,11 +41,11 @@ import {
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
 import {
   loadSessionCostSummariesFromCache,
-  refreshCostUsageCacheForAgent as refreshUsage,
-} from "./session-cost-usage-aggregation.js";
-import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
+  requestCostUsageCacheRefresh,
+} from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
   createUsageCacheWrite as rollupRow,

@@ -28,7 +28,7 @@ import {
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
-import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
+import { USAGE_CACHE_READ_BYTES, UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import {
   readUsageLatencyInDatabase,
@@ -44,6 +44,7 @@ import {
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceCheckpointsByPrefixInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
+  readSessionUsageSourceFactsInDatabase,
   readSessionUsageSourceRowsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
@@ -66,7 +67,6 @@ import {
   encodeUsageCostRollupFacts,
   type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
-  USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_VERSION,
   USAGE_COST_UNPRICED_FINGERPRINT,
   type UsageCostRollupEntry,
@@ -412,7 +412,9 @@ export async function executeUsageCostWorker(
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
   const [quarterGaps, sourceUpdates, sqliteCheckpoints] = await readCacheOrEmpty(
     (db) => {
-      const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db, gapIds);
+      const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db, gapIds, {
+        includeFacts: gapIds !== undefined,
+      });
       if (checkpoints !== undefined) {
         const updates = new Map<string, number>();
         for (const [key, cp] of checkpoints) {
@@ -474,7 +476,7 @@ export async function executeUsageCostWorker(
             cp.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT) &&
           cp.checkpointMtimeMs === source.mtimeMs &&
           (cp.checkpointGeneration ?? null) === (source.generation ?? null) &&
-          USAGE_COST_ROLLUP_FACTS_PREFIXES.some((prefix) => cp.rollupFacts?.startsWith(prefix)) &&
+          cp.factsValid &&
           (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
         ) {
           currentSqlite.add(key);
@@ -717,9 +719,20 @@ export async function executeUsageCostWorker(
     }
     const row = sqliteCheckpoints !== undefined ? undefined : await readMetadata(filePath);
     const sqliteCheckpoint = sqliteCheckpoints?.get(filePath);
+    const sqliteFactsText =
+      sqliteCheckpoint === undefined
+        ? null
+        : sqliteCheckpoint.rollupFacts !== null
+          ? sqliteCheckpoint.rollupFacts
+          : sqliteCheckpoint.factsValid
+            ? await readCacheOrEmpty(
+                (db) => readSessionUsageSourceFactsInDatabase(db, filePath),
+                () => null,
+              )
+            : null;
     const sqliteFacts = sqliteCheckpoint
       ? decodeUsageCostRollupFacts(
-          sqliteCheckpoint.rollupFacts,
+          sqliteFactsText,
           sqliteCheckpoint.updatedAt,
           operation.pricingFingerprint,
         )
@@ -828,6 +841,12 @@ export async function executeUsageCostWorker(
             rollupKeys: [key],
             pricingFingerprint: operation.pricingFingerprint,
             includeUntimestamped: true,
+            budget: {
+              remainingBytes: USAGE_CACHE_READ_BYTES,
+              deferredPaths: new Set(),
+              deferredMetadata: new Map(),
+            },
+            throwIfCancelled: checkProgress,
           }),
         () => new Map(),
       );
@@ -844,7 +863,7 @@ export async function executeUsageCostWorker(
       }
       return {
         version: USAGE_COST_ROLLUP_VERSION,
-        pricingFingerprint: operation.pricingFingerprint,
+        pricingFingerprint: sourceEntry.facts.pricingFingerprint,
         scannedAt: sourceEntry.facts.scannedAt,
         parsedRecords: 0,
         countedRecords: 0,

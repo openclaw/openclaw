@@ -861,12 +861,14 @@ export type SessionUsageSourceCheckpoint = {
   checkpointGeneration: string | null;
   appliedSeq: number | null;
   timed: number | null;
+  factsValid: boolean;
   rollupFacts: string | null;
 };
 
 export function readSessionUsageSourceCheckpointsInDatabase(
   db: EngineConnection,
   rollupKeys?: readonly string[],
+  options?: { includeFacts?: boolean },
 ): Map<string, SessionUsageSourceCheckpoint> | undefined {
   if (
     isPostgresSqlConnection(db) ||
@@ -879,6 +881,7 @@ export function readSessionUsageSourceCheckpointsInDatabase(
   const map = new Map<string, SessionUsageSourceCheckpoint>();
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
   const withAppliedSeq = tableHasColumn(db, "session_usage_sources", "applied_seq");
+  const includeFacts = options?.includeFacts !== false;
   const selectCheckpoints = (keys?: readonly string[]) =>
     kysely
       .selectFrom("session_usage_sources")
@@ -889,9 +892,26 @@ export function readSessionUsageSourceCheckpointsInDatabase(
         "checkpoint_mtime_ms",
         "checkpoint_generation",
         "timed",
-        "rollup_facts",
       ])
-      .select((eb) => (withAppliedSeq ? eb.ref("applied_seq") : eb.val(null)).as("applied_seq"))
+      .select((eb) => [
+        (withAppliedSeq ? eb.ref("applied_seq") : eb.val(null)).as("applied_seq"),
+        (includeFacts ? eb.ref("rollup_facts") : eb.val(null)).as("rollup_facts"),
+        eb
+          .case()
+          .when(
+            eb.fn<string>("substr", [
+              "rollup_facts",
+              eb.val(1),
+              eb.val(USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length),
+            ]),
+            "in",
+            [...USAGE_COST_ROLLUP_FACTS_PREFIXES],
+          )
+          .then(eb.val(1))
+          .else(eb.val(0))
+          .end()
+          .as("facts_valid"),
+      ])
       .$if(keys !== undefined, (q) => q.where("rollup_key", "in", keys!));
   const collect = (keys?: readonly string[]) => {
     for (const row of iterateSqliteQuerySync(db, selectCheckpoints(keys))) {
@@ -903,6 +923,7 @@ export function readSessionUsageSourceCheckpointsInDatabase(
         checkpointGeneration: row.checkpoint_generation,
         appliedSeq: row.applied_seq,
         timed: row.timed,
+        factsValid: row.facts_valid === 1,
         rollupFacts: row.rollup_facts,
       });
     }
@@ -915,6 +936,28 @@ export function readSessionUsageSourceCheckpointsInDatabase(
     }
   }
   return map;
+}
+
+export function readSessionUsageSourceFactsInDatabase(
+  db: EngineConnection,
+  rollupKey: string,
+): string | null {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts")
+  ) {
+    return null;
+  }
+  return (
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<UsageTablesDatabase>(db)
+        .selectFrom("session_usage_sources")
+        .select("rollup_facts")
+        .where("rollup_key", "=", rollupKey),
+    ).rows[0]?.rollup_facts ?? null
+  );
 }
 
 export function readSessionUsageSourceCheckpointsByPrefixInDatabase(
@@ -955,6 +998,7 @@ export function readSessionUsageSourceCheckpointsByPrefixInDatabase(
       checkpointGeneration: row.checkpoint_generation,
       appliedSeq: row.applied_seq,
       timed: row.timed,
+      factsValid: row.rollup_facts !== null,
       rollupFacts: row.rollup_facts,
     });
   }

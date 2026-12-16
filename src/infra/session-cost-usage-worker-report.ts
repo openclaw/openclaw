@@ -241,20 +241,13 @@ export async function readUsageCostReportEntry(params: {
         }
       }
     }
-    const calendar = createUsageCalendar(params.dayBucket);
     if (
-      Object.values(rollup.buckets).every((bucket) => {
-        const first = bucket.firstTimestampMs ?? bucket.timestampMs;
-        const last = bucket.lastTimestampMs ?? bucket.timestampMs;
-        if ((bucket.lastTimestampMs ?? bucket.timestampMs + USAGE_COST_QUARTER_MS - 1) > endMs) {
-          return false;
-        }
-        if (first === last) {
-          return true;
-        }
-        const from = calendar.at(first);
-        const to = calendar.at(last);
-        return from.date === to.date && from.offset === to.offset;
+      areRollupBucketsAlignedToRange({
+        buckets: rollup.buckets,
+        startMs: params.startMs,
+        endMs: params.endMs,
+        includeUntimestamped: true,
+        dayBucket: params.dayBucket,
       })
     ) {
       return { ...cached, rollup };
