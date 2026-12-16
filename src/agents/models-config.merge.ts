@@ -280,7 +280,26 @@ export function mergeProviderModels(
       continue;
     }
     seen.add(id);
-    mergedModels.push(implicitModel);
+    // A provider override can move even an unlisted row. Keep its tool restrictions,
+    // but never classify the new server's model from the old server's size or family.
+    if (
+      (implicitModel.parameterCount !== undefined || implicitModel.family !== undefined) &&
+      !modelTransportRoutesMatch(
+        {
+          api: implicitModel.api ?? implicit?.api,
+          baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
+        },
+        {
+          api: implicitModel.api ?? mergedProvider.api,
+          baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
+        },
+      )
+    ) {
+      const { parameterCount: _count, family: _family, ...inventory } = implicitModel;
+      mergedModels.push(inventory);
+    } else {
+      mergedModels.push(implicitModel);
+    }
   }
 
   return {
@@ -419,6 +438,8 @@ export function modelForChangedRoute(
   declared?: ProviderConfig["models"][number],
 ) {
   const {
+    parameterCount: _count,
+    family: _family,
     thinkingLevelMap: _map,
     catalogReasoningEfforts: _efforts,
     compat: _compat,
@@ -427,6 +448,8 @@ export function modelForChangedRoute(
   const authored = declared && authoredModelThinking(declared);
   return {
     ...inventory,
+    ...(declared?.parameterCount !== undefined ? { parameterCount: declared.parameterCount } : {}),
+    ...(declared?.family !== undefined ? { family: declared.family } : {}),
     ...(authored?.thinkingLevelMap ? { thinkingLevelMap: authored.thinkingLevelMap } : {}),
     ...(authored?.compat ? { compat: authored.compat } : {}),
   };
