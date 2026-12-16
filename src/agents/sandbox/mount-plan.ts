@@ -34,20 +34,26 @@ export async function prepareSandboxMountPlan(
   );
 }
 
+async function execMountInspection(engine: SandboxContainerEngine, args: string[]) {
+  const deadline = AbortSignal.timeout(5_000);
+  return await execContainer(engine, args, { signal: deadline }).catch((error: unknown) => {
+    if (deadline.aborted && isAbortError(error)) {
+      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
+    }
+    throw error;
+  });
+}
+
 async function inspectSandboxMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
 }) {
-  const inspected = await execContainer(
-    params.engine,
-    [
-      "inspect",
-      "--format",
-      '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
-      params.containerName,
-    ],
-    { signal: AbortSignal.timeout(5_000) },
-  );
+  const inspected = await execMountInspection(params.engine, [
+    "inspect",
+    "--format",
+    '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
+    params.containerName,
+  ]);
   const data: unknown = JSON.parse(inspected.stdout);
   if (!isRecord(data)) {
     throw new Error("Container inspect did not return mount metadata.");
@@ -72,17 +78,12 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   params.assertCurrent?.();
   const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
-  const deadline = AbortSignal.timeout(5_000);
-  const { stdout } = await execContainer(
-    params.engine,
-    ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
-    { signal: deadline },
-  ).catch((error: unknown) => {
-    if (deadline.aborted && isAbortError(error)) {
-      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
-    }
-    throw error;
-  });
+  const { stdout } = await execMountInspection(params.engine, [
+    "exec",
+    params.containerName,
+    "cat",
+    "/proc/self/mountinfo",
+  ]);
   const entries = new Map<string, ContainerMountInfo>();
   for (const line of stdout.split("\n")) {
     if (!line) {
@@ -232,11 +233,12 @@ export async function sandboxContainerShowsWorkspacePaths(params: {
   assertCurrent: () => void;
 }): Promise<boolean> {
   params.assertCurrent();
-  const identity = await execContainer(
-    params.engine,
-    ["inspect", "-f", "{{.Id}} {{.State.Running}} {{.State.Paused}}", params.containerName],
-    { signal: AbortSignal.timeout(5_000) },
-  );
+  const identity = await execMountInspection(params.engine, [
+    "inspect",
+    "-f",
+    "{{.Id}} {{.State.Running}} {{.State.Paused}}",
+    params.containerName,
+  ]);
   params.assertCurrent();
   const [id, running, paused] = identity.stdout.trim().split(/\s+/u);
   if (

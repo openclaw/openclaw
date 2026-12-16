@@ -319,24 +319,47 @@ describe("managed mount plan", () => {
   });
 });
 
-it("distinguishes a mount-table timeout from an unrelated command abort", async () => {
+it.each([
+  {
+    name: "mount-table",
+    run: () => resolveSandboxContainerOnlyMounts({ engine, containerName: "fixture", mounts: [] }),
+  },
+  {
+    name: "container metadata",
+    run: () => resolveSandboxContainerOnlyMounts({ engine, containerName: "fixture" }),
+  },
+  {
+    name: "container identity",
+    run: () =>
+      sandboxContainerShowsWorkspacePaths({
+        engine,
+        containerName: "fixture",
+        workspaceDir: "/workspace",
+        containerRoot: "/workspace",
+        targets: [],
+        assertCurrent() {},
+      }),
+  },
+])("distinguishes a $name timeout from an unrelated command abort", async ({ run }) => {
   const deadline = new AbortController();
   using timeout = vi.spyOn(AbortSignal, "timeout");
   timeout.mockReturnValueOnce(deadline.signal);
   const aborted = new DOMException("Aborted", "AbortError");
+  const engineFailure = new Error("container engine unavailable");
   vi.mocked(execContainer)
     .mockImplementationOnce(async (_engine, _args, opts) => {
       expect(opts?.signal).toBe(deadline.signal);
       deadline.abort();
       throw aborted;
     })
-    .mockRejectedValueOnce(aborted);
-  const params = { engine, containerName: "fixture", mounts: [] };
-  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toMatchObject({
+    .mockRejectedValueOnce(aborted)
+    .mockRejectedValueOnce(engineFailure);
+  await expect(run()).rejects.toMatchObject({
     message: "Sandbox container mount inspection timed out.",
     cause: aborted,
   });
-  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toBe(aborted);
+  await expect(run()).rejects.toBe(aborted);
+  await expect(run()).rejects.toBe(engineFailure);
 });
 
 describe("retained mount identity", () => {
