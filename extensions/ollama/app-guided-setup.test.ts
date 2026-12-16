@@ -278,7 +278,7 @@ describe("Ollama Cloud API key setup", () => {
         opts: { ollamaCloudApiKey: "custom-endpoint-key" },
       }),
     );
-    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m3" });
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m2.7" });
     expect(recommendedStarter).not.toHaveBeenCalled();
   });
 
