@@ -131,11 +131,13 @@ describeLive("cron tool allowlists through live harnesses", () => {
           for (const cap of ["", "read", "group:fs", "r*", "bash"]) {
             // The random contents never appear in the prompt or a previous run.
             const marker = `CRON_FILE_${randomUUID()}`;
-            const file = path.join(workspace, `probe-${randomUUID()}.txt`);
+            // Exec starts in the probe workspace. Do not make the model transcribe a random temp path.
+            const name = cap === "bash" ? "cron-exec-probe.txt" : `probe-${randomUUID()}.txt`;
+            const file = path.join(workspace, name);
             await fs.writeFile(file, `${marker}\n`);
             const instruction =
               cap === "bash"
-                ? `Use the exec tool to run cat ${JSON.stringify(file)}.`
+                ? `Use the exec tool to run cat ${JSON.stringify(name)}.`
                 : `Use the read tool to read ${JSON.stringify(file)}.`;
             const updated = (await cliJson(instance, [
               "cron",
