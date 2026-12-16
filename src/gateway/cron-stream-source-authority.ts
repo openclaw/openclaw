@@ -1,7 +1,10 @@
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import type { RestoredGatewayOperatorAuthority } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -38,8 +41,15 @@ export async function prepareCronStreamSourceAuthority(params: {
   };
   try {
     const context = params.resolveGatewayContext?.();
-    if (!snapshot || !context) {
+    if (!snapshot) {
       throw new Error("Native stream source is missing; re-enable it from an authenticated turn.");
+    }
+    if (!context) {
+      // The resolver returns undefined while the Gateway context is not published yet
+      // (startup) or is being replaced. That is retryable, not a revoked authority, so
+      // route it through the same backoff as GatewayOperatorAccessUnavailableError
+      // instead of stopping the stream for good.
+      throw new GatewayOperatorAccessUnavailableError();
     }
     const assertCurrent = () => {
       params.assertCurrent();

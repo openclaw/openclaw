@@ -650,3 +650,73 @@ it("refuses OCID recovery without the original private process source", async ()
     expect.any(String),
   );
 });
+
+it("retries a native stream whose Gateway context is not published yet instead of revoking it", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const original = { pluginId: "stream-access", grantId: "original-stream-grant" };
+    const controller = new AbortController();
+    const grant = {
+      grantId: original.grantId,
+      signal: controller.signal,
+      assertCurrent: () => controller.signal.throwIfAborted(),
+    };
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(createPluginRecord({ id: original.pluginId }));
+    registry.gatewayAccessPolicies.push({
+      pluginId: original.pluginId,
+      source: "fixture",
+      policy: { authorize: () => grant },
+    });
+    const previous = captureActivePluginRegistrySnapshot();
+    stageActivePluginRegistry(registry, null, "default");
+    const context = createContext();
+    const cron = createCron(path.join(stateDir, "cron", "jobs.json"));
+    context.cron = cron;
+    context.resolveGatewayContext = () => context;
+    const clock = createGatewaySchedulerClock(Date.now());
+    // The resolver returns undefined until the Gateway publishes its context, exactly as
+    // it does during startup or while the instance is being replaced.
+    let contextPublished = false;
+    const fixture = createCronStreamWatcherFixture({
+      resolveGatewayContext: () => (contextPublished ? context : undefined),
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+    try {
+      const profile = ensureProfileForEmail("stream-operator@example.test");
+      const captured = await recoveryFixture(stateDir, profile.id, {
+        context,
+        device: pairedOperator(),
+        gatewayAccessGrant: original,
+      });
+      const created: CronStoredJob = await cron.add(job(), {
+        operatorSource: source(captured.snapshot),
+        streamOperatorSource: captured.snapshot,
+      });
+      // The start before the context is published must be retryable, not terminal.
+      await expect(fixture.watchers.start(created)).rejects.toSatisfy(
+        isOperatorAuthorityUnavailable,
+      );
+      expect(fixture.fake.spawn).not.toHaveBeenCalled();
+      expect(fixture.recordFailure).not.toHaveBeenCalled();
+      expect(cron.getJob(created.id)?.enabled).toBe(true);
+      await settle();
+      expect(fixture.watchers.inspect(created.id)).toMatchObject({
+        state: "backoff",
+        processAlive: false,
+        restartTimerPending: true,
+      });
+      // Once the context is published the scheduled retry admits the saved requester again.
+      contextPublished = true;
+      await clock.advanceTo(expectDefined(clock.armedAtMs, "context recovery retry"));
+      expect(fixture.fake.spawn).toHaveBeenCalledOnce();
+      expect(fixture.watchers.inspect(created.id)).toMatchObject({
+        state: "running",
+        processAlive: true,
+      });
+    } finally {
+      await fixture.watchers.stopAll("shutdown");
+      cron.stop();
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  });
+});
