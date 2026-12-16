@@ -52,32 +52,14 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
     import { MessagePort, workerData } from "node:worker_threads";
     // Fault 2: transient lease insertion/cleanup failures.
     const originalPrepare = DatabaseSync.prototype.prepare;
-    function prepare(sql) {
-      const statement = originalPrepare.call(this, sql);
-      if (/delete from "?agent_database_leases"?/i.test(sql)) {
-        // DELETE RETURNING uses iterate() on Bun and all() on current Node.
-        for (const method of ["all", "iterate"]) {
-          const execute = statement[method].bind(statement);
-          statement[method] = (...args) => {
-            const fault = new Int32Array(workerData.closeWedgeEnabled);
-            Atomics.add(fault, 1, 1);
-            if (Atomics.load(fault, 0) === 1) {
-              throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
-            }
-            return execute(...args);
-          };
-        }
-      }
-      return statement;
-    }
     DatabaseSync.prototype.prepare = function (sql) {
       if ([5, 6].includes(Atomics.load(new Int32Array(workerData.closeWedgeEnabled), 0)) &&
           (Atomics.load(new Int32Array(workerData.closeWedgeEnabled), 0) === 6 ||
           this.location()?.endsWith("openclaw-agent.sqlite")) && /insert into/i.test(sql)) {
-        const pages = prepare.call(this, "PRAGMA page_count").get().page_count;
+        const pages = originalPrepare.call(this, "PRAGMA page_count").get().page_count;
         this.exec("PRAGMA max_page_count=" + pages);
       }
-      const statement = prepare.call(this, sql);
+      const statement = originalPrepare.call(this, sql);
       if (/insert into|delete from "?agent_database_leases"?/i.test(sql)) {
         // DELETE RETURNING uses all() on Node or iterate() on Bun; exit-time
         // close must hit the same fault as reclamation through run().
@@ -92,7 +74,14 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
             }
             if (/delete from "?agent_database_leases"?/i.test(sql)) {
               Atomics.add(fault, 1, 1);
-              if (Atomics.load(fault, 0) === 1) {
+              const mode = Atomics.load(fault, 0);
+              // Fail only the first agent's lease. A schema trigger would prevent its peers
+              // from reopening the shared database after a worker exits.
+              if (mode === 7 && originalPrepare.call(this,
+                  "SELECT 1 FROM agent_database_leases WHERE agent_id = 'first' AND lease_id = ?").get(args[0])) {
+                throw new Error("controlled lease release failure");
+              }
+              if (mode === 1) {
                 throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
               }
             }
@@ -455,8 +444,7 @@ it("keeps a fifth worker warm when the oldest idle agent cannot release its leas
   const lease = db.prepare("SELECT lease_id FROM agent_database_leases WHERE agent_id = 'first'");
   const retained = lease.all();
   expect(retained).toHaveLength(1);
-  db.exec(`CREATE TRIGGER hold_first_lease BEFORE DELETE ON agent_database_leases
-    WHEN OLD.agent_id = 'first' BEGIN SELECT RAISE(ABORT, 'controlled lease release failure'); END`);
+  Atomics.store(faultState, 0, 7);
   try {
     await fifth.release();
     const healthy = capture(env, "fifth");
@@ -473,7 +461,7 @@ it("keeps a fifth worker warm when the oldest idle agent cannot release its leas
     await expect(retry.prepare(source)).rejects.toThrow("controlled lease release failure");
     expect(lease.all()).toEqual(retained);
   } finally {
-    db.exec("DROP TRIGGER hold_first_lease");
+    Atomics.store(faultState, 0, 0);
   }
 
   const recovered = capture(env);

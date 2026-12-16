@@ -286,6 +286,8 @@ export function createAgentDatabaseExecution(
     creatingTarget?: DatabasePathIdentity,
   ): AgentDatabaseNativeGeneration {
     discardAgentShutdownCheckpoint({ path: identity.canonicalPath });
+    const ownsGeneration = (): boolean =>
+      executions.get(pathname) === owner && generation === created;
     const created = createAgentDatabaseNativeGeneration(
       agentId,
       identity.canonicalPath,
@@ -294,7 +296,7 @@ export function createAgentDatabaseExecution(
       lifetime.state,
       assertCurrent,
       () => {
-        if (executions.get(pathname) !== owner || generation !== created || !nativeClosing) {
+        if (!ownsGeneration() || !nativeClosing) {
           throw new Error("Agent cleanup no longer owns its original execution reference");
         }
       },
@@ -304,12 +306,7 @@ export function createAgentDatabaseExecution(
         acceptedWork.reportTerminal(error);
         // Losing a shared SQLite worker invalidates its idle peers too. Drain their
         // leases through the usual close path, leaving revoked owners to the drainer.
-        if (
-          generation === created &&
-          lifetime.open &&
-          !nativeClosing &&
-          executionState.idle.has(owner)
-        ) {
+        if (ownsGeneration() && lifetime.open && !nativeClosing && executionState.idle.has(owner)) {
           void owner.closeIdle();
         }
       },
