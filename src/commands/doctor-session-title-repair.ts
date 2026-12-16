@@ -107,6 +107,7 @@ export async function repairLegacySessionTitles(params: {
               !recoveredFromProjections &&
               !entry.incognito &&
               !entry.titleFallbackReady &&
+              !entry.privateSession &&
               !isIncognitoSessionKey(sessionKey) &&
               !isSubagentSessionKey(sessionKey) &&
               !hasExplicitSessionName(entry)

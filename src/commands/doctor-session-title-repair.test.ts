@@ -181,6 +181,7 @@ it.each([
 it.each([
   ["a manual rename", { label: "Manual title" }],
   ["an incognito session", { incognito: true }],
+  ["a private session", { privateSession: true }],
 ] satisfies Array<[string, Partial<SessionEntry>]>)(
   "preserves %s during title repair",
   async (_name, mutation) => {

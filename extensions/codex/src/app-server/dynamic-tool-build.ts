@@ -238,6 +238,7 @@ export async function buildDynamicTools(
       sessionId: params.sessionId,
       runId: params.runId,
       memoryAudience: params.memoryAudience,
+      privateSession: params.privateSession === true,
       agentDir,
       preparedModelRuntime: params.preparedModelRuntime,
       cwd: input.effectiveCwd ?? input.effectiveWorkspace,
@@ -514,6 +515,8 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
+    params.privateSession === true ||
+    params.memoryAudience?.privateSession === true ||
     params.disableTools ||
     params.oneShotCliRun === true ||
     params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true

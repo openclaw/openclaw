@@ -139,6 +139,7 @@ export function sessionIngestionSourceFromCorpus(
 ): SessionIngestionSource | null {
   const sessionPath = sessionPathFromCorpus(entry);
   if (
+    entry.memoryExcluded ||
     entry.sessionKind !== "interactive" ||
     (purpose === "dreaming"
       ? entry.artifactKind !== "active-session" ||

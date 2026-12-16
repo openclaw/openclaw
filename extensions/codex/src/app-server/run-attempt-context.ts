@@ -126,6 +126,7 @@ export async function prepareCodexAttemptContext(
     }),
     channelContext: params.channelContext,
     ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
+    ...(params.privateSession ? { privateSession: true } : {}),
     sandboxed: sandbox?.enabled === true,
     readOnly:
       params.hostCapabilities.readOnly !== false ||

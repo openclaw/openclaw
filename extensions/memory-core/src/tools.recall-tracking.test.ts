@@ -75,3 +75,16 @@ it("does not block tool results on slow best-effort recall writes", async () => 
     await completion;
   }
 });
+
+it("records no recall signal from a private session", async () => {
+  const result = await createMemorySearchToolOrThrow({
+    config: {
+      agents: { entries: { main: {} } },
+      plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+    },
+    privateSession: true,
+  }).execute("recall", { query: "glacier" });
+  await vi.dynamicImportSettled();
+  expectHit(result);
+  expect(tracking.record).not.toHaveBeenCalled();
+});

@@ -438,7 +438,11 @@ function createLoadedThreadBindingManager(
           (existingValue.targetKind === "subagent") === (targetKind === "subagent")
             ? existingValue
             : undefined;
-        const metadata = { ...previous?.metadata, ...bindParams.metadata };
+        const {
+          idleTimeoutMs: _storedIdleTimeoutMs,
+          maxAgeMs: _storedMaxAgeMs,
+          ...metadata
+        } = { ...previous?.metadata, ...bindParams.metadata };
         agentId ??=
           normalizeOptionalString(previous?.agentId) ??
           (isPluginOwnedSessionBindingRecord({ metadata })
@@ -488,11 +492,16 @@ function createLoadedThreadBindingManager(
             "system",
           boundAt: now,
           lastActivityAt: now,
-          idleTimeoutMs:
+          idleTimeoutMs: normalizeThreadBindingDurationMs(
+            bindParams.metadata?.idleTimeoutMs,
             typeof existingValue?.idleTimeoutMs === "number"
               ? existingValue.idleTimeoutMs
               : idleTimeoutMs,
-          maxAgeMs: typeof existingValue?.maxAgeMs === "number" ? existingValue.maxAgeMs : maxAgeMs,
+          ),
+          maxAgeMs: normalizeThreadBindingDurationMs(
+            bindParams.metadata?.maxAgeMs,
+            typeof existingValue?.maxAgeMs === "number" ? existingValue.maxAgeMs : maxAgeMs,
+          ),
           metadata,
         };
 
@@ -616,6 +625,7 @@ function createLoadedThreadBindingManager(
     accountId,
     manager,
     defaults: { idleTimeoutMs, maxAgeMs },
+    persist,
     resolveCurrentCfg,
     resolveCurrentToken,
     assertCurrent: assertManagerCurrent,

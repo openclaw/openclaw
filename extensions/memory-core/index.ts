@@ -153,6 +153,7 @@ function createLazyStandingIntentTool(
           ...(provider ? { provider } : {}),
           ...(ctx.agentAccountId ? { accountId: ctx.agentAccountId } : {}),
           ...(senderId ? { senderId } : {}),
+          privateSession: ctx.privateSession,
         }),
       );
       const execute = await executorPromise;
@@ -175,6 +176,7 @@ function resolveMemoryToolOptions(
     agentSessionKey: ctx.sessionKey,
     sandboxed: ctx.sandboxed,
     oneShotCliRun: ctx.oneShotCliRun,
+    privateSession: ctx.privateSession,
     conversationRecall: ctx.conversationRecall,
     activeProjectKeys: ctx.activeProjectKeys,
     ...(host.acquireLocalService ? { acquireLocalService: host.acquireLocalService } : {}),

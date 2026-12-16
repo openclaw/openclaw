@@ -671,7 +671,7 @@ async function initSessionStateAttemptLocked(
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
   if (threadLabel && !sessionEntry.displayName) {
-    sessionEntry.displayName = threadLabel;
+    sessionEntry.displayName = sessionEntry.privateSession ? "Private session" : threadLabel;
   }
   const alreadyForked = sessionEntryForkedFromParent(sessionEntry);
   if (params.signal?.aborted === true) {

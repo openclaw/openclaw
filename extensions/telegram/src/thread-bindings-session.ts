@@ -32,7 +32,13 @@ export function toSessionBindingRecord(
       idleTimeoutMs: lifecycleDuration("idleTimeoutMs"),
       maxAgeMs: lifecycleDuration("maxAgeMs"),
     },
-    metadata: (lifecycleMetadata) => ({ ...lifecycleMetadata, ...record.metadata }),
+    metadata: (lifecycleMetadata) => ({
+      ...lifecycleMetadata,
+      ...record.metadata,
+      idleTimeoutMs: lifecycleMetadata.idleTimeoutMs,
+      maxAgeMs: lifecycleMetadata.maxAgeMs,
+      lastActivityAt: lifecycleMetadata.lastActivityAt,
+    }),
   });
 }
 
@@ -56,6 +62,11 @@ export function fromSessionBindingInput(params: {
       ? existing
       : undefined;
 
+  const {
+    idleTimeoutMs: _storedIdleTimeoutMs,
+    maxAgeMs: _storedMaxAgeMs,
+    ...storedMetadata
+  } = { ...previous?.metadata, ...metadata };
   const record: TelegramThreadBindingRecord = {
     accountId: params.accountId,
     conversationId: params.input.conversationId,
@@ -66,10 +77,7 @@ export function fromSessionBindingInput(params: {
     boundBy: normalizeOptionalString(metadata.boundBy) ?? previous?.boundBy,
     boundAt: now,
     lastActivityAt: now,
-    metadata: {
-      ...previous?.metadata,
-      ...metadata,
-    },
+    metadata: storedMetadata,
   };
 
   for (const key of ["idleTimeoutMs", "maxAgeMs"] as const) {

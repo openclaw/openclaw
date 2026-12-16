@@ -291,6 +291,7 @@ async function initializeThreadBindingManager(
     accountId,
     capabilities: {
       placements: ["current", "child"],
+      durable: true,
     },
     bind: (input) => {
       const prepared = {

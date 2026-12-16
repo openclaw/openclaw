@@ -261,6 +261,7 @@ type SessionEntryCore = SessionEntryProvenance &
     clientCapabilities?: string[];
     updatedAt: number;
     incognito?: true;
+    privateSession?: true;
     lifecycleRevision?: string;
     providerReview?: import("./provider-review.types.js").SessionProviderReview;
     archivedAt?: number;

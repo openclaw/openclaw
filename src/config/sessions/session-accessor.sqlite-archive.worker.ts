@@ -62,6 +62,7 @@ import type {
   SqliteCanonicalValidationWorkerTask,
 } from "./session-accessor.sqlite-canonical-worker-pool.js";
 import {
+  isPrivateSessionState,
   planSessionStateDeleteIfUnreferenced,
   readSessionStateDeleteSnapshot,
   sqliteSessionStateDeleteSnapshotsEqual,
@@ -261,7 +262,7 @@ export async function materializeTranscriptArchiveInWorker(
                     referencedSessionIds: new Set(),
                   });
             const plan = "snapshot" in input ? input : preparedPlan;
-            if (!plan) {
+            if (!plan || (history && isPrivateSessionState(database, plan.snapshot))) {
               return null;
             }
             const cold =

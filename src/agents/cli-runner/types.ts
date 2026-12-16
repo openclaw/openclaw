@@ -207,6 +207,7 @@ export type PreparedCliRunContext = {
     "skillsSnapshot" | "skillUsagePaths"
   >;
   memoryAudience?: MemoryAudience;
+  privateSession?: true;
   preparedBackend: CliPreparedBackend;
   prepareRecoveryProcess?: () => Promise<
     Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">

@@ -108,6 +108,7 @@ export function handleMessageUpdate(
         content,
       }),
       ctx.params.sessionKey,
+      ctx.params.privateSession,
     );
   if (!isResponsesTextEvent && resolveAssistantMessagePhase(msg) === "commentary") {
     ctx.flushAssistantStream();

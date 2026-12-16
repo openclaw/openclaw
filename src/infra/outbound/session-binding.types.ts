@@ -53,10 +53,12 @@ export type SessionBindingCapabilities = {
   bindSupported: boolean;
   unbindSupported: boolean;
   placements: SessionBindingPlacement[];
+  durable?: true;
 };
 
 type SessionBindingAdapterCapabilities = {
   placements?: SessionBindingPlacement[];
+  durable?: true;
   bindSupported?: boolean;
   unbindSupported?: boolean;
 };

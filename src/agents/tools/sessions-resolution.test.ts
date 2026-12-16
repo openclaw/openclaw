@@ -68,6 +68,7 @@ async function resolveVisible(
     throw new Error("Expected session reference");
   }
   return resolution.resolveVisibleSessionReference({
+    cfg: {},
     action,
     resolvedSession,
     requesterSessionKey,
@@ -120,6 +121,7 @@ describe("resolved session visibility checks", () => {
 
     await expect(
       resolution.resolveVisibleSessionReference({
+        cfg: {},
         action: "history",
         resolvedSession: {
           ok: true,

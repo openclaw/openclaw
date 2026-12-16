@@ -56,6 +56,10 @@ import {
   type GatewaySessionListRow,
   type SessionListRow,
 } from "./sessions-helpers.js";
+import {
+  isPrivateSessionHiddenFromRequester,
+  readPrivateLineageEntries,
+} from "./sessions-private-target.js";
 
 const SessionsListToolSchema = Type.Object({
   user: requesterProfileSchema({ defaultToTurnOwner: true }),
@@ -328,6 +332,11 @@ export function createSessionsListTool(opts?: {
             `sessions.list returned invalid pagination metadata (offset=${offset}, nextOffset=${String(page.nextOffset)})`,
           );
         }
+        const lineage = await readPrivateLineageEntries(
+          cfg,
+          pageSessions.flatMap((row) => (typeof row?.key === "string" && row.key ? [row.key] : [])),
+          requesterAgentId,
+        );
         for (let index = 0; index < pageSessions.length; index += 1) {
           const entry = pageSessions[index]!;
           const key =
@@ -378,7 +387,15 @@ export function createSessionsListTool(opts?: {
             access.allowed &&
             key !== "unknown" &&
             (key !== "global" || alias === "global") &&
-            (!allowedKinds || allowedKinds.has(kind))
+            (!allowedKinds || allowedKinds.has(kind)) &&
+            (lineage.get(key)?.privateSession !== true ||
+              !(await isPrivateSessionHiddenFromRequester({
+                cfg,
+                targetKey: key,
+                requesterKey: effectiveRequesterKey,
+                fallbackAgentId: resolvedAgentId,
+                targetEntry: lineage.get(key),
+              })))
           ) {
             sessions.push({ entry, agentId: resolvedAgentId, offset: offset + index, kind });
             if (sessions.length === outputLimit) {

@@ -31,6 +31,7 @@ export function createThreadBindingSessionAdapter(params: {
   accountId: string;
   manager: ThreadBindingManager;
   defaults: { idleTimeoutMs: number; maxAgeMs: number };
+  persist: boolean;
   resolveCurrentCfg: () => OpenClawConfig;
   resolveCurrentToken: () => string | undefined;
   assertCurrent: () => void;
@@ -53,6 +54,9 @@ export function createThreadBindingSessionAdapter(params: {
         webhookId: record.webhookId,
         webhookToken: record.webhookToken,
         ...record.metadata,
+        idleTimeoutMs: lifecycleMetadata.idleTimeoutMs,
+        maxAgeMs: lifecycleMetadata.maxAgeMs,
+        lastActivityAt: lifecycleMetadata.lastActivityAt,
       }),
     });
   };
@@ -63,6 +67,7 @@ export function createThreadBindingSessionAdapter(params: {
     accountId: params.accountId,
     capabilities: {
       placements: ["current", "child"],
+      ...(params.persist ? { durable: true as const } : {}),
     },
     bind: async (input) => {
       const assertCurrent = input.assertCurrent;

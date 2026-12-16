@@ -19,11 +19,13 @@ export function isMemorySessionIndexable(
     SessionTranscriptCorpusEntry,
     "generatedByDreamingNarrative" | "generatedByCronRun" | "sessionKind"
   > &
+    Partial<Pick<SessionTranscriptCorpusEntry, "memoryExcluded">> &
     Partial<Pick<SessionTranscriptCorpusEntry, "sessionId" | "sessionKey" | "pluginOwnerId">> &
     Partial<Pick<SessionEntrySummary, "lineOriginClasses">>,
   archivedSessionKey?: string,
 ): boolean {
   return !(
+    entry.memoryExcluded ||
     entry.generatedByDreamingNarrative ||
     entry.generatedByCronRun ||
     isActiveMemoryRecallSession({

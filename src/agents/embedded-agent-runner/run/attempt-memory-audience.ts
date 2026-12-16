@@ -16,6 +16,7 @@ const retainedAudience = () => {};
 
 type AttemptMemoryRun = {
   memoryAudience?: MemoryAudience;
+  privateSession?: true;
   config?: OpenClawConfig;
   senderIsOwner?: boolean;
   admittedRunContext?: AdmittedRunContext;
@@ -28,17 +29,23 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
   sessionId: string;
   admission?: { entry: SessionEntry; storePath: string };
   assertCallerCurrent?: () => void;
-}): Promise<{ memoryAudience?: MemoryAudience; release: () => void }> {
+}): Promise<{ memoryAudience?: MemoryAudience; privateSession?: true; release: () => void }> {
   const { run } = params;
+  const privateSession =
+    run.privateSession ||
+    run.memoryAudience?.privateSession ||
+    params.admission?.entry.privateSession
+      ? ({ privateSession: true } as const)
+      : {};
   if (run.memoryAudience) {
     if (!isHostMemoryAudience(run.memoryAudience)) {
       throw new Error("Embedded run memory audience must be host-minted.");
     }
     assertMemoryAudienceSession(run.memoryAudience, params.sessionKey);
-    return { memoryAudience: run.memoryAudience, release: retainedAudience };
+    return { memoryAudience: run.memoryAudience, ...privateSession, release: retainedAudience };
   }
   if (!params.admission || resolveLoadedMemoryProviderKind(run.config ?? {}) !== "native") {
-    return { release: retainedAudience };
+    return { ...privateSession, release: retainedAudience };
   }
   const resolution = await resolveMemoryAudienceFromEntry(
     {
@@ -55,7 +62,7 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
     params.admission.entry,
   );
   if (resolution.status === "granted") {
-    return { memoryAudience: resolution.audience, release: resolution.release };
+    return { memoryAudience: resolution.audience, ...privateSession, release: resolution.release };
   }
   const message = `memory audience unavailable: ${resolution.reason}`;
   const meta = {
@@ -64,5 +71,5 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
     sessionKey: params.sessionKey,
   };
   log[resolution.kind === "stale-lineage" ? "warn" : "info"](message, meta);
-  return { release: retainedAudience };
+  return { ...privateSession, release: retainedAudience };
 }

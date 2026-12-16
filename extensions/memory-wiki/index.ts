@@ -213,6 +213,7 @@ export default definePluginEntry({
               agentId: resolved.config.agentId ?? ctx.agentId,
               agentSessionKey: ctx.sessionKey,
               sandboxed: ctx.sandboxed,
+              privateSession: ctx.privateSession,
               conversationRecall: ctx.conversationRecall,
               memoryContext: {
                 authority: ctx.sessionKey
