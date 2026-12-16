@@ -27,7 +27,6 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   operationalRunInstance?: OperationalRunInstanceRef;
   createSessionsAsUser?: { profileId: string; assertCurrent: () => void };
   workerContinuation?: {
-    coordinatorSessionId: string;
     coordinatorLifecycleRevision?: string;
     worker: SessionSendDeliveryEndpoint;
     profileId: string;

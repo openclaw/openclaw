@@ -466,7 +466,8 @@ export function dispatchAgentRunFromGateway(params: {
       ) {
         const { appendAssistantMessageToSessionTranscript } =
           await import("../../config/sessions/transcript.js");
-        const { agentId, sessionKey, storePath } = getRpcSourceIdentity(registeredRunEntry);
+        const { agentId, sessionKey, sessionId, storePath } =
+          getRpcSourceIdentity(registeredRunEntry);
         let published = false;
         const append = async (
           displayContent?: Array<Record<string, unknown>>,
@@ -476,7 +477,7 @@ export function dispatchAgentRunFromGateway(params: {
             agentId,
             sessionKey,
             storePath,
-            expectedSessionId: review.coordinatorSessionId,
+            expectedSessionId: sessionId,
             expectedLifecycleRevision: review.coordinatorLifecycleRevision ?? null,
             text: replyText,
             displayContent,

@@ -184,21 +184,39 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
 }
 
 export function registerCompactionSessionSettlementCase() {
-  it("updates tracked agent session identity after compaction rotation", async () => {
+  it("publishes a worker review to the tracked session after compaction rotation", async () => {
     primeMainAgentRun();
     const context = makeContext();
+    const transcripts = await import("../../config/sessions/transcript.js");
+    using append = vi
+      .spyOn(transcripts, "appendAssistantMessageToSessionTranscript")
+      .mockResolvedValue({
+        ok: true,
+        target: {
+          sessionId: "rotated-session-id",
+          sessionKey: "agent:main:main",
+          storePath: "/test",
+        },
+        messageId: "reviewed",
+      });
     let trackedSessionId: string | undefined;
     mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
       const onSessionIdChanged = call.onSessionIdChanged;
       if (typeof onSessionIdChanged !== "function") {
         throw new Error("expected session id change callback");
       }
+      const source = expectDefined(rpcSourceTesting.get("agent-session-rotation"), "review source");
+      source.adapter.workerContinuation = {
+        worker: { agentId: "research", sessionKey: "agent:research:main", sessionId: "worker" },
+        profileId: "owner",
+        coordinatorLifecycleRevision: "original",
+        assertCurrent: vi.fn(),
+      };
       onSessionIdChanged("rotated-session-id");
-      const source = rpcSourceTesting.get("agent-session-rotation");
-      trackedSessionId = source && getRpcSourceIdentity(source).sessionId;
+      trackedSessionId = getRpcSourceIdentity(source).sessionId;
       return {
         payloads: [{ text: "ok" }],
-        meta: { durationMs: 100 },
+        meta: { durationMs: 100, terminalReply: { disposition: "visible", text: "ok" } },
       };
     });
 
@@ -208,6 +226,13 @@ export function registerCompactionSessionSettlementCase() {
     });
 
     expect(trackedSessionId).toBe("rotated-session-id");
+    expect(append).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        expectedSessionId: "rotated-session-id",
+        expectedLifecycleRevision: "original",
+        text: "ok",
+      }),
+    );
     expect(await waitForAgentJob({ runId: "agent-session-rotation", timeoutMs: 0 })).toMatchObject({
       session: { sessionId: "rotated-session-id" },
     });

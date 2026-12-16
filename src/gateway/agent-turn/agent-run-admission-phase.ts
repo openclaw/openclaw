@@ -684,7 +684,6 @@ export async function prepareAgentRunDispatch(
       }
       activeRunAbort.entry.adapter.workerContinuation = {
         worker,
-        coordinatorSessionId: current.entry.sessionId,
         coordinatorLifecycleRevision: current.entry.lifecycleRevision,
         profileId: owner.profileId,
         assertCurrent: caller.assertCurrent,
