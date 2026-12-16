@@ -124,6 +124,21 @@ struct ChatInfoAutomationTests {
         #expect(ChatInfoVisit.automationQuery(for: .init(sessionKey: "main", agentID: nil), isProfile: true) == nil)
     }
 
+    @Test func `the profile offers the full list only when the Gateway holds more than it shows`() throws {
+        let jobs = """
+        [{"id":"sweep","name":"Sweep","enabled":true},{"id":"notes","name":"Notes","enabled":false},
+         {"id":"brief","name":"Brief","enabled":true}]
+        """
+        let more = try JSONDecoder().decode(
+            ChatInfoAutomationPage.self,
+            from: Data(#"{"jobs":\#(jobs),"total":5,"hasMore":true,"nextOffset":3}"#.utf8))
+        #expect(more.jobs.map(\.id) == ["sweep", "notes", "brief"] && more.hasMore)
+        let all = try JSONDecoder().decode(
+            ChatInfoAutomationPage.self,
+            from: Data(#"{"jobs":\#(jobs),"total":3,"hasMore":false}"#.utf8))
+        #expect(!all.hasMore)
+    }
+
     @Test func `compact rows keep status and select exact job ID`() throws {
         let data = Data("""
         {"id":"id /?&","name":"Brief","enabled":false,"scheduleKind":"cron",
@@ -131,7 +146,7 @@ struct ChatInfoAutomationTests {
         """.utf8)
         var job = try JSONDecoder().decode(ChatInfoAutomation.self, from: data)
         #expect(job.status == "Paused")
-        #expect(job.timing(self.formatter) == "0 9 * * FRI#2")
+        #expect(job.timing(self.formatter) == "Second Friday at 9:00 AM")
         #expect(job.detailQuery == [URLQueryItem(name: "job", value: "id /?&")])
         job.lastRunStatus = "error"
         #expect(job.status == "Run failed")

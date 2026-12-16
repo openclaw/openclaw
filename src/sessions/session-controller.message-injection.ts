@@ -20,6 +20,7 @@ import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
+import { noteReplyOperationSteeredUserInput } from "./reply-operation-steered-input.js";
 import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
 import {
   replyMessageInjectionTargetOwner,
@@ -191,7 +192,10 @@ export function captureReplyMessageInjectionTarget(
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },
-      acceptUserReply: (expectation) => markReplyOperationUserReplyAccepted(operation, expectation),
+      acceptUserReply: (expectation) => {
+        markReplyOperationUserReplyAccepted(operation, expectation);
+        noteReplyOperationSteeredUserInput(operation);
+      },
       abort: () => operation.abortByUser(),
     },
     ...(backend.runId ? { runId: backend.runId } : {}),

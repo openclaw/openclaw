@@ -1,16 +1,25 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { prepareSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
+import {
+  prepareSqliteDatabaseCleanClose,
+  readSqliteDatabaseIntegrityVerification,
+} from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
 import { readSqliteSchemaCookie } from "../infra/sqlite-schema-contract.js";
-import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import {
+  admitSqliteSchema,
+  getAdmittedSqliteSchemaFacts,
+  refreshAdmittedSqliteSchemaFacts,
+} from "../infra/sqlite-schema-facts.js";
+import { normalizeSchemaSql } from "../infra/sqlite-schema-sql.js";
 import {
   runSqliteDeferredTransactionSync,
   runSqliteImmediateTransactionSync,
@@ -23,6 +32,7 @@ import {
   createStateSchemaAdmission,
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
+  publishStateRuntimeSchemaAdmission,
 } from "./openclaw-state-db-admission.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import {
@@ -44,6 +54,8 @@ import {
 } from "./openclaw-state-db-schema-version.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { readGeneratedSqliteCatalog } from "./postgres-schema.generated/sqlite-catalogs.js";
 
 const NATIVE_STARTUP_BOOTSTRAP_OBJECTS = new Set([
   "table:device_auth_tokens",
@@ -190,9 +202,74 @@ function hasStartupMigrationCheckpointSchema(db: DatabaseSync): boolean {
   );
 }
 
+function admitStateCatalogForShutdownSeal(db: DatabaseSync, pathname: string): boolean {
+  const previous = getAdmittedSqliteSchemaFacts(db);
+  if (!previous) {
+    return false;
+  }
+  const cookie = readSqliteSchemaCookie(db);
+  if (cookie === previous.schemaVersion) {
+    return true;
+  }
+  const version = getStateSchemaVersionAdmission(db);
+  if (
+    !version ||
+    !getStateRuntimeSchemaAdmission(db)?.startupReady ||
+    !readSqliteDatabaseIntegrityVerification(db) ||
+    previous.tables.has("update_runs")
+  ) {
+    return false;
+  }
+  const ledger = readGeneratedSqliteCatalog(OPENCLAW_STATE_SCHEMA_SQL)?.tables.find(
+    ({ name }) => name === "update_runs",
+  );
+  if (
+    !ledger ||
+    cookie !== previous.schemaVersion + 1 + ledger.indexes.filter(({ sql }) => sql !== null).length
+  ) {
+    return false;
+  }
+  const current = refreshAdmittedSqliteSchemaFacts(db);
+  if (
+    !current ||
+    current.schemaVersion !== cookie ||
+    current.userVersion !== previous.userVersion
+  ) {
+    return false;
+  }
+  const tables = new Map(current.tableSql);
+  const indexes = new Map(current.indexDefinitions);
+  const ledgerSql = tables.get(ledger.name);
+  if (ledgerSql == null || normalizeSchemaSql(ledgerSql) !== ledger.sql) {
+    return false;
+  }
+  tables.delete(ledger.name);
+  for (const { name, sql } of ledger.indexes) {
+    const index = indexes.get(name);
+    if (index?.table !== ledger.name || normalizeSchemaSql(index.sql) !== sql) {
+      return false;
+    }
+    indexes.delete(name);
+  }
+  if (
+    !isDeepStrictEqual(tables, previous.tableSql) ||
+    !isDeepStrictEqual(indexes, previous.indexDefinitions) ||
+    !isDeepStrictEqual(current.views, previous.views) ||
+    !isDeepStrictEqual(current.triggers, previous.triggers)
+  ) {
+    return false;
+  }
+  assertSupportedStateSchemaVersion(db, pathname);
+  if (!isDeepStrictEqual(getStateSchemaVersionAdmission(db), version)) {
+    return false;
+  }
+  publishStateRuntimeSchemaAdmission(db, true);
+  return true;
+}
+
 export function withOpenClawStateStartupCheckpointConnection<T>(
   callback: (db: DatabaseSync) => T,
-  options: OpenClawStateDatabaseOptions & { atomic?: boolean },
+  options: OpenClawStateDatabaseOptions & { atomic?: boolean; sealOnClose?: boolean },
   initializeCanonicalSchema: (
     db: DatabaseSync,
     pathname: string,
@@ -290,7 +367,9 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
       if (result) {
         try {
           truncateSqliteWal(db, pathname);
-          seal = prepareSqliteDatabaseCleanClose(db);
+          if (!options.sealOnClose || admitStateCatalogForShutdownSeal(db, pathname)) {
+            seal = prepareSqliteDatabaseCleanClose(db);
+          }
         } catch (error) {
           process.emitWarning(`Shared-state clean-close checkpoint failed: ${String(error)}`);
         }

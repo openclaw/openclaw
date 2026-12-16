@@ -71,6 +71,7 @@ export type GatewayClientInfo = {
 export const GATEWAY_CLIENT_CAPS = {
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
+  APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
@@ -92,6 +93,7 @@ export const GATEWAY_CLIENT_CAPS = {
   SECRET_STORE_OWNER: "secret-store-owner",
   SESSION_SCOPED_EVENTS: "session-scoped-events",
   SESSION_EDITOR_ATTACHMENT_WARNINGS: "session-editor-attachment-warnings",
+  SESSION_EDITOR_INLINE_VIDEO: "session-editor-inline-video",
   SESSION_SCOPED_STREAM_DELTAS: "session-scoped-stream-deltas",
   PERSONAL_SESSION_PINS: "personal-session-pins",
   SESSION_SEARCH_MATCH_LINES: "session-search-match-lines",
@@ -101,6 +103,7 @@ export const GATEWAY_CLIENT_CAPS = {
   PLUGIN_APPROVALS: "plugin-approvals",
   PRESENCE_DELTAS: "presence-deltas",
   TASK_SUGGESTIONS: "task-suggestions",
+  TEMPLATE_SCRIPTS: "template-scripts",
   TERMINAL_OFFSET_SEQ: "terminal-offset-seq",
   TERMINAL_SESSION_METADATA: "terminal-session-metadata",
   TERMINAL_UPLOAD_PATH_STYLE: "terminal-upload-path-style",

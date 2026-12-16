@@ -139,9 +139,16 @@ export function createWorkerTurnSteering(params: {
           : {}),
       },
     };
-    if (!validateWorkerTurnSteerFrame(frame)) {
+    // The worker's socket refuses an oversized message, so the encoded event must fit before it counts as sent.
+    if (
+      !validateWorkerTurnSteerFrame(frame) ||
+      Buffer.byteLength(JSON.stringify(frame), "utf8") > WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES
+    ) {
       throw new MessageInjectionClosedError();
     }
+    // The delivery deadline covers preparation, as the local queue's does.
+    const deadlineMs = options?.waitForTranscriptCommit ? options.deliveryTimeoutMs : undefined;
+    const deadlineAt = deadlineMs === undefined ? undefined : Date.now() + Math.max(1, deadlineMs);
     const entry: PendingSteer = {
       options,
       prepared: undefined,
@@ -156,6 +163,9 @@ export function createWorkerTurnSteering(params: {
       entry.prepared = await options?.userTurnTranscriptRecorder?.resolveMessage();
       await withMessageInjectionAdmission(prepareCurrent, () => {
         assertCurrent?.();
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+          throw withdrawnError("transcript_commit_timeout");
+        }
         if (pending.get(steerIdentity) !== entry || !canSteer() || !send?.(frame)) {
           throw new MessageInjectionClosedError();
         }
@@ -183,13 +193,12 @@ export function createWorkerTurnSteering(params: {
       const signal = options?.abortSignal;
       const onAbort = () => withdraw(steerIdentity, entry, "source_cancelled");
       // An explicit delivery deadline withdraws the same exact input; only removal falls back.
-      const deadlineMs = options?.waitForTranscriptCommit ? options.deliveryTimeoutMs : undefined;
       const deadline =
-        deadlineMs === undefined
+        deadlineAt === undefined
           ? undefined
           : setTimeout(
               () => withdraw(steerIdentity, entry, "transcript_commit_timeout"),
-              Math.max(1, deadlineMs),
+              Math.max(1, deadlineAt - Date.now()),
             );
       deadline?.unref();
       signal?.addEventListener("abort", onAbort, { once: true });

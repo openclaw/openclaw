@@ -163,6 +163,7 @@ it("keeps observed MCP names literal on completion instead of expanding write or
   const { mcpGrant } = prepareCliMcpGrant(params, {
     context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: false },
     tools: systemPromptReport.tools.entries,
+    runtimeToolsAllowPolicy,
     promptBuildRestrictsTools: false,
     nativeAuthorityAllowed: false,
     projectNativeToolAuthority: undefined,

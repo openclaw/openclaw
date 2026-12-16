@@ -4,6 +4,7 @@ import {
   resolveCompleteCanonicalNodeTestConfig,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
+import { spawnNodeEvalSync } from "../../src/test-utils/node-process.js";
 import {
   createChangedNodeTestShards,
   selectedFiles,
@@ -48,6 +49,58 @@ it("keeps the TUI support unit owner without a fallback", () => {
   expect(buildVitestRunPlans([target])[0]?.config).toBe(config);
   expect(resolveCanonicalNodeTestConfig(target, config)).toBe(config);
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
+});
+
+it("resolves known configs without inventorying unrelated sibling profiles", () => {
+  const result = spawnNodeEvalSync(
+    `
+    import assert from "node:assert/strict";
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    let resolving = false;
+    let uiQueries = 0;
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = function(command, args, options) {
+      if (resolving && command === "git" && args[0] === "ls-files" && args.some(arg => arg === "ui/src" || arg === ":(literal)ui/src")) uiQueries++;
+      return spawn.call(this, command, args, options);
+    };
+    syncBuiltinESMExports();
+    const { buildVitestRunPlans } = await import("./scripts/test-projects.test-support.mts");
+    const { resolveCanonicalNodeTestConfig, resolveCanonicalTargetInventory, resolveCompleteCanonicalNodeTestConfig } = await import("./scripts/lib/ci-node-test-plan.mts");
+    const tui = ["src/tui/tui-pty-local-test-support.test.ts", "test/vitest/vitest.tui.config.ts"];
+    const runtime = ["src/config/io.load-async.test.ts", "test/vitest/vitest.runtime-config.config.ts"];
+    const inspect = ([target, config]) => {
+      const plans = buildVitestRunPlans([target]);
+      assert.equal(plans[0]?.config, config);
+      resolving = true;
+      try {
+        assert.equal(resolveCanonicalNodeTestConfig(target, config), config);
+        assert.equal(resolveCompleteCanonicalNodeTestConfig(target, plans), config);
+        return resolveCanonicalTargetInventory(config);
+      } finally {
+        resolving = false;
+      }
+    };
+    const first = inspect(tui);
+    assert.equal(uiQueries, 0, "TUI lookup inventoried unrelated UI profiles");
+    const second = inspect(runtime);
+    assert.equal(uiQueries, 0, "interleaved config lookup inventoried UI profiles");
+    assert.strictEqual(inspect(tui), first);
+    assert.notStrictEqual(second, first);
+    const complete = resolveCanonicalTargetInventory();
+    const files = (inventory, config) => [...inventory.configsByFile]
+      .filter(([, configs]) => configs.has(config)).map(([file]) => file).sort();
+    for (const [config, partial] of [[tui[1], first], [runtime[1], second]]) {
+      assert.deepEqual(files(partial, config), files(complete, config));
+      assert.equal(partial.completeConfigs.has(config), complete.completeConfigs.has(config));
+    }
+    assert.ok(complete.configs.has("test/vitest/vitest.ui.config.ts"));
+    assert.strictEqual(resolveCanonicalTargetInventory(tui[1]), complete);
+    assert.equal(resolveCanonicalNodeTestConfig(tui[0], "test/vitest/vitest.missing.config.ts"), tui[1]);
+    `,
+    { imports: ["tsx"] },
+  );
+  expect(result.status, result.stderr).toBe(0);
 });
 
 it("resolves exact companion plans through complete canonical shard inventories", () => {

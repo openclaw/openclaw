@@ -114,6 +114,24 @@ describe("profile-owned catalog defaults", () => {
     },
   );
 
+  it("omits the implicit request when the row offers only harness modes", () => {
+    const row = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    row.compat = { ...row.compat, thinkingLevels: ["high", "ultra"] };
+    const params = input(row);
+    expect(resolveThinkingProfile(params).levels.map(({ id }) => id)).toEqual(["ultra"]);
+    expect(resolveThinkingSelectionForModel(params)).toEqual({
+      requestedLevel: "off",
+      level: "off",
+      supported: false,
+    });
+    expect(resolveThinkingSelectionForModel({ ...params, level: "high" })).toEqual({
+      requestedLevel: "high",
+      level: "off",
+      supported: false,
+    });
+    expect(mocks.profile).not.toHaveBeenCalled();
+  });
+
   it("retains intent while the actual row clamps execution, and rejects an equal unmarked copy", () => {
     const row = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
     expect(resolveThinkingSelectionForModel(input(row))).toEqual({
@@ -166,6 +184,17 @@ describe("profile-owned catalog defaults", () => {
       level: "high",
       ...mismatch,
     });
+    expect(resolveThinkingSelectionForModel(params)).toEqual({
+      requestedLevel: "medium",
+      level: "medium",
+      supported: true,
+    });
+  });
+
+  it("ignores a size-agnostic prepared default after the row gains a total", () => {
+    const row = prepareProfileOwnedThinkingRow();
+    const params = input(row);
+    row.parameterCount = 1_000_000_000;
     expect(resolveThinkingSelectionForModel(params)).toEqual({
       requestedLevel: "medium",
       level: "medium",
@@ -242,6 +271,12 @@ it("offers only an exact prepared profile default through the selected owner's l
     level: "high",
     requestedLevel: "high",
   });
+  expect(mocks.profile.mock.lastCall?.[0]).toMatchObject({
+    context: {
+      modelProfileId: "openclaw/thinking-fixture",
+      modelProfileDefaultThinkingLevel: "high",
+    },
+  });
   expect(resolveThinkingSelectionForModel({ ...input, level: "low" }).level).toBe("low");
   expect(
     resolveThinkingSelectionForModel({
@@ -249,6 +284,9 @@ it("offers only an exact prepared profile default through the selected owner's l
       ...thinkingModel({ params: { canonicalModelId: "" }, reasoning: true }),
     }).level,
   ).toBe("low");
+  const stale = mocks.profile.mock.lastCall?.[0];
+  expect(stale).not.toHaveProperty("context.modelProfileId");
+  expect(stale).not.toHaveProperty("context.modelProfileDefaultThinkingLevel");
   expect(
     resolveThinkingSelectionForModel({
       ...input,

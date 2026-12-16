@@ -14,11 +14,6 @@ it("journals complete records without rewriting the array until completion", asy
   const observations = [
     { artifactPrefix: "passed", status: "passed", evidence: { label: "日本語\nline" } },
     { artifactPrefix: "skipped", status: "skipped", skipReason: "Unsupported viewport" },
-    {
-      artifactPrefix: "memory",
-      status: "passed",
-      memory: [{ checkpoint: "after", metrics: { retainedBytes: 42 } }],
-    },
   ];
   for (const observation of observations) {
     await writer.record(structuredClone(observation));

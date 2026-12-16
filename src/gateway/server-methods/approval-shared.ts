@@ -25,6 +25,8 @@ import type { OperatorApprovalTerminalReason } from "../operator-approval-store.
 import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
 import {
   type ApprovalRecordLookupResult,
+  approvalReaderSessionPolicy,
+  listVisiblePendingApprovalRequests,
   isApprovalRecordVisibleToClient,
   prepareApprovalSessionAccess,
   readApprovalRequestSource,
@@ -33,13 +35,21 @@ import {
   respondPendingApprovalLookupError,
   respondUnknownOrExpiredApproval,
 } from "./approval-record-lookup.js";
-import { approvalReviewer, type ApprovalRequestAuthority } from "./approval-request-authority.js";
-import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+import {
+  approvalReviewer,
+  createApprovalRequestAuthority,
+  type ApprovalRequestAuthority,
+} from "./approval-request-authority.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandler,
+  RespondFn,
+} from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
 export {
   bindApprovalReviewerDeviceIds,
-  listVisiblePendingApprovalRequests,
   resolvePendingApprovalRecord,
   respondPendingApprovalLookupError,
 } from "./approval-record-lookup.js";
@@ -175,9 +185,7 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       excludeConnId: params.excludeConnId,
       record: params.record,
       filter: (client) =>
-        (params.approvalKind === "exec"
-          ? canResolveParticipationExecApproval(params.record, client)
-          : undefined) ??
+        canResolveParticipationExecApproval(params.record, client) ??
         isApprovalRecordVisibleToClient({
           record: params.record,
           client,
@@ -206,7 +214,51 @@ export function broadcastApprovalResolvedEvent<TPayload>(params: {
   params.context.broadcast(eventName, params.event, { dropIfSlow: true });
 }
 
-export async function handleApprovalWaitDecision<TPayload>(params: {
+export function createApprovalReadHandlers<
+  T extends ExecApprovalRequestPayload | PluginApprovalRequestPayload,
+>(
+  kind: "exec" | "plugin",
+  manager: ExecApprovalManager<T>,
+): { list: GatewayRequestHandler; waitDecision: GatewayRequestHandler } {
+  return {
+    list: async (options) => {
+      using authority = createApprovalRequestAuthority(options);
+      const { client, context, respond } = options;
+      const approvals = await listVisiblePendingApprovalRequests({
+        authority,
+        manager,
+        client,
+        approvalKind: kind,
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
+      });
+      authority.assertCurrent();
+      respond(true, approvals, undefined);
+    },
+    waitDecision: async (options) => {
+      using authority = createApprovalRequestAuthority(options);
+      const { client, context, respond } = options;
+      await handleApprovalWaitDecision({
+        authority,
+        manager,
+        client,
+        inputId: options.params.id,
+        respond,
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
+        resolveTerminalReason:
+          kind === "exec"
+            ? ({ request }) => {
+                const runId = normalizeOptionalString(request.runId);
+                return runId && context.chatRunState.hasAbortMarker(runId)
+                  ? "run-aborted"
+                  : undefined;
+              }
+            : undefined,
+      });
+    },
+  };
+}
+
+async function handleApprovalWaitDecision<TPayload>(params: {
   manager: ExecApprovalManager<TPayload>;
   authority?: ApprovalRequestAuthority;
   inputId: unknown;
@@ -494,15 +546,12 @@ export async function handleApprovalResolve<
       }
     | null
     | undefined;
-  resolveRecord?: (params: {
-    approvalId: string;
-    decision: ExecApprovalDecision;
-    resolvedBy: string | null;
-    snapshot: ExecApprovalRecord<TPayload>;
-    resolver?: { kind: "channel"; id: string };
-    operatorReview: { reviewerId?: string };
-    guard: OperatorApprovalStoreGuard;
-  }) => Promise<boolean>;
+  grantExpiresAtMs?: number;
+  resolveAutoReview?: (
+    id: string,
+    resolvedBy: string | null,
+    guard: OperatorApprovalStoreGuard,
+  ) => Promise<boolean> | undefined;
   forwardResolved?: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
   forwardResolvedErrorLabel?: string;
   extraResolvedHandlers?: Array<{
@@ -636,16 +685,16 @@ export async function handleApprovalResolve<
   };
   let ok: boolean;
   try {
-    ok = params.resolveRecord
-      ? await params.resolveRecord({
-          approvalId: resolved.approvalId,
-          decision: params.decision,
-          resolvedBy,
-          snapshot: resolved.snapshot,
-          resolver,
-          operatorReview,
-          guard,
-        })
+    const options = {
+      guard,
+      operatorReview,
+      ...(params.grantExpiresAtMs !== undefined
+        ? { grantExpiresAtMs: params.grantExpiresAtMs }
+        : {}),
+    };
+    const reviewed = params.resolveAutoReview?.(resolved.approvalId, resolvedBy, guard);
+    ok = reviewed
+      ? await reviewed
       : resolver
         ? (
             await params.manager.resolveDetailed(
@@ -654,13 +703,10 @@ export async function handleApprovalResolve<
               resolver,
               resolvedBy,
               "operator",
-              { guard, operatorReview },
+              options,
             )
           ).outcome === "resolved"
-        : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, {
-            guard,
-            operatorReview,
-          });
+        : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, options);
   } catch (err) {
     respondFailure(err);
     return;
@@ -691,6 +737,9 @@ export async function handleApprovalResolve<
     record: resolved.snapshot,
     event: resolvedEvent,
   });
+  if (resolved.snapshot.participation?.creatorOnly) {
+    return;
+  }
   if (params.approvalKind !== "system-agent") {
     params.context.approvalEvents?.publishResolved(params.approvalKind, resolvedEvent as never);
   }

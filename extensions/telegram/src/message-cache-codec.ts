@@ -37,6 +37,7 @@ export type TelegramCachedMessageNode = Omit<TelegramReplyChainEntry, "messageId
   messageId: string;
   resolvedMedia?: TelegramResolvedMedia;
   sourceMessage: Message;
+  editUpdateId?: number;
   promptContextProjectionMarker?: TelegramPromptContextProjectionMarker;
   threadBinding?: TelegramMessageThreadBinding;
   historyEligible?: true;
@@ -88,6 +89,7 @@ function resolveMessageTimestamp(msg: MessageWithPromptContextTimestamp): number
 export function normalizeMessageNode(
   msg: Message,
   params: {
+    editUpdateId?: number;
     threadId?: number;
     promptContextProjectionMarker?: TelegramPromptContextProjectionMarker;
     resolvedMedia?: TelegramResolvedMedia;
@@ -116,6 +118,7 @@ export function normalizeMessageNode(
   const timestamp = resolveMessageTimestamp(msg);
   return {
     sourceMessage: msg,
+    ...(params.editUpdateId !== undefined ? { editUpdateId: params.editUpdateId } : {}),
     messageId: String(msg.message_id),
     sender: buildSenderName(msg) ?? "unknown sender",
     ...(msg.from?.id != null ? { senderId: String(msg.from.id) } : {}),
@@ -257,6 +260,7 @@ export function parsePersistedCacheValue(key: string, value: unknown) {
   const resolvedMedia = parseTelegramResolvedMedia(value.resolvedMedia);
   return normalizeMessageNodes(value.sourceMessage, {
     threadId,
+    editUpdateId: asFiniteNumber(value.editUpdateId),
     promptContextProjectionMarker,
     threadBinding,
     resolvedMedia,
@@ -285,11 +289,14 @@ export function mergeCachedMessageNode(
   incoming: TelegramCachedMessageNode,
   mode: TelegramMessageObservationMode,
 ): TelegramCachedMessageNode {
+  const previousEdit = existing.sourceMessage.edit_date;
+  const incomingDate = incoming.sourceMessage.edit_date ?? incoming.sourceMessage.date;
   const preferExisting =
     mode === "partial" ||
-    (existing.sourceMessage.edit_date !== undefined &&
-      existing.sourceMessage.edit_date >
-        (incoming.sourceMessage.edit_date ?? incoming.sourceMessage.date));
+    (previousEdit !== undefined &&
+      (previousEdit > incomingDate ||
+        (previousEdit === incomingDate &&
+          (existing.editUpdateId ?? -1) > (incoming.editUpdateId ?? -1))));
   const preferred = preferExisting ? existing : incoming;
   const other = preferExisting ? incoming : existing;
   const mergedSourceMessage = mergeTelegramSourceMessage(
@@ -320,6 +327,7 @@ export function mergeCachedMessageNode(
   );
   return normalizeMessageNode(sourceMessage, {
     threadId,
+    editUpdateId: preferred.editUpdateId,
     promptContextProjectionMarker,
     threadBinding,
     resolvedMedia,
@@ -341,6 +349,7 @@ export function persistedCacheNode(
   return {
     version: TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION,
     sourceMessage: node.sourceMessage,
+    ...(node.editUpdateId !== undefined ? { editUpdateId: node.editUpdateId } : {}),
     ...(botUserId !== undefined ? { botUserId } : {}),
     ...(promptContextProjection ? { promptContextProjection } : {}),
     ...(node.resolvedMedia ? { resolvedMedia: node.resolvedMedia } : {}),

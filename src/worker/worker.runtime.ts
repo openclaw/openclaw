@@ -36,7 +36,7 @@ import { createWorkerConnection, type WorkerConnectionState } from "./worker-con
 import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 import type { WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { WorkerNodeLostError } from "./worker-node-loss.js";
-import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
+import type { WorkerRuntimeResult, WorkerTurnTerminalEvidence } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
@@ -142,6 +142,7 @@ export async function runWorkerDescriptor(
     nativeInference?: NativeInferenceStartup;
     nodeExecution?: NodeExecutionContext;
     assertWorkspaceCurrent?: () => void;
+    terminalEvidence?: boolean;
   } = {},
 ): Promise<WorkerRuntimeResult> {
   if (
@@ -183,6 +184,7 @@ export async function runWorkerDescriptor(
   let nativeRuntime: NativeRuntime | undefined;
   let turnStarted = false;
   let resultFenceAcked = false;
+  let terminalEvidence: WorkerTurnTerminalEvidence = {};
   let forcedStopTimer: NodeJS.Timeout | undefined;
   let githubGeneration: number | undefined;
   let githubRefresh: Awaited<ReturnType<typeof prepareWorkerGitHubEnvironment>>;
@@ -441,6 +443,9 @@ export async function runWorkerDescriptor(
                         });
                       }
                     : undefined,
+                onTerminalEvidence: (evidence) => {
+                  terminalEvidence = evidence;
+                },
                 admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                   ? async (event, onWritten) => {
                       logWorkerStartupPhase("turn-admit-sent");
@@ -458,7 +463,9 @@ export async function runWorkerDescriptor(
                         return false;
                       }
                       transcript.admitInput(response.payload.baseLeafId);
-                      return true;
+                      return response.payload.replyExpectation
+                        ? { replyExpectation: response.payload.replyExpectation }
+                        : {};
                     }
                   : undefined,
                 steering,
@@ -530,12 +537,27 @@ export async function runWorkerDescriptor(
       }
       const nodeLost = abortController.signal.reason instanceof WorkerNodeLostError;
       if (nodeLost || (resultFenceAcked && connection.state.kind === "ready")) {
-        return {
-          status: "failed",
-          reason: nodeLost ? "node-lost" : "turn-failed",
+        const transcriptResult = {
           transcriptLeafId: transcript.baseLeafId,
           transcriptNextSeq: transcript.nextSeq,
         };
+        return nodeLost
+          ? { status: "failed", reason: "node-lost", ...transcriptResult }
+          : {
+              status: "failed",
+              reason: "turn-failed",
+              ...transcriptResult,
+              ...(options.terminalEvidence && !options.signal?.aborted
+                ? {
+                    ...(terminalEvidence.toolFailure
+                      ? { toolFailure: terminalEvidence.toolFailure }
+                      : {}),
+                    ...(terminalEvidence.missingAnswer
+                      ? { missingAnswer: terminalEvidence.missingAnswer }
+                      : {}),
+                  }
+                : {}),
+            };
       }
       throw toWorkerRuntimeError(error, "worker session failed");
     }
@@ -550,6 +572,12 @@ export async function runWorkerDescriptor(
       status: "completed",
       transcriptLeafId: transcript.baseLeafId,
       transcriptNextSeq: transcript.nextSeq,
+      ...(options.terminalEvidence && terminalEvidence.cutoffOutcome
+        ? { cutoffOutcome: terminalEvidence.cutoffOutcome }
+        : {}),
+      ...(options.terminalEvidence && terminalEvidence.toolFailure
+        ? { toolFailure: terminalEvidence.toolFailure }
+        : {}),
     };
   } finally {
     if (!turnStarted) {

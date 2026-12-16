@@ -47,7 +47,10 @@ import {
   type McporterRegistryReadOutcome,
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
-import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import {
+  listConfiguredOpenInboundPolicyPaths,
+  loadInboundPolicyMetadata,
+} from "./audit-open-inbound.js";
 import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
 import { collectGlobalAndAgentToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type {
@@ -1087,17 +1090,12 @@ export async function runSecurityAuditCore(
           workspaceDir: context.workspaceDir,
         })
       : undefined;
-  const channelMetadata = cfg.channels
-    ? (
-        (cfg === context.sourceConfig ? collectorMetadata?.registryIndex : undefined) ??
-        (await import("../plugins/plugin-registry.js")).loadPluginRegistrySnapshot({
-          config: cfg,
-          env,
-          stateDir,
-          workspaceDir: context.workspaceDir,
-        })
-      ).plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
-    : [];
+  const channelMetadata = await loadInboundPolicyMetadata(cfg, {
+    env,
+    stateDir,
+    workspaceDir: context.workspaceDir,
+    index: cfg === context.sourceConfig ? collectorMetadata?.registryIndex : undefined,
+  });
   const channelAudit = await collectConfiguredChannelAudit(context);
   const openInboundPolicies = [
     ...listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata),
