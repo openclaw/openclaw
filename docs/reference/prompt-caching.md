@@ -158,8 +158,12 @@ history with a shorter navigation window or remove its earlier provider inputs.
 Client-capability tool listing uses the session's recorded operator declaration.
 Internal wake and restart-recovery turns retain the same tool definitions and
 Code Mode catalog, including `screen`, without borrowing execution authority.
-The next operator declaration updates that session fact; current-turn execution
-gates and the live requesting-browser check still enforce calls.
+Each operator declaration adds its capabilities to that session fact, so a turn
+from a client with fewer capabilities (for example, one without inline widgets)
+keeps the session's tool definitions and, on the Codex harness, its thread.
+`no-question-input` follows the latest declaration. Current-turn execution gates
+and the live requesting-browser check still enforce calls: a client without
+inline widgets gets `show_widget` calls refused unless they pin to the dashboard.
 
 Message-tool listing uses configured channel capabilities and the recorded prompt
 source, not connection health or the current turn’s reaction grant. A WebChat
