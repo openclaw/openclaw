@@ -216,11 +216,17 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   };
 
   const parkState = (state: SessionObserverState) => {
-    rememberSessionObserverDormantRun(
-      dormantRuns,
-      revisionFloors,
-      createDormantSessionObserverRun(state),
-    );
+    const dormant = createDormantSessionObserverRun(state);
+    const accepted = acceptedCancellations.get(state.runId);
+    if (
+      accepted &&
+      accepted.event.sessionKey?.trim() === state.sessionKey &&
+      accepted.event.agentId?.trim() === state.agentId &&
+      (accepted.event.sessionId === undefined || accepted.event.sessionId === state.sessionId)
+    ) {
+      accepted.retained = dormant;
+    }
+    rememberSessionObserverDormantRun(dormantRuns, revisionFloors, dormant);
     lifecycle.dropState(state);
   };
   function retainCancellation(event: SessionObserverEvent) {

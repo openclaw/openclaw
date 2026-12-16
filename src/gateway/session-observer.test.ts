@@ -886,18 +886,22 @@ it.for([
   },
 );
 
-it.for([
-  { count: 256, queued: false, outcome: "success" },
-  { count: 255, queued: true, outcome: "success" },
-  { count: 256, queued: true, outcome: "success" },
-  { count: 256, queued: true, outcome: "rejected" },
-  { count: 256, queued: true, outcome: "foreign-save" },
-  { count: 256, queued: true, outcome: "reset" },
-  { count: 256, queued: true, outcome: "successor" },
-  { count: 256, queued: true, outcome: "disposed" },
-])(
-  "retains a queued dormant snapshot without save authority: $count/$queued/$outcome",
-  async ({ count, queued, outcome }) => {
+it.for(
+  [
+    { count: 256, queued: false, outcome: "success" },
+    { count: 255, queued: true, outcome: "success" },
+    { count: 256, queued: true, outcome: "success" },
+    { count: 256, queued: true, outcome: "rejected" },
+    { count: 256, queued: true, outcome: "foreign-save" },
+    { count: 256, queued: true, outcome: "reset" },
+    { count: 256, queued: true, outcome: "successor" },
+    { count: 256, queued: true, outcome: "disposed" },
+  ].flatMap((entry) =>
+    [false, true].map((dormantAtAdmission) => Object.assign({}, entry, { dormantAtAdmission })),
+  ),
+)(
+  "retains a queued dormant snapshot without save authority: $count/$queued/$outcome/$dormantAtAdmission",
+  async ({ count, queued, outcome, dormantAtAdmission }) => {
     const { save, terminal } = exactCancellation();
     let registered = false;
     const row = { sessionId: "session-id", updatedAt: 0 };
@@ -934,8 +938,10 @@ it.for([
       await advance(0);
       expectBroadcast(h, { headline: "Before stop", health: "on-track", revision: 1 });
       expect(h.persistDigest).not.toHaveBeenCalled();
-      h.observer.setConnectionVisibility("conn-1", false);
-      h.observer.setConnectionVisibility("conn-1", true);
+      if (dormantAtAdmission) {
+        h.observer.setConnectionVisibility("conn-1", false);
+        h.observer.setConnectionVisibility("conn-1", true);
+      }
       for (let i = 0; i < count; i++) {
         await emitEvent(
           h,
