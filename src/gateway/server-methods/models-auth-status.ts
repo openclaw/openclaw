@@ -475,6 +475,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         authAliasLookupParams,
         apiKeys,
+        configuredProfileByProvider,
         explicitConfigApiKeyProviders,
         expectsOAuth,
         authHealth,
@@ -643,6 +644,12 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ...(recoveryHint ? { recoveryHint } : {}),
             };
             if (includeProfileIdentity) {
+              if (
+                prof.type === "api_key" &&
+                configuredProfileByProvider.get(providerKey) === prof.profileId
+              ) {
+                profile.configuredForProvider = true;
+              }
               const credential = store.profiles[prof.profileId];
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;

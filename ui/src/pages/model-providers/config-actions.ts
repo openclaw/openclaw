@@ -165,6 +165,7 @@ export function createModelProviderConfigActions(deps: {
     provider: string,
     configKey: string,
     apiKey: string,
+    profileId?: string,
     action: "edit" | "add" = "edit",
     activate = false,
   ) {
@@ -258,6 +259,7 @@ export function createModelProviderConfigActions(deps: {
             client,
             agentId,
             provider: configKey,
+            profileId,
             apiKey,
             success: t(
               action === "add" ? "modelProviders.add.saved" : "modelProviders.apiKey.saved",
@@ -330,10 +332,11 @@ export function createModelProviderConfigActions(deps: {
       setMessage("add", null);
     },
     onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
-    onAddProvider: (activate: boolean) => {
+    onAddProvider: (activate: boolean, profileId?: string) => {
       const provider = state.addProviderId;
       if (provider) {
-        void mutateApiKey(provider, provider, state.addProviderKey.trim(), "add", activate);
+        const key = state.addProviderKey.trim();
+        void mutateApiKey(provider, provider, key, profileId, "add", activate);
       }
     },
     onAddStartChat: async () => {
