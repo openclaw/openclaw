@@ -145,6 +145,15 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
   [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
+    },
+  ],
+  [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
     { provider: "openrouter", task: "speech-synthesis" },
