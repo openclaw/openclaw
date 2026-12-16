@@ -147,8 +147,8 @@ describe("session refusal fallback stickiness", () => {
   }
   const routes = (run: ReturnType<typeof vi.fn>) =>
     run.mock.calls.map(
-      ([, , options]) =>
-        (options as { configuredFallbackProfileId?: string } | undefined)
+      (call) =>
+        (call[2] as { configuredFallbackProfileId?: string } | undefined)
           ?.configuredFallbackProfileId ?? "selected",
     );
 
