@@ -4,15 +4,22 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { bootRosterSchema } from "../../lib/sessions/session-boot-roster-schema.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
-import { createPaneHeaderWorkspaceFixture, type TestChatPane } from "./chat-pane.test-support.ts";
+import {
+  createPaneHeaderWorkspaceFixture,
+  createTestChatPane,
+  type TestChatPane,
+} from "./chat-pane.test-support.ts";
+import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { renderPaneHeaderInto } from "./components/chat-pane-header.test-support.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
@@ -67,6 +74,51 @@ function family(incognito: boolean, displayName = "Release prep — café 雪", 
   };
   return { parent, child };
 }
+
+it("restores a same-session parent from the snapshot while a parsed boot row lacks lineage", () => {
+  const parentTitle = "Plan";
+  const { parent, child } = family(false, parentTitle);
+  const roster = bootRosterSchema.parse({
+    agentId: "main",
+    result: sessionsResult([child]),
+    groups: [],
+    groupSettings: [],
+    sectionOrder: [],
+  })!;
+  const sessions = createSessionCapabilityFixture({ state: { ...roster, resultCached: true } });
+  const { pane, state } = createTestChatPane({ sessions });
+  state.sessionKey = child.key;
+  state.currentSessionId = child.sessionId;
+  state.sessionsResult = roster.result;
+  state.sessionsResultAgentId = roster.agentId;
+  state.connected = false;
+  cacheChatSessionSnapshot(
+    state.chatMessagesBySession,
+    state,
+    { sessionKey: child.key },
+    {
+      messages: [],
+      pagination: { hasMore: false },
+      sessionId: child.sessionId,
+      sessionState: {
+        unarchiveAllowed: false,
+        parentSession: { key: parent.key, title: parentTitle },
+      },
+    },
+  );
+
+  expect(selectedChatSessionRow(state)?.parentSessionKey).toBeUndefined();
+  expect(parentBreadcrumb(pane)?.textContent).toEqual(expect.stringContaining(parentTitle));
+  state.connected = true;
+  expect(parentBreadcrumb(pane)?.textContent).toEqual(expect.stringContaining(parentTitle));
+
+  state.sessionsResult = sessionsResult([{ ...child, sidebarRoot: true }]);
+  expect(parentBreadcrumb(pane)).toBeNull();
+
+  sessions.state.resultCached = false;
+  state.sessionsResult = sessionsResult([{ ...child, parentSessionKey: undefined }]);
+  expect(parentBreadcrumb(pane)).toBeNull();
+});
 
 it.each([false, true])(
   "keeps the parent breadcrumb across roster refresh (incognito: %s)",

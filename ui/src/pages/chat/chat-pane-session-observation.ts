@@ -157,10 +157,24 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     ) {
       return null;
     }
-    return (!row && this.cachedSessionStatePending()) ||
-      resolveChatBreadcrumbParentKey(row) === cached?.key
-      ? (cached ?? null)
-      : null;
+    if (!cached) {
+      return null;
+    }
+    const parentKey = resolveChatBreadcrumbParentKey(row);
+    if (parentKey) {
+      return parentKey === cached.key ? cached : null;
+    }
+
+    // The boot roster omits lineage and placement. Keep the same-session snapshot
+    // until a live roster or session observation can decide the breadcrumb.
+    const state = this.state;
+    const awaitingRosterLineage =
+      row?.sessionId &&
+      row.sessionId === state?.currentSessionId &&
+      row.sidebarRoot === undefined &&
+      state.sessions.state.resultCached &&
+      !this.resourceSessionObservation()?.hasObserved;
+    return (row ? awaitingRosterLineage : this.cachedSessionStatePending()) ? cached : null;
   }
 
   protected cacheSessionState(patch: Partial<ChatSessionStateSnapshot> = {}) {
