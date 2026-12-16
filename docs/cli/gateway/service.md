@@ -38,6 +38,10 @@ those files can select a different installation. Trusted `.env` files that can
 select a different profile, state directory, or config file also cause refusal.
 Both `gateway uninstall` and `uninstall --service` perform these checks before
 stopping a Linux Gateway.
+The same checks apply when only the service manager can find the legacy unit.
+For Bun services, uninstall also checks potentially active working-directory
+dotenv files. Ordinary dotenv values do not prevent removal; Bun
+`--no-env-file` disables only that runtime-specific inspection.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.

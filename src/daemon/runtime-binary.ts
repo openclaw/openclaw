@@ -121,7 +121,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       const nodeOption = !bun && process.allowedNodeEnvironmentFlags.has(option);
       const knownBoolean =
         RUNTIME_BOOLEAN_OPTIONS.has(option) ||
-        (bun && (option === "--hot" || option === "--no-install")) ||
+        (bun && (option === "--hot" || option === "--no-install" || option === "--no-env-file")) ||
         (nodeOption && process.allowedNodeEnvironmentFlags.has(negated));
       if (sourceIndices.length === 0 && !knownBoolean && !/^--[^=]+=/.test(arg)) {
         unresolved ??= { kind: "unclassified", reason: `unsupported runtime option ${arg}` };

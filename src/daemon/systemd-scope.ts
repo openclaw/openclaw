@@ -426,6 +426,7 @@ const systemdInstallationSelector =
 async function hasUnverifiedSystemdGatewayDotEnv(
   env: GatewayServiceEnv,
   home: string,
+  runtimeEnvPaths: readonly string[] = [],
 ): Promise<boolean> {
   const accountHome = () => home;
   const stateEnvPath = path.join(resolveStateDir(env, accountHome), ".env");
@@ -433,6 +434,7 @@ async function hasUnverifiedSystemdGatewayDotEnv(
     stateEnvPath,
     path.join(resolveConfigDir(env, accountHome), ".env"),
     resolveGatewayDotEnvPath(stateEnvPath, home),
+    ...runtimeEnvPaths,
   ]);
   for (const filePath of trustedEnvPaths) {
     if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
@@ -477,9 +479,11 @@ export async function assertSystemdGatewayInstallationIdentity(
   if (manager.termination !== "exit" || manager.code !== 0) {
     throw new Error(inspectionFailed);
   }
+  const managerKeys = new Set<string>();
   for (const assignment of manager.stdout.split(/\r?\n/u)) {
     const separator = assignment.indexOf("=");
     const key = assignment.slice(0, separator);
+    managerKeys.add(key);
     if (
       (key !== "HOME" && key !== "USERPROFILE" && !systemdInstallationSelector.test(assignment)) ||
       Object.hasOwn(command.environmentValueSources ?? {}, key)
@@ -494,7 +498,38 @@ export async function assertSystemdGatewayInstallationIdentity(
       throw new Error(inspectionFailed);
     }
   }
-  if (await hasUnverifiedSystemdGatewayDotEnv(command.environment, os.userInfo().homedir)) {
+  const home = os.userInfo().homedir;
+  const runtimeEnvPaths: string[] = [];
+  if (
+    isBunRuntime(command.programArguments[0] ?? "") &&
+    !command.programArguments.slice(0, entry).includes("--no-env-file")
+  ) {
+    const { runtimeCwd } = resolveRuntimeScriptPosition(command.programArguments);
+    if (runtimeCwd === null) {
+      throw new Error(inspectionFailed);
+    }
+    const cwd = path.resolve(command.workingDirectory || home, runtimeCwd || ".");
+    let modes = ["development"];
+    for (const key of ["BUN_ENV", "NODE_ENV"]) {
+      if (Object.hasOwn(command.environmentValueSources ?? {}, key)) {
+        const value = command.environment[key];
+        modes = [value === "production" || value === "test" ? value : "development"];
+        break;
+      }
+      if (managerKeys.has(key)) {
+        modes = ["development", "production", "test"];
+        break;
+      }
+    }
+    runtimeEnvPaths.push(path.join(cwd, ".env"));
+    if (modes.some((mode) => mode !== "test")) {
+      runtimeEnvPaths.push(path.join(cwd, ".env.local"));
+    }
+    for (const mode of modes) {
+      runtimeEnvPaths.push(path.join(cwd, `.env.${mode}`), path.join(cwd, `.env.${mode}.local`));
+    }
+  }
+  if (await hasUnverifiedSystemdGatewayDotEnv(command.environment, home, runtimeEnvPaths)) {
     throw new Error(inspectionFailed);
   }
 }

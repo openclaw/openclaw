@@ -720,13 +720,8 @@ export async function uninstallSystemdService({
       ? fragmentPath
       : (legacy?.unitPath ??
         (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
-  if (
-    implicitGateway &&
-    installed &&
-    !legacy &&
-    selectedName !== `${resolveSystemdServiceName(env)}.service`
-  ) {
-    await assertSystemdGatewayInstallationIdentity(env, { ...installed, unitPath });
+  if (implicitGateway && unitName !== `${resolveSystemdServiceName(env)}.service`) {
+    await assertSystemdGatewayInstallationIdentity(env, { scope: "user", unitName, unitPath });
   }
   await disableSystemdUserUnitForRemoval(env, unitName);
 

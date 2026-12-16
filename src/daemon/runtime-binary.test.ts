@@ -24,3 +24,10 @@ it.each([["--dns-result-order", "ipv4first"], ["--dns-result-order=ipv4first"]])
     expect(resolveRuntimeScriptPosition(argv).position).toBe(options.length + 1);
   },
 );
+
+it("locates a Bun script with automatic dotenv loading disabled", () => {
+  expect(
+    resolveRuntimeScriptPosition(["bun", "--no-env-file", "/opt/openclaw/openclaw.mjs", "gateway"])
+      .position,
+  ).toBe(2);
+});

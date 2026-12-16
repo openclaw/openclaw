@@ -1689,6 +1689,14 @@ describe("systemd service install and uninstall", () => {
     "inherited state gateway",
     "runtime env gateway",
     "dotenv config gateway",
+    "bun gateway",
+    "bun benign dotenv gateway",
+    "bun dotenv gateway",
+    "bun production local dotenv gateway",
+    "bun test local gateway",
+    "bun inherited mode gateway",
+    "bun no env gateway",
+    "bun cwd dotenv gateway",
     "browser",
     "browser after gateway",
   ])(
@@ -1699,7 +1707,14 @@ describe("systemd service install and uninstall", () => {
       const name = "openclaw-browser.service";
       const installed = path.join(path.dirname(unitPath), name);
       const gateway = !kind.startsWith("browser");
-      const owned = kind === "gateway";
+      const bun = kind.startsWith("bun ");
+      const owned = [
+        "gateway",
+        "bun gateway",
+        "bun benign dotenv gateway",
+        "bun test local gateway",
+        "bun no env gateway",
+      ].includes(kind);
       const savedProfile =
         kind === "default gateway" ? "" : kind === "other profile gateway" ? "other" : "browser";
       const savedState = path.join(
@@ -1714,10 +1729,24 @@ describe("systemd service install and uninstall", () => {
           ? []
           : [`OPENCLAW_STATE_DIR=${savedState}`]),
         ...(savedProfile ? [`OPENCLAW_PROFILE=${savedProfile}`] : []),
+        ...(kind === "bun production local dotenv gateway"
+          ? ["BUN_ENV=production", "NODE_ENV=test"]
+          : kind === "bun test local gateway" || kind === "bun inherited mode gateway"
+            ? ["NODE_ENV=test"]
+            : []),
       ];
       const runtimeEnv = path.join(env.HOME!, "runtime.env");
-      const gatewayProgramArguments =
-        kind === "runtime env gateway"
+      const runtimeCwd = path.join(env.HOME!, "runtime-cwd");
+      const gatewayProgramArguments = bun
+        ? [
+            "/usr/bin/bun",
+            ...(kind === "bun no env gateway" ? ["--no-env-file"] : []),
+            ...(kind === "bun cwd dotenv gateway" ? ["--cwd", runtimeCwd] : []),
+            path.join(env.HOME!, "openclaw.mjs"),
+            "gateway",
+            "run",
+          ]
+        : kind === "runtime env gateway"
           ? [
               process.execPath,
               `--env-file=${runtimeEnv}`,
@@ -1728,6 +1757,28 @@ describe("systemd service install and uninstall", () => {
           : gatewayArguments;
       if (kind === "runtime env gateway") {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
+      }
+      if (bun && kind !== "bun gateway") {
+        const filename =
+          kind === "bun production local dotenv gateway"
+            ? ".env.production.local"
+            : kind === "bun test local gateway"
+              ? ".env.local"
+              : kind === "bun inherited mode gateway"
+                ? ".env.production"
+                : ".env";
+        await writeUnit(
+          path.join(kind === "bun cwd dotenv gateway" ? runtimeCwd : env.HOME!, filename),
+          kind === "bun benign dotenv gateway"
+            ? "OPENCLAW_GATEWAY_TOKEN=fixture-token\n"
+            : `OPENCLAW_CONFIG_PATH=${env.HOME}/other.json\n`,
+        );
+        if (kind === "bun test local gateway") {
+          await writeUnit(
+            path.join(env.HOME!, ".env.production"),
+            `OPENCLAW_CONFIG_PATH=${env.HOME}/other.json\n`,
+          );
+        }
       }
       if (kind === "dotenv config gateway" || owned) {
         await writeUnit(
@@ -1741,6 +1792,7 @@ describe("systemd service install and uninstall", () => {
         ? legacyGatewayUnit(
             "2026.6.35",
             `ExecStart=${gatewayProgramArguments.map((arg) => JSON.stringify(arg)).join(" ")}`,
+            ...(bun ? [`WorkingDirectory=${env.HOME}`] : []),
             ...environment.map((entry) => `Environment=${JSON.stringify(entry)}`),
           )
         : [
@@ -1770,6 +1822,7 @@ describe("systemd service install and uninstall", () => {
           programArguments: gatewayProgramArguments,
           fragmentPath: installed,
           environment,
+          workingDirectory: bun ? env.HOME : undefined,
         });
         const manager = expectDefined(
           execFileMock.getMockImplementation(),
@@ -1784,7 +1837,7 @@ describe("systemd service install and uninstall", () => {
           }
           if (args.includes("show-environment")) {
             return nativeExit(
-              `HOME=${env.HOME}\n${kind === "runtime env gateway" ? "" : "OPENCLAW_STATE_DIR=/other/state\n"}`,
+              `HOME=${env.HOME}\n${kind === "runtime env gateway" ? "" : "OPENCLAW_STATE_DIR=/other/state\n"}${kind === "bun inherited mode gateway" ? "BUN_ENV=production\n" : ""}`,
             );
           }
           return nativeExit(
@@ -1976,6 +2029,7 @@ describe("systemd service install and uninstall", () => {
     ["shared", false],
     ["profile", true],
     ["profile-xdg", false],
+    ["profile-runtime-env", false],
     ["default-xdg", false],
     ["default-stale-xdg", false],
     ["default-old-properties", false],
@@ -2011,7 +2065,7 @@ describe("systemd service install and uninstall", () => {
     "handles a %s legacy service with current unit present: %s",
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
-      const namedProfile = kind === "profile-xdg";
+      const namedProfile = kind === "profile-xdg" || kind === "profile-runtime-env";
       const defaultProfile = kind.startsWith("default-");
       const defaultRemoval =
         kind === "default-xdg" || kind === "default-stale-xdg" || kind === "default-old-properties";
@@ -2076,7 +2130,7 @@ describe("systemd service install and uninstall", () => {
         await writeUnit(stale, "unrelated unit");
       }
       const stopped =
-        ["foreign", "manager-home", "failed"].includes(kind) ||
+        ["foreign", "manager-home", "failed", "profile-runtime-env"].includes(kind) ||
         (defaultProfile &&
           !defaultRemoval &&
           !activeFile &&
@@ -2106,7 +2160,7 @@ describe("systemd service install and uninstall", () => {
         await writeUnit(serviceEnvFile, `OPENCLAW_STATE_DIR=${env.HOME}/.openclaw\\\n-other\n`);
       }
       const runtimeEnv = path.join(env.HOME!, "other.env");
-      if (kind === "default-runtime-env") {
+      if (kind === "default-runtime-env" || kind === "profile-runtime-env") {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
       }
       const runtimeModule = path.join(env.HOME!, "other.mjs");
@@ -2126,7 +2180,7 @@ describe("systemd service install and uninstall", () => {
           : defaultProfile
             ? "/usr/bin/node"
             : process.execPath,
-        ...(kind === "default-runtime-env"
+        ...(kind === "default-runtime-env" || kind === "profile-runtime-env"
           ? [`--env-file=${runtimeEnv}`]
           : kind === "default-runtime-preload"
             ? ["--import", runtimeModule]
@@ -2264,6 +2318,8 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
+      } else if (kind === "profile-runtime-env") {
+        await expect(uninstall).rejects.toThrow("Check the selected profile");
       } else if (defaultProfile && !defaultRemoval) {
         await expect(uninstall).rejects.toThrow("OpenClaw left the old service unchanged.");
       } else if (kind === "active-file" || restarting) {
