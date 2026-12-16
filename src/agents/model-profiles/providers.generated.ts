@@ -41,6 +41,10 @@ export const MINIMAX_M31_FLASH_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"minimax-m31-flash","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/2034b5a73662345075173074e903f806ce011080/extensions/minimax/thinking.ts","revision":"2034b5a73662345075173074e903f806ce011080"}]},"extends":"openclaw/base","appliesTo":{"providers":["minimax"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"max"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+export const MINIMAX_M3_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"minimax-m3","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/5f191cd91b4090b3be535a5941b11ae69f34035b/extensions/minimax/thinking.ts","revision":"5f191cd91b4090b3be535a5941b11ae69f34035b"}]},"extends":"openclaw/base","appliesTo":{"providers":["minimax"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"adaptive"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 export const ZAI_GLM_52_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"zai-glm-5-2","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/50e99b6834ee1170fdea18a986351b5a31f1b2cf/extensions/zai/provider-policy-api.ts","revision":"50e99b6834ee1170fdea18a986351b5a31f1b2cf"}]},"extends":"openclaw/base","appliesTo":{"providers":["zai"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"off"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -83,6 +87,10 @@ export const QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE = JSON.parse(
 
 export const QWEN_4_MAX_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-4-max","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/af42b39f7aa22bd10c0b305d8bc039d4014a2821/extensions/qwen/index.ts","revision":"af42b39f7aa22bd10c0b305d8bc039d4014a2821"}]},"extends":"openclaw/base","appliesTo":{"providers":["qwen"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+export const QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-token-plan-qwen-3-8-max","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/5f191cd91b4090b3be535a5941b11ae69f34035b/extensions/qwen/index.ts","revision":"5f191cd91b4090b3be535a5941b11ae69f34035b"}]},"extends":"openclaw/base","appliesTo":{"providers":["qwen-token-plan"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"xhigh"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 export const QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE = JSON.parse(
