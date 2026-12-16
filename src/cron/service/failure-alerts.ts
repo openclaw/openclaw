@@ -13,6 +13,7 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
+import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
   operatorRefusalGuidance,
   readOperatorRefusalCause,
@@ -21,7 +22,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
-import { MAX_AUTOMATION_CHECKS, type AutomationChecks } from "../automation-result.js";
+import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,

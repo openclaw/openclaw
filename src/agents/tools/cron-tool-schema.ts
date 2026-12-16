@@ -5,7 +5,7 @@ import {
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
-import { AutomationChecksSchema } from "../../cron/automation-result.js";
+import { AutomationChecksSchema } from "../../cron/automation-checks-schema.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
 import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";

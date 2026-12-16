@@ -1,6 +1,6 @@
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
-import type { AutomationChecks } from "../cron/automation-result.js";
+import type { AutomationChecks } from "../cron/automation-checks-schema.js";
 import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
 import type {
   AgentRunApprovalLeases,
