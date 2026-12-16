@@ -206,10 +206,10 @@ export function buildGoogleProvider(): ProviderPlugin {
       ({ model }: Parameters<NonNullable<ProviderPlugin["createStreamFn"]>>[0]) =>
         selectGoogleStream(model),
       {
-        dictationAudioApi: (model: GoogleStreamRoute) =>
-          selectGoogleStream(model) === generativeAiStream
-            ? generativeAiStream.dictationAudioApi
-            : undefined,
+        dictationAudioApi: (model: GoogleStreamRoute) => {
+          const stream = selectGoogleStream(model);
+          return !stream || stream === generativeAiStream ? model.api : undefined;
+        },
       },
     ),
     ...GOOGLE_GEMINI_PROVIDER_HOOKS,

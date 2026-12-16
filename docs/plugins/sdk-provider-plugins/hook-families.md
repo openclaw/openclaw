@@ -110,3 +110,16 @@ The native runtime retains replay conversion, SDK serialization, EventStream
 decoding, Claude delivery quarantine, usage and client cleanup. Proxy mode uses
 only the supplied bearer credential and one SDK attempt. Direct Bedrock streams
 continue using the native provider's existing auth and transport policy.
+
+## Stream delegation and dictation
+
+When a provider delegates a request to a built-in transport, that transport
+can include [dictation audio](/nodes/talk/client-ui#include-dictation-audio-in-chat)
+if the selected endpoint accepts text and audio. A custom stream does not gain
+an audio encoder by advertising a compatible API name.
+
+Bundled providers use `createApiScopedProviderStream` to select their custom
+APIs and delegate the rest without starting a stream during model listing.
+This helper and `prepareGoogleDictation` are bundled integration details, not
+extension points for third-party encoders. The public `createStreamFn` hook
+is unchanged.

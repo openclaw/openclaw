@@ -14,7 +14,9 @@ import { createApiScopedProviderStream } from "../../plugin-sdk/provider-model-s
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import type { ProviderPlugin } from "../../plugins/provider-plugin.types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
   createModelsListTestContext,
@@ -516,8 +518,9 @@ it.each([
   { provider: "apple-fm", api: "openai-completions", supported: false },
   { provider: "ollama", api: "openai-completions", supported: true },
   { provider: "google", api: "google-generative-ai", supported: true },
+  { provider: "google", api: "openai-completions", supported: true },
 ] as const)(
-  "projects the prepared $provider encoder without starting its stream",
+  "projects the prepared $provider/$api encoder without starting its stream",
   async ({ provider, api, supported }) => {
     const entry: ModelCatalogEntry = {
       id: "system",
@@ -534,24 +537,24 @@ it.each([
     const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
     const pluginRegistry = createEmptyPluginRegistry();
     const createStreamFn = vi.fn(() => undefined);
-    if (provider === "google") {
-      Object.assign(createStreamFn, { dictationAudioApi: () => api });
-    }
-    pluginRegistry.providers = [
-      {
-        pluginId: provider,
-        source: "test",
-        provider: {
-          id: provider,
-          label: provider,
-          auth: [],
-          createStreamFn:
-            provider === "ollama"
-              ? createApiScopedProviderStream(["ollama"], createStreamFn)
-              : createStreamFn,
-        },
-      },
-    ];
+    const registered: ProviderPlugin =
+      provider === "google"
+        ? (
+            await loadBundledPluginFacade<{ buildGoogleProvider(): ProviderPlugin }>({
+              pluginId: "google",
+              artifactBasename: "api.js",
+            })
+          ).buildGoogleProvider()
+        : {
+            id: provider,
+            label: provider,
+            auth: [],
+            createStreamFn:
+              provider === "ollama"
+                ? createApiScopedProviderStream(["ollama"], createStreamFn)
+                : createStreamFn,
+          };
+    pluginRegistry.providers = [{ pluginId: provider, source: "test", provider: registered }];
     const projector = createModelCatalogDecisions({
       cfg,
       agentId: "main",
