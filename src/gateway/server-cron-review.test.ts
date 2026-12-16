@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDueIsolatedJob } from "../../test/helpers/cron/service-regression-fixtures.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronStoredJob } from "../cron/types.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -43,6 +44,7 @@ function setup(
     otherJobs?: CronStoredJob[];
     currentRecorded?: boolean;
     completedMessage?: string;
+    cfg?: OpenClawConfig;
   } = {},
 ) {
   const job: CronStoredJob = {
@@ -84,7 +86,7 @@ function setup(
     startCronRunReview(
       {
         job: completed,
-        cfg: {},
+        cfg: params.cfg ?? {},
         agentId: "main",
         agentSessionKey: "agent:main:cron:disk",
         runSessionKey: "agent:main:cron:disk:run:1",
@@ -163,6 +165,18 @@ describe("startCronRunReview", () => {
     await runAgain().settled;
     expect(fork).toHaveBeenCalledTimes(1);
     expect(recordReview).not.toHaveBeenCalled();
+  });
+
+  it("reviews with the default model's pinned auth profile", async () => {
+    reply({ ok: true, text: '{"kind":"none","reason":"Fine."}' });
+    const { settled } = setup({
+      cfg: { agents: { defaults: { model: "openai/gpt-test@work" } } } as OpenClawConfig,
+    });
+    await settled;
+    expect(fork.mock.calls[0]?.[0].override).toEqual({
+      provider: "openai",
+      model: "gpt-test@work",
+    });
   });
 
   it("leaves the definition unreviewed when the reply is unreadable", async () => {

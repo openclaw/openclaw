@@ -95,7 +95,7 @@ export function buildCronReviewPrompt(
     "Recent runs, newest first:",
     ...runs.slice(0, BRIEF_RUNS).map(describeRun),
     "",
-    "Work out whether this automation could run better. Use your tools to check whatever you need: read the files it uses, run its commands, try a script's commands before offering it. Don't change the automation or anything it depends on, and don't message anyone.",
+    "Work out whether this automation could run better. Use your tools to check whatever you need: read the files it uses, and check a script's commands before offering it, but only with commands that just read. Never repeat a step that sends, writes, posts, deletes or changes anything, even if the run did it. Don't change the automation or anything it depends on, and don't message anyone.",
     "",
     "Then choose one:",
     ...(canScript

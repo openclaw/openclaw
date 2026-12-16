@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
+import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
@@ -120,6 +122,9 @@ async function reviewCronRun(
   const { toolsAllow } = job.payload;
   const allowed = (tool: string) => isRuntimeToolAllowed(tool, toolsAllow);
   const model = resolveDefaultModelForAgent({ cfg, agentId });
+  const { profile } = splitTrailingAuthProfile(
+    resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "",
+  );
   const prompt = buildCronReviewPrompt(job, runs);
   const reviewedAtMs = Date.now();
   attempts.set(agentId, reviewedAtMs);
@@ -138,7 +143,14 @@ async function reviewCronRun(
       prompt,
       tools,
       optionalTools: listReadOnlyCoreToolIds().filter(allowed),
-      ...(model ? { override: { provider: model.provider, model: model.model } } : {}),
+      ...(model
+        ? {
+            override: {
+              provider: model.provider,
+              model: profile ? `${model.model}@${profile}` : model.model,
+            },
+          }
+        : {}),
       authorizeModelOverride: (selected) => assertOperatorModelAllowed(operatorAuthority, selected),
       operatorAuthority,
       runId: randomUUID(),
