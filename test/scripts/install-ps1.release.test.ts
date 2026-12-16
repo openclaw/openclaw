@@ -208,14 +208,20 @@ function Invoke-NpmCommand {
         'uninstall' { $script:Removed = $true }
     }
 }
+function Test-GatewayTaskEnabled { return $script:Enabled }
 function Invoke-GitCli {
-    if ($args[0] -eq 'daemon') { return '{"service":{"loaded":true,"runtime":{"state":"Disabled"}}}' }
+    if ($args[0] -eq 'daemon') { return '{"service":{"loaded":true,"runtime":{"state":"Running"}}}' }
+    if ($script:Enabled) { throw 'Enabled task should use normal refresh' }
     if ($script:Removed -or ($args -join ' ') -ne "gateway install --force --stage-only $fixtureRoot") { throw 'Unexpected Gateway activation or late refresh' }
     $global:LASTEXITCODE = $script:StageExit
 }
 try {
     [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
     [IO.File]::WriteAllText((Join-Path $fixtureRoot 'package.json'), '{"name":"openclaw"}')
+    $script:Enabled = $true
+    Remove-PreviousNpmOwner 'Invoke-GitCli'
+    if (!$script:Removed) { throw 'Enabled task blocked the switch' }
+    $script:Enabled = $script:Removed = $false
     $script:StageExit = 1
     try { Remove-PreviousNpmOwner 'Invoke-GitCli' } catch { if ($_.Exception.Message -notlike '*Keeping the npm install*') { throw } }
     if ($script:Removed) { throw 'Removed npm despite a failed disabled Gateway refresh' }

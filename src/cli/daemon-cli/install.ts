@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -14,6 +15,7 @@ import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { stripTrailingCmdRedirections } from "../../daemon/cmd-argv.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
@@ -31,6 +33,7 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { readTaskFile } from "../../daemon/schtasks-inspection-deadline.js";
 import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
@@ -174,18 +177,26 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       const command = await service.readCommand(env, { requireLoaded: true });
       const saved = resolveManagedGatewayServiceCommand(command);
       const entry = saved && resolveServiceEntrypoint(saved);
+      const shim = path.resolve(previousRoot, "..", "..", "openclaw.cmd");
+      if (!command || !saved || !entry || path.relative(shim, entry) === "") {
+        fail("Check the disabled Gateway launcher before removing npm.");
+        return;
+      }
       if (
-        !command ||
-        !saved ||
         command.startupEntryPaths ||
-        !entry ||
         !isPathInside(previousRoot, entry) ||
         (await service.isEnabled?.({ env })) !== false
       ) {
         emitMessage({ ok: true, result: "already-installed", message: "Gateway unchanged." });
         return;
       }
-      if (command.sourcePath !== resolveGatewayTaskScriptPath(env)) {
+      if (
+        command.sourcePath !== resolveGatewayTaskScriptPath(env) ||
+        (await readTaskFile(command.sourcePath)).split(/\r?\n/).some((line) => {
+          const parsed = stripTrailingCmdRedirections(line);
+          return parsed !== null && line.slice(parsed.length).includes(">");
+        })
+      ) {
         fail("The disabled Gateway uses a custom launcher. Update it before removing npm.");
         return;
       }
