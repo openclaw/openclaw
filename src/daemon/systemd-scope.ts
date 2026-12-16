@@ -475,7 +475,9 @@ export async function resolveLegacySystemdUninstallTarget(
   if (
     !definition?.isFile() ||
     (await fs.realpath(path.dirname(unitPath))) !==
-      path.resolve(await fs.realpath(home), path.relative(home, path.dirname(unitPath)))
+      (outsideHome
+        ? path.resolve(path.dirname(unitPath))
+        : path.resolve(await fs.realpath(home), path.relative(home, path.dirname(unitPath))))
   ) {
     return retained;
   }

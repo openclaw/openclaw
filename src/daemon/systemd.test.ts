@@ -891,12 +891,24 @@ describe("readSystemdServiceExecStart", () => {
     }
   });
 
-  it("enforces only active EnvironmentFile inputs (EACCES)", async () => {
+  it.each([
+    {
+      name: "EACCES",
+      content: Object.assign(new Error("retired environment unavailable"), { code: "EACCES" }),
+      error: "retired environment unavailable",
+    },
+    {
+      name: "continued state path",
+      content: `OPENCLAW_STATE_DIR=${SERVICE_HOME}/.openclaw\\
+-other\n`,
+      error: "systemd EnvironmentFile values must be single-line",
+    },
+  ])("enforces only active EnvironmentFile inputs ($name)", async ({ content, error }) => {
     const inactive = `${SERVICE_HOME}/.openclaw/retired.env`;
     const active = `${SERVICE_HOME}/.openclaw/current.env`;
     const dropIn = `${SERVICE_HOME}/.config/systemd/user/${GATEWAY_SERVICE}.d/environment.conf`;
     mockUnit(gatewayUnit(`EnvironmentFile=${inactive}`), {
-      [inactive]: Object.assign(new Error("retired environment unavailable"), { code: "EACCES" }),
+      [inactive]: content,
       [active]: "ACTIVE_VALUE=current\n",
       [dropIn]: `[Service]\nEnvironmentFile=\nEnvironmentFile=${active}\n`,
     });
@@ -916,7 +928,7 @@ describe("readSystemdServiceExecStart", () => {
     mockManager({
       environmentFiles: [[inactive, false]],
     });
-    await expect(readCommand(strict)).rejects.toThrow("retired environment unavailable");
+    await expect(readCommand(strict)).rejects.toThrow(error);
   });
 
   it("reports one manager-effective command snapshot while retaining the managed base definition", async () => {
@@ -1781,6 +1793,11 @@ describe("systemd service install and uninstall", () => {
       }
       if (namedProfile || defaultProfile) {
         env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
+      }
+      if (kind === "default-xdg") {
+        const home = path.join(tempDirs.make("home-alias-"), "home");
+        await fs.symlink(env.HOME!, home, "junction");
+        env.HOME = home;
       }
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({

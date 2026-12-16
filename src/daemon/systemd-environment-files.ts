@@ -182,6 +182,9 @@ export async function readSystemdEnvironmentFile(pathname: string) {
       literalDollar ||= char === "$";
       decoded += char;
     }
+    if (state !== "pre" && state !== "unquoted") {
+      throw new Error("systemd EnvironmentFile values must be single-line");
+    }
     if (state === "unquoted" && trailingWhitespaceStart !== undefined) {
       decoded = decoded.slice(0, trailingWhitespaceStart);
     }
