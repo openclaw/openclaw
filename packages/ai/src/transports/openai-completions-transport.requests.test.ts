@@ -212,8 +212,12 @@ describe("openai completions transport requests", () => {
                 assert(isRecord(payload));
                 expect(payload).not.toHaveProperty("tools");
                 expect(payload).not.toHaveProperty("tool_choice");
-                if (patch === "replace") return Object.freeze({ ...payload, ...controls });
-                if (patch === "mutate") Object.assign(payload, controls);
+                if (patch === "replace") {
+                  return Object.freeze({ ...payload, ...controls });
+                }
+                if (patch === "mutate") {
+                  Object.assign(payload, controls);
+                }
                 return undefined;
               },
             };
@@ -233,7 +237,9 @@ describe("openai completions transport requests", () => {
           for (const body of requests) {
             expect(body).toMatchObject({ model: model.id, stream: false });
             expect(body.messages).toContainEqual(expect.objectContaining({ role: "user" }));
-            for (const key of Object.keys(controls)) expect(body).not.toHaveProperty(key);
+            for (const key of Object.keys(controls)) {
+              expect(body).not.toHaveProperty(key);
+            }
           }
         },
       );

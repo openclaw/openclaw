@@ -271,7 +271,9 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
 }
 
 function withoutToolFields(payload: unknown) {
-  if (!isRecord(payload)) return payload;
+  if (!isRecord(payload)) {
+    return payload;
+  }
   const next = { ...payload };
   clearOpenAICompletionsToolFields(next);
   return next;

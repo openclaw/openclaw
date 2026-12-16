@@ -44,6 +44,8 @@ type OpenAICompletionsCompatDefaults = {
 
 export type ResolvedOpenAICompletionsCompat = Omit<
   Required<OpenAICompletionsCompat>,
+  // Tool support comes from the model before endpoint defaults and also gates simple requests.
+  | "supportsTools"
   | "cacheControlFormat"
   | "openRouterRouting"
   | "sendSessionAffinityHeaders"

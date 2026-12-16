@@ -490,8 +490,9 @@ describe("applyExtraParamsToAgent", () => {
       });
       expect(payload.temperature).toBe(0.2);
       if (supportsTools === false) {
-        for (const key of [...Object.keys(controls), "parallel_tool_calls"])
+        for (const key of [...Object.keys(controls), "parallel_tool_calls"]) {
           expect(payload).not.toHaveProperty(key);
+        }
       } else {
         expect(payload).toMatchObject({ ...controls, parallel_tool_calls: true });
       }
