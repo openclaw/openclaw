@@ -1,4 +1,4 @@
-import { ensureRecord } from "../../../config/legacy.shared.js";
+import { ensureRecord, getRecord } from "../../../config/legacy.shared.js";
 import { mergeMissing } from "../../../config/merge-missing.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 import { isRecord, type JsonRecord } from "./legacy-config-record-shared.js";
@@ -167,9 +167,8 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
     new Set(["firecrawl"]),
   );
   const changes: string[] = [];
-  let activated = false;
   if (Object.keys(payload).length > 0) {
-    activated = applyPluginMove(
+    applyPluginMove(
       next,
       {
         pluginId: "firecrawl",
@@ -184,11 +183,14 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
     changes.push("Removed empty tools.web.fetch.firecrawl.");
   }
   if (disabled) {
-    const action = activated
-      ? "Set plugins.entries.firecrawl.enabled=true."
-      : "Kept the plugin enablement setting.";
+    const entries = getRecord(getRecord(next.plugins)?.entries);
+    const enabled = getRecord(entries?.firecrawl)?.enabled;
+    const setting =
+      typeof enabled === "boolean"
+        ? `plugins.entries.firecrawl.enabled=${enabled}.`
+        : "Firecrawl has no explicit enablement flag.";
     changes.push(
-      `Removed tools.web.fetch.firecrawl.enabled=false. ${action} Review tools.web.fetch.provider because the old fetch opt-out no longer applies.`,
+      `Removed tools.web.fetch.firecrawl.enabled=false. ${setting} Review tools.web.fetch.provider because the old fetch opt-out no longer applies.`,
     );
   }
   return { config: next, changes };

@@ -89,6 +89,12 @@ it.each([undefined, true, false])(
       expect.stringContaining("tools.web.fetch.firecrawl.enabled=false"),
     ]);
 
+    expect(disabled.changes[0]).toContain(
+      enabled === undefined
+        ? "Firecrawl has no explicit enablement flag"
+        : `plugins.entries.firecrawl.enabled=${enabled}`,
+    );
+
     const result = migrate({ enabled: false, apiKey: "dummy", onlyMainContent: false });
     expect(result.config.tools.web.fetch).toEqual({ timeoutSeconds: 15 });
     expect(result.config).toHaveProperty("plugins.entries.firecrawl", {
@@ -97,11 +103,7 @@ it.each([undefined, true, false])(
     });
     const message = result.changes.at(-1);
     expect(message).toContain("tools.web.fetch.firecrawl.enabled=false");
-    expect(message).toContain(
-      enabled === undefined
-        ? "Set plugins.entries.firecrawl.enabled=true"
-        : "Kept the plugin enablement setting",
-    );
+    expect(message).toContain(`plugins.entries.firecrawl.enabled=${enabled ?? true}`);
     expect(result.changes.join(" ")).not.toContain("dummy");
     expect(migrateLegacyWebFetchConfig(result.config)).toEqual({
       config: result.config,
