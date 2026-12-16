@@ -671,6 +671,17 @@ describe("chat transcript rendering", () => {
       ).toEqual(["Attached file: report.pdf Here is the report.", "Attached file: report.pdf"]);
     });
 
+    it("announces the first caption after an attachment-only reply, without the file again", async () => {
+      const report = file("/media/a/report.pdf");
+      expect(
+        await announce(
+          [report],
+          [{ type: "text", text: "Here is the report." }, report],
+          [{ type: "text", text: "Here is the final report." }, report],
+        ),
+      ).toEqual(["Attached file: report.pdf", "Here is the report.", "Here is the report."]);
+    });
+
     it("announces a second distinct file that has the same name", async () => {
       const first = [{ type: "text", text: "Two reports." }, file("/media/a/report.pdf")];
       expect(await announce(first, [...first, file("/media/b/report.pdf")])).toEqual([

@@ -121,7 +121,7 @@ function composeAnnouncement(
   failures: readonly string[],
   labels: readonly string[],
   prose = "",
-): { text: string; spokenAttachments: string[] } {
+): { text: string; spokenAttachments: string[]; spokenProse: boolean } {
   const parts: string[] = [];
   const spokenAttachments: string[] = [];
   let used = 0;
@@ -140,10 +140,11 @@ function composeAnnouncement(
       spokenAttachments.push(label);
     }
   }
-  if (prose && room() > 0) {
+  const proseFits = Boolean(prose) && room() > 0;
+  if (proseFits) {
     add(truncateUtf16Safe(prose, room()));
   }
-  return { text: parts.join(" "), spokenAttachments };
+  return { text: parts.join(" "), spokenAttachments, spokenProse: proseFits };
 }
 
 type MessageAnnouncement = Omit<AnnouncementPart, "key">;
@@ -174,7 +175,30 @@ function unspokenNames(names: readonly string[], spoken: ReadonlyMap<string, num
 }
 
 function replySignature(reply: AnnouncementPart): string {
-  return JSON.stringify([reply.failures ?? [], reply.attachments ?? []]);
+  return JSON.stringify([reply.failures ?? [], reply.attachments ?? [], reply.text]);
+}
+
+type ReplyRecord = {
+  key: string | null;
+  signature: string;
+  spokenProse: boolean;
+  spokenAttachments: Map<string, number>;
+};
+
+function heardReply(reply: AnnouncementPart | null | undefined): ReplyRecord {
+  return {
+    key: reply?.key ?? null,
+    signature: reply ? replySignature(reply) : "",
+    spokenProse: true,
+    spokenAttachments: countNames(reply?.attachments ?? []),
+  };
+}
+
+function pendingParts(record: ReplyRecord, reply: AnnouncementPart) {
+  return {
+    attachments: unspokenNames(reply.attachments ?? [], record.spokenAttachments),
+    prose: record.spokenProse ? "" : reply.text,
+  };
 }
 
 function addNames(counts: Map<string, number>, names: readonly string[]): void {
@@ -286,16 +310,14 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 }
 
 export class TranscriptAnnouncementState {
-  private replyKey: string | null | undefined;
-  private replySignature = "";
-  private spokenAttachments = new Map<string, number>();
+  private record: ReplyRecord | undefined;
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
   current: { text: string } | null = null;
 
   sync(announcement: TranscriptAnnouncement | null, announce: boolean): void {
-    if (!announce && this.replyKey === undefined) {
+    if (!announce && this.record === undefined) {
       return;
     }
     const previousTail = this.lastMessage;
@@ -305,15 +327,11 @@ export class TranscriptAnnouncementState {
     const holding = Boolean(latest && isEmptyAnnouncement(latest));
     const reply = holding ? undefined : latest;
     const fallback = announcement?.fallback;
-    if (this.replyKey === undefined || !announce) {
+    if (this.record === undefined || !announce) {
       if (holding) {
-        this.replyKey ??= null;
-      } else {
-        if (!reply || reply.key !== this.replyKey) {
-          this.spokenAttachments = countNames(reply?.attachments ?? []);
-          this.replySignature = reply ? replySignature(reply) : "";
-        }
-        this.replyKey = reply?.key ?? null;
+        this.record ??= heardReply(undefined);
+      } else if (!reply || reply.key !== this.record?.key) {
+        this.record = heardReply(reply);
       }
       this.fallbackKey = fallback?.key;
       this.current = null;
@@ -326,11 +344,11 @@ export class TranscriptAnnouncementState {
         this.fallbackKey = fallback.key;
       }
     }
-    const newReply = reply && reply.key !== this.replyKey;
-    const changed = reply && !newReply && replySignature(reply) !== this.replySignature;
-    const newAttachments = changed
-      ? unspokenNames(reply.attachments ?? [], this.spokenAttachments)
-      : [];
+    const newReply = reply && reply.key !== this.record.key;
+    const pending =
+      reply && !newReply && replySignature(reply) !== this.record.signature
+        ? pendingParts(this.record, reply)
+        : { attachments: [], prose: "" };
     const attempt = announcement?.attempt;
     const saved = announcement?.saved;
     const newFallback = fallback && fallback.key !== this.fallbackKey;
@@ -356,25 +374,36 @@ export class TranscriptAnnouncementState {
       }
       this.pendingAttempts.models.add(attempt.model);
     }
-    if (newReply || newAttempt || newAttachments.length || (newFallback && !alreadyAnnounced)) {
+    if (
+      newReply ||
+      newAttempt ||
+      pending.attachments.length ||
+      pending.prose ||
+      (newFallback && !alreadyAnnounced)
+    ) {
       const modelText = newAttempt
         ? attempt.text
         : newFallback && !alreadyAnnounced && fallback.text;
+      if (newReply) {
+        this.record = {
+          key: reply.key,
+          signature: replySignature(reply),
+          spokenProse: false,
+          spokenAttachments: new Map(),
+        };
+      }
       const update = newReply
         ? composeAnnouncement(reply.failures ?? [], reply.attachments ?? [], reply.text)
-        : composeAnnouncement([], newAttachments);
-      if (newReply) {
-        this.spokenAttachments = new Map();
-      }
-      addNames(this.spokenAttachments, update.spokenAttachments);
-      this.replyKey = reply?.key ?? this.replyKey;
+        : composeAnnouncement([], pending.attachments, pending.prose);
+      addNames(this.record.spokenAttachments, update.spokenAttachments);
+      this.record.spokenProse ||= update.spokenProse;
       const text = [modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS), update.text]
         .filter(Boolean)
         .join(" ");
       this.current = text ? { text } : null;
     }
-    if (reply && reply.key === this.replyKey) {
-      this.replySignature = replySignature(reply);
+    if (reply && reply.key === this.record.key) {
+      this.record.signature = replySignature(reply);
     }
   }
 }

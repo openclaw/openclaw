@@ -87,4 +87,29 @@ describe("TranscriptAnnouncementState", () => {
     state.sync(reply("reply", "Here they are.", names.slice(spoken.length)), true);
     expect(state.current?.text).toBe(names.slice(spoken.length).join(" "));
   });
+
+  it("speaks a reply's first caption once, after its file cue", () => {
+    const state = opened();
+    const report = ["Attached file: report.pdf"];
+    state.sync(reply("reply", "", report), true);
+    expect(state.current?.text).toBe("Attached file: report.pdf");
+    state.sync(reply("reply", "Here is the report.", report), true);
+    expect(state.current?.text).toBe("Here is the report.");
+    state.sync(reply("reply", "Here is the final report.", report), true);
+    expect(state.current?.text).toBe("Here is the report.");
+  });
+
+  it("retries prose the budget left out at the reply's next change", () => {
+    const state = opened();
+    // Five 99-unit cues and their separators use 499 units, leaving no room for prose.
+    const names = Array.from(
+      { length: 6 },
+      (_, index) => `Attached file: ${String(index).padStart(80, "x")}.pdf`,
+    );
+    state.sync(reply("reply", "Here they are.", names), true);
+    expect(state.current?.text.length).toBe(499);
+    expect(state.current?.text).not.toContain("Here they are.");
+    state.sync(reply("reply", "Here they are.", names.slice(-1)), true);
+    expect(state.current?.text).toBe(`${names.at(-1)} Here they are.`);
+  });
 });
