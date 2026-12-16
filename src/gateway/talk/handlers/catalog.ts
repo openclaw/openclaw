@@ -256,6 +256,7 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
   const relevantPlugin = (id: string) => pluginIds.has(id);
   const settings = (cfg: OpenClawConfig) => {
     const relevant = dictationProviders(snapshot, cfg);
+    const media = dictationProviders(snapshot, cfg, "media");
     const allow = cfg.plugins?.allow;
     return [
       cfg.plugins?.enabled,
@@ -268,7 +269,12 @@ function dictationSettingsChanged(entry: TalkCatalogEntry, config: OpenClawConfi
       ),
       Object.entries(cfg.models?.providers ?? {})
         .filter(([id]) => relevant(id))
-        .map(([id, provider]) => [id, provider.apiKey, provider.auth]),
+        .map(([id, provider]) => [
+          id,
+          provider.apiKey,
+          provider.auth,
+          media(id) ? [provider.baseUrl, provider.headers, provider.request] : undefined,
+        ]),
     ];
   };
   return !isDeepStrictEqual(settings(previous), settings(config));

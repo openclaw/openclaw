@@ -11,6 +11,7 @@ import type {
 } from "../../../plugins/types.js";
 import { createApprovalClient } from "../../server-methods/approval-request.test-support.js";
 import { callGatewayHandler as callGatewayHandlerOnce } from "../../server-methods/skills.test-helpers.js";
+import * as fileTranscription from "../file-transcription.js";
 import { talkHandlers } from "./index.js";
 
 const registry = vi.hoisted(() => ({
@@ -310,6 +311,48 @@ it("serves the last catalog during one slow refresh and publishes its late succe
   await vi.advanceTimersByTimeAsync(0);
   expectCatalog(await read(), "speech", { providers: [{ configured: false }] });
   expect(readiness).toHaveBeenCalledTimes(2);
+});
+
+it("waits for fresh voice-note readiness after a provider endpoint changes", async () => {
+  const official = "https://api.openai.com/v1";
+  const configFor = (baseUrl: string): OpenClawConfig => ({
+    talk: { transcription: { provider: "media-understanding" } },
+    models: { providers: { openai: { baseUrl, models: [] } } },
+  });
+  let cfg = configFor(official);
+  const context = { getRuntimeConfig: () => cfg };
+  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const pending = createDeferred<boolean>();
+  const speech = vi.fn(async () => true);
+  registry.providers = [speechProvider(speech)];
+  const file = vi
+    .spyOn(fileTranscription, "resolveTalkFileTranscriptionConfig")
+    .mockImplementation(async (config) => {
+      const ready = config.models?.providers?.openai?.baseUrl === official;
+      return {
+        cfg: config,
+        agentId: "main",
+        agentDir: "",
+        workspaceDir: "",
+        maxBytes: 1024,
+        providerRegistry: new Map(),
+        ready,
+        provider: ready ? "openai" : undefined,
+        providers: [{ id: "openai", models: ["whisper-1"], configured: ready }],
+      };
+    });
+  try {
+    expectCatalog(await read(), "transcription", { ready: true });
+    speech.mockReturnValueOnce(pending.promise);
+    cfg = configFor("https://custom.example/v1");
+    const first = read();
+    await vi.advanceTimersByTimeAsync(0);
+    pending.resolve(true);
+    expectCatalog(await first, "transcription", { ready: false });
+  } finally {
+    pending.resolve(true);
+    file.mockRestore();
+  }
 });
 
 it("does not publish readiness that expired while speech discovery was blocked", async () => {
