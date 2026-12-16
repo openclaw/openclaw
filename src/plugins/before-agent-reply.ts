@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { outsideExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
-import { readScheduledHookJob } from "../cron/execution-context-registry.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { readScheduledHookJob } from "../cron/execution-context-registry.js";
 import { runOncePerAgentRun } from "../infra/agent-events.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
 import { emitCoreSemanticRunProgressDiagnosticEvent } from "../infra/diagnostic-semantic-run-progress.js";
@@ -158,27 +158,30 @@ export function runBeforeAgentReplyForTurn(params: {
         signal.throwIfAborted();
         assertCurrent?.();
       };
-      const invocationContext = { ...context, hookInvocation: Object.freeze({
-        signal,
-        assertActive,
-        async waitFor<T>(operation: () => Promise<T>): Promise<T> {
-          assertActive();
-          const wait = (progressOwner?.watchdogAttempt ?? ownedWatchdogAttempt)?.beginWait({
-            kind: "runtime_owned",
-            isCurrent: () => dispatchActive && !signal.aborted,
-          });
-          try {
-            return await outsideExecutionCapacity(async () => {
-              assertActive();
-              const result = await operation();
-              assertActive();
-              return result;
+      const invocationContext = {
+        ...context,
+        hookInvocation: Object.freeze({
+          signal,
+          assertActive,
+          async waitFor<T>(operation: () => Promise<T>): Promise<T> {
+            assertActive();
+            const wait = (progressOwner?.watchdogAttempt ?? ownedWatchdogAttempt)?.beginWait({
+              kind: "runtime_owned",
+              isCurrent: () => dispatchActive && !signal.aborted,
             });
-          } finally {
-            wait?.close();
-          }
-        },
-      }) };
+            try {
+              return await outsideExecutionCapacity(async () => {
+                assertActive();
+                const value = await operation();
+                assertActive();
+                return value;
+              });
+            } finally {
+              wait?.close();
+            }
+          },
+        }),
+      };
       try {
         result = await hookRunner.runBeforeAgentReply(params.event, invocationContext);
       } finally {

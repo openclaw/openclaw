@@ -465,7 +465,8 @@ async function runEmbeddedAgentForSession(
                 awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
                 assertCurrent: preReplyAssertCurrent,
                 signal: laneController.laneTaskAbortController.signal,
-                operationalRunInstance: params.admittedRunContext?.operationalRunInstance ??
+                operationalRunInstance:
+                  params.admittedRunContext?.operationalRunInstance ??
                   params.preparedRunAdmission?.operationalRunInstance,
                 runId: params.runId,
                 trigger: params.trigger,

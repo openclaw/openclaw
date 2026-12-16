@@ -166,12 +166,15 @@ async function runCliAgentInternal(
             (reason) => generationAbortController.abort(reason),
           )
         : undefined;
-    const hookResult = await runCliBeforeAgentReply({
-      ...params,
-      abortSignal: params.abortSignal
-        ? AbortSignal.any([params.abortSignal, generationAbortController.signal])
-        : generationAbortController.signal,
-    }, assertCurrent);
+    const hookResult = await runCliBeforeAgentReply(
+      {
+        ...params,
+        abortSignal: params.abortSignal
+          ? AbortSignal.any([params.abortSignal, generationAbortController.signal])
+          : generationAbortController.signal,
+      },
+      assertCurrent,
+    );
     if (hookResult) {
       return hookResult;
     }

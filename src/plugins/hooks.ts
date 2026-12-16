@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createHash, randomUUID } from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -697,7 +698,7 @@ export function createHookRunner(
                     waitFor: <T>(operation: () => Promise<T>): Promise<T> =>
                       parentInvocation.waitFor!(async () => {
                         assertActive();
-                        const result = await operation();
+                        const result = await racePromiseWithAbortSignal(operation, signal, aborted => aborted.reason);
                         assertActive();
                         return result;
                       }),

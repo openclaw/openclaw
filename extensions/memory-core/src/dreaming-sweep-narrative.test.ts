@@ -366,7 +366,7 @@ describe("dreaming sweep diary publication", () => {
     });
     try {
       await sweep.narrativeStarted;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => { setImmediate(resolve); });
       expect(settled).toBe(false);
     } finally {
       publish.resolve();
@@ -423,7 +423,7 @@ describe("dreaming sweep diary publication", () => {
     });
     try {
       await sweep.narrativeStarted;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => { setImmediate(resolve); });
       expect(settled).toBe(false);
       expectNarrative(sweep);
       stopping = Promise.resolve(sweep.service.stop?.(sweep.serviceContext)).then(() => {

@@ -1,19 +1,18 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { createDreamingHookFixture, DREAMING_TEST_DECLARATION } from "../test-utils/dreaming-hook.test-support.js";
 import { createHookRunnerWithRegistry } from "../plugins/hooks.test-fixtures.js";
 import { buildScheduledExecutionContext } from "../cron/execution-context.js";
 import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
-import { resolveCronAgentErrorClassification } from "../cron/run-error-reason.js";
+import { resolveCronAgentErrorClassification, resolveCronAgentTerminalOutcome, resolveCronRunErrorReason } from "../cron/run-error-reason.js";
 import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { applyJobResult } from "../cron/service/timer-outcomes.js";
 import { isRunnableJob } from "../cron/service/timer-runnable.js";
 import type { DeferredCronNotifications } from "../cron/service/state.js";
-import { resolveCronRunErrorReason } from "../cron/run-error-reason.js";
 import { runPostPersistCronNotifications } from "../cron/service/store.js";
 import { resolveTransientCronRetryDecision } from "../cron/service/timer-trigger.js";
-import { buildAgentRunTerminalOutcome } from "./agent-run-terminal-outcome.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -226,8 +225,8 @@ afterEach(() => {
 describe("runCliAgent before_agent_reply seam", () => {
   it.each([
     ["auth", Object.assign(new Error("No key at /private/other-agent/auth.sqlite"), { code: "missing-provider-auth" }), "auth"],
-    ["timeout", new Error("request timed out at /private/other-agent/auth.sqlite"), "unknown"],
-    ["429", new Error("HTTP 429 rate limit at /private/other-agent/auth.sqlite"), "unknown"],
+    ["timeout", new Error("request timed out at /private/other-agent/auth.sqlite"), undefined],
+    ["429", new Error("HTTP 429 rate limit at /private/other-agent/auth.sqlite"), undefined],
   ] as const)("keeps real Dreaming %s failures out of model and cron retries", async (label, error, reason) => {
     await withOpenClawTestState({ label: `dreaming-${label}` }, async (state) => {
       const complete = vi.fn(async () => { throw error; });
@@ -252,7 +251,7 @@ describe("runCliAgent before_agent_reply seam", () => {
         expect(JSON.stringify(result)).not.toContain("/private/other-agent");
         expect(complete).toHaveBeenCalledOnce();
         expect(classifyEmbeddedAgentRunResultForModelFallback({ result, provider: runParams.provider, model: runParams.model })).toBeNull();
-        const terminal = buildAgentRunTerminalOutcome({ status: outcome.hasFatalErrorPayload ? "error" : "ok", error: outcome.embeddedRunError, providerStarted: result.meta.providerStarted });
+        const terminal = resolveCronAgentTerminalOutcome({ phase: "end", data: result.meta, signal: new AbortController().signal });
         const classification = resolveCronAgentErrorClassification(terminal, result.meta.error?.reason);
         expect(resolveTransientCronRetryDecision({ error: outcome.embeddedRunError, errorClassification: classification, consecutiveErrors: 1 })).toMatchObject({ retryable: false });
         const startedAt = Date.now();
@@ -278,7 +277,7 @@ describe("runCliAgent before_agent_reply seam", () => {
         if (reason === "auth") {
           expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain("It stays scheduled and runs again by itself once an account is signed in.");
         }
-        expect(classification).toEqual({ kind: "reason", reason });
+        expect(job.state.lastErrorReason).toBe(reason);
       } finally { unbind(); admission.close(); }
     });
   });
@@ -287,6 +286,10 @@ describe("runCliAgent before_agent_reply seam", () => {
     await withOpenClawTestState({ label: "dreaming-identity" }, async (state) => {
       const complete = vi.fn(async () => ({ text: "unexpected diary" }));
       const fixture = await createDreamingHookFixture(state.workspaceDir, complete);
+      const otherWorkspace = state.path("other-workspace");
+      await fs.mkdir(otherWorkspace);
+      await fs.writeFile(path.join(otherWorkspace, "KEEP"), "unrelated workspace");
+      fixture.config.agents!.entries!.other = { workspace: otherWorkspace };
       const { runner } = createHookRunnerWithRegistry([{ hookName: "before_agent_reply", handler: fixture.handler }]);
       hasHooksMock.mockImplementation(name => name === "before_agent_reply");
       replyMock.mockImplementation(runner.runBeforeAgentReply);
@@ -310,6 +313,8 @@ describe("runCliAgent before_agent_reply seam", () => {
         expect(result.payloads?.[0]?.text).toBe("ordinary automation reply");
         expect(complete).not.toHaveBeenCalled();
         expect(await fixture.readDreams()).toBe("");
+        expect(await fs.readdir(otherWorkspace)).toEqual(["KEEP"]);
+        expect(JSON.stringify(result)).not.toContain(otherWorkspace);
       } finally { unbind(); admission.close(); }
     });
   });

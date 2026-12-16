@@ -8,18 +8,16 @@ import {
   resolveMemoryDeepDreamingConfig,
   resolveMemoryDreamingWorkspaces,
 } from "openclaw/plugin-sdk/memory-core-host-status";
-import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi, PluginHookAgentContext, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { type CronServiceLike, reconcileShortTermDreamingCronJob } from "./dreaming-cron.js";
 import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import type { DreamNarrativeRequest } from "./dreaming-narrative.js";
-import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
-import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
-import type { PluginHookAgentContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { NarrativePhaseData } from "./dreaming-phase-types.js";
 import {
   formatErrorMessage,
@@ -27,6 +25,7 @@ import {
   includesSystemEventToken,
 } from "./dreaming-shared.js";
 import { resolveMemoryPromotionFileMaxChars } from "./memory-budget-config.js";
+import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import type { PromotionRejectionCategory } from "./short-term-promotion-types.js";
 
 const RUNTIME_CRON_RECONCILE_INTERVAL_MS = 60_000;
@@ -362,7 +361,10 @@ async function runShortTermDreamingPromotion(params: {
             `memory-core: dreaming narrative task failed: ${formatErrorMessage(error)}`,
           );
           narrativeErrors.push(formatDreamNarrativeFailure(error));
-        }).finally(() => { pendingNarratives.delete(narrativeTask); });
+        })
+        .finally(() => {
+          pendingNarratives.delete(narrativeTask);
+        });
       if (params.runInBackground) {
         pendingNarratives.add(narrativeTask);
       } else {
@@ -642,7 +644,8 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
         if (!includesSystemEventToken(event.cleanedBody, DREAMING_SYSTEM_EVENT_TEXT)) {
           return undefined;
         }
-        const managed = ctx.trigger === "cron" &&
+        const managed =
+          ctx.trigger === "cron" &&
           ctx.scheduledJob?.systemDeclaration === MANAGED_DREAMING_DECLARATION_KEY;
         if (ctx.trigger === "cron" && !managed) {
           return undefined;
@@ -657,26 +660,27 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
             ? { handled: true, reason: "memory-core: short-term dreaming disabled" }
             : undefined;
         }
-        const run = () => runShortTermDreamingPromotion({
-          invocation: ctx.hookInvocation,
-          reportFailure: managed,
-          runInBackground: ctx.trigger === "cron" ? trackDreamingTask : undefined,
-          agentId: ctx.agentId,
-          workspaceDir: ctx.workspaceDir,
-          cfg: currentConfig,
-          config,
-          logger: api.logger,
-          subagent: api.runtime.subagent,
-          narrativeTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: currentConfig }),
-          reportProgress: ctx.reportProgress,
-          ...(typeof currentConfig.agents?.defaults?.timeoutSeconds === "number"
-            ? {
-                consolidationTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({
-                  cfg: currentConfig,
-                }),
-              }
-            : {}),
-        });
+        const run = () =>
+          runShortTermDreamingPromotion({
+            invocation: ctx.hookInvocation,
+            reportFailure: managed,
+            runInBackground: ctx.trigger === "cron" ? trackDreamingTask : undefined,
+            agentId: ctx.agentId,
+            workspaceDir: ctx.workspaceDir,
+            cfg: currentConfig,
+            config,
+            logger: api.logger,
+            subagent: api.runtime.subagent,
+            narrativeTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: currentConfig }),
+            reportProgress: ctx.reportProgress,
+            ...(typeof currentConfig.agents?.defaults?.timeoutSeconds === "number"
+              ? {
+                  consolidationTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({
+                    cfg: currentConfig,
+                  }),
+                }
+              : {}),
+          });
         return await (ctx.hookInvocation
           ? withMemoryMutationAuthority(ctx.hookInvocation.assertActive, run)
           : run());

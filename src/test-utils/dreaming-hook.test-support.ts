@@ -56,7 +56,11 @@ export async function createDreamingHookFixture(
         ...runtime.state,
         openKeyedStore: options => createPluginStateKeyedStoreForTests("memory-core", options),
       },
-      subagent: { ...runtime.subagent, complete },
+      subagent: { ...runtime.subagent, complete: async request =>
+        request.extraSystemPrompt?.includes("You are keeping a dream diary")
+          ? complete(request)
+          : { text: "" },
+      },
     },
   }));
   const handler = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1];

@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { withReleasableExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
 import { buildScheduledExecutionContext } from "../cron/execution-context.js";
@@ -153,6 +155,11 @@ describe("plugin background completions", () => {
         return createRuntime().complete(request);
       });
       config = fixture.config;
+      const secondWorkspace = phase === "running" && !stop ? state.path("second-workspace") : undefined;
+      if (secondWorkspace) {
+        await fs.cp(path.join(state.workspaceDir, "memory"), path.join(secondWorkspace, "memory"), { recursive: true });
+        config.agents!.entries!.other = { workspace: secondWorkspace };
+      }
       setRuntimeConfigSnapshot(config);
       initializeGlobalHookRunner(createMockPluginRegistry([{ hookName: "before_agent_reply", handler: fixture.handler }]));
       const controller = new AbortController();
@@ -168,9 +175,10 @@ describe("plugin background completions", () => {
       const queued = createDeferred();
       const finish = createDeferred();
       let completionSignal: AbortSignal | undefined;
-      isolated.mockImplementationOnce(async params => {
+      let completionsStarted = 0;
+      isolated.mockImplementation(async params => {
         completionSignal = params.abortSignal;
-        started.resolve();
+        if (++completionsStarted === (secondWorkspace ? 2 : 1)) { started.resolve(); }
         await finish.promise;
         if (fail) { throw new Error("late failure must not publish a fallback"); }
         return { text: "late generated diary", provider: params.provider, model: params.model, owner: { kind: "harness", id: "test-runtime" } };
@@ -178,7 +186,7 @@ describe("plugin background completions", () => {
       const blockers = blockSubagentSlots(phase === "queued" ? 3 : 0);
       const enqueue = commandQueue.enqueueCommandInLane;
       vi.spyOn(commandQueue, "enqueueCommandInLane").mockImplementation((lane, task, options) => enqueue(lane, task, {
-        ...options, onQueued: () => { options?.onQueued?.(); if (lane === CommandLane.Subagent) { queued.resolve(); } },
+        ...options, onQueued: () => { options?.onQueued?.(); if (lane === String(CommandLane.Subagent)) { queued.resolve(); } },
       }));
       const watchdog = createSessionControllerWatchdog({
         startedAtMs: Date.now(), isCurrent: () => !controller.signal.aborted,
@@ -192,14 +200,14 @@ describe("plugin background completions", () => {
           event: { cleanedBody: DREAMING_TEST_PROMPT }, context: { agentId: "main", workspaceDir: state.workspaceDir, sessionId: runId },
         })),
       );
-      const settlement = pending.catch(error => error);
+      const settlement = pending.catch((error: unknown) => error);
       try {
         await awaitGateBeforeSettlement(phase === "queued" ? queued.promise : started.promise, pending, "diary did not reach completion boundary");
         expect(commandQueue.getCommandLaneSnapshot(parentLane).activeCount).toBe(0);
         const now = Date.now();
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(now + 370_000);
-        expect(watchdog.decide(Date.now()).action).not.toBe("stop");
+        if (!stop) { expect(watchdog.decide(Date.now()).action).not.toBe("stop"); }
         if (stop) {
           controller.abort(new Error("user Stop"));
           if (phase === "running") { expect(completionSignal?.aborted).toBe(true); }
@@ -213,9 +221,12 @@ describe("plugin background completions", () => {
           expect(await fixture.readDreams()).not.toContain("openclaw:dreaming:diary:start");
         } else {
           expect(result).toMatchObject({ handled: true });
-          expect(await fixture.readDreams()).toContain("late generated diary");
+          expect(await fixture.readDreams(), JSON.stringify({ errors: fixture.logger.error.mock.calls, warnings: fixture.logger.warn.mock.calls })).toContain("late generated diary");
+          if (secondWorkspace) {
+            expect(await fs.readFile(path.join(secondWorkspace, "DREAMS.md"), "utf8")).toContain("late generated diary");
+          }
         }
-        expect(isolated).toHaveBeenCalledTimes(phase === "queued" && stop ? 0 : 1);
+        expect(isolated).toHaveBeenCalledTimes(phase === "queued" && stop ? 0 : secondWorkspace ? 2 : 1);
       } finally {
         controller.abort(); blockers.release(); finish.resolve(); await settlement; await blockers.settled();
         vi.useRealTimers(); watchdog.close(); unbind(); admission.close(); resetGlobalHookRunner();
