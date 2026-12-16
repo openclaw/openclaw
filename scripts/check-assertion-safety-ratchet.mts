@@ -161,10 +161,10 @@ function readBatchSyntacticDiagnostics(
   const names = new Set(sources.map((source) => source.fileName));
   if (diagnostics.some((diagnostic) => !diagnostic.fileName || !names.has(diagnostic.fileName))) {
     // The API permits unattributed diagnostics; retain scoped reads for that response.
-    return (fileName: string) => parser.getSyntacticDiagnostics(fileName);
+    return (fileName: ts.SourceFile["fileName"]) => parser.getSyntacticDiagnostics(fileName);
   }
   const byFile = Map.groupBy(diagnostics, (diagnostic) => diagnostic.fileName);
-  return (fileName: string): readonly Diagnostic[] => byFile.get(fileName) ?? [];
+  return (fileName: ts.SourceFile["fileName"]): readonly Diagnostic[] => byFile.get(fileName) ?? [];
 }
 
 function scanAssertionNodes(
