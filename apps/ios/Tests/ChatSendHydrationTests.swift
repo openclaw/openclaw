@@ -457,12 +457,12 @@ final class ChatSendHydrationTests: XCTestCase {
         let legacy = outcome == .legacy
         let retriesHistory = legacy || outcome == .offsetOnly || outcome == .active || outcome == .oversized
         XCTAssertEqual(subscriptions, outcome == .unsupported || legacy ? 2 : 1, "subscription frames: \(outcome)")
-        XCTAssertEqual(standalone, outcome == .bundled ? 0 : (legacy ? 2 : 1), "history frames: \(outcome)")
+        XCTAssertEqual(standalone, outcome == .bundled ? 0 : (retriesHistory ? 2 : 1), "history frames: \(outcome)")
         let openingBudgets = await fixture.bundledHistoryMaxBytes
         XCTAssertEqual(openingBudgets, [256 * 1024], "bundled opening must carry the history byte cap")
         if retriesHistory {
             let historyBudgets = await fixture.historyMaxBytes
-            XCTAssertEqual(historyBudgets, legacy ? [256 * 1024, nil] : [nil])
+            XCTAssertEqual(historyBudgets, [256 * 1024, nil])
         }
         XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
         if outcome == .active {
