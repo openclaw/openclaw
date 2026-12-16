@@ -1,4 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveRegisteredChannelPluginLookup } from "../channels/registry-lookup.js";
+import type { ActivePluginChannelRegistry } from "../plugins/channel-registry-state.types.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
 
@@ -13,7 +15,7 @@ function resolveScopedChannelCandidate(value: unknown): string | undefined {
   return normalized;
 }
 
-function resolveChannelFromTargetValue(target: unknown): string | undefined {
+export function resolveMessageTargetChannel(target: unknown, registry?:ActivePluginChannelRegistry): string | undefined {
   const trimmed = normalizeOptionalString(target);
   if (!trimmed) {
     return undefined;
@@ -22,7 +24,11 @@ function resolveChannelFromTargetValue(target: unknown): string | undefined {
   if (separator <= 0) {
     return undefined;
   }
-  return resolveScopedChannelCandidate(trimmed.slice(0, separator));
+  const prefix = trimmed.slice(0, separator).trim().toLowerCase();
+  // CLI inspection loads configured plugins without replacing the process registry.
+  return registry
+    ? resolveRegisteredChannelPluginLookup(registry).byKey.get(prefix)?.plugin.id
+    : resolveScopedChannelCandidate(prefix);
 }
 
 function resolveChannelFromTargets(targets: unknown): string | undefined {
@@ -30,7 +36,7 @@ function resolveChannelFromTargets(targets: unknown): string | undefined {
     return undefined;
   }
   const channels = new Set(
-    targets.map(resolveChannelFromTargetValue).filter((channel) => channel !== undefined),
+    targets.map(target=>resolveMessageTargetChannel(target)).filter((channel) => channel !== undefined),
   );
   return channels.size === 1 ? [...channels][0] : undefined;
 }
@@ -56,7 +62,7 @@ export function resolveMessageSecretScope(params: {
 } {
   const channel =
     resolveScopedChannelCandidate(params.channel) ??
-    resolveChannelFromTargetValue(params.target) ??
+    resolveMessageTargetChannel(params.target) ??
     resolveChannelFromTargets(params.targets) ??
     resolveScopedChannelCandidate(params.fallbackChannel);
 

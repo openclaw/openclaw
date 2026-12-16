@@ -37,7 +37,7 @@ import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import type { OwnerRequest } from "../local-state-owner.js";
-import { resolveMessageSecretScope } from "../message-secret-scope.js";
+import { resolveMessageSecretScope, resolveMessageTargetChannel } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
 import type { ProgramContext } from "./context.js";
 import { collectOption } from "./helpers.js";
@@ -179,9 +179,10 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       },
     };
   };
-  const { channel } = resolveMessageSecretScope(args);
-  if (channel) {
-    return adapt(channel, getChannelPlugin(channel));
+  const channel = typeof args.channel === "string" ? normalizeMessageChannel(args.channel) : resolveMessageSecretScope(args).channel;
+  const plugin = channel && getChannelPlugin(channel);
+  if (channel && plugin) {
+    return adapt(plugin.id, plugin);
   }
 
   const config = await captureRuntimeConfigAsyncReader()();
@@ -190,13 +191,12 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       import("../../plugins/loader.js"),
       import("../../infra/outbound/channel-selection.js"),
     ]);
-  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config));
+  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config,channel));
   try {
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
       const selected = await resolveMessageChannelSelection({
         cfg: config,
-        channel:
-          typeof args.channel === "string" ? args.channel : resolveMessageSecretScope(args).channel,
+        channel: channel ?? resolveMessageTargetChannel(args.target, inspection.registry),
         accountResolution: "read_only",
         allowBootstrap: false,
       });

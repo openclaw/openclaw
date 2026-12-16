@@ -99,9 +99,10 @@ describe("registerMessageThreadCommands", () => {
   it.each([
     { target: "room-1:topic:77", expected: "telegram" },
     { target: "topic-chat:room-1:topic:77", expected: "topic-chat" },
+    { target: "topic-chat:room-1:topic:77", expected: "topic-chat", channel:"topic-chat" },
   ])(
-    "selects the channel from a cold registry before adapting a reply to $target",
-    async ({ target, expected }) => {
+    "selects the channel from a cold registry before adapting a reply to $target via $channel",
+    async ({ target, expected, channel }) => {
       const thirdParty = getChannelPlugin("topic-chat")!;
       const plugin = {
         ...createChannelTestPluginBase({ id: "telegram" }),
@@ -126,6 +127,7 @@ describe("registerMessageThreadCommands", () => {
             "message",
             "thread",
             "reply",
+            ...(channel?["--channel",channel]:[]),
             "-t",
             target,
             "-m",
@@ -134,6 +136,7 @@ describe("registerMessageThreadCommands", () => {
             "./diagram.png",
             "--account",
             "work",
+            "--json",
             "--dry-run",
           ],
           { from: "user" },
@@ -145,6 +148,7 @@ describe("registerMessageThreadCommands", () => {
           action: "send",
           channel: expected,
           accountId: "work",
+          json:true,
           dryRun:true,
           target: expected === "topic-chat" ? "room-1" : target,
           mediaUrls: ["./diagram.png"],
