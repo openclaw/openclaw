@@ -284,6 +284,17 @@ export function normalizeCronJobInput(
   const base = snapshotOwnCronRecord(raw);
   const next = snapshotOwnCronRecord(base);
 
+  function normalizeTarget(value: string, field: "agentId" | "owner.agentId") {
+    if (!options.validateAgentId) {
+      return sanitizeAgentId(value);
+    }
+    const id = normalizeAgentIdStrict(value);
+    if (!id.ok) {
+      throw new TypeError(`Invalid ${field}. Use an agent ID from agents.list.`);
+    }
+    return id.value;
+  }
+
   for (const field of ["declarationKey", "displayName"] as const) {
     if (field in base && typeof base[field] === "string") {
       const trimmed = base[field].trim();
@@ -304,7 +315,7 @@ export function normalizeCronJobInput(
     );
     if (agentId || sessionKey || accountId) {
       next.owner = {
-        ...(agentId ? { agentId: sanitizeAgentId(agentId) } : {}),
+        ...(agentId ? { agentId: normalizeTarget(agentId, "owner.agentId") } : {}),
         ...(sessionKey ? { sessionKey } : {}),
         ...(accountId ? { accountId } : {}),
       };
@@ -341,15 +352,7 @@ export function normalizeCronJobInput(
     if (typeof base[field] === "string") {
       const trimmed = base[field].trim();
       if (trimmed) {
-        if (field === "agentId" && options.validateAgentId) {
-          const id = normalizeAgentIdStrict(trimmed);
-          if (!id.ok) {
-            throw new TypeError("Invalid agentId. Use an agent ID from agents.list.");
-          }
-          next[field] = id.value;
-        } else {
-          next[field] = field === "agentId" ? sanitizeAgentId(trimmed) : trimmed;
-        }
+        next[field] = field === "agentId" ? normalizeTarget(trimmed, field) : trimmed;
       } else {
         delete next[field];
       }
