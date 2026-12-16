@@ -88,8 +88,10 @@
     text-align: center;
   }
 
-  .chat-run-failure__action:not(:only-child) {
-    flex: 1 1 auto;
+  @media not (pointer: coarse) {
+    .chat-run-failure__action:not(:only-child) {
+      flex: 1 1 auto;
+    }
   }
 }
 
@@ -100,8 +102,12 @@
   }
 
   @container chat-transcript (max-width: 560px) {
+    .chat-run-failure__actions {
+      justify-content: flex-start;
+    }
+
     .chat-run-failure__action {
-      flex: 1 1 auto;
+      overflow-wrap: anywhere;
     }
   }
 }
