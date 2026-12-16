@@ -113,7 +113,7 @@ type FencedAutomaticContext = FenceContext & {
   sourcePlan: Extract<ProviderModelAuthSourcePlan, { kind: "automatic" }>;
 };
 
-export function isAutomaticProviderModelRouteFenced(
+function isAutomaticProviderModelRouteFenced(
   params: FenceContext,
 ): params is FencedAutomaticContext {
   return (

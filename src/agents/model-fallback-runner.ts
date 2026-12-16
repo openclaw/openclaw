@@ -55,11 +55,8 @@ import {
   preferContextFitFallbackCandidates,
   resolveModelCandidateChain,
 } from "./model-fallback-candidates.js";
-import {
-  isKnownPreDispatchProbeFailure,
-  prepareCooldownProbeAttempt,
-  releaseProbeAttempt,
-} from "./model-fallback-cooldown.js";
+import { prepareCooldownProbeAttempt } from "./model-fallback-cooldown-attempt.js";
+import { isKnownPreDispatchProbeFailure, releaseProbeAttempt } from "./model-fallback-cooldown.js";
 import {
   isModelFallbackDecisionLogEnabled,
   logModelFallbackChainStopped,

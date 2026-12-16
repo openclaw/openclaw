@@ -133,9 +133,7 @@ export function resetAuthProfileFailureState(
 }
 
 /** Reasons a provider that manages its own availability recovers without a local cooldown. */
-export function isProviderManagedCooldownReason(
-  reason: AuthProfileFailureReason | undefined,
-): boolean {
+function isProviderManagedCooldownReason(reason: AuthProfileFailureReason | undefined): boolean {
   return reason === "rate_limit" || reason === "overloaded";
 }
 

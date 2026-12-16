@@ -47,12 +47,3 @@ export async function repairStaleLocalPluginInstallRecords(
     ? [...stale.map((record) => record.pluginId), ...(retiredGemini ? ["gemini"] : [])]
     : [];
 }
-
-export async function hasRetiredGeminiPluginRecord(
-  params: InstalledPluginIndexRecordStoreOptions & { config: OpenClawConfig },
-): Promise<boolean> {
-  return (
-    Object.hasOwn(await loadInstalledPluginIndexInstallRecords(params), "gemini") &&
-    canRetireGeminiPlugin(params.config)
-  );
-}

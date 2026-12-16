@@ -57,17 +57,6 @@ const FAILURES = {
 
 export type ProviderAuthFailureReason = keyof typeof FAILURES;
 
-/** Core-owned recovery for a reason; the Control UI reads it to pick its one action. */
-export function resolveProviderAuthRecovery(
-  reason: ProviderAuthFailureReason,
-): ProviderAuthRecovery {
-  return FAILURES[reason][0];
-}
-
-export function isProviderAuthFailureReason(value: unknown): value is ProviderAuthFailureReason {
-  return typeof value === "string" && Object.hasOwn(FAILURES, value);
-}
-
 /**
  * A provider sign-in or saved-credential failure. `providerDetail` is one bounded,
  * provider-worded sentence with no commands; without it the message is core's sentence.
@@ -113,34 +102,4 @@ export function providerAuthFailureFromOAuthError(error: string): ProviderAuthFa
     default:
       return new ProviderAuthFailure("consent_denied");
   }
-}
-
-/**
- * Finds the typed failure in an error and its causes. Plugins published against an SDK
- * without this class (the Gemini plugin's 2026.10.3 floor) throw an Error named
- * `ProviderAuthFailure` with the same fields; those are read by shape.
- */
-export function readProviderAuthFailure(error: unknown): ProviderAuthFailure | undefined {
-  let current: unknown = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
-    if (current instanceof ProviderAuthFailure) {
-      return current;
-    }
-    // SAFETY: every field is optional and each one is type-checked below before use.
-    const facts = current as Error & {
-      reason?: unknown;
-      providerDetail?: unknown;
-      retryAfterMs?: unknown;
-    };
-    if (current.name === "ProviderAuthFailure" && isProviderAuthFailureReason(facts.reason)) {
-      return new ProviderAuthFailure(facts.reason, {
-        providerDetail:
-          typeof facts.providerDetail === "string" ? facts.providerDetail : current.message,
-        ...(typeof facts.retryAfterMs === "number" ? { retryAfterMs: facts.retryAfterMs } : {}),
-        cause: current,
-      });
-    }
-    current = current.cause;
-  }
-  return undefined;
 }
