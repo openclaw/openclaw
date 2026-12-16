@@ -277,8 +277,10 @@ own artwork, omit `icon` and declare a
 [manifest navigation SVG](/plugins/manifest/surfaces#controlui-reference); it
 replaces the `plug` fallback for every entry without a built-in name or emoji.
 
-Set `parent` to another navigation ID in the same plugin to group child destinations
-in a sidebar section. Users can pin top-level destinations to the rail from **Pages**.
+Users can pin top-level destinations to the rail from **Pages**.
+Set `parent` to another navigation ID in the same plugin to group child destinations.
+Opening the parent or a child shows the group in the sidebar.
+To pin a child on desktop, hover over it in that section and choose **Pin**.
 `defaultVisible` doesn’t pin a destination.
 
 After registration, call `host.ui.pinNavigation(id)` in response to a user action.
