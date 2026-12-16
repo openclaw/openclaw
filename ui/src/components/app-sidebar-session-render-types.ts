@@ -91,6 +91,7 @@ export interface SessionListHost {
     | "draggingSidebarSection"
     | "draggingSessionKey"
     | "isDraggingChildSession"
+    | "canNestDraggedSession"
     | "finishSessionDrag"
     | "finishSidebarSectionDrag"
     | "handleSessionListDragLeave"

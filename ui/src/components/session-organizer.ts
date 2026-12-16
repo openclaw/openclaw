@@ -187,6 +187,10 @@ export class SessionOrganizer {
     this.notify();
   }
 
+  get canNestDraggedSession(): boolean {
+    return this.sessionDragActions?.nest === true;
+  }
+
   get isDraggingChildSession(): boolean {
     return this.sessionDragActions?.promote === true;
   }
@@ -227,7 +231,7 @@ export class SessionOrganizer {
     event.stopPropagation();
     const drop = event.type === "drop";
     if (
-      !this.sessionDragActions?.nest ||
+      !this.canNestDraggedSession ||
       !eligible ||
       !possibleSessionParent(source, target) ||
       areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(source), target.key) ||

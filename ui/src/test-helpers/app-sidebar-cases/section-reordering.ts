@@ -33,6 +33,7 @@ describe("AppSidebar section reordering", () => {
       withCatalog?: boolean;
       scopes?: string[];
       groupSessions?: boolean;
+      mixedPinAccess?: boolean;
     } = {},
   ) {
     const page = catalogPage([{ threadId: "thread-codex", name: "Codex thread" }]);
@@ -41,7 +42,11 @@ describe("AppSidebar section reordering", () => {
     if (options.withCatalog || options.scopes) {
       const catalogMethods = options.withCatalog ? ["sessions.catalog.list"] : [];
       const hello = gatewayHelloForMethods(
-        [...catalogMethods, "sessions.groups.put"],
+        [
+          ...catalogMethods,
+          "sessions.groups.put",
+          ...(options.mixedPinAccess ? ["sessions.patch"] : []),
+        ],
         options.scopes,
       );
       gateway.publish({ hello });
@@ -55,6 +60,10 @@ describe("AppSidebar section reordering", () => {
     ]);
     const rows = harness.sessions.state.result!.sessions;
     const fixtureRow = (key: string) => rows.find((entry) => entry.key === `agent:main:${key}`)!;
+    if (options.mixedPinAccess) {
+      fixtureRow("plain").sharingRole = "owner";
+      fixtureRow("thread").sharingRole = "viewer";
+    }
     const codingRow = fixtureRow("thread");
     codingRow.worktree = { id: "worktree-1", branch: "feature", repoRoot: "/repo" };
     if (!options.groupSessions) {
@@ -149,6 +158,32 @@ describe("AppSidebar section reordering", () => {
       expect(harness.sessions.patch).not.toHaveBeenCalled();
     },
   );
+
+  it("reorders a read-only pin over the center of an owned chat without changing shared placement", async () => {
+    const { sidebar, harness, section } = await mountWithGroups(["Alpha"], [], {
+      mixedPinAccess: true,
+      scopes: ["operator.read", "operator.write"],
+    });
+    const source = "agent:main:thread",
+      target = "agent:main:plain";
+    sidebar.sidebarEntries = [`session:${target}`, `session:${source}`];
+    const update = vi.fn();
+    sidebar.onUpdateSidebarEntries = update;
+    await sidebar.updateComplete;
+    const row = (key: string) => section("pinned").querySelector(`[data-session-key="${key}"]`)!;
+    const dest = row(target);
+    const transfer = createDataTransferStub();
+    const bounds = vi
+      .spyOn(dest, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 180, 40));
+    onTestFinished(() => bounds.mockRestore());
+    dispatchDragEvent(row(source), "dragstart", transfer);
+    dispatchDragEvent(dest, "dragover", transfer, 17);
+    dispatchDragEvent(dest, "drop", transfer, 17);
+    await sidebar.updateComplete;
+    expect(update).toHaveBeenCalledWith([`session:${source}`, `session:${target}`]);
+    expect(harness.sessions.patch).not.toHaveBeenCalled();
+  });
 
   it("reorders personal pins around a row without changing other navigation entries", async () => {
     const { sidebar, harness, section } = await mountWithGroups(["Alpha"], [], {

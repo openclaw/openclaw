@@ -162,7 +162,12 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     if (params.pinReorder && !organizer.isDraggingChildSession) {
       const bounds = rowElement.getBoundingClientRect();
       const offset = event.clientY - bounds.top;
-      if (!canReceiveChild() || offset <= bounds.height / 4 || offset >= bounds.height * 0.75) {
+      if (
+        !organizer.canNestDraggedSession ||
+        !canReceiveChild() ||
+        offset <= bounds.height / 4 ||
+        offset >= bounds.height * 0.75
+      ) {
         organizer.sectionDrag(event, "pinned", undefined, false, session().key);
         return;
       }
