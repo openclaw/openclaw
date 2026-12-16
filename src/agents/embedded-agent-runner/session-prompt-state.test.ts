@@ -1047,6 +1047,369 @@ describe("session tool surface", () => {
     ).toEqual(["message", "read"]);
   });
 
+  const searchModel = makeProviderModelFixture({
+    id: "ordinary-model",
+    provider: "fixture",
+    api: "openai-responses",
+    baseUrl: "https://example.test",
+  });
+  const searchRoute = buildSystemPromptRouteKey({
+    provider: searchModel.provider,
+    model: searchModel.id,
+    api: searchModel.api,
+    baseUrl: searchModel.baseUrl,
+    harness: "openclaw",
+    surface: "tools",
+  });
+  function searchAttempt(
+    lean: boolean,
+    toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
+  ) {
+    const config: OpenClawConfig = {
+      agents: { defaults: { experimental: { localModelLean: lean } } },
+      ...(toolSearch === undefined ? {} : { tools: { toolSearch } }),
+    };
+    return {
+      config,
+      agentId: "main",
+      provider: searchModel.provider,
+      modelId: searchModel.id,
+      model: searchModel,
+    };
+  }
+  function searchTurn(
+    lean: boolean,
+    entries: SessionEntry[],
+    toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
+  ) {
+    const attempt = searchAttempt(lean, toolSearch);
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+      ...attempt,
+      modelProvider: attempt.provider,
+      modelToolsEnabled: true,
+    });
+    onTestFinished(runtime.cleanup);
+    expect(runtime.plan.codeModeControlsEnabled).toBe(false);
+    expect(runtime.plan.toolSearchControlsEnabled).toBe(true);
+    expect(runtime.plan.toolSearchConfig.mode).toBe("tools");
+    const built = runtime.compactTools([tool("read"), tool("write")]).tools;
+    const policy = selectSessionToolPolicyDigest(
+      attempt,
+      "main",
+      undefined,
+      (candidate) =>
+        hasSessionToolPin({
+          state: fixture.state,
+          entries,
+          routeKey: searchRoute,
+          toolPolicy: candidate,
+        }),
+      runtime.plan,
+    );
+    const pinned = surface(built, entries, searchRoute, policy);
+    const current = built.find((item) => item.name === "tool_search")!;
+    const search = pinned.find((item) => item.name === "tool_search")!;
+    expect(search).toBeDefined();
+    expect(search.parameters).toEqual(current.parameters);
+    expect(search.execute).toBe(current.execute);
+    return { policy, search, limit: runtime.plan.toolSearchConfig.searchDefaultLimit };
+  }
+  async function persistSearchSurface(entries: SessionEntry[]) {
+    fixture.prepare("Base.", entries, searchRoute).commit();
+    await fixture.persist(entries);
+  }
+  async function expectSearchBatchLimit(search: AnyAgentTool, limit: number) {
+    expect(JSON.stringify(search.parameters)).toContain("an omitted item limit counts as " + limit);
+    const queries = Array.from({ length: 7 }, () => ({ query: "read" }));
+    const omitted = search.execute("omitted-batch", { queries });
+    if (limit === 8) {
+      await expect(omitted).rejects.toThrow(
+        "batch queries resolve to 56 results, but may request at most 50",
+      );
+    } else {
+      await expect(omitted).resolves.toMatchObject({ details: { results: queries } });
+    }
+    await expect(
+      search.execute("explicit-batch", {
+        queries: queries.map(({ query }) => ({ query, limit: 1 })),
+      }),
+    ).resolves.toMatchObject({ details: { results: queries } });
+    await expect(
+      search.execute("over-cap-batch", {
+        queries: queries.map(({ query }) => ({ query, limit: 8 })),
+      }),
+    ).rejects.toThrow("may request at most 50");
+  }
+
+  it.each([
+    { lean: true, restored: false },
+    { lean: true, restored: true },
+    { lean: false, restored: false },
+    { lean: false, restored: true },
+  ])(
+    "re-pins omitted Tool Search limits when Lean changes (lean=$lean, restored=$restored)",
+    async ({ lean, restored }) => {
+      const entries: SessionEntry[] = [];
+      const first = searchTurn(lean, entries);
+      expect(first.limit).toBe(lean ? 5 : 8);
+      await expectSearchBatchLimit(first.search, first.limit);
+      await persistSearchSurface(entries);
+      const original = structuredClone(entries[0]);
+      if (restored) {
+        fixture.reload();
+      }
+      const next = searchTurn(!lean, entries);
+      expect(next.limit).toBe(lean ? 8 : 5);
+      expect(next.policy).not.toBe(first.policy);
+      await expectSearchBatchLimit(next.search, next.limit);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toEqual(original);
+      expect(searchTurn(!lean, entries).policy).toBe(next.policy);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(2);
+      fixture.reload();
+      const reloaded = searchTurn(!lean, entries);
+      expect(reloaded.policy).toBe(next.policy);
+      await expectSearchBatchLimit(reloaded.search, next.limit);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(2);
+    },
+  );
+
+  it("retains the search pin when explicit controls keep the effective limit stable", async () => {
+    const entries: SessionEntry[] = [];
+    const controls = { enabled: true, mode: "tools" as const, searchDefaultLimit: 6 };
+    const first = searchTurn(true, entries, controls);
+    expect(first.limit).toBe(6);
+    await persistSearchSurface(entries);
+    fixture.reload();
+    const next = searchTurn(false, entries, controls);
+    expect(next.limit).toBe(6);
+    expect(next.policy).toBe(first.policy);
+    await expectSearchBatchLimit(next.search, 6);
+    await persistSearchSurface(entries);
+    expect(entries).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    "reuses a detached search flush pin only while its effective limit matches (lean=%s)",
+    async (lean) => {
+      const sessionManager = SessionManager.inMemory();
+      searchTurn(lean, []);
+      fixture.prepare("Base.", [], searchRoute).commit();
+      await persistSessionSystemPrompt(fixture.state, (type, data) =>
+        sessionManager.appendCustomEntryAsync(type, data),
+      );
+      const flush = (currentLean: boolean) =>
+        prepareMemoryFlushPrefix(
+          {
+            ...searchAttempt(currentLean),
+            sessionManager,
+            sessionPersistence: "detached",
+            prompt: "Save.",
+          } as EmbeddedRunAttemptParams,
+          "main",
+        );
+      expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
+      fixture.reload();
+      expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
+      expect(flush(!lean)).toBeUndefined();
+    },
+  );
+
+  const preLimitToolPolicy = "7a2d5c3f017b26bc99f12b36c39fb00c8502b1b9ea1b192bfe3123354d8a6c0d";
+  function preLimitCheckpoint(tools: AnyAgentTool[], route = searchRoute) {
+    const prefix = "Legacy instruction.\n\n## Skills\nKeep this section.";
+    return {
+      ...entryMetadata,
+      type: "custom" as const,
+      id: "pre-limit-checkpoint",
+      customType: "openclaw.system-prompt",
+      data: {
+        prefix,
+        hash: sha256Hex(prefix),
+        renderedPrefix: prefix,
+        routeKey: route,
+        historyId: null,
+        restart: true,
+        toolPolicy: preLimitToolPolicy,
+        tools: structuredClone(definitions(tools)),
+      },
+    } satisfies SessionEntry;
+  }
+
+  it("upgrades the v2026.12.12 search policy once even at the same default limit", async () => {
+    const attempt = searchAttempt(false);
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+      ...attempt,
+      modelProvider: attempt.provider,
+      modelToolsEnabled: true,
+    });
+    onTestFinished(runtime.cleanup);
+    expect(runtime.plan.codeModeControlsEnabled).toBe(false);
+    expect(runtime.plan.toolSearchControlsEnabled).toBe(true);
+    expect(runtime.plan.toolSearchConfig.searchDefaultLimit).toBe(8);
+    const built = runtime.compactTools([tool("read"), tool("write")]).tools;
+    const stored = preLimitCheckpoint(built);
+    const serialized = JSON.stringify(stored);
+    const entries: SessionEntry[] = [structuredClone(stored)];
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendCustomEntryAsync(stored.customType, stored.data);
+    const flush = () =>
+      prepareMemoryFlushPrefix(
+        {
+          ...attempt,
+          sessionManager,
+          sessionPersistence: "detached",
+          prompt: "Save.",
+        } as EmbeddedRunAttemptParams,
+        "main",
+      );
+    fixture.reload();
+    expect(readToolSurfaceCheckpoint(entries)).toMatchObject({
+      prefix: stored.data.prefix,
+      toolPolicy: preLimitToolPolicy,
+      tools: stored.data.tools,
+    });
+    expect(
+      hasSessionToolPin({
+        state: fixture.state,
+        entries,
+        routeKey: searchRoute,
+        toolPolicy: preLimitToolPolicy,
+      }),
+    ).toBe(true);
+    expect(flush()).toBeUndefined();
+
+    const current = searchTurn(false, entries);
+    expect(current.limit).toBe(8);
+    expect(current.policy).not.toBe(preLimitToolPolicy);
+    await expectSearchBatchLimit(current.search, 8);
+    const commitPinnedPrompt = () => {
+      const prompt = fixture.prepare(stored.data.prefix, entries, searchRoute);
+      expect(prompt).toMatchObject({
+        restart: false,
+        seriesStatus: "pinned",
+        systemPrompt: stored.data.prefix,
+      });
+      expect(prompt.update).toBeUndefined();
+      prompt.commit();
+    };
+    const persistBoth = () =>
+      persistSessionSystemPrompt(fixture.state, async (type, data) => {
+        checkpointWriter(entries)(type, data);
+        await sessionManager.appendCustomEntryAsync(type, data);
+      });
+    commitPinnedPrompt();
+    await persistBoth();
+    expect(entries).toHaveLength(2);
+    expect(JSON.stringify(entries[0])).toBe(serialized);
+    expect(entries[1]).toMatchObject({
+      customType: "openclaw.system-prompt",
+      data: {
+        prefix: stored.data.prefix,
+        hash: stored.data.hash,
+        renderedPrefix: stored.data.renderedPrefix,
+        toolPolicy: current.policy,
+      },
+    });
+    const description = stored.data.tools.find((entry) => entry.name === "tool_describe");
+    expect(description).toBeDefined();
+    expect(readToolSurfaceCheckpoint(entries)?.tools).toContainEqual({
+      ...description,
+      mcpIdentity: null,
+    });
+    expect(flush()?.memoryFlushPin.prefix).toBe(stored.data.prefix);
+
+    fixture.reload();
+    expect(searchTurn(false, entries).policy).toBe(current.policy);
+    commitPinnedPrompt();
+    await persistBoth();
+    expect(entries).toHaveLength(2);
+    expect(JSON.stringify(entries[0])).toBe(serialized);
+    expect(flush()?.memoryFlushPin.prefix).toBe(stored.data.prefix);
+  });
+
+  it.each([
+    { checkpoint: "v2026.12.12", withIdentity: false, expectedEntries: 2 },
+    { checkpoint: "pre-limit", withIdentity: true, expectedEntries: 1 },
+  ])(
+    "retains the direct $checkpoint policy and detached tools without active search",
+    async ({ withIdentity, expectedEntries }) => {
+      const attempt = searchAttempt(false);
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        ...attempt,
+        modelProvider: attempt.provider,
+        modelToolsEnabled: true,
+        disableToolSearch: true,
+      });
+      onTestFinished(runtime.cleanup);
+      expect(runtime.plan.codeModeControlsEnabled).toBe(false);
+      expect(runtime.plan.toolSearchControlsEnabled).toBe(false);
+      const route = buildSystemPromptRouteKey({
+        provider: searchModel.provider,
+        model: searchModel.id,
+        api: searchModel.api,
+        baseUrl: searchModel.baseUrl,
+        harness: "openclaw",
+        surface: "direct",
+      });
+      const built = runtime.compactTools([tool("read"), tool("write")]).tools;
+      const stored = preLimitCheckpoint(built, route);
+      const directTools = definitions(built);
+      const savedTools = directTools.map((definition) => ({ ...definition, mcpIdentity: null }));
+      if (withIdentity) {
+        stored.data.tools = structuredClone(savedTools);
+      }
+      const serialized = JSON.stringify(stored);
+      const entries: SessionEntry[] = [structuredClone(stored)];
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendCustomEntryAsync(stored.customType, stored.data);
+      const flush = () =>
+        prepareMemoryFlushPrefix(
+          {
+            ...attempt,
+            sessionManager,
+            sessionPersistence: "detached",
+            prompt: "Save.",
+          } as EmbeddedRunAttemptParams,
+          "main",
+        )?.memoryFlushPin;
+      const initial = flush();
+      expect(initial?.prefix).toBe(stored.data.prefix);
+      expect(initial?.tools).toEqual(stored.data.tools);
+      for (let load = 0; load < 2; load++) {
+        fixture.reload();
+        const policy = selectSessionToolPolicyDigest(
+          attempt,
+          "main",
+          undefined,
+          () => true,
+          runtime.plan,
+        );
+        expect(policy).toBe(preLimitToolPolicy);
+        expect(definitions(surface(built, entries, route, policy))).toEqual(directTools);
+        const prompt = fixture.prepare(stored.data.prefix, entries, route);
+        expect(prompt).toMatchObject({ restart: false, systemPrompt: stored.data.prefix });
+        expect(prompt.update).toBeUndefined();
+        prompt.commit();
+        await persistSessionSystemPrompt(fixture.state, async (type, data) => {
+          checkpointWriter(entries)(type, data);
+          await sessionManager.appendCustomEntryAsync(type, data);
+        });
+        expect(entries).toHaveLength(expectedEntries);
+        expect(JSON.stringify(entries[0])).toBe(serialized);
+        const checkpoint = readToolSurfaceCheckpoint(entries);
+        expect(checkpoint?.toolPolicy).toBe(preLimitToolPolicy);
+        expect(checkpoint?.tools).toEqual(savedTools);
+        const detached = flush();
+        expect(detached?.prefix).toBe(stored.data.prefix);
+        expect(detached?.tools).toEqual(savedTools);
+      }
+    },
+  );
+
   function codeModeAttempt(defaults: Partial<CodeModeConfig>, config: OpenClawConfig = {}) {
     const base = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
     const modelProfile = { ...base, codeMode: { defaults, origins: {} } };

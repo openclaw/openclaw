@@ -272,7 +272,7 @@ it.each([
   {
     name: "installed cold catalog",
     targets: ["test/scripts/installed-profile-defaults.test.ts"],
-    config: "test/vitest/vitest.tooling.config.ts",
+    config: "test/vitest/vitest.unit-fast-isolated.config.ts",
     preset: "tooling",
   },
   {
@@ -379,11 +379,12 @@ it("shares tooling workers across the cold-catalog CI shard", () => {
   const plans = [
     { configs: ["test/vitest/vitest.boundary.config.ts"] },
     {
+      configs: ["test/vitest/vitest.unit-fast-isolated.config.ts"],
+      includePatterns: ["test/scripts/installed-profile-defaults.test.ts"],
+    },
+    {
       configs: ["test/vitest/vitest.tooling.config.ts"],
-      includePatterns: [
-        "test/scripts/installed-profile-defaults.test.ts",
-        "test/scripts/runtime-process-build-graph.test.ts",
-      ],
+      includePatterns: ["test/scripts/runtime-process-build-graph.test.ts"],
     },
     {
       configs: ["test/vitest/vitest.tooling.config.ts"],

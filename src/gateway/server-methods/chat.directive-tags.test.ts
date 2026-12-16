@@ -3232,7 +3232,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
     expect(lastBroadcastPayload(context)).toMatchObject({
       state: "aborted",
-      message: { content: [{ type: "text", text: "Tail." }] },
+      message: {
+        content: [{ type: "text", text: "Tail." }],
+        openclawDisplayContent: [{ type: "text", text: "Tail." }],
+      },
     });
   });
 
