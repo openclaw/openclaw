@@ -343,7 +343,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
             type: "checkbox" as const,
             checked: isChatBubbleMode(
               props.settings,
-              props.session.target?.key ?? "",
+              inputs.menuProps.session.target?.key ?? props.session.target?.key ?? "",
               true,
               props.mainKey,
             ),
@@ -653,24 +653,16 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         return;
       }
       const setting = value.slice("view:".length);
+      const targetKey = inputs.menuProps.session.target?.key ?? props.session.target?.key;
       const option = VIEW_SETTINGS.find(([id]) => id === setting);
       if (option) {
         props.onSettingsChange({ [option[1]]: !(props.settings[option[1]] ?? option[4]) });
-      } else if (
-        setting === "speech-bubbles" &&
-        props.bubbleModeEnabled &&
-        props.session.target?.key
-      ) {
+      } else if (setting === "speech-bubbles" && props.bubbleModeEnabled && targetKey) {
         props.onSettingsChange(
           setChatBubbleMode(
             props.settings,
-            props.session.target.key,
-            !isChatBubbleMode(
-              props.settings,
-              props.session.target.key,
-              props.bubbleModeEnabled,
-              props.mainKey,
-            ),
+            targetKey,
+            !isChatBubbleMode(props.settings, targetKey, props.bubbleModeEnabled, props.mainKey),
           ),
         );
       }

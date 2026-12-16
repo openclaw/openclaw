@@ -2,7 +2,7 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { PresenceEntry, SessionsListResult } from "../../../api/types.ts";
+import type { GatewaySessionRow, PresenceEntry, SessionsListResult } from "../../../api/types.ts";
 import { makeBootRoster } from "../../../app/bootstrap.test-support.ts";
 import { NAV_DRAWER_TOGGLE_REGISTRATION } from "../../../app/navigation-surface.ts";
 import { RouteElements, type RouteElementEvent } from "../../../app/route-elements.ts";
@@ -130,11 +130,12 @@ describe("chat pane header", () => {
   });
 
   it.each([
-    { mainKey: "main", sessionKey: "agent:main:current", enabled: false },
-    { mainKey: "home", sessionKey: "agent:writer:home", enabled: true },
+    { mainKey: "main", sessionKey: "agent:main:current", enabled: false, globalScope: false },
+    { mainKey: "home", sessionKey: "agent:writer:home", enabled: true, globalScope: false },
+    { mainKey: "main", sessionKey: "agent:writer:main", enabled: true, globalScope: true },
   ])(
-    "keeps Speech bubbles scoped and reachable before session metadata arrives ($mainKey)",
-    async ({ mainKey, sessionKey, enabled }) => {
+    "keeps Speech bubbles scoped and reachable before session metadata arrives ($mainKey, global=$globalScope)",
+    async ({ mainKey, sessionKey, enabled, globalScope }) => {
       vi.stubGlobal("localStorage", createStorageMock());
       onTestFinished(() => {
         vi.unstubAllGlobals();
@@ -143,14 +144,26 @@ describe("chat pane header", () => {
       state.sessionKey = sessionKey;
       pane.context.agents.state.agentsList = makeBootRoster({
         mainKey,
+        scope: globalScope ? "global" : "per-sender",
         agents: [{ id: "main" }, { id: "writer" }],
       });
+      if (globalScope) {
+        pane.context.agentSelection.set("writer");
+        state.hello = {
+          ...state.hello!,
+          snapshot: {
+            sessionDefaults: { defaultAgentId: "main", mainKey: "main", mainSessionKey: "global" },
+          },
+        };
+        pane.context.gateway.snapshot.hello = state.hello;
+      }
+      let session: GatewaySessionRow | undefined;
       const workspace = createPaneHeaderWorkspaceFixture(state);
       const mobileHost = createChatMobileHostFixture("empty-chat");
       pane.context.config.current.chatBubblesEnabled = true;
       state.settings = { ...state.settings, chatBubbleSessionKeys: ["agent:main:other"] };
       const header = () => ({
-        ...pane.renderPaneHeader(workspace, undefined, false, undefined, false, null).header,
+        ...pane.renderPaneHeader(workspace, session, false, undefined, false, null).header,
         mergedChrome: true,
         detailsControl: {
           mobile: true,
@@ -182,9 +195,36 @@ describe("chat pane header", () => {
       await waitForSolid(() =>
         expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(!enabled)),
       );
+      const metadataLabels = ["Reasoning", "Tool calls", "Keep commentary"];
+      if (globalScope) {
+        session = row({ key: "global", agentId: "writer" });
+        mounted.update(header());
+        await waitForSolid(() =>
+          expect(buttons().map((button) => button.textContent?.trim())).toEqual([
+            ...metadataLabels,
+            "Speech bubbles",
+          ]),
+        );
+        const bubbles = () =>
+          buttons().find((button) => button.textContent?.trim() === "Speech bubbles")!;
+        expect(state.sessionKey).toBe(sessionKey);
+        expect(bubbles().getAttribute("aria-pressed")).toBe("false");
+        bubbles().click();
+        flush();
+        expect(loadSettings().chatBubbleSessionKeys).toContain(sessionKey);
+        expect(loadSettings().chatBubbleSessionKeys).not.toContain("global");
+        expect(loadSettings().chatBubbleDisabledSessionKeys ?? []).not.toContain(sessionKey);
+        expect(loadSettings().chatBubbleDisabledSessionKeys ?? []).not.toContain("global");
+        mounted.update(header());
+        await waitForSolid(() => expect(bubbles().getAttribute("aria-pressed")).toBe("true"));
+      }
       pane.context.config.current.chatBubblesEnabled = false;
       mounted.update(header());
-      await waitForSolid(() => expect(buttons()).toHaveLength(0));
+      await waitForSolid(() =>
+        expect(buttons().map((button) => button.textContent?.trim())).toEqual(
+          globalScope ? metadataLabels : [],
+        ),
+      );
     },
   );
 
