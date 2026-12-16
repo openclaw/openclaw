@@ -124,24 +124,32 @@ describeTelegramDispatch("Forum topic labels", () => {
           RawBody: "Review the build",
         },
       });
-      const turn = new AsyncWorkScope();
-      await turn.track(() =>
-        dispatchWithContext({
-          context,
-          bot,
-          streamMode: "off",
-          telegramCfg: { autoTopicLabel: true, actions: { editForumTopic: enabled } },
-        }),
-      );
-      await turn.drain();
+      const log = vi.spyOn(runtimeEnv, "logVerbose");
+      await dispatchWithContext({
+        context,
+        bot,
+        streamMode: "off",
+        telegramCfg: { autoTopicLabel: true, actions: { editForumTopic: enabled } },
+      });
       if (!expected) {
-        expect(generateTopicLabel).toHaveBeenCalledTimes(renamed ? 1 : 0);
-        expect(edit).not.toHaveBeenCalled();
         if (renamed) {
+          await vi.waitFor(() =>
+            expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename"),
+          );
           expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
         }
+        expect(generateTopicLabel).toHaveBeenCalledTimes(renamed ? 1 : 0);
+        expect(edit).not.toHaveBeenCalled();
         return;
       }
+      await vi.waitFor(() =>
+        expect(context.turn.recordInboundSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ctx: expect.objectContaining({ TopicName: "Review" }),
+            createIfMissing: false,
+          }),
+        ),
+      );
       expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Review");
       expect(edit).toHaveBeenCalledWith(chatId, id, { name: "Review" });
     },
