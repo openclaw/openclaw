@@ -308,17 +308,20 @@ async function setupGatewayTestHome() {
 }
 
 function applyGatewaySkipEnv() {
-  process.env.OPENCLAW_SKIP_BROWSER_CONTROL_SERVER = "1";
-  process.env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
-  process.env.OPENCLAW_SKIP_CANVAS_HOST = "1";
-  process.env.OPENCLAW_SKIP_CHANNELS = "1";
-  process.env.OPENCLAW_SKIP_PROVIDERS = "1";
-  process.env.OPENCLAW_SKIP_CRON = "1";
-  process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "1";
-  process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = tempHome
-    ? path.join(tempHome, "openclaw-test-no-bundled-extensions")
-    : "openclaw-test-no-bundled-extensions";
+  vi.stubEnv("OPENCLAW_SKIP_BROWSER_CONTROL_SERVER", "1");
+  vi.stubEnv("OPENCLAW_SKIP_GMAIL_WATCHER", "1");
+  vi.stubEnv("OPENCLAW_SKIP_CANVAS_HOST", "1");
+  vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "1");
+  vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", "1");
+  vi.stubEnv("OPENCLAW_SKIP_CRON", "1");
+  vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "1");
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  vi.stubEnv(
+    "OPENCLAW_BUNDLED_PLUGINS_DIR",
+    tempHome
+      ? path.join(tempHome, "openclaw-test-no-bundled-extensions")
+      : "openclaw-test-no-bundled-extensions",
+  );
 }
 
 function resetGatewayMutableTestFixtures(sessionStorePath?: string): void {
@@ -406,7 +409,6 @@ async function cleanupGatewayTestHome(options: { restoreEnv: boolean }) {
     await closeGatewayTestHomeDatabases(tempHome);
   }
   if (options.restoreEnv) {
-    vi.unstubAllEnvs();
     gatewayEnvSnapshot?.restore();
     gatewayEnvSnapshot = undefined;
     gatewayEnvBeforeHelperStubs.restore();

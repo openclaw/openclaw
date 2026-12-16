@@ -53,6 +53,9 @@ function childEnv(): NodeJS.ProcessEnv {
   delete env.OPENCLAW_SKIP_CHANNELS;
   delete env.OPENCLAW_SKIP_CRON;
   delete env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+  delete env.OPENCLAW_GATEWAY_TOKEN;
+  delete env.OPENCLAW_SKIP_PROVIDERS;
+  delete env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   return env;
 }
 
@@ -270,18 +273,28 @@ it("clears restored agent selectors before the next file", () => {
   expect(process.env.PI_CODING_AGENT_DIR).toBeUndefined();
 });
 `,
-    "02-e-gateway-suite-env.test.ts": `import { expect, it, vi } from "vitest";
+    "02-e-gateway-suite-env.test.ts": `import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installGatewayTestHooks } from ${sourcePath("gateway/test-helpers.server.ts")};
-installGatewayTestHooks({ scope: "suite", prepareServer: false });
-it("temporarily overrides the Gateway suite mode", () => {
-  expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBe("1");
-  vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
-  expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBe("0");
+beforeAll(() => vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "outer-fixture-token"));
+afterAll(() => {
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("outer-fixture-token");
+});
+describe("Gateway suite", () => {
+  installGatewayTestHooks({ scope: "suite", prepareServer: false });
+  it("temporarily overrides the Gateway suite modes", () => {
+    for (const key of ["OPENCLAW_TEST_MINIMAL_GATEWAY", "OPENCLAW_SKIP_PROVIDERS", "OPENCLAW_DISABLE_BUNDLED_PLUGINS"]) {
+      expect(process.env[key]).toBe("1");
+      vi.stubEnv(key, "0");
+    }
+  });
 });
 `,
     "02-f-gateway-suite-env.test.ts": `import { expect, it } from "vitest";
 it("restores the environment before the next file after a Gateway suite override", () => {
   expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBeUndefined();
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_PROVIDERS).toBeUndefined();
+  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBeUndefined();
   expect(process.env.OPENCLAW_SKIP_CHANNELS).toBeUndefined();
   expect(process.env.OPENCLAW_SKIP_CRON).toBeUndefined();
 });
