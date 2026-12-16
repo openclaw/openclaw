@@ -109,7 +109,6 @@ async function withCurrentOrigin(
       agents: { entries: { main: { workspace: state.workspaceDir } } },
       session: { store: storePath },
     };
-    // Keep fixture maintenance outside the preview read counter.
     replaceSessionEntrySync(
       { agentId: "main", sessionKey, storePath },
       sessionEntry(
@@ -229,8 +228,27 @@ it("lists a refused agent's repair reason beside a healthy preview", () =>
     }
   }));
 
+it("previews webhook and opt-out jobs in one batch", () =>
+  withCurrentOrigin({ delivery: { mode: "none" } }, async () => {
+    const payload: CronJob["payload"] = {
+      kind: "command",
+      argv: [process.execPath, "-e", "process.exit(0)"],
+    };
+    const jobs = [
+      makeCronJob({
+        id: "webhook",
+        payload,
+        delivery: { mode: "webhook", to: "https://hooks.example.test/cron" },
+      }),
+      makeCronJob({ id: "none", payload, delivery: { mode: "none" } }),
+    ];
+    expect(await resolveCronDeliveryPreviews({ cfg: {}, jobs })).toEqual({
+      webhook: { label: "webhook:https://hooks.example.test/cron", detail: "webhook" },
+      none: { label: "not requested", detail: "not requested" },
+    });
+  }));
+
 it.each([
-  [{ mode: "none" }, 1, "not requested", "not requested"],
   [
     { mode: "none", channel: "telegram", to: "recipient", accountId: "ops", threadId: 42 },
     1,
@@ -368,7 +386,6 @@ it("shares alias reads across a preview batch and refreshes routes on the next r
     };
     try {
       await checkBatch("announce -> current session");
-      // One store-sized read scope, independent of the number of repeated jobs.
       expect(reads.rowCounts.sessions).toBeLessThanOrEqual(4 * 65);
     } finally {
       reads.restore();
@@ -438,7 +455,6 @@ it("batches creating-conversation reads and refreshes the next list", () =>
           inputs.some((input) => input.projection === "sharing"),
         ),
       ).toHaveLength(1);
-      // The stored transcript id is ignored: the link names its conversation by key.
       jobs[0]!.sourceConversation.sessionId = "superseded-session";
       jobs[1]!.sessionKey = jobs[1]!.sourceConversation.sessionKey = "agent:main:dashboard:gone";
       const next = await resolveCronDeliveryPreviews({ cfg, jobs });
@@ -520,8 +536,6 @@ it("does not rebind implicit delivery when the public session key changes", () =
     expect(await preview()).toEqual(externalPreview("other-recipient"));
   }));
 
-// The creating conversation is linked by key: an edit (new session id) or reset (new revision)
-// keeps the automation's implicit route on that conversation.
 it.each(["replacement-session", "source-session"])(
   "follows the creating conversation's current route after it changes to sessionId=%s",
   (sessionId) =>

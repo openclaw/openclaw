@@ -26,6 +26,7 @@ import { ManagedWorktreeService } from "./service.js";
 import {
   materializeManagedWorktreeFixtures,
   useManagedWorktreeTestRepository,
+  waitForRetiredCheckoutCleanup,
 } from "./service.test-support.js";
 import * as snapshotHost from "./snapshot-host.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -91,7 +92,6 @@ async function partialRepository(root: string, source: string) {
 async function editRecords(records: readonly ManagedWorktreeRecord[]) {
   for (const record of records) {
     await fs.writeFile(path.join(record.path, "README.md"), "retained changes\n");
-    // Materialized bytes do not repair the missing object in the shared store.
     await fs.writeFile(path.join(record.path, "missing.txt"), "omitted blob\n");
   }
 }
@@ -165,7 +165,6 @@ it("shares missing-object backoff but stops retries only for the checkout that f
   const [healthy] = await materialize(["healthy"], { repoRoot: offlineSource });
   expect((await gc()).removed).toEqual([healthy!.id]);
   await setRetryAt(env, failed.id, Date.now() - 1);
-  // With the first checkout locked, its expired two-strike receipt must not count against the next.
   await git(repo, "worktree", "lock", "--reason", "in use", failed.path);
   const other = records.find((record) => record.id !== failed.id)!;
   const otherStarted = Date.now();
@@ -183,7 +182,6 @@ it("shares missing-object backoff but stops retries only for the checkout that f
     retryAt: null,
   });
   await closeOpenClawStateDatabaseAsync();
-  // This checkout shares the object store, but its history does not need the absent blob.
   await git(repo, "checkout", "--detach", "main^");
   const sibling = (
     await materialize(["a-healthy"], { repoFingerprint: failed.repoFingerprint })
@@ -351,6 +349,7 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
     const pace = vi.fn(async () => {});
     expect((await makeService(env).gc({ beforeRemoval: pace })).removed).toEqual([records[0]!.id]);
     expect(pace).toHaveBeenCalledOnce();
+    await waitForRetiredCheckoutCleanup(records[0]!);
     expect((await fs.stat(pack)).nlink).toBe(2);
     await fs.access(records[1]!.path);
   } finally {
@@ -359,6 +358,7 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
   expect((await makeService(env).gc({ readOwnerState: () => "idle" })).removed).toEqual([]);
   await updateRegistryWorktree(env, records[1]!.id, { lastActiveAt: 1 });
   expect((await makeService(env).gc()).removed).toEqual([records[1]!.id]);
+  await waitForRetiredCheckoutCleanup(records[1]!);
   expect((await fs.stat(pack)).nlink).toBe(1);
 });
 
@@ -378,7 +378,6 @@ it.each([
     const records = await materialize(["partial-a", "partial-b"], { stateDir: root });
     await editRecords(records);
     if (damage === "promised-retry") {
-      // Persist a failed hydration before explicitly retrying with an offline remote.
       await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
       await makeService(env).gc();
     }
@@ -404,7 +403,6 @@ it.each([
       await fs.chmod(pack, 0o600);
       await fs.writeFile(pack, bytes);
     } else if (damage === "unpromised") {
-      // A local commit is not a promise, even with a promisor remote configured.
       const record = records[0]!;
       await git(record.path, "config", "user.name", "OpenClaw Test");
       await git(record.path, "config", "user.email", "openclaw-test@example.invalid");
@@ -418,7 +416,6 @@ it.each([
     }
     const before = (await fs.readdir(directory)).filter((name) => name.endsWith(".pack"));
     if (damage === "byte-limited" || damage === "index-limited") {
-      // Scale only the admission cost so one fold fits 12 packs or 4 indexes.
       const realStat = fs.stat.bind(fs);
       vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
         const stat = await realStat(...args);
@@ -438,14 +435,13 @@ it.each([
         ? before.length - 11
         : damage === "index-limited"
           ? before.length - 3
-          : 2; // The dominant history pack stays outside the small-pack batch.
+          : 2;
     const missing = await git(repo, "rev-list", "--objects", "--all", "--missing=print");
     expect(missing).toContain("?");
     await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
     const trace = path.join(root, "partial-trace.jsonl");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
     const service = makeService(env);
-    // Retirement deadline behavior is covered separately in service.gc-performance.test.ts.
     vi.spyOn(performance, "now").mockReturnValue(0);
     const result = await service.gc({ retryDeferred: damage === "promised-retry" });
     const suspended = damage === "checksum" || damage === "promised-retry";
@@ -478,7 +474,6 @@ it.each([
     const traceOutput = await fs.readFile(trace, "utf8");
     expect(traceOutput).not.toContain('"fsck"');
     const fetches = traceOutput.match(/"name":"fetch"/g)?.length ?? 0;
-    // Git may detect checksum damage before hydration or after its single batch.
     expect(damage === "checksum" ? [0, 1] : [expectedFetches]).toContain(fetches);
     if (damage === "unpromised") {
       await git(repo, "remote", "set-url", "origin", source);

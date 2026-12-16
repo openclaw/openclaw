@@ -140,7 +140,6 @@ describe("managed plugin catalog", () => {
         const runtime = configured({ apiKey: "synthetic-resolved-value" });
         setRuntimeConfigSnapshot(runtime, source);
         const config = mode === "captured" ? captureRuntimeConfig(runtime) : runtime;
-        // Captured requests can already predate the current publication on entry.
         if (mode === "captured") {
           setRuntimeConfigSnapshot(configured(), configured());
         }

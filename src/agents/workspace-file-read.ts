@@ -10,12 +10,17 @@ import { runFsSafeFilesystemTask } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { retryAsync } from "../infra/retry.js";
-import { decodeNativeWorkerFailure } from "../infra/worker-native-error.js";
+import {
+  decodeNativeWorkerFailure,
+  encodeNativeWorkerFailure,
+} from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { exactWorkspaceEntryExists } from "../memory/root-memory-files.js";
+import { readWorkspaceEntryNames } from "../memory/root-memory-files.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { omitIdentityAvatarDataUrls } from "./identity-file.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import {
+  DEFAULT_IDENTITY_FILENAME,
   DEFAULT_MEMORY_FILENAME,
   DEFAULT_USER_FILENAME,
   WORKSPACE_BOOTSTRAP_FILENAMES,
@@ -23,12 +28,13 @@ import {
   type WorkspaceBootstrapFileName,
 } from "./workspace-bootstrap-policy.js";
 import {
-  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
   readWorkspaceBootstrapFile,
+  workspaceBootstrapFileMaxBytes,
 } from "./workspace-bootstrap-read.js";
 import type {
   WorkspaceFileSourceIdentity,
   WorkspaceFilesystemReadCommand,
+  WorkspaceFilesystemReadReply,
   WorkspaceGuardedReadResult,
 } from "./workspace-filesystem.types.js";
 
@@ -47,7 +53,6 @@ export function retryWorkspaceRead<T>(operation: () => Promise<T>): Promise<T> {
   });
 }
 
-// Loader-owned records retain the pinned-open identity through final session filtering.
 const workspaceFileSourceIdentities = new WeakMap<object, WorkspaceFileSourceIdentity>();
 
 export function createLoadedWorkspaceBootstrapFile(
@@ -67,7 +72,6 @@ export function createLoadedWorkspaceBootstrapFile(
   return file;
 }
 
-/** Remote source recorded by the successful read, unavailable on hook-created copies. */
 export function getWorkspaceFileSourceRelativePath(file: object): string | undefined {
   return workspaceFileSourceIdentities.get(file)?.[2];
 }
@@ -86,8 +90,14 @@ export function workspaceFilesShareSourceIdentity(left: object, right: object): 
   );
 }
 
+type WorkspaceFileRead = {
+  filePath: string;
+  workspaceDir: string;
+  rejectAliases?: boolean;
+};
+
 export async function readWorkspaceFileWithGuards(
-  params: WorkspaceFilesystemReadCommand["input"],
+  params: WorkspaceFileRead,
 ): Promise<WorkspaceGuardedReadResult> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
@@ -95,6 +105,7 @@ export async function readWorkspaceFileWithGuards(
       throw new Error("Workspace bootstrap source identity is unavailable");
     }
     const filePath = path.relative(params.workspaceDir, params.filePath);
+    const maxBytes = workspaceBootstrapFileMaxBytes(path.basename(filePath));
     const assertCurrent = () => {
       if (getAgentWorkspaceAccess(params.workspaceDir) !== access) {
         throw new Error("Workspace access changed while loading bootstrap files");
@@ -104,19 +115,19 @@ export async function readWorkspaceFileWithGuards(
       const { data, canonicalPath, workspaceRelativePath } = await access.bridge.readFileWithSource(
         {
           filePath,
-          maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+          maxBytes,
         },
       );
       assertCurrent();
       if (params.rejectAliases && workspaceRelativePath !== filePath.replaceAll(path.sep, "/")) {
         return { ok: false, reason: "validation" };
       }
-      if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      if (data.length > maxBytes) {
         throw new RangeError(`Workspace bootstrap file exceeds its read bound: ${filePath}`);
       }
       return {
         ok: true,
-        content: data.toString("utf-8"),
+        content: projectForPrompt(filePath, data.toString("utf-8")),
         sourceIdentity: [canonicalPath, undefined, workspaceRelativePath],
       };
     } catch (error) {
@@ -127,57 +138,92 @@ export async function readWorkspaceFileWithGuards(
       return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
     }
   }
-  return isMainThread
-    ? await runWorkspaceFilesystemRead(params)
-    : await readLocalWorkspaceFileWithGuards(params);
+  if (!isMainThread) {
+    return readLocalWorkspaceFileWithGuards(params);
+  }
+  const [result] = await runWorkspaceFilesystemReads(
+    params.workspaceDir,
+    [params.filePath],
+    params.rejectAliases,
+  );
+  return result!;
 }
 
-/** Capture native policy before dispatch; physical read admission stays in the worker. */
-async function runWorkspaceFilesystemRead(
-  input: WorkspaceFilesystemReadCommand["input"],
-  nativeMode = getFsSafeNativeConfig().mode,
-): Promise<WorkspaceGuardedReadResult> {
+async function runWorkspaceFilesystemReads(
+  workspaceDir: string,
+  filePaths: string[],
+  rejectAliases?: boolean,
+): Promise<WorkspaceGuardedReadResult[]> {
+  if (!filePaths.length) {
+    return [];
+  }
   try {
-    const { result } = await runFsSafeFilesystemTask({
+    const { results } = await runFsSafeFilesystemTask({
       type: "workspace-read",
-      nativeMode,
-      input: {
-        filePath: input.filePath,
-        workspaceDir: input.workspaceDir,
-        rejectAliases: input.rejectAliases,
-      },
+      nativeMode: getFsSafeNativeConfig().mode,
+      workspaceDir,
+      filePaths,
+      rejectAliases,
     });
-    if (result.ok) {
-      return result;
-    }
-    const error = result.error === undefined ? undefined : decodeNativeWorkerFailure(result.error);
-    return {
-      ok: false,
-      reason: result.reason,
-      error:
-        result.fsCode && error instanceof Error
-          ? new FsSafeError(result.fsCode, error.message, {
-              cause: error.cause,
-              details: result.details,
-            })
-          : error,
-    };
+    return results.map((result): WorkspaceGuardedReadResult => {
+      if (result.ok) {
+        return result;
+      }
+      const error =
+        result.error === undefined ? undefined : decodeNativeWorkerFailure(result.error);
+      return {
+        ok: false,
+        reason: result.reason,
+        error:
+          result.fsCode && error instanceof Error
+            ? new FsSafeError(result.fsCode, error.message, {
+                cause: error.cause,
+                details: result.details,
+              })
+            : error,
+      };
+    });
   } catch (error) {
-    return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
+    return filePaths.map((): WorkspaceGuardedReadResult => ({
+      ok: false,
+      reason: error instanceof RangeError ? "validation" : "io",
+      error,
+    }));
   }
 }
 
-/** Existing filesystem workers consume the guarded read without dispatching another worker. */
+export async function executeWorkspaceFilesystemRead(
+  command: WorkspaceFilesystemReadCommand,
+): Promise<WorkspaceFilesystemReadReply> {
+  const results = await settleCurrentReadPreparations(
+    command.filePaths.map(
+      async (filePath): Promise<WorkspaceFilesystemReadReply["results"][number]> => {
+        const result = await readLocalWorkspaceFileWithGuards({
+          workspaceDir: command.workspaceDir,
+          filePath,
+          rejectAliases: command.rejectAliases,
+        });
+        if (result.ok) {
+          return result;
+        }
+        return {
+          ok: false,
+          reason: result.reason,
+          ...(result.error === undefined ? {} : { error: encodeNativeWorkerFailure(result.error) }),
+          ...(result.error instanceof FsSafeError
+            ? { fsCode: result.error.code, details: result.error.details }
+            : {}),
+        };
+      },
+    ),
+  );
+  return { type: "workspace-read", results };
+}
+
 export async function readLocalWorkspaceFileWithGuards(
-  params: WorkspaceFilesystemReadCommand["input"],
+  params: WorkspaceFileRead,
 ): Promise<WorkspaceGuardedReadResult> {
   try {
-    // A transient FS race (EAGAIN/EWOULDBLOCK/EINTR under load) on the open or
-    // read must not drop the agent's bootstrap file for the turn — this reader
-    // runs every turn for AGENTS/SOUL/TOOLS/etc. Retry the whole open+read so
-    // each attempt uses a fresh fd (retrying readFileSync on the same fd could
-    // return truncated content after a partial read); the inode-identity guard
-    // in openRootFile still protects against a swapped file between attempts.
     return await retryWorkspaceRead(async () => {
       const opened = await openRootFile({
         absolutePath: params.filePath,
@@ -186,9 +232,6 @@ export async function readLocalWorkspaceFileWithGuards(
         symlinks: params.rejectAliases ? "reject" : "follow-parents-within-root",
       });
       if (!opened.ok) {
-        // Boundary resolution can report transient IO as "validation", while
-        // pinned open failures use "io". Classify the underlying error so
-        // deterministic path and validation failures still return unchanged.
         if (isTransientWorkspaceReadError(opened.error)) {
           throw opened.error;
         }
@@ -197,16 +240,21 @@ export async function readLocalWorkspaceFileWithGuards(
 
       const sourceIdentity = [opened.path, opened.exactIdentity] as const;
       try {
-        const content = await readWorkspaceBootstrapFile(opened.fd);
-        return { ok: true, content, sourceIdentity };
+        const content = await readWorkspaceBootstrapFile(opened.fd, path.basename(params.filePath));
+        return { ok: true, content: projectForPrompt(params.filePath, content), sourceIdentity };
       } finally {
         syncFs.closeSync(opened.fd);
       }
     });
   } catch (error) {
-    // Non-transient read failure, or transient retries exhausted.
     return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
   }
+}
+
+function projectForPrompt(filePath: string, content: string): string {
+  return path.basename(filePath) === DEFAULT_IDENTITY_FILENAME
+    ? omitIdentityAvatarDataUrls(content)
+    : content;
 }
 
 function isTransientWorkspaceReadError(error: unknown): boolean {
@@ -235,40 +283,36 @@ export async function loadWorkspaceBootstrapFiles(
 ): Promise<WorkspaceBootstrapFile[]> {
   const resolvedDir = resolveUserPath(dir);
   const access = getAgentWorkspaceAccess(resolvedDir);
-  // Select names before opening their guarded descriptors.
-  const entries = WORKSPACE_BOOTSTRAP_FILENAMES.filter(
+  const requested = WORKSPACE_BOOTSTRAP_FILENAMES.filter(
     (name) => names === undefined || names.includes(name),
-  ).map((name) => ({ name, filePath: path.join(resolvedDir, name) }));
-
-  // The canonical list bounds fan-out. Join every read before releasing workspace
-  // access on failure, then project results in prompt order, not completion order.
-  const loadedFiles = await settleCurrentReadPreparations(
-    entries.map(async (entry) => {
-      if (
-        !access &&
-        (entry.name === DEFAULT_MEMORY_FILENAME || entry.name === DEFAULT_USER_FILENAME) &&
-        // Lookup failures still need a guarded read for content or an unreadable diagnostic.
-        !(await exactWorkspaceEntryExists(resolvedDir, entry.name).catch(() => true))
-      ) {
-        return undefined;
-      }
-      const loaded = await readWorkspaceFileWithGuards({
-        filePath: entry.filePath,
-        workspaceDir: resolvedDir,
-      });
-      return { entry, loaded };
-    }),
   );
+  const requiresExactName = (name: WorkspaceBootstrapFileName) =>
+    name === DEFAULT_MEMORY_FILENAME || name === DEFAULT_USER_FILENAME;
+  const rootNames =
+    !access && requested.some(requiresExactName)
+      ? await readWorkspaceEntryNames(resolvedDir).catch(() => undefined)
+      : undefined;
+  const entries = requested
+    .filter((name) => !rootNames || !requiresExactName(name) || rootNames.includes(name))
+    .map((name) => ({ name, filePath: path.join(resolvedDir, name) }));
+  const reads =
+    isMainThread && !access && !getAgentWorkspaceAccess(resolvedDir)
+      ? await runWorkspaceFilesystemReads(
+          resolvedDir,
+          entries.map((entry) => entry.filePath),
+        )
+      : await settleCurrentReadPreparations(
+          entries.map(({ filePath }) =>
+            readWorkspaceFileWithGuards({ filePath, workspaceDir: resolvedDir }),
+          ),
+        );
   const result: WorkspaceBootstrapFile[] = [];
-  for (const file of loadedFiles) {
-    if (!file) {
-      continue;
-    }
-    const { entry, loaded } = file;
+  for (const [index, entry] of entries.entries()) {
+    const loaded = reads[index]!;
     if (loaded.ok) {
       result.push(createLoadedWorkspaceBootstrapFile(entry.name, entry.filePath, loaded));
     } else if (isRootFileMissingFailure(loaded)) {
-      if (entry.name === DEFAULT_MEMORY_FILENAME || entry.name === DEFAULT_USER_FILENAME) {
+      if (requiresExactName(entry.name)) {
         continue;
       }
       result.push({ name: entry.name, path: entry.filePath, missing: true });

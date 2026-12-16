@@ -5,7 +5,6 @@ export function preparePluginServicesOwner(
   registry: PluginRegistry,
   previous: PluginServicesOwner | undefined,
 ): PluginServicesOwner {
-  // Failed starts still own their cleanup and remain selectable for a later retry.
   const owner: PluginServicesOwner = {
     services: [],
     attempts: previous?.attempts ?? new WeakMap(),
@@ -20,12 +19,9 @@ export function preparePluginServicesOwner(
       if (!entry) {
         continue;
       }
-      // Rollback can reclaim an earlier attempt that the rejected candidate did not select.
       const source = entry.owner;
       source.registrations.delete(registration);
       source.services.splice(source.services.indexOf(entry), 1);
-      // Explicitly stopped, fully cleaned registrations can start again in a new
-      // generation. Failed attempts stay in the inventory until an explicit reload.
       if (source.stopped.has(registration) && entry.cleaned && !entry.startup) {
         owner.attempts.delete(registration);
         continue;

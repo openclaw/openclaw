@@ -71,7 +71,6 @@ describe("image generation after a message-tool send", () => {
       session.key?.includes(CONVERSATION.id),
     )?.key;
     expect(sessionKey, JSON.stringify(listed)).toEqual(expect.any(String));
-    // Activity clears only after the completion wake and any fallback delivery settle.
     await vi.waitFor(
       async () =>
         expect(

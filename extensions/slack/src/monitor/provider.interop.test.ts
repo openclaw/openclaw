@@ -69,11 +69,10 @@ async function stopSocketServer({
   receiver,
   socketServer,
 }: Awaited<ReturnType<typeof createSocketServer>>) {
-  // Bolt stop resolves before the SDK's close handshake and timer cleanup.
   const disconnected = new Promise<void>((resolve) => {
     receiver.client.once("disconnected", resolve);
   });
-  await Promise.all([gracefulStopSlackApp(app, receiver.client), disconnected]);
+  await Promise.all([gracefulStopSlackApp(app), disconnected]);
   for (const socket of socketServer.clients) {
     socket.terminate();
   }
@@ -224,14 +223,8 @@ describe("createSlackBoltApp", () => {
     try {
       const { app, receiver } = await createSocketApp();
       const client = receiver.client;
-      const stop = app.stop.bind(app);
-      vi.spyOn(app, "stop").mockImplementation(async () => {
-        expect(Reflect.get(client, "shuttingDown")).toBe(true);
-        await stop();
-      });
-      const start = vi.fn(async () => {
-        Reflect.set(client, "shuttingDown", false);
-      });
+      const stop = vi.spyOn(app, "stop");
+      const start = vi.fn(async () => {});
       Reflect.set(client, "start", start);
       const delayReconnectAttempt = Reflect.get(client, "delayReconnectAttempt");
       const lifecycle = new AbortController();
@@ -240,13 +233,15 @@ describe("createSlackBoltApp", () => {
       }
 
       const reconnect = delayReconnectAttempt.call(client, () => client.start(), lifecycle.signal);
-      await gracefulStopSlackApp(app, client);
+      await gracefulStopSlackApp(app);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(Reflect.get(client, "shuttingDown")).toBe(true);
       await expect(reconnect).resolves.toBeUndefined();
       await app.start();
       await vi.advanceTimersByTimeAsync(15_000);
 
       expect(start).toHaveBeenCalledTimes(1);
-      await gracefulStopSlackApp(app, client);
+      await gracefulStopSlackApp(app);
     } finally {
       vi.useRealTimers();
     }
@@ -276,14 +271,14 @@ describe("createSlackBoltApp", () => {
           );
         }
         controller.abort();
-        await gracefulStopSlackApp(app, receiver.client);
+        await gracefulStopSlackApp(app);
         response.resolve(Response.json({ ok: false, error: "internal_error" }));
         await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
         await vi.advanceTimersByTimeAsync(15_000);
         expect(fetch).toHaveBeenCalledOnce();
       } finally {
         response.resolve(Response.json({ ok: false, error: "internal_error" }));
-        await gracefulStopSlackApp(app, receiver.client);
+        await gracefulStopSlackApp(app);
         vi.useRealTimers();
       }
     },

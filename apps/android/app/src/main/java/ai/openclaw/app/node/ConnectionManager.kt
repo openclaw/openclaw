@@ -162,12 +162,14 @@ class ConnectionManager internal constructor(
     )
 
   fun resolveTlsParams(endpoint: GatewayEndpoint): GatewayTlsParams? {
-    val stored = prefs.loadGatewayTlsFingerprint(endpoint.stableId)
-    val tls = resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
-    return if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
-      GatewayTlsParams(expectedFingerprint = stored, requireSystemTrust = true)
-    } else {
-      tls
-    }
+    val setup = prefs.loadGatewayCredentials(endpoint.stableId).setupTlsFingerprint
+    val expected = setup ?: prefs.loadGatewayTlsFingerprint(endpoint.stableId)
+    val tls =
+      if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
+        GatewayTlsParams(expectedFingerprint = expected, requireSystemTrust = true)
+      } else {
+        resolveTlsParamsForEndpoint(endpoint, storedFingerprint = expected, manualTlsEnabled = manualTls(endpoint))
+      }
+    return if (setup != null) tls?.copy(expectedFromSetupCode = true) else tls
   }
 }

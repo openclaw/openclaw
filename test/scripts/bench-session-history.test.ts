@@ -47,7 +47,6 @@ it("drains seeded transcript owners before fresh-process history measurements", 
 }, 35_000);
 
 it("keeps the source benchmark JSON parseable across all history readers", () => {
-  // Keep the documented source CLI: compiled coverage misses its startup/shutdown boundary.
   const result = spawnSync(
     resolveTestNodeExecPath(),
     [
@@ -62,10 +61,7 @@ it("keeps the source benchmark JSON parseable across all history readers", () =>
     {
       cwd: process.cwd(),
       encoding: "utf8",
-      // Exercise diagnostic routing rather than Vitest's default silent console.
       env: { ...process.env, OPENCLAW_LOG_LEVEL: "info", TSX_DISABLE_CACHE: "1" },
-      // The three source readers start in separate Node processes, serially.
-      // Under CI contention, the final gateway-tail cold start can push the run past 60s.
       timeout: 120_000,
     },
   );

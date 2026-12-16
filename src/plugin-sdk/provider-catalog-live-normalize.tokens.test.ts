@@ -1,10 +1,8 @@
-// Plugin SDK tests cover vendor token-limit field mapping in live discovery.
 import { describe, expect, it } from "vitest";
 import { model as makeCatalogModel } from "../agents/model-catalog-fixtures.test-support.js";
 import { buildOpenAICompatibleLiveModels } from "./provider-catalog-live-normalize.internal.js";
 import type { ModelProviderConfig } from "./provider-model-shared.js";
 
-/** Seed with no context/output hints so resolution comes from the row alone. */
 const fallback = {
   baseUrl: "https://api.example.com",
   api: "anthropic-messages",
@@ -33,8 +31,6 @@ describe("live discovery vendor token-limit fields", () => {
   });
 
   it("reads Anthropic's max_input_tokens and max_tokens", () => {
-    // Anthropic names the context window by its input side and the output cap
-    // as max_tokens; before this mapping both fell back to generic defaults.
     const model = firstModel({
       id: "claude-future-1",
       max_input_tokens: 1_000_000,

@@ -1,11 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/prometheus-label-cardinality-measure.ts <output.json>
- * Synthetic exporter-owner proof: 10,800 sessions, scoped/custom lanes, six client
- * kinds and all model/cron request shapes. No database or workspace I/O is involved.
- * Run identical-source controls and five interleaved base/candidate processes.
- * Acceptance: closed queue labels, complete request counts, zero drops, unchanged
- * budgets; compare warm owner CPU/allocation and cold admission separately.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";

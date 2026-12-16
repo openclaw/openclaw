@@ -114,6 +114,7 @@ function mockReplacedInstall(
     ok: true,
     config: {},
     pluginId,
+    runtimePluginIds: [pluginId],
     actions: createEmptyUninstallActions(),
     directoryRemoval: { target: previous.installPath, ...(cleanup ? { cleanup } : {}) },
   });
@@ -354,7 +355,6 @@ it.runIf(process.platform !== "win32")(
     fs.mkdirSync(realInstall, { recursive: true });
     const alias = path.join(directory.root, "state-alias");
     fs.symlinkSync(path.join(directory.root, "state"), alias);
-    // Service wrote the real spelling; the shell reinstall records the alias spelling.
     mockReplacedInstall("foo", {
       source: "clawhub",
       spec: "clawhub:foo",

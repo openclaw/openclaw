@@ -1,4 +1,4 @@
-import { Errored, lazy, Loading, Show } from "solid-js";
+import { createSignal, Errored, lazy, Loading, Show } from "solid-js";
 import "../../components/modal-dialog.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { LazyViewError } from "../../components/solid/lazy-view-error.tsx";
@@ -10,18 +10,27 @@ const Content = lazy(() => import("./connect-machine-dialog-content.tsx"), {
 });
 
 export function ConnectMachineDialog(props: ReturnType<ConnectMachineSetupState["view"]>) {
+  const [contentMounted, setContentMounted] = createSignal(false);
+  const mountContent = () => {
+    setContentMounted(true);
+    return () => setContentMounted(false);
+  };
+  const description = () =>
+    contentMounted() && props.setup?.command?.trim()
+      ? t("newSession.connectMachineDescription")
+      : undefined;
   return (
     <Show when={props.open}>
       <openclaw-modal-dialog
         class="connect-machine-dialog"
         label={t("newSession.connectMachineTitle")}
-        description={t("newSession.connectMachineDescription")}
+        description={description()}
         onModal-cancel={() => props.onClose()}
       >
         <section class="oc-dialog">
           <DialogHeader
             title={t("newSession.connectMachineTitle")}
-            description={<p>{t("newSession.connectMachineDescription")}</p>}
+            description={description() ? <p>{description()}</p> : undefined}
             onClose={() => props.onClose()}
           />
           <Errored
@@ -40,7 +49,7 @@ export function ConnectMachineDialog(props: ReturnType<ConnectMachineSetupState[
                 </div>
               }
             >
-              <Content {...props} />
+              <Content {...props} onContentMount={mountContent} />
             </Loading>
           </Errored>
         </section>

@@ -1,4 +1,3 @@
-/** Per-admission preparation and durable enqueue; the monitor retains scheduling and drain custody. */
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { createChannelIngressDrainOwner } from "./ingress-drain.js";
@@ -129,8 +128,6 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
           );
         } catch (error) {
           if (hasSqliteWorkerOutcomeUnknown(error)) {
-            // The committed claim may not have reached us. Retire this empty
-            // owner so the ordinary recovery pass can take it without a lease wait.
             options.recoverUntrackedClaim(idleDrain);
           }
           throw error;
@@ -145,8 +142,6 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               options.reuseAdmissionFactsForFreshClaims ? facts.laneKey : undefined,
             );
           } catch (error) {
-            // Lane policy can throw before tracking. The unresolved ACK barrier
-            // prevents dispatch, so retire the owner and recover this durable row.
             options.recoverUntrackedClaim(idleDrain);
             ackSettled.resolve();
             throw error;
@@ -196,7 +191,6 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     }
     for (const [index, { raw, facts, payload, index: resultIndex }] of prepared.entries()) {
       try {
-        // Shipped plugin-supplied queues may implement only individual admission.
         const enqueue = () => {
           if (hasPolicy) {
             if (!admissionQueue.enqueueAuthorized) {

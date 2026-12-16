@@ -75,17 +75,25 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional agent purpose shown on the Control UI chat welcome screen.",
   "agents.entries.*.recommendedPrompts":
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
+  "agents.entries.*.publicCard":
+    "Set an optional background color or public illustration for this agent’s session previews. This does not publish a session.",
+  "agents.entries.*.publicCard.backgroundColor":
+    "Optional solid background in #RRGGBB format instead of the default dark gradient. Text switches between light and dark for contrast.",
+  "agents.entries.*.publicCard.artwork":
+    "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
+  "agents.defaults.cliLiveSessionMinFreeMiB":
+    "Minimum available host memory in MiB before starting a new CLI live session (default: 1024). Set to 0 to disable the memory check. Lower values increase the risk of running out of memory.",
   "agents.defaults.model.primary": "Primary model (provider/model).",
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
   "agents.defaults.embeddedAgent.cyberFailover":
-    "Automatic same-model Daybreak escalation for replay-safe OpenAI cyber-policy refusals in the embedded runtime, subject to existing access and policy checks.",
+    "Automatic recovery from replay-safe provider safety refusals in the embedded runtime: the next configured fallback model for safety-classifier refusals (bio and cyber included), then same-model Daybreak escalation for an OpenAI cyber-policy refusal no fallback answered.",
   "agents.defaults.embeddedAgent.cyberFailover.mode":
-    'Enable automatic escalation ("auto", default) or keep provider refusals terminal ("off").',
+    'Enable automatic refusal recovery ("auto", default) or keep provider refusals terminal ("off").',
   "agents.defaults.embeddedAgent.cyberFailover.cooloffMs":
     "How long unavailable Daybreak access for the active model is skipped for the current session.",
   "agents.defaults.utilityModel":
@@ -104,6 +112,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.decisionModel":
     "Per-agent decision model. Unset inherits agents.defaults.decisionModel; an empty string disables decision calls for this agent.",
   "agents.entries.*.models": "Per-agent model catalog overrides keyed by full provider/model IDs.",
+  "agents.entries.*.modelProfile":
+    'Per-agent model behavior profile. Omit to inherit agents.defaults.modelProfile; "auto" selects automatically even when the default names a profile. Missing or incompatible profiles fail selection.',
   "agents.entries.*.modelPolicy":
     "Per-agent model override policy. An explicit allow list replaces the default policy for this agent.",
   "agents.entries.*.modelPolicy.allow":
@@ -161,7 +171,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.compaction.timeoutSeconds":
     "Seconds a built-in compaction model request may go without progress (default: 180). Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming is not cut off; the complete compaction stops after 10 windows. Plugin-owned compaction receives one window unless the engine explicitly declares onProgress in info.acceptedHostParams and reports progress; the same 10-window ceiling applies.",
   "agents.defaults.compaction.maxActiveTranscriptBytes":
-    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
+    'History seed bound for runtimes that start a fresh thread from OpenClaw history, such as Codex app-server, and for the history a direct API model receives after a model switch or fallback (bytes or strings like "20mb"). The host summarizes once only when unsummarized history would otherwise be omitted, never on ordinary turns or after native /compact. Set to 0 or leave unset to disable.',
   "agents.defaults.compaction.notifyUser":
     "When enabled, sends brief context-maintenance notices to the user: when compaction starts and completes (for example, '🧹 Compacting context...' and '🧹 Compaction complete'), and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state (for example, '⚠️ Memory maintenance temporarily failed; continuing your reply.'). Disabled by default to keep context maintenance silent and non-intrusive.",
   "agents.defaults.compaction.memoryFlush":

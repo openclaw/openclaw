@@ -247,7 +247,6 @@ export function registerReplyAdmissionCases({
               .mockImplementation((handleParams) => {
                 const handle = createHandle(handleParams);
                 try {
-                  // Observe admission through its actual publication, before unrelated preflight.
                   assertPublished();
                   assert(observer);
                   try {
@@ -305,7 +304,6 @@ export function registerReplyAdmissionCases({
           throw sqlFailure;
         }
       } finally {
-        // The fixture owns admission and observer cleanup even when a handoff assertion fails.
         restoreObserver();
         active.complete();
         await Promise.allSettled([pending]);

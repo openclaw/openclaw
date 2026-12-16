@@ -1,4 +1,3 @@
-// Gateway trajectory export live tests verify Codex harness runs emit trajectory artifacts under live settings.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -28,7 +27,6 @@ const describeLive = LIVE && CODEX_HARNESS_LIVE ? describe : describe.skip;
 const LIVE_TIMEOUT_MS = 420_000;
 const GATEWAY_CONNECT_TIMEOUT_MS = 60_000;
 const AGENT_REQUEST_TIMEOUT_MS = 180_000;
-// Keep this below LIVE_TIMEOUT_MS so timeout diagnostics win over Vitest's generic cap.
 const TRAJECTORY_EXPORT_INSTRUCTION_TIMEOUT_MS = 120_000;
 const DEFAULT_CODEX_MODEL = "openai/gpt-5.6-luna";
 
@@ -134,8 +132,6 @@ async function waitForTrajectoryBundle(bundleDir: string): Promise<TrajectoryBun
       const manifest = JSON.parse(
         await fs.readFile(path.join(bundleDir, "manifest.json"), "utf8"),
       ) as TrajectoryBundleManifest;
-      // The exporter writes files sequentially. An early file can exist while
-      // later files are missing or incomplete; the manifest records every byte.
       expect(manifest.contents?.length).toBeGreaterThan(0);
       for (const file of manifest.contents ?? []) {
         expect((await fs.stat(path.join(bundleDir, file.path))).size).toBe(file.bytes);

@@ -11,7 +11,6 @@ import {
   enrichOllamaModelsWithContext,
   isOllamaEmbeddingOnlyModel,
   isOllamaRemoteModel,
-  isReasoningModelHeuristic,
   mergeOllamaModelShowInfo,
   readOllamaModelShowInfo,
   resolveOllamaApiBase,
@@ -82,7 +81,7 @@ export function selectAppGuidedOllamaModelFromDiscovery(
       model.contextWindow >= OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS,
   );
   const nonReasoning = eligible.filter(
-    (model) => !(model.capabilities?.includes("thinking") ?? isReasoningModelHeuristic(model.name)),
+    (model) => model.capabilities?.includes("thinking") !== true,
   );
   const pool = nonReasoning.length > 0 ? nonReasoning : eligible;
   const measuredSizes = pool
@@ -175,10 +174,6 @@ export async function inspectOllamaModelsForSetup(
           return mergeOllamaModelShowInfo(model, showInfo);
         } catch (error) {
           signal?.throwIfAborted();
-          // A failed inspection must not inherit the optimistic tools default
-          // reserved for models that were never inspected. Keep the failure
-          // distinct from authoritative empty capabilities so name-based
-          // reasoning detection still applies.
           inspectionFailures.push(`${model.name}: ${formatErrorMessage(error)}`);
           return mergeOllamaModelShowInfo(model, { showInspectionFailed: true });
         }

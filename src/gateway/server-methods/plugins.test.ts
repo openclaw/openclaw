@@ -14,6 +14,7 @@ import {
   withPluginRuntimePluginScope,
   withPluginRuntimeRegistryScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { recordPluginSdkDeprecatedImport } from "../../plugins/sdk-deprecated-imports.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -109,6 +110,8 @@ describe("plugin management Gateway handlers", () => {
   it("returns observed SDK compatibility per plugin without changing runtime state", async () => {
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     try {
+      const pending = "openclaw/plugin-sdk/agent-runtime";
+      recordPluginSdkDeprecatedImport("deprecated-sdk-fixture", pending);
       withPluginRuntimePluginScope({ pluginId: "deprecated-sdk-fixture" }, () =>
         warnPluginSdkDeprecation({
           family: "session-store",
@@ -144,6 +147,7 @@ describe("plugin management Gateway handlers", () => {
                     replacement: "getSessionEntryAsync",
                     removeAfter: "2026-12-31",
                   },
+                  { displayName: pending },
                 ],
               },
             ],
@@ -496,6 +500,9 @@ describe("plugin management Gateway handlers", () => {
         expect(
           catalogMocks.overview.mock.calls.length + catalogMocks.browse.mock.calls.length,
         ).toBe(1);
+        expect(managementMocks.list).toHaveBeenCalledWith(
+          expect.objectContaining({ cachedCatalogOnly: true }),
+        );
       } finally {
         pendingInventory.resolve({ plugins: [workboard], diagnostics: [], mutationAllowed: true });
         await request;
@@ -545,12 +552,22 @@ describe("plugin management Gateway handlers", () => {
       topics: ["retrieval"],
       versions: [{ version: "1.0.0", createdAt: 100, changelog: "", tags: ["latest"] }],
     });
-    inventory([], false);
-
-    const result = await callHandler("plugins.catalog.get", {
+    const local = inventory([], false);
+    const pending = Promise.withResolvers<typeof local>();
+    managementMocks.list.mockReturnValueOnce(pending.promise);
+    const request = callHandler("plugins.catalog.get", {
       id: "ch_bWVtb3J5LXBsdXM",
       version: "1.0.0",
     });
+    try {
+      await vi.waitFor(() => expect(catalogMocks.detail).toHaveBeenCalledOnce());
+      expect(managementMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ cachedCatalogOnly: true }),
+      );
+    } finally {
+      pending.resolve(local);
+    }
+    const result = await request;
 
     expect(catalogMocks.detail).toHaveBeenCalledWith({
       packageName: "memory-plus",

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-// Covers extra-params stream wrapper composition across provider families.
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -56,8 +55,6 @@ import {
 import { log } from "./embedded-agent-runner/logger.js";
 
 function installFullProviderRuntimeDepsForTest() {
-  // Install a test-only provider runtime that composes the same wrapper families
-  // the production provider hook layer owns.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: (params) => {
       if (params.provider !== "openai") {
@@ -246,8 +243,6 @@ describe("applyExtraParamsToAgent", () => {
     payload?: Record<string, unknown>;
     thinkingLevel?: Parameters<typeof applyExtraParamsToAgent>[5];
   }) {
-    // Mutates a caller-owned payload through onPayload, matching how the runtime
-    // finalizes provider request bodies.
     const payload = params.payload ?? { store: false };
     let calls = 0;
     const baseStreamFn: StreamFn = (model, _context, options) => {
@@ -474,6 +469,35 @@ describe("applyExtraParamsToAgent", () => {
 
     expect(payload.store).toBe(false);
   });
+
+  it.each([false, true, undefined])(
+    "keeps configured tool fields consistent with supportsTools=%s",
+    (supportsTools) => {
+      const controls = {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+        tool_stream: true,
+        functions: [{ name: "read" }],
+        function_call: "auto",
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", {
+          extraBody: { ...controls, temperature: 0.2 },
+          parallelToolCalls: true,
+        }),
+        model: { ...createGoogleCompletionsModel(), compat: { supportsTools } },
+        payload: { messages: [] },
+      });
+      expect(payload.temperature).toBe(0.2);
+      if (supportsTools === false) {
+        for (const key of [...Object.keys(controls), "parallel_tool_calls"]) {
+          expect(payload).not.toHaveProperty(key);
+        }
+      } else {
+        expect(payload).toMatchObject({ ...controls, parallel_tool_calls: true });
+      }
+    },
+  );
 
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {
     const payload = runResponsesPayloadMutationCase({

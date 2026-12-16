@@ -15,7 +15,6 @@ import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
-/** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
 export async function publishConnectModelCatalog(
   handler: GatewayWsMessageHandlerParams,
   dispatcher: ReturnType<typeof createGatewayAuthenticatedRequestDispatcher>,
@@ -30,7 +29,6 @@ export async function publishConnectModelCatalog(
   ) {
     return;
   }
-  // Hello can precede catalog preparation; this one-shot publication must not lose its request.
   if (handler.startupMethodsReady) {
     await racePromiseWithAbortSignal(handler.startupMethodsReady, client.connectionSignal);
   }

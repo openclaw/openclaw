@@ -3,7 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,11 +16,12 @@ import type {
   PoolFixtureInput,
   PoolFixtureResult,
 } from "../../infra/worker-task-pool.test-support.js";
-import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
+import { GatewayConnectionWork } from "../server-connection-work.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import * as sessionSharingPreparation from "../session-sharing-preparation.js";
@@ -58,7 +59,6 @@ vi.mock("../../infra/session-cost-usage.js", async () => {
         : [],
     ),
     loadSessionCostSummariesFromCache,
-    // Overview reads fold the same per-session fixture into family rows.
     loadSessionUsageOverviewFromCache: vi.fn(
       async (params: Parameters<typeof actual.loadSessionUsageOverviewFromCache>[0]) =>
         (await import("./usage.test-support.js")).overviewFromSessionSummaries(
@@ -79,6 +79,7 @@ import {
   resolveUsageSessionSource,
 } from "../../infra/session-cost-usage.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
+import * as usageResultCache from "./usage-result-cache.js";
 import {
   contextReport,
   createUsageSessionStoreFixture,
@@ -165,6 +166,26 @@ it.each(["sharing", "configuration"])(
     expect(readResult(respond).totals.totalTokens).toBe(123);
   },
 );
+
+it("answers from the admitted config when its session store changes during the read", async () => {
+  await withOpenClawTestState({ label: "usage-store-reload" }, async (state) => {
+    const initialConfig = TEST_RUNTIME_CONFIG;
+    summaryLoader.mockImplementationOnce(async () => {
+      TEST_RUNTIME_CONFIG = {
+        ...initialConfig,
+        session: { ...initialConfig.session, store: state.path("replacement", "sessions.json") },
+      };
+      return tokenBatch(1, 123);
+    });
+    try {
+      const result = await readSessionsUsage({});
+      expect(summaryLoader).toHaveBeenCalledOnce();
+      expect(result.totals.totalTokens).toBe(123);
+    } finally {
+      TEST_RUNTIME_CONFIG = initialConfig;
+    }
+  });
+});
 
 it.each(["client cancellation", "time budget"] as const)(
   "cancels data work after %s while preserving the caller lifetime",
@@ -255,8 +276,6 @@ it("returns complete family usage while other reports occupy worker input capaci
     ),
     families.map(({ key }) => [key, "opus"] as const),
   );
-  // Leave 256 KiB for reports without allocating the background payload. Two
-  // slots let a report finish while the background preparation remains admitted.
   const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
     workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
     maxWorkers: 2,
@@ -275,8 +294,6 @@ it("returns complete family usage while other reports occupy worker input capaci
   const originalDiscovery = discovery.getMockImplementation()!;
   const originalLoad = summaryLoader.getMockImplementation()!;
   try {
-    // Fixture sanity: the full request is larger than the remaining real budget.
-    // The admission charge below omits envelope fields, so it is conservative.
     expect(2 * JSON.stringify({ sessions: rows }).length).toBeGreaterThan(
       DEFAULT_WORKER_PENDING_BYTES - backgroundBytes,
     );
@@ -393,7 +410,6 @@ it("keeps completed agent overviews past 20,000 instances after exhausting time"
     await started.promise;
     await vi.advanceTimersByTimeAsync(15_000);
     const result = readResult(await pending);
-    // Each agent reads its overview in one worker pass; a finished agent keeps its subtotal.
     expect(result).toMatchObject({
       totals: { totalTokens: 20_000 * 7 },
       cacheStatus: { status: "partial", cachedFiles: 20_000, pendingFiles: 1 },
@@ -401,11 +417,9 @@ it("keeps completed agent overviews past 20,000 instances after exhausting time"
     expect(result.sessions).toHaveLength(50);
     expect(result.partial?.reason).toBe("time-budget");
     expect(result.overview?.queryWarnings).toContain(result.partial?.message);
-    // A failed refresh can serve the prior subtotal, but must retain its warning.
     overview.mockRejectedValueOnce(new Error("Usage store unavailable"));
     const fallback = await readSessionsUsage(params);
     expect(fallback.partial).toEqual(result.partial);
-    // A timed-out subtotal must not be cached as a complete result.
     overview.mockImplementation(originalOverview);
     const retried = await readSessionsUsage(params);
     expect(retried.partial).toBeUndefined();
@@ -419,12 +433,11 @@ it("keeps completed agent overviews past 20,000 instances after exhausting time"
   }
 });
 
-it("keeps an identical cold usage request alive when the first client disconnects", async ({
+it("keeps a shared cold usage read alive when the first client disconnects", async ({
   signal: testSignal,
 }) => {
-  const firstStarted = createDeferred<AbortSignal>();
-  const secondStarted = createDeferred<AbortSignal>();
-  const started = [firstStarted, secondStarted];
+  const started = createDeferred<AbortSignal>();
+  const joined = createDeferred();
   const release = createDeferred();
   const firstClient = new AbortController();
   const secondClient = new AbortController();
@@ -433,19 +446,22 @@ it("keeps an identical cold usage request alive when the first client disconnect
   const load = summaryLoader;
   const originalLoad = expectDefined(load.getMockImplementation(), "usage summary fixture");
   load.mockImplementation(async ({ sessions }) => {
-    const signal = expectDefined(getAsyncWorkSignal(), "request-owned usage work signal");
-    const aborted = createDeferred<never>();
-    const abort = () => aborted.reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    started.shift()?.resolve(signal);
-    try {
-      await Promise.race([release.promise, aborted.promise]);
-      signal.throwIfAborted();
-      return tokenBatch(sessions.length, 123);
-    } finally {
-      signal.removeEventListener("abort", abort);
-    }
+    const signal = expectDefined(getAsyncWorkSignal(), "shared usage work signal");
+    started.resolve(signal);
+    await release.promise;
+    signal.throwIfAborted();
+    return tokenBatch(sessions.length, 123);
   });
+  const loadSnapshot = usageResultCache.loadSessionsUsageSnapshotCached;
+  const snapshots = vi
+    .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+    .mockImplementation((params) => {
+      const result = loadSnapshot(params);
+      if (snapshots.mock.calls.length === 2) {
+        joined.resolve();
+      }
+      return result;
+    });
   const first = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
     signal: firstClient.signal,
     respond: firstRespond,
@@ -455,7 +471,7 @@ it("keeps an identical cold usage request alive when the first client disconnect
   );
   let second: Promise<unknown> | undefined;
   try {
-    const firstSignal = await withinTest(firstStarted.promise, testSignal);
+    const readSignal = await withinTest(started.promise, testSignal);
     second = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
       signal: secondClient.signal,
       respond: secondRespond,
@@ -463,32 +479,55 @@ it("keeps an identical cold usage request alive when the first client disconnect
       () => undefined,
       (error: unknown) => error,
     );
-    firstClient.abort(new Error("first usage client disconnected"));
-    expect(await withinTest(first, testSignal)).toBe(firstSignal.reason);
-    expect(firstSignal.aborted).toBe(true);
+    await withinTest(joined.promise, testSignal);
+    const disconnected = new Error("first usage client disconnected");
+    firstClient.abort(disconnected);
+    expect(await withinTest(first, testSignal)).toBe(disconnected);
     expect(firstRespond).not.toHaveBeenCalled();
-    const secondSignal = await withinTest(
-      Promise.race([
-        secondStarted.promise,
-        second.then((error) => {
-          expect(
-            error,
-            "connected usage client must not inherit the first disconnect",
-          ).toBeUndefined();
-          throw new Error("The connected usage client completed before releasing its read");
-        }),
-      ]),
-      testSignal,
-    );
-    expect(secondSignal.aborted).toBe(false);
-    expect(secondRespond).not.toHaveBeenCalled();
+    expect(readSignal.aborted).toBe(false);
     release.resolve();
     expect(await withinTest(second, testSignal)).toBeUndefined();
     expect(readResult(secondRespond).totals.totalTokens).toBe(123);
+    expect(load).toHaveBeenCalledOnce();
   } finally {
     release.resolve();
     await Promise.allSettled([first, second]);
+    snapshots.mockRestore();
     load.mockImplementation(originalLoad);
+  }
+});
+
+it("drains connection work on shutdown after a successful usage overview", async ({
+  signal: testSignal,
+}) => {
+  const connectionWork = new GatewayConnectionWork();
+  const refresh = createDeferred();
+  const respond = vi.fn();
+  summaryLoader.mockImplementationOnce(async () => {
+    const signal = expectDefined(getAsyncWorkSignal(), "usage refresh signal");
+    const cancel = () => refresh.resolve();
+    signal.addEventListener("abort", cancel, { once: true });
+    void trackAsyncWork(() => refresh.promise).finally(() => {
+      signal.removeEventListener("abort", cancel);
+    });
+    return tokenBatch(1, 123);
+  });
+  try {
+    await connectionWork.track(() =>
+      runSessionsUsageMethod(
+        "sessions.usage",
+        { ...BASE_USAGE_RANGE, projection: "overview", query: "s-main" },
+        { respond },
+      ),
+    );
+    expect(readResult(respond).totals.totalTokens).toBe(123);
+    const closing = connectionWork.drain();
+    await nextEventLoopTurn();
+    expect(connectionWork.hasPendingWork, "Usage work retained after shutdown began").toBe(false);
+    await withinTest(closing, testSignal);
+  } finally {
+    refresh.resolve();
+    await connectionWork.drain();
   }
 });
 
@@ -551,6 +590,37 @@ it("rejects all-agent scope with a specific agent or key", async () => {
     expect(respond.mock.calls[0]?.[0]).toBe(false);
   }
   expect(discoverAllSessions).not.toHaveBeenCalled();
+});
+
+it("rejects unsupported Activity selectors before loading usage", async () => {
+  for (const [key, value] of Object.entries({
+    key: "agent:opus:s-opus",
+    selectedDays: ["2026-02-01"],
+    selectedSessions: ["agent:opus:s-opus"],
+    selectedHours: [0],
+    recentKeys: [],
+    query: "agent:opus",
+    includeHistorical: true,
+    includeContextWeight: false,
+    sort: "tokens",
+    sortDirection: "asc",
+    offset: 0,
+    limit: 1,
+  })) {
+    const respond = await runSessionsUsage({
+      projection: "activity",
+      creatorKey: '["profile","person"]',
+      agentScope: "all",
+      [key]: value,
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining(key) }),
+    );
+  }
+  expect(discoverAllSessions).not.toHaveBeenCalled();
+  expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
 });
 
 it("rejects oversized usage detail selections before loading summaries", async () => {
@@ -939,7 +1009,6 @@ it("rolls up known session family ids when historical usage is requested", async
             { date: "2026-02-02", count: 3, avgMs: 7, p95Ms: 9, minMs: 5, maxMs: 9 },
           ],
           latency: { count: 6, avgMs: 13.5, p95Ms: 30, minMs: 5, maxMs: 30 },
-          // a-second overtakes z-first before their counts tie again.
           toolUsage: {
             tools: [
               { name: "a-second", count: 3 },

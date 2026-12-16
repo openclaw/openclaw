@@ -27,7 +27,6 @@ export const LEGACY_CONFIG_MIGRATION_RUNTIME_TOOL_SEARCH: LegacyConfigMigrationS
     }
     if (Object.hasOwn(toolSearch, "codeTimeoutMs")) {
       delete toolSearch.codeTimeoutMs;
-      // A timeout-only object previously enabled Tool Search through its authored options.
       if (
         typeof toolSearch.enabled !== "boolean" &&
         !Object.keys(toolSearch).some((key) => key !== "enabled")

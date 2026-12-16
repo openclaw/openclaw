@@ -5,6 +5,10 @@ import { pathToFileURL } from "node:url";
 import { validateReleaseManifestAdvisoryJobs } from "./full-release-validation-policy.mjs";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.runtime.mjs";
 import { changelogFormat, findReleaseChangelog } from "./lib/release-changelog.mjs";
+import {
+  authenticateManifestRecovery,
+  type AuthenticatedReleaseEvidence,
+} from "./lib/release-manifest-recovery.mts";
 import { readReleaseManifestWaivers } from "./lib/release-manifest-waivers.mts";
 import {
   compactReleaseNotes,
@@ -43,6 +47,7 @@ type ReleaseNotesTarget = {
   contributionRecordPath?: string;
   contributionRecordCommit?: string;
   validationManifest?: unknown;
+  authenticatedEvidence?: AuthenticatedReleaseEvidence;
 };
 
 const RELEASE_VERIFICATION_HEADING = "### Release verification";
@@ -88,11 +93,16 @@ function joinBody(notes: string, tail: string | undefined) {
   return normalizedTail ? `${normalizedNotes}\n\n${normalizedTail}` : normalizedNotes;
 }
 
-function normalizeVerification(verification: string, manifest: unknown) {
+function normalizeVerification(
+  verification: string,
+  manifest: unknown,
+  authenticatedEvidence: AuthenticatedReleaseEvidence | undefined,
+) {
   if (manifest === undefined) {
     return normalizeTail(verification);
   }
   validateReleaseManifestAdvisoryJobs(manifest, {
+    authenticatedEvidence,
     waiverPolicy: readReleaseManifestWaivers(manifest),
   });
   return normalizeTail(verification)
@@ -102,8 +112,6 @@ function normalizeVerification(verification: string, manifest: unknown) {
     .trimEnd();
 }
 
-// The published notice is the frozen context; it is not publication authority.
-// Callers still verify the complete body against the immutable release source.
 export function regularStableVersionFromReleaseBody(body: string) {
   const version = body
     .split("\n", 1)[0]
@@ -139,7 +147,6 @@ function extendedStableReleaseNotice({
   if (!regularStable || classifyReleaseTrain(regularStable) !== "stable") {
     fail("regular stable version must name a regular final release");
   }
-  // Main controls maintenance-line retirement; published Latest controls the notice.
   validateActiveExtendedStableLine(
     version,
     mainPackageVersion ?? regularStableVersion,
@@ -360,22 +367,17 @@ export function parseShippedBaselineExclusions(section: string) {
 }
 
 export function dedicatedSectionVersionForTag(tag: unknown) {
-  // Exact beta sections freeze the npm-channel delta. Base-section fallback
-  // remains readable for immutable historical tags that shipped that layout.
   assertString(tag, "tag");
   const taggedVersion = tag.replace(/^v/u, "");
   return /-(?:(?:alpha|beta)\.)?[1-9][0-9]*$/u.test(taggedVersion) ? taggedVersion : undefined;
 }
 
 function releaseNotesSectionForTag(changelog: string, version: string, tag: string) {
-  // Prefer frozen tag-specific notes; historical tags may use the base section.
   const dedicatedVersion = dedicatedSectionVersionForTag(tag);
   if (dedicatedVersion && dedicatedVersion !== version) {
     try {
       return extractChangelogSection(changelog, dedicatedVersion);
-    } catch {
-      // No dedicated section; use the base version below.
-    }
+    } catch {}
   }
   try {
     return extractChangelogSection(changelog, version);
@@ -458,6 +460,7 @@ export function renderGithubReleaseNotes({
   contributionRecordPath,
   contributionRecordCommit,
   validationManifest,
+  authenticatedEvidence,
   verification = "",
 }: ReleaseNotesTarget & { verification?: string }) {
   assertString(repository, "repository");
@@ -504,7 +507,11 @@ export function renderGithubReleaseNotes({
       `compacted release notes are still too large for GitHub: ${size.characters} characters, ${size.bytes} bytes`,
     );
   }
-  const normalizedVerification = normalizeVerification(verification, validationManifest);
+  const normalizedVerification = normalizeVerification(
+    verification,
+    validationManifest,
+    authenticatedEvidence,
+  );
   const bodyWithVerification = joinBody(baseBody, normalizedVerification);
   const verificationIncluded =
     normalizedVerification !== "" && fitsGithubReleaseBody(bodyWithVerification);
@@ -610,7 +617,7 @@ function parseArgs(argv: string[]) {
   return options;
 }
 
-function main() {
+async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     process.stdout.write(usage());
@@ -659,6 +666,10 @@ function main() {
     contributionRecordPath: source?.recordPath ?? undefined,
     contributionRecordCommit: source?.contributionRecordCommit,
     validationManifest,
+    authenticatedEvidence: await authenticateManifestRecovery(
+      validationManifest,
+      options.validationManifest,
+    ),
   };
   if (
     noticeBody !== undefined &&
@@ -703,7 +714,7 @@ function main() {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

@@ -33,6 +33,12 @@ Public completion delivery resolves the requester's current session admission.
 If that turn is still preparing its backend after recovery, delivery waits for
 readiness before steering, rather than queuing the result behind the waiting parent.
 An idle requester receives a fresh completion input.
+Before delivery, OpenClaw waits for the completed child run itself to settle, for
+example a retry after compaction, but not for later work in the child session. A
+follow-up queued to the child with `sessions_send` does not hold the first
+result, and only helpers that the completed run started hold it back. Children
+spawned with `cleanup: "delete"` still wait for the whole child session to go
+idle before their result is delivered and the session is removed.
 Consumption is distinct from sending a reply to the user. A later cancellation
 does not turn a consumed private result into failed delivery; restart recovery
 and the existing completion retention window remain unchanged.
@@ -165,9 +171,13 @@ parent as soon as it and its descendants settle. Siblings that are still running
 or paused on their own `sessions_yield`, keep their completion wake and wake the
 parent again when they finish; a result is delivered once. The wake names the
 siblings that are still working, so the parent can act on the ready results or
-call `sessions_yield` again to wait for the rest. A still-running child from an
-earlier requester turn does not delay that batch's result; the earlier batch
-retains its own completion wake.
+call `sessions_yield` again to wait for the rest. A parent that is not itself a
+subagent may also end that turn with `NO_REPLY` when nothing needs the user's
+attention yet; the remaining results wake it again. In that turn, a reply whose
+last line is `NO_REPLY` is silent as a whole, and so is a turn that ends at an
+`already_pending` re-yield: text written before either stays in the transcript
+but is not delivered. A still-running child from an earlier requester turn does
+not delay that batch's result; the earlier batch retains its own completion wake.
 
 Private results are addressed to the current requester chat by its recorded agent
 and session key, regardless of the session store path recorded at spawn. If a new
@@ -368,6 +378,28 @@ should be rewritten in normal assistant voice.
 
 Usage is read once after the child settles. If usage has not been recorded yet,
 the stats line says `tokens unknown`; completion delivery does not wait for it.
+
+### Commands left behind
+
+When a hidden sub-agent finishes a task, including a `sessions_send` follow-up,
+OpenClaw stops its [background commands](/gateway/background-process). Other
+tasks in the same chat keep running. A persistent conversation binding at
+launch or completion protects its commands. Visible sessions keep theirs too.
+
+The inline reply, single announcement or batch after `sessions_yield` reports
+what OpenClaw knows at delivery time. It shows each command's label, duration
+and status, including natural exits. It lists unread results separately.
+After a restart, a saved exit code does not tell OpenClaw whether the child
+received it, so the notice shows the result without calling it unread.
+
+Each list shows at most five commands and counts the rest. Replies do not wait
+for cleanup. If ownership is uncertain, including after a restart before the
+task link was saved, the command may keep running. Check it with `process list`.
+An announcement built only from saved terminal facts omits the section.
+
+Command labels come from the child's own command text, so the section is marked
+as child-derived data (`Commands left behind`), the same way as the child's
+result, and each label is flattened to one line.
 
 ### Why prefer `sessions_history`
 

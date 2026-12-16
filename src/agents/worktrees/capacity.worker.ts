@@ -79,7 +79,6 @@ function measureVolumes(demands: readonly { path: string; bytes: number }[]) {
   return volumes;
 }
 
-/** The writer transaction samples disk and accounts for every retained operation before admitting writes. */
 function reserveWorktreeCapacityInDatabase(
   db: EngineConnection,
   input: WorktreeCapacityRequest,
@@ -128,7 +127,6 @@ function reserveWorktreeCapacityInDatabase(
       continue;
     }
     for (const reservation of reservations) {
-      // A debt-free peer with no stronger reserve cannot make this request wait.
       if (reservation.bytes === 0 && reservation.reserve <= reserve) {
         continue;
       }
@@ -147,8 +145,6 @@ function reserveWorktreeCapacityInDatabase(
     if (!Number.isSafeInteger(Math.ceil(required)) || volume.available < required) {
       if (own) {
         const { payload, reservations: previous } = own;
-        // A smaller request settles preceding native writes even when peers prevent new admission.
-        // Keeping their completed byte debt would make concurrent postchecks refuse one another.
         const settled = previous.map((reservation) => ({
           ...reservation,
           bytes: Math.min(

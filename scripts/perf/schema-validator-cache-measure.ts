@@ -1,4 +1,3 @@
-// Owner benchmark: Node --expose-gc --import ./scripts/tsx.mjs, one fresh process per sample.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import type { HeapProfiler, Profiler } from "node:inspector";
@@ -101,7 +100,6 @@ function workload(count: number) {
   for (let operation = 0; operation < count; operation++) {
     const tool = catalog[operation % toolCount]!;
     const action = Math.floor(operation / toolCount) % actions.length;
-    // ToolSearchRuntime validates output at preflight and twice around result projection.
     const preflight = validateJsonSchemaValue({
       schema: selectToolOutputSchema(tool.output, undefined) as JsonSchemaValue,
       value: undefined,
@@ -133,7 +131,6 @@ async function gc() {
 const inspector = new Session();
 inspector.connect();
 
-// Observe the existing LRU owner only in the counts pass. Never instrument timed samples.
 const descriptors = Object.getOwnPropertyDescriptors(LruCache.prototype);
 const get = descriptors.get.value;
 const set = descriptors.set.value;
@@ -228,7 +225,6 @@ const countReport = {
   residentEntries,
   checkpoints,
 };
-// Release observation keys and their bookkeeping before allocation/timing measurements.
 slots.clear();
 await gc();
 const coldHeapAfter = process.memoryUsage().heapUsed;

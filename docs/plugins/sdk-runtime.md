@@ -89,6 +89,19 @@ waiting, and `resolveAgentRunLifecycleTerminalFacts({ phase, data })` classifies
 success, failure, cancellation, and timeout. Match the event's session and run
 identity before updating plugin state. These helpers grant no execution authority.
 
+## Exec approval waits
+
+When a Gateway-host exec waits for approval inside the run, the `lifecycle`
+stream publishes `phase: "waiting-approval"` with `approvalId`, `toolCallId`,
+`command` and `host`, matching the command and host fields of the `approval`
+stream's `requested` event for handed-off approvals. Show that command rather
+than rebuilding it from earlier `tool` events. The matching
+`phase: "approval-resolved"` event carries only `approvalId` and `toolCallId`.
+With `payload: "metadata"`, strings longer than 256 characters, including long
+commands, are dropped. Gateway clients subscribed in narration mode receive the
+wait and the `approval` stream's `requested` event without `command`, just as
+they receive tool events without arguments.
+
 ## Reply session initialization conflicts
 
 Use `isReplySessionInitConflictError(error)` from
@@ -390,7 +403,7 @@ const deploy = usage.get("/home/me/.openclaw/workspace/skills/deploy/SKILL.md");
 Synchronous storage compatibility calls retain their synchronous return contract.
 Managed commits install their available facts before public change notifications;
 a notification failure does not roll back the stored change. The private
-[receipt/completeness contract](/reference/database-schemas/worker-access#committed-facts-and-completeness)
+[receipt/completeness contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#committed-facts-and-completeness)
 adds no public capability or deprecation. Plugins must still use the owning
 runtime operation and its live authority checks: a prior receipt or cached row
 does not certify raw-handle writers, foreign changes, or a later effect.

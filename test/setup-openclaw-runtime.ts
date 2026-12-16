@@ -1,4 +1,3 @@
-// OpenClaw runtime test setup installs runtime mocks and cleanup.
 import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type {
   ChannelId,
@@ -28,7 +27,7 @@ type WorkerCleanupHelpers = {
   resetFileLockStateForTest: typeof import("../src/plugin-sdk/file-lock.js").resetFileLockStateForTest;
   resetModelsJsonReadyCacheForTest: typeof import("../src/agents/models-config-state.test-support.js").resetModelsJsonReadyCacheForTest;
   resetPreparedModelRuntimeSnapshotsForTest: typeof import("../src/agents/prepared-model-runtime.test-support.js").resetPreparedModelRuntimeSnapshotsForTest;
-  resetStickyRateLimitFallbacksForTest: typeof import("../src/agents/model-fallback-sticky.test-support.js").resetStickyRateLimitFallbacksForTest;
+  resetStickySessionFallbacksForTest: typeof import("../src/agents/model-fallback-sticky.test-support.js").resetStickySessionFallbacksForTest;
 };
 
 type ReplyToModeResolver = NonNullable<
@@ -100,7 +99,7 @@ function loadWorkerCleanupHelpers(): Promise<WorkerCleanupHelpers> {
       resetModelsJsonReadyCacheForTest: modelsConfigState.resetModelsJsonReadyCacheForTest,
       resetPreparedModelRuntimeSnapshotsForTest:
         preparedModelRuntime.resetPreparedModelRuntimeSnapshotsForTest,
-      resetStickyRateLimitFallbacksForTest: stickyFallbacks.resetStickyRateLimitFallbacksForTest,
+      resetStickySessionFallbacksForTest: stickyFallbacks.resetStickySessionFallbacksForTest,
     };
   })();
   return globalState[WORKER_CLEANUP_HELPERS];
@@ -359,8 +358,6 @@ async function settlePluginCacheRetirements(): Promise<void> {
 }
 
 async function installDefaultPluginRegistry(): Promise<void> {
-  // Worker module resets retire the lifecycle maps. Activate through the current
-  // real module, never a cached closure or a suite's partial runtime mock.
   const { clearActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
     await vi.importActual<typeof import("../src/plugins/runtime.js")>("../src/plugins/runtime.js");
   await clearActivePluginRegistry();
@@ -370,9 +367,6 @@ async function installDefaultPluginRegistry(): Promise<void> {
   await settlePluginCacheRetirements();
 }
 
-// Some suites import channel/plugin consumers at module top level, before
-// Vitest runs hooks. Seed the lazy registry during setup module evaluation so
-// import-time lookups still see the default test registry.
 await installDefaultPluginRegistry();
 
 beforeAll(async () => {
@@ -389,7 +383,7 @@ afterEach(async () => {
     resetFileLockStateForTest,
     resetModelsJsonReadyCacheForTest,
     resetPreparedModelRuntimeSnapshotsForTest,
-    resetStickyRateLimitFallbacksForTest,
+    resetStickySessionFallbacksForTest,
   } = await loadWorkerCleanupHelpers();
   await drainOpenClawAgentWriteQueuesForTest();
   await drainSessionStoreWriterQueuesForTest();
@@ -398,7 +392,7 @@ afterEach(async () => {
   resetFileLockStateForTest();
   resetContextWindowCacheForTest();
   resetModelsJsonReadyCacheForTest();
-  resetStickyRateLimitFallbacksForTest();
+  resetStickySessionFallbacksForTest();
   await resetPreparedModelRuntimeSnapshotsForTest();
   await installDefaultPluginRegistry();
 });

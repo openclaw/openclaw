@@ -50,6 +50,7 @@ import { useCloudWorkerConfig } from "./use-cloud-worker-config.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 const CLOUD_WORKERS_DOCS_URL = "https://docs.openclaw.ai/gateway/cloud-workers";
+const PROFILE_SAVE_REFUSAL_KEY = "cloud workers: profile save";
 type ProfileSummary = NonNullable<EnvironmentsListResult["profiles"]>[number];
 type EditorState = { kind: "add" } | { kind: "edit"; profileId: string } | null;
 
@@ -101,7 +102,6 @@ export function CloudWorkersPage() {
     catalogRequest?.abort();
     const appliedHash = key[3];
     const controller = (catalogRequest = new AbortController());
-    // A nested bridge can flush effects while its parent is still rendering.
     queueMicrotask(() => {
       if (controller.signal.aborted) {
         return;
@@ -143,7 +143,6 @@ export function CloudWorkersPage() {
           },
         );
       setCatalogLoad({ promise });
-      // The async memo owns feedback; retired and unobserved tasks still settle safely.
       void promise.catch(() => undefined);
     });
   }
@@ -152,7 +151,6 @@ export function CloudWorkersPage() {
     profileLink.follow();
   }
   onSettled(() => {
-    // Applied-config receipts abort the prior catalog request before refreshing profiles.
     const stop = configProjection.subscribe(refreshPresentation);
     refreshPresentation();
     return () => {
@@ -169,7 +167,6 @@ export function CloudWorkersPage() {
 
   function canManage(): boolean {
     const configState = configProjection.read().state;
-    // Controls read saving separately; page eligibility must not join its optimistic lane.
     return Boolean(
       hasManageAccess() &&
       configState.configSnapshot?.hash &&
@@ -187,6 +184,7 @@ export function CloudWorkersPage() {
       profileLink.openInAdvanced(profile.id);
       return false;
     }
+    configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = profile ? { kind: "edit", profileId: profile.id } : { kind: "add" };
       state.draft = createCloudWorkerDraft(profile);
@@ -196,6 +194,7 @@ export function CloudWorkersPage() {
   }
 
   function dismissEditor() {
+    configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = null;
     });
@@ -235,7 +234,9 @@ export function CloudWorkersPage() {
     await configSave.save({
       build: (base) => buildCloudWorkerUpsertPatch(base, draft, editingId),
       note: `cloud workers: ${editingId ? "update" : "add"} ${profileId}`,
+      refusalKey: PROFILE_SAVE_REFUSAL_KEY,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.profileSaveNotStarted"),
       success: () => {
         dismissEditor();
         return t("cloudWorkersPage.profileSaved");
@@ -275,6 +276,8 @@ export function CloudWorkersPage() {
       build: (base) => buildCloudWorkerDeletePatch(base, profile.id),
       note: `cloud workers: delete ${profile.id}`,
       failed: () => t("cloudWorkersPage.errors.deleteFailed"),
+      notStarted: () =>
+        t("cloudWorkersPage.errors.profileDeleteNotStarted", { profile: profile.id }),
       success: () => {
         if (view.editor?.kind === "edit" && view.editor.profileId === profile.id) {
           dismissEditor();
@@ -440,7 +443,6 @@ export function CloudWorkersPage() {
     const advertised = createMemo(() => {
       const { configSnapshot: snapshot, configNeedsApply } = configProjection.read().state;
       const configured = profiles().find((profile) => profile.id === view.draft.id);
-      // Match applied revisions, not raw-file hashes; unapplied writes keep stale revision fields.
       if (
         !editing() ||
         !configured ||
@@ -465,7 +467,6 @@ export function CloudWorkersPage() {
         const advertisedSystems = current.summary?.operatingSystems;
         os = advertisedSystems?.find((system) => system.default)?.id ?? "";
         if (!advertisedSystems?.length) {
-          // The Gateway omits a singleton OS list; use its machine tags only if they agree.
           const single = options.find((machine) => machine.os)?.os;
           if (single && options.every((machine) => !machine.os || machine.os === single)) {
             os = single;
