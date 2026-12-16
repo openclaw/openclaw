@@ -104,15 +104,12 @@ require V2 and reject visibly before queue or I/O when only V1 is available;
 they never fall back to an unchecked V1 callback. Existing deprecation windows
 for injection capabilities are unchanged.
 
-Copilot message injection still uses V1. The `@microsoft/copilot-sdk` public
-`send` method awaits trace context and gives the harness no way to check
-that the source is still authorized immediately before dispatch.
-Scoped steering therefore fails before its queue, question claim, or provider
-I/O; ordinary unscoped injection is unchanged. Check status, cancel the run, or
-start a new explicit request instead. Update the runtime when guarded injection
-is supported. Once upstream supplies a final-dispatch assertion, migrate
-Copilot to V2 and remove this internal V1 reliance; do not add an unchecked
-fallback or shorten the shipped API's deprecation window.
+Copilot uses V1 message injection. The `@microsoft/copilot-sdk` method `send`
+awaits trace context without exposing a final authorization check. OpenClaw
+rejects scoped steering before queuing a message, claiming a question, or
+contacting the provider. Unscoped injection still works. Check status,
+cancel the run, or start a new request. Migrate to V2 when the SDK can
+check authorization at dispatch. Preserve the published support window.
 
 ## Tool-result middleware
 

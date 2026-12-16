@@ -416,8 +416,6 @@ function convertOpenClawToolToSdkTool(
     invocation: ToolInvocation,
   ): Promise<ToolResultObject> => {
     const startedAt = Date.now();
-    // The client may use the SDK installed under the state directory. Resolve its
-    // converter before tool side effects and recheck cancellation after the load.
     let sdk;
     try {
       sdk = await loadCopilotSdk();
