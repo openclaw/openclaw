@@ -540,6 +540,8 @@ recovery copy for those disposable checks.
 
 ## Retired Dreaming data
 
-Startup and `openclaw doctor --fix` remove recognized Dreaming machine state instead of importing it. This includes legacy `daily-ingestion.json`, `session-ingestion.json`, `short-term-recall.json` and `phase-signals.json` files under `memory/.dreams/`, generated session corpus files and retired SQLite records. If cleanup is interrupted, retry startup or run Doctor again. Do not delete a shared database or the whole workspace directory.
+On startup, OpenClaw removes recognized Dreaming files under `memory/.dreams/` and obsolete SQLite records. These files include generated session excerpts, `daily-ingestion.json`, `session-ingestion.json`, `short-term-recall.json`, and `phase-signals.json`.
 
-Unattended cleanup leaves editable diaries and human-facing reports alone. For the separate keep, export or discard choice, see [Existing Dreaming data](/concepts/memory#existing-dreaming-data).
+If cleanup stops, restart OpenClaw or run `openclaw doctor --fix`. Don't delete the shared database or workspace.
+
+Unattended cleanup preserves editable diaries and reports. See [Existing Dreaming data](/concepts/memory#existing-dreaming-data) for how to keep, export, or discard reports.
