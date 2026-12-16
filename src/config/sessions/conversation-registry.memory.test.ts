@@ -349,7 +349,9 @@ describe("memory conversation registry", () => {
     const eligible = address("yes");
     const excluded = address("no");
     const select = vi.fn(() => [true, false]);
-    const registered = await register([eligible, excluded], 100, select, { channel: "reef" });
+    const registered = await register([eligible, excluded], 100, select, {
+      query: { channel: "reef" },
+    });
     expect(select).toHaveBeenCalledOnce();
     expect(registered).toHaveLength(1);
     registered![0]!.target = "changed-by-reader";
