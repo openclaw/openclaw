@@ -46,20 +46,15 @@ enum ClaudeCodeSignIn {
 
 private struct OnboardingRecommendedInstallCard: View {
     let install: OnboardingAISetupModel.RecommendedInstall
-    @State private var hovered = false
 
     var body: some View {
-        Group {
-            if let website = OnboardingProviderAuthLink.safeURL(self.install.website) {
-                Link(destination: website) { self.content }
-                    .buttonStyle(.plain)
-                    .environment(\.openURL, AppActivation.shared.openURLAction)
-            } else {
-                self.content
-            }
+        if let website = OnboardingProviderAuthLink.safeURL(self.install.website) {
+            Link(destination: website) { self.content }
+                .buttonStyle(.plain)
+                .environment(\.openURL, AppActivation.shared.openURLAction)
+        } else {
+            self.content.disabled(true)
         }
-        .onHover { self.hovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: self.hovered)
     }
 
     private var content: some View {
@@ -87,14 +82,7 @@ private struct OnboardingRecommendedInstallCard: View {
                 .foregroundStyle(.tertiary)
                 .padding(.top, 2)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(self.hovered ? 0.085 : 0.05)))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
+        .openClawSelectableRowChrome(selected: false)
     }
 }
 
@@ -580,18 +568,12 @@ struct OnboardingAISetupView: View {
             ForEach(picker.localCandidates) { candidate in
                 self.candidateRow(candidate)
             }
+            self.detectedSetupChoices(picker)
+            if picker.hasOtherLocalOptions {
+                self.moreOptionsHeading
+            }
             ForEach(picker.localPrepareOptions) { option in
-                self.providerChoiceRow(
-                    icon: option.icon,
-                    brandCandidates: [option.brandId, option.id],
-                    label: Text(option.label),
-                    hint: self.providerHint(option.hint),
-                    fallbackSymbol: "arrow.down.circle",
-                    actionLabel: Text(option.actionLabel ?? String(localized: "Set up…")))
-                {
-                    self.model.startProviderPrepare(option)
-                }
-                .disabled(self.model.discovering)
+                self.providerPrepareRow(option, detected: false)
             }
             ForEach(picker.localAuthOptions) { option in
                 self.providerAuthRow(option)
@@ -599,6 +581,43 @@ struct OnboardingAISetupView: View {
             self.installCards(picker.localInstalls)
             self.checkAgainButton
         }
+    }
+
+    @ViewBuilder
+    private var moreOptionsHeading: some View {
+        Divider()
+        Text("More options")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private func detectedSetupChoices(_ picker: OnboardingAIPicker) -> some View {
+        ForEach(picker.detectedPrepareOptions) { option in
+            self.providerPrepareRow(option, detected: true)
+        }
+        ForEach(picker.detectedAuthOptions) { option in
+            self.providerAuthRow(option)
+        }
+    }
+
+    private func providerPrepareRow(_ option: OnboardingAISetupModel.PrepareOption, detected: Bool) -> some View {
+        let action = detected
+            ? String(format: String(localized: "Set up %@"), option.label)
+            : option.actionLabel ?? String(localized: "Set up…")
+        return self.providerChoiceRow(
+            icon: option.icon,
+            brandCandidates: [option.brandId, option.id],
+            label: Text(option.label),
+            hint: self.providerHint(option.hint),
+            fallbackSymbol: detected ? "gearshape" : "arrow.down.circle",
+            actionLabel: Text(action))
+        {
+            self.model.startProviderPrepare(option)
+        }
+        .disabled(self.model.discovering)
+        .accessibilityIdentifier("onboarding-ai-prepare-\(option.id)")
     }
 
     @ViewBuilder
@@ -621,10 +640,19 @@ struct OnboardingAISetupView: View {
 
     private func moreProviders(_ picker: OnboardingAIPicker) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            self.detectedSetupChoices(picker)
+            if !picker.detectedPrepareOptions.isEmpty || !picker.detectedAuthOptions.isEmpty,
+               !picker.moreAuthOptions.isEmpty || !picker.otherInstalls.isEmpty
+            {
+                self.moreOptionsHeading
+            }
             ForEach(picker.moreAuthOptions) { option in
                 self.providerAuthRow(option)
             }
-            if self.model.manualProviders.isEmpty, self.model.authOptions.isEmpty {
+            if self.model.manualProviders.isEmpty,
+               self.model.authOptions.isEmpty,
+               picker.detectedPrepareOptions.isEmpty
+            {
                 OnboardingErrorCard(
                     title: "No AI providers are available",
                     message: "Install an AI provider plugin, then check again.",
@@ -634,8 +662,8 @@ struct OnboardingAISetupView: View {
                     self.model.retryFromScratch()
                 }
             }
-            if !self.model.unavailableCandidates.isEmpty {
-                self.unavailableCandidatesSection
+            if !picker.unavailableWithoutSetup.isEmpty {
+                self.unavailableCandidatesSection(picker.unavailableWithoutSetup)
             }
             self.installCards(picker.otherInstalls)
             self.checkAgainButton
@@ -645,12 +673,14 @@ struct OnboardingAISetupView: View {
         .background(OnboardingSurface(cornerRadius: 12))
     }
 
-    private var unavailableCandidatesSection: some View {
+    private func unavailableCandidatesSection(
+        _ candidates: [OnboardingAISetupModel.UnavailableCandidate]) -> some View
+    {
         VStack(alignment: .leading, spacing: 6) {
             Text("Found, but not ready to use")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            ForEach(self.model.unavailableCandidates) { candidate in
+            ForEach(candidates) { candidate in
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "info.circle")
                         .foregroundStyle(.secondary)
@@ -809,7 +839,6 @@ struct OnboardingAISetupView: View {
         hint: some View,
         fallbackSymbol: String,
         actionLabel: Text,
-        selected: Bool = false,
         action: @escaping () -> Void) -> some View
     {
         Button(action: action) {
@@ -829,7 +858,7 @@ struct OnboardingAISetupView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
             }
-            .openClawSelectableRowChrome(selected: selected)
+            .openClawSelectableRowChrome(selected: false)
         }
         .buttonStyle(.plain)
         .disabled(self.model.isBusy)

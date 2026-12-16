@@ -200,9 +200,46 @@ struct OnboardingAIPickerTests {
             candidates: [], unavailableCandidates: idle, authOptions: [], manualProviders: [],
             prepareOptions: options, recommendedInstalls: fresh.localInstalls)
         #expect(picker.rows.map(\.id) == [.localModel])
-        #expect(picker.localPrepareOptions.map(\.id) == ["llama-app", "ollama", "lmstudio"])
+        #expect(picker.rows.first?.detected == false)
+        #expect(picker.detectedPrepareOptions.map(\.id) == ["llama-app", "ollama", "lmstudio"])
+        #expect(picker.unavailableWithoutSetup.isEmpty)
+        #expect(!picker.hasOtherLocalOptions)
         #expect(picker.localInstalls.isEmpty)
         #expect(picker.otherInstalls.isEmpty)
+    }
+
+    @Test func `only providers with a matching setup action replace the unavailable notice`() throws {
+        let idle: [Model.UnavailableCandidate] = try Self.decode("""
+        [
+          {"id":"llama-app","label":"Llama","detail":"running","reason":"No eligible model"},
+          {"id":"studio","brandId":"lmstudio","label":"LM Studio","detail":"running","reason":"No eligible model"},
+          {"id":"pi-cli","label":"Pi CLI","detail":"installed","reason":"Not a setup route"}
+        ]
+        """)
+        let options: [Model.PrepareOption] = try Self.decode("""
+        [
+          {"id":"ollama","label":"Ollama","website":"https://ollama.com/download"},
+          {"id":"llama-app","label":"Llama","website":"https://llama.app/","actionLabel":"Connect Llama"}
+        ]
+        """)
+        let auth: [Model.AuthOption] = try Self.decode("""
+        [{"id":"studio-auth","brandId":"lmstudio","label":"LM Studio","kind":"custom","featured":false}]
+        """)
+        let installs: [Model.RecommendedInstall] = try Self.decode("""
+        [{"id":"pi-cli","label":"Pi CLI","hint":"Install","website":"https://example.com/","icon":""}]
+        """)
+        let picker = OnboardingAIPicker(
+            candidates: [], unavailableCandidates: idle, authOptions: auth,
+            manualProviders: [], prepareOptions: options, recommendedInstalls: installs)
+
+        #expect(picker.detectedPrepareOptions.map(\.id) == ["llama-app"])
+        #expect(picker.detectedAuthOptions.map(\.id) == ["studio-auth"])
+        #expect(picker.localAuthOptions.isEmpty)
+        #expect(picker.unavailableWithoutSetup.map(\.id) == ["pi-cli"])
+        #expect(picker.otherInstalls.isEmpty)
+        #expect(picker.hasOtherLocalOptions)
+        #expect(picker.localPrepareOptions.map(\.id) == ["ollama"])
+        #expect(picker.localInstalls.map(\.id) == ["ollama"])
     }
 
     @Test func `late discovery keeps the selected Gemini key form available`() throws {

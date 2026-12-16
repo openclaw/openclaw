@@ -33,6 +33,9 @@ struct OnboardingAIPicker {
 
     let rows: [Row]
     let localCandidates: [Model.Candidate]
+    let detectedPrepareOptions: [Model.PrepareOption]
+    let detectedAuthOptions: [Model.AuthOption]
+    let unavailableWithoutSetup: [Model.UnavailableCandidate]
     let localPrepareOptions: [Model.PrepareOption]
     let localAuthOptions: [Model.AuthOption]
     /// Sign-in options no row owns, behind More providers.
@@ -40,6 +43,10 @@ struct OnboardingAIPicker {
     /// Downloads for local model apps the Gateway has not detected, beside Check again.
     let localInstalls: [Model.RecommendedInstall]
     let otherInstalls: [Model.RecommendedInstall]
+
+    var hasOtherLocalOptions: Bool {
+        !self.localPrepareOptions.isEmpty || !self.localAuthOptions.isEmpty || !self.localInstalls.isEmpty
+    }
 
     /// The usual rows, shown before the Gateway answers so the page never starts empty.
     static let placeholderRows: [RowID] = [.chatGPT, .claude, .gemini, .apiKey, .localModel]
@@ -91,7 +98,8 @@ struct OnboardingAIPicker {
         }
         // A running app can be detected even when it has no eligible model to select.
         var coveredProviders = Set(candidates.map { Self.modelProvider($0.modelRef) })
-        coveredProviders.formUnion(unavailableCandidates.map { ($0.brandId ?? $0.id).lowercased() })
+        let idle = Set(unavailableCandidates.map { ($0.brandId ?? $0.id).lowercased() })
+        coveredProviders.formUnion(idle)
         var localInstalls = recommendedInstalls.filter {
             let id = ($0.brandId ?? $0.id).lowercased()
             return Self.isLocalProvider(id) && coveredProviders.insert(id).inserted
@@ -119,11 +127,23 @@ struct OnboardingAIPicker {
         }
         self.rows = found + rows
         self.localCandidates = local
-        self.localPrepareOptions = Self.llamaFirst(prepareOptions) { $0.brandId ?? $0.id }
-        self.localAuthOptions = Self.llamaFirst(localOptions) { $0.brandId ?? $0.id }
+        let prepare = Self.llamaFirst(prepareOptions) { $0.brandId ?? $0.id }
+        let auth = Self.llamaFirst(localOptions) { $0.brandId ?? $0.id }
+        self.detectedPrepareOptions = prepare.filter { idle.contains(($0.brandId ?? $0.id).lowercased()) }
+        self.detectedAuthOptions = auth.filter { idle.contains(($0.brandId ?? $0.id).lowercased()) }
+        self.localPrepareOptions = prepare.filter { !idle.contains(($0.brandId ?? $0.id).lowercased()) }
+        self.localAuthOptions = auth.filter { !idle.contains(($0.brandId ?? $0.id).lowercased()) }
+        let configurable = Set(prepareOptions.map { ($0.brandId ?? $0.id).lowercased() })
+            .union(authOptions.map { ($0.brandId ?? $0.id).lowercased() })
+        self.unavailableWithoutSetup = unavailableCandidates.filter {
+            !configurable.contains(($0.brandId ?? $0.id).lowercased())
+        }
         self.moreAuthOptions = authOptions.filter { !usedOptions.contains($0.id) }
         self.localInstalls = Self.llamaFirst(localInstalls) { $0.brandId ?? $0.id }
-        self.otherInstalls = recommendedInstalls.filter { !Self.isLocalProvider($0.brandId ?? $0.id) }
+        self.otherInstalls = recommendedInstalls.filter { install in
+            let id = (install.brandId ?? install.id).lowercased()
+            return !Self.isLocalProvider(id) && !idle.contains(id) && !candidates.contains { $0.kind == install.id }
+        }
     }
 
     func row(for selection: Row, manualProviders: [Model.ManualProvider]) -> Row? {
