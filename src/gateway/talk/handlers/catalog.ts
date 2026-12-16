@@ -380,14 +380,13 @@ function readTalkCatalog(
     entry?.transcriptionSettled && (entry.snapshot || entry.siblings) && !entry.voicePending
       ? entry.pending
       : undefined;
-  if (
-    !entry ||
-    entry.superseded ||
-    !isDeepStrictEqual(entry.route, route) ||
-    dictationSettingsChanged(entry, config) ||
-    entry.profileChange?.() ||
-    (pendingVoice && Date.now() >= entry.refreshAfter)
-  ) {
+  const invalidated =
+    entry &&
+    (entry.superseded ||
+      !isDeepStrictEqual(entry.route, route) ||
+      dictationSettingsChanged(entry, config) ||
+      entry.profileChange?.());
+  if (!entry || invalidated || (pendingVoice && Date.now() >= entry.refreshAfter)) {
     if (entry && pendingVoice) {
       entry.voicePending = pendingVoice;
       entry.pending = undefined;
@@ -420,7 +419,14 @@ function readTalkCatalog(
       route,
       owners,
       ownerConfig: config,
-      siblings: entry?.snapshot ?? entry?.siblings,
+      ...(entry?.snapshot && !invalidated
+        ? {
+            snapshot: entry.snapshot,
+            snapshotConfig: entry.snapshotConfig,
+            snapshotMetadata: entry.snapshotMetadata,
+            profileChange: entry.profileChange,
+          }
+        : { siblings: entry?.snapshot ?? entry?.siblings }),
       voicePending: entry?.voicePending,
       refreshAfter: 0,
     };

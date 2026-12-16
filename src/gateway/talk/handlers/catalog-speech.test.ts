@@ -447,6 +447,7 @@ it.each(["speech", "realtime"] as const)(
     const pending = createDeferred<boolean>();
     const speech = vi.fn(async () => true);
     const live = vi.fn(async () => true);
+    const delayed = createDeferred<boolean>();
     const available = vi.fn(async () => false);
     registry.providers = [speechProvider(speech)];
     registry.realtime = [realtimeProvider(live, "live")];
@@ -462,13 +463,29 @@ it.each(["speech", "realtime"] as const)(
       await read();
       await vi.advanceTimersByTimeAsync(0);
       expectCatalog(await read(), "transcription", { activeProvider: "local", ready: true });
+      available.mockReturnValue(delayed.promise);
+      await vi.advanceTimersByTimeAsync(30000);
+      const during = read();
+      await vi.advanceTimersByTimeAsync(5001);
+      expectCatalog(await during, "transcription", { activeProvider: "local", ready: true });
+      if (kind === "speech") {
+        delayed.resolve(false);
+      } else {
+        delayed.reject(new Error("temporary readiness failure"));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expectCatalog(await read(), "transcription", { ready: kind === "realtime" });
       expect(held).toHaveBeenCalledTimes(2);
     } finally {
+      delayed.resolve(false);
       pending.resolve(false);
       await vi.advanceTimersByTimeAsync(0);
     }
     const settled = await read();
-    expectCatalog(settled, "transcription", { activeProvider: "local", ready: true });
+    expectCatalog(settled, "transcription", {
+      activeProvider: "local",
+      ready: kind === "realtime",
+    });
     expectCatalog(
       settled,
       kind,
