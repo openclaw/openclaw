@@ -229,7 +229,7 @@ docs/providers/anthropic.md	73
 docs/providers/clawrouter.md	59
 docs/providers/google.md	47
 docs/providers/llmman.md	58
-docs/providers/openai/models.md	38
+docs/providers/openai/models.md	36
 docs/providers/openai/voice-and-speech.md	36
 docs/providers/openrouter.md	34
 docs/providers/xai.md	43
