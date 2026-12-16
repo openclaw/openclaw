@@ -83,6 +83,13 @@ export async function reconcileSessionWorktreeAvailability(
   if (record && record.removedAt === undefined && !(await worktreePathExists(record.path))) {
     assertCurrent();
     // A protected projection keeps its registry row and unique bytes, but cannot supply a checkout.
+    const { hasLocalWorkspaceProjection } =
+      await import("../../gateway/worker-environments/local-workspace-store.js");
+    const protectedByProjection = await hasLocalWorkspaceProjection(record.id, env);
+    assertCurrent();
+    if (protectedByProjection) {
+      return { record, missing: true };
+    }
     return {
       record: (await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent)).record,
       missing: true,
