@@ -8,42 +8,44 @@ import { useMockHttp } from "../test-utils/mock-http.js";
 import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
-
-const npmTargetIntercept = vi.hoisted(() => ({
-  impl: null as null | ((params: unknown) => Promise<unknown>),
-}));
+const npmView = vi.hoisted(() => vi.fn());
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
   packNpmSpecToArchive,
 }));
-
-vi.mock("../infra/update-check-package-target.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../infra/update-check-package-target.js")>();
+vi.mock("../process/exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../process/exec.js")>();
   return {
     ...actual,
-    fetchNpmPackageTargetStatus: async (
-      params: Parameters<typeof actual.fetchNpmPackageTargetStatus>[0],
-    ) => {
-      if (npmTargetIntercept.impl) {
-        return (await npmTargetIntercept.impl(params)) as Awaited<
-          ReturnType<typeof actual.fetchNpmPackageTargetStatus>
-        >;
-      }
-      return await actual.fetchNpmPackageTargetStatus(params);
-    },
+    runCommandWithTimeout: (...args: Parameters<typeof actual.runCommandWithTimeout>) =>
+      args[0].includes("view") ? npmView(args[0]) : actual.runCommandWithTimeout(...args),
   };
 });
 
-const http = useMockHttp();
+// Registry metadata must come from npm, never from a direct fetch.
+useMockHttp();
+
+const viewReturns = (version: string) =>
+  npmView.mockResolvedValue({
+    code: 0,
+    stdout: JSON.stringify({ version, "engines.node": ">=24" }),
+    stderr: "",
+  });
+
+it("reads release metadata through npm so configured mirrors and credentials apply", async () => {
+  viewReturns("2026.12.3");
+  await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
+    spec: "openclaw@2026.12.3",
+    engines: { node: ">=24" },
+  });
+  expect(npmView).toHaveBeenCalledWith(expect.arrayContaining(["view", "openclaw@latest"]));
+});
 
 it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ", "latest"])(
   "refuses registry version %s before it becomes a package spec",
   async (version) => {
-    http.intercept({
-      url: "https://registry.npmjs.org/openclaw/latest",
-      reply: { json: { version, engines: { node: ">=24" } } },
-    });
+    viewReturns(version);
     await expect(resolveTarget({ kind: "package", channel: "stable" })).rejects.toThrow(
       "package registry returned an invalid version",
     );
@@ -53,13 +55,11 @@ it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ", "latest"])(
 it.each(["2026.12.3", "2026.12.3-beta.1", "2026.12.3+build.1"])(
   "pins legitimate registry version %s",
   async (version) => {
-    http.intercept({
-      url: "https://registry.npmjs.org/openclaw/preview",
-      reply: { json: { version, engines: { node: ">=24" } } },
-    });
+    viewReturns(version);
     await expect(
       resolveTarget({ kind: "package", channel: "stable", tag: "preview" }),
     ).resolves.toMatchObject({ kind: "package", spec: `openclaw@${version}`, version });
+    expect(npmView).toHaveBeenCalledWith(expect.arrayContaining(["view", "openclaw@preview"]));
   },
 );
 
@@ -92,39 +92,3 @@ it("stages a local npm-packed archive without packing it again", async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
-
-it.each([
-  {
-    label: "channel",
-    request: { kind: "package" as const, channel: "stable" as const },
-    target: "latest",
-  },
-  {
-    label: "tag",
-    request: { kind: "package" as const, channel: "stable" as const, tag: "preview" },
-    target: "preview",
-  },
-])(
-  "hands configured npm registries to the npm command for $label lookups",
-  async ({ request, target }) => {
-    const calls: Array<Record<string, unknown>> = [];
-    npmTargetIntercept.impl = async (params) => {
-      calls.push(params as Record<string, unknown>);
-      return { version: "2026.12.5", nodeEngine: ">=24" };
-    };
-    vi.stubEnv("NPM_CONFIG_REGISTRY", "https://mirror.example.test/npm/");
-    vi.stubEnv("npm_config_userconfig", path.join(os.tmpdir(), "openclaw-no-such-npmrc"));
-    try {
-      await expect(resolveTarget(request)).resolves.toMatchObject({
-        kind: "package",
-        spec: "openclaw@2026.12.5",
-        version: "2026.12.5",
-      });
-      expect(calls).toHaveLength(1);
-      expect(calls[0]).toMatchObject({ command: "npm", packageName: "openclaw", target });
-    } finally {
-      npmTargetIntercept.impl = null;
-      vi.unstubAllEnvs();
-    }
-  },
-);

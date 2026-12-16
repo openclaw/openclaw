@@ -167,10 +167,6 @@ export async function resolveExtendedStablePackage(params: {
   installKind: "git" | "package" | "unknown";
   timeoutMs?: number;
   packageName?: string;
-  registryUrl?: string;
-  command?: string;
-  runCommand?: Parameters<typeof fetchNpmPackageTargetStatus>[0]["runCommand"];
-  cwd?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }): Promise<ExtendedStableResolutionResult> {
@@ -180,28 +176,12 @@ export async function resolveExtendedStablePackage(params: {
   }
 
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
-  const registryTarget = params.registryUrl
-    ? {
-        registryUrl: params.registryUrl,
-        packageName: params.packageName?.trim() || PUBLIC_NPM_PACKAGE_NAME,
-      }
-    : resolveUpdateRegistryTarget(params);
-  // Configured npm registries go through `npm view` so npm resolves user/global
-  // npmrc, `${VAR}` interpolation and registry auth itself.
-  const commandTransport = params.command
-    ? {
-        command: params.command,
-        ...(params.runCommand ? { runCommand: params.runCommand } : {}),
-        ...(params.cwd ? { cwd: params.cwd } : {}),
-        ...(params.env ? { env: params.env } : {}),
-      }
-    : {};
+  const registryTarget = resolveUpdateRegistryTarget(params);
   const selector = await fetchNpmPackageTargetStatus({
     target: "extended-stable",
     timeoutMs,
     signal: params.signal,
     ...registryTarget,
-    ...commandTransport,
   });
   params.signal?.throwIfAborted();
   if (!selector.version || !isExactRegistryVersion(selector.version)) {
@@ -216,7 +196,6 @@ export async function resolveExtendedStablePackage(params: {
     timeoutMs,
     signal: params.signal,
     ...registryTarget,
-    ...commandTransport,
   });
   params.signal?.throwIfAborted();
   if (exact.version !== selector.version) {
@@ -582,12 +561,6 @@ export async function resolveNpmChannelTag(
       installKind: "package",
       timeoutMs: params.timeoutMs,
       signal: params.signal,
-      registryUrl: params.registryUrl,
-      packageName: params.packageName,
-      command: params.command,
-      runCommand: params.runCommand,
-      cwd: params.cwd,
-      env: params.env,
     });
     return resolved.status === "resolved"
       ? {

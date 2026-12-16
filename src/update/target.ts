@@ -5,11 +5,12 @@ import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
-import { resolveConfiguredNpmRegistry } from "../infra/npm-registry-config.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import type { NpmMetadataCommandRunner } from "../infra/update-check-package-target.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
@@ -237,10 +238,12 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    const registry = resolveConfiguredNpmRegistry();
+    // npm view reads the registry, scopes and credentials that npm pack installs from.
+    const npm: NpmMetadataCommandRunner = (argv, options) =>
+      runCommandWithTimeout(resolveNpmCommand(argv.slice(1)), options);
     const selected = params.tag
-      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, ...registry })
-      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, ...registry });
+      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand: npm })
+      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand: npm });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }
