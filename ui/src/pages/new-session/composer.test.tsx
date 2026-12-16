@@ -196,8 +196,6 @@ describe("new-session composer keyboard submission", () => {
     expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("fast");
     typeDraft(textarea, "/harbor_mode f");
     await settle();
-    typeDraft(textarea, "/harbor_mode fa");
-    await settle();
     await waitForSolid(() =>
       expect(composer.querySelector(".slash-menu")?.textContent ?? "").toContain("fast"),
     );
