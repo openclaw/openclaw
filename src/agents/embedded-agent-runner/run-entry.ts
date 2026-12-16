@@ -323,6 +323,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
+        stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback:
           params.behavior.kind !== "maintenance" &&
           !hookOwnsFallbacks &&

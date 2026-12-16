@@ -235,6 +235,15 @@ it("answers a safety-classifier refusal with the next model and keeps the sessio
 
   expect(providedBy()).toEqual(["groq"]);
   expect(payloadTexts(next.run)).toEqual(["fallback ok"]);
+
+  runEmbeddedAttemptMock.mockClear();
+  await runCommand("refusal-sticky", {
+    runId: "run:refusal-3",
+    sessionId: "session:refusal",
+    config: refusalRecoveryOff(),
+  });
+
+  expect(providedBy()).toEqual(["openai"]);
 });
 
 it.each([

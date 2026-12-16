@@ -20,6 +20,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   runId?: string;
   sessionId?: string;
   stickySessionFallback?: boolean;
+  stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;

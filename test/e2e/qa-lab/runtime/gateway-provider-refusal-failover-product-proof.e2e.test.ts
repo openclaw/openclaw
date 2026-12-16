@@ -87,24 +87,24 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
       const turn = async (prompt: string) => {
         const before = provider.models.length;
         const started = await sendChat(gateway, sessionKey, prompt);
-        const terminal = (await waitForRun(gateway, started.runId)) as {
-          status?: unknown;
-          error?: unknown;
-        };
+        const terminal = await waitForRun(gateway, started.runId);
         const history = (await gateway.call(
           "chat.history",
           { sessionKey, limit: 50 },
           { timeoutMs: 10_000 },
         )) as GatewayChatHistory;
+        const texts = (history.messages ?? []).map(
+          (message) => `${String(message.role)}: ${messageText(message)}`,
+        );
         const observed = {
           models: provider.models.slice(before),
           status: terminal.status,
-          error: terminal.error,
-          history: (history.messages ?? []).map(
-            (message) => `${String(message.role)}: ${messageText(message)}`,
+          fallbackAnswerShown: texts.includes(`assistant: ${FALLBACK_ANSWER}`),
+          refusalNoticeShown: texts.some((text) =>
+            text.includes("provider safety filter declined"),
           ),
         };
-        console.log(`[refusal-failover] ${prompt}\n${JSON.stringify(observed, null, 2)}`);
+        console.log(`[refusal-failover] ${JSON.stringify(observed)}`);
         return observed;
       };
 
@@ -113,8 +113,8 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
 
       expect(first.models).toEqual([PRIMARY, FALLBACK]);
       expect(first.status).toBe("ok");
-      expect(first.history).toContain(`assistant: ${FALLBACK_ANSWER}`);
-      expect(first.history.join("\n")).toContain("provider safety filter declined");
+      expect(first.fallbackAnswerShown).toBe(true);
+      expect(first.refusalNoticeShown).toBe(true);
       expect(second.models).toEqual([FALLBACK]);
       expect(second.status).toBe("ok");
     },

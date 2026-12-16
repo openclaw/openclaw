@@ -29,7 +29,7 @@ const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
 );
 
 export function takeStickySessionFallback(
-  params: { sessionId?: string; stickySessionFallback?: boolean },
+  params: { sessionId?: string; stickySessionFallback?: boolean; stickyRefusalFallback?: boolean },
   candidates: ModelFallbackCandidate[],
 ) {
   const sessionId = params.sessionId;
@@ -44,8 +44,9 @@ export function takeStickySessionFallback(
   const stickyIndex =
     entry &&
     requestedKey === modelKey(entry.requested.provider, entry.requested.model) &&
-    (entry.cause === "refusal" ||
-      (now - entry.lastUsedAtMs <= IDLE_WINDOW_MS && now - entry.stuckAtMs <= HARD_CAP_MS))
+    (entry.cause === "refusal"
+      ? params.stickyRefusalFallback === true
+      : now - entry.lastUsedAtMs <= IDLE_WINDOW_MS && now - entry.stuckAtMs <= HARD_CAP_MS)
       ? candidates.findIndex(
           (candidate) =>
             modelKey(candidate.provider, candidate.model) ===
