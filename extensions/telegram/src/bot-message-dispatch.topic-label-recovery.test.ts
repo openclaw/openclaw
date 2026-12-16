@@ -144,7 +144,9 @@ describeTelegramDispatch("Forum topic labels", () => {
       if (!expected) {
         if (renamed) {
           await vi.waitFor(() =>
-            expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename"),
+            expect(log).toHaveBeenCalledWith(
+              "auto-topic-label: topic name changed, skipping rename",
+            ),
           );
           expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
         }
