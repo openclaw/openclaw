@@ -56,6 +56,7 @@ Keep the command running while you finish setup in Chrome.
   prepared before its first launch.
 - **Linux and other Chromium browsers:** after native-host registration succeeds,
   add [OpenClaw from the Chrome Web Store](https://chromewebstore.google.com/detail/openclaw/kcdjddhmeafeomebliikmbpblkmkfoig).
+  Linux does not support the per-user Store installation request.
 - **Windows:** add the Store extension after the native executable passes setup.
 
 OpenClaw never restarts Chrome or approves its permission prompt. Use the Store
@@ -100,9 +101,11 @@ pairing string.
   refreshes registration on CLI updates; named profiles need explicit setup.
   **Refresh setup status** checks installation without installing anything. An
   existing extension shows **Installed** even when Chrome still needs you to
-  enable it.
+  enable it; if its local helper is missing, **Set up Chrome on this device**
+  repairs automatic pairing.
 - **Tauri desktop app:** prepares the local helper at startup and after local
-  CLI setup. Use **Set Up Chrome Extension…** in the tray to retry and open the
+  CLI setup. Release builds can provision a browser-only runtime in their
+  app-data directory without changing the Gateway service. Use **Set Up Chrome Extension…** in the tray to retry and open the
   Store. Startup never opens Store windows or undoes your Chrome choices.
   Development builds need an existing CLI, and Windows Tauri test builds do not
   provision the runtime.
@@ -132,6 +135,8 @@ Setup's installation status describes Google Chrome; `extension install` and
 `extension status` also support Chromium and Chrome for Testing.
 
 Setup keeps the registered browser profile, state directory, and config file.
+Older launchers without a saved profile keep the first configured extension
+profile, independently of `browser.defaultProfile`.
 Explicit `inspect` and `verify` must match the registered profile; use
 `setup --action install --browser-profile <name>` to change it. If the current
 process uses a different config, setup stops; rerun with the matching
@@ -148,7 +153,7 @@ The JSON result contains `action`, a `target` with `kind: "local-host"`,
 platform, hostname, profile and relay port, plus `phase`, `reason`,
 `installation`, `connection`, and `nextAction`. Installed and enabled profiles
 are counted separately. Pending or blocked results exit 0; command failures exit
-nonzero.
+nonzero. Results never contain pairing strings or relay keys.
 
 Installation, Chrome approval, and authenticated connection are separate facts.
 `ready` means the relay has an authenticated extension, not that there are
@@ -207,9 +212,10 @@ source builds.
 - Gateway `/browser/extension` and remote pairings never wake the local relay.
   Browser-node pairings on a direct loopback relay can.
 
-The relay runs as a detached process with the same per-host key. It stays up
-while an extension or CDP client is connected, and exits after ten minutes with
-no clients. It also exits when an app or package update replaces its
+The native host spawns `dist/extensions/browser/relay-daemon-entry.js` as a
+detached process with the same per-host key. It stays up while an extension or
+CDP client is connected, and exits after ten minutes with no clients (checked
+every 30 seconds). It also exits when an app or package update replaces its
 installation; CDP clients must then reconnect, and the extension restarts it from
 the new installation, usually within a minute.
 
@@ -343,8 +349,8 @@ Treat the pairing string as a password. Without `--gateway-url` or
 not wake Browser control. The relay must already be running, or the extension
 must be able to wake it (see [standalone relay](#standalone-direct-loopback-relay)).
 
-`--local-gateway --json` returns the same local Gateway route as automatic
-bootstrap, for desktop helpers. It needs a local Gateway config and rejects
+`openclaw browser extension pair --local-gateway --json` returns the same local
+Gateway route as automatic bootstrap, for desktop helpers. It needs a local Gateway config and rejects
 `--gateway-url`. Its output contains the relay credential; do not log it.
 
 For a laptop with Chrome but no OpenClaw or browser node, pair directly to a
@@ -368,10 +374,12 @@ refs. This is not an isolated browser per client.
 
 - **Runtime:** when a client enables Runtime, tab access is rechecked before
   existing execution contexts are replayed to it. Binding callbacks go only to
-  sessions that registered the binding name. Use distinct binding names when
+  sessions that registered the binding name, independently of `Runtime.enable`
+  and `Runtime.disable`. Use distinct binding names when
   clients need separate context selection.
 - **Fetch:** request interception has one owner per target. Competing
-  interception requests return an error.
+  interception requests return an error. Response streams belong to the session
+  that acquired them.
 - **Related targets** (frames, workers): each parent keeps its own auto-attach
   filter. Pause-on-attach is shared, and the latest update wins.
 - **Tab lists:** a complete tab list returns an error when targets cannot yet be
@@ -431,8 +439,8 @@ writes one response and exits.
 - The host verifies the caller origin against the installed manifest and
   returns only a local pairing, a relay status, or a non-secret failure code. No
   request can supply a host, executable path, or credential.
-- Pairing keys never appear in launcher arguments, manifests, status JSON, or
-  diagnostics.
+- Responses stay below Chrome's 1 MiB native-message limit. Pairing keys never
+  appear in launcher arguments, manifests, status JSON, or diagnostics.
 - On POSIX, the launcher and manifest live in an OpenClaw-owned mode-`0700`
   directory; manifests are mode `0600`. Symlinks, foreign ownership, unsafe
   modes, path traversal, wildcard origins, and foreign same-name registrations

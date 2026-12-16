@@ -22,8 +22,8 @@ budget. Accepted runs above the limit wait for a free slot.
 | `agents.defaults.subagents.maxChildrenPerAgent` | `5`     | Active children per session (range `1-100`). Separate from execution concurrency. |
 | `agents.defaults.subagents.maxSpawnDepth`       | `5`     | Recursive spawn depth (range `1-5`).                                              |
 | `tools.swarm.maxConcurrent`                     | `32`    | Concurrent [Swarm](/tools/swarm) collectors per group.                            |
-| `tools.swarm.maxChildrenPerGroup`               | `50`    | Collector admission per group.                                                    |
-| `tools.swarm.maxTotalPerGroup`                  | `200`   | Total collectors per group.                                                       |
+| `tools.swarm.maxChildrenPerGroup`               | `50`    | Live collector children per group.                                                |
+| `tools.swarm.maxTotalPerGroup`                  | `200`   | Lifetime collector spawns per group.                                              |
 
 Swarm collector children (`collect: true`) run in a dedicated
 `subagent:swarm:<schedulerGroupKey>` lane, separate from the parent's ordinary

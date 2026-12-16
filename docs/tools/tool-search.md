@@ -291,15 +291,19 @@ remaining servers in one final line. A server is never omitted silently, and a
 closing line points to `tool_search` when names are omitted. Inputs fill the
 remaining space, shared across listed servers, with the widest inputs last. With
 the usage-ranked index on, the highest-scored tools keep descriptions and names
-first.
+first, and the rest of each server becomes a count line such as
+`- github server: 38 more tools, names omitted`.
 
 The directory is sorted by server and name, has no timestamps or session
 identifiers, and changes only when the MCP inventory changes. Changes arrive as
 an appended prompt update (see
 [Prompt caching](/reference/prompt-caching#stable-tools-between-turns)), so the
-cached prefix stays reusable. The directory is rebuilt at the start of each
-turn. A server that fails or times out is absent from the directory and
-`tool_search` for that turn and returns after it connects.
+cached prefix stays reusable. Embedded runs wait for the bounded MCP connection
+and `tools/list` timeouts before the first model request of each turn. The
+directory is rebuilt at the start of each turn, so a server's
+`tools/list_changed` update applies on the next turn. A server that fails or
+times out is absent from the directory and `tool_search` for that turn and
+returns after it connects.
 
 Client-provided tools are not listed, because they can change on every request.
 

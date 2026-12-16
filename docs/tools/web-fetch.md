@@ -89,7 +89,8 @@ by the requested `url` and marks the result truncated.
 </Steps>
 
 Set `tools.web.fetch.cacheTtlMinutes: 0` to bypass the fetch cache for reads and
-writes. Provider-side caching, such as Firecrawl's `maxAgeMs`, is configured
+writes. A positive value limits reuse to the current request's TTL; cached
+entries still expire at their original deadline. Provider-side caching, such as Firecrawl's `maxAgeMs`, is configured
 separately.
 
 Decoding uses the byte-order mark first, then the HTTP `Content-Type` charset,

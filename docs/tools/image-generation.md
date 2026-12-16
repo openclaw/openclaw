@@ -136,8 +136,9 @@ OpenAI-compatible image endpoints, including LiteLLM and custom endpoints under
 the configured provider origin are trusted; other private destinations need the
 private-network opt-in above. Redirects are checked, downloads obey the operation
 deadline and the `agents.defaults.mediaMaxMb` size cap, and the server must
-return an image `Content-Type`. Provider credentials are never forwarded to image
-URLs on other origins. OpenClaw does not send the legacy `response_format`
+return an image `Content-Type`. Provider HTTP credentials are not forwarded to
+image URLs, and provider TLS credentials stay on the provider's origin, including
+across redirects. OpenClaw does not send the legacy `response_format`
 parameter to custom endpoints.
 
 ## Common routes
