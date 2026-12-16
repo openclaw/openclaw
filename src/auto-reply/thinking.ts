@@ -1,4 +1,7 @@
-import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import {
+  hasPersistentReasoningRoute,
+  supportsNativeOpenAIResponsesEndpoint,
+} from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   listDeclaredModelThinkingLevels,
   listMappedModelThinkingLevels,
@@ -388,15 +391,35 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
       ? model.compat?.supportedReasoningEfforts?.includes("persistent")
       : runtime === "openclaw" &&
         model.compat?.thinkingLevels?.includes("persistent") &&
-        supportsNativeOpenAIResponsesEndpoint({
-          provider: model.provider,
-          api: model.api ?? "",
-          baseUrl: model.baseUrl,
-        }))
+        (hasPersistentReasoningRoute(model) ||
+          supportsNativeOpenAIResponsesEndpoint({
+            provider: model.provider,
+            api: model.api ?? "",
+            baseUrl: model.baseUrl,
+          })))
   ) {
     appendProfileLevel(profile, "persistent");
   }
   return profile;
+}
+
+export function toThinkingCatalogEntry({
+  compat,
+  ...entry
+}: ThinkingCatalogEntry | Model): ThinkingCatalogEntry {
+  return {
+    ...entry,
+    compat:
+      compat &&
+      ("thinkingFormat" in compat ||
+        "supportsReasoningEffort" in compat ||
+        "supportedReasoningEfforts" in compat ||
+        "reasoningEffortMap" in compat ||
+        "thinkingLevels" in compat ||
+        "defaultThinkingLevel" in compat)
+        ? compat
+        : undefined,
+  };
 }
 
 export function resolveProviderThinkingLevel(
@@ -411,19 +434,7 @@ export function resolveProviderThinkingLevel(
   if (params.level !== "ultra") {
     return params.level;
   }
-  const catalog = params.catalog?.map(({ compat, ...entry }) => ({
-    ...entry,
-    compat:
-      compat &&
-      ("thinkingFormat" in compat ||
-        "supportsReasoningEffort" in compat ||
-        "supportedReasoningEfforts" in compat ||
-        "reasoningEffortMap" in compat ||
-        "thinkingLevels" in compat ||
-        "defaultThinkingLevel" in compat)
-        ? compat
-        : undefined,
-  }));
+  const catalog = params.catalog?.map(toThinkingCatalogEntry);
   const query = { ...params, catalog };
   const profile = resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
   return profile.levels
@@ -526,7 +537,7 @@ export function resolveSupportedThinkingLevelFromProfile(
     return level;
   }
   if (level === "persistent") {
-    return profile.defaultLevel ?? "off";
+    return profile.defaultLevel ?? resolveSupportedThinkingLevelFromProfile(profile, "off");
   }
   if (level === "adaptive" && profile.defaultLevel && profile.defaultLevel !== "off") {
     return profile.defaultLevel;

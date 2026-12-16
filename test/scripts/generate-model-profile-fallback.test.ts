@@ -125,6 +125,59 @@ it("keeps an unassociated chat profile host-only", async () => {
   expect(outputs.has("extensions/synthetic/model-profiles/cache.generated.ts")).toBe(false);
 });
 
+it.each([
+  [baseSource, { defaults: { context: { budgetTokens: 1000 } } }],
+  ["src/agents/model-profiles/gpt-5.yml", { defaults: { tools: { parallelCalls: false } } }],
+  ["extensions/openai/model-profiles/gpt-5.yml", { compaction: { mode: "off" } }],
+  [
+    "extensions/openai/model-profiles/openai.yml",
+    {
+      defaults: {
+        generation: { verbosity: "low", temperature: 0 },
+        tools: { parallelCalls: true },
+      },
+    },
+  ],
+  [
+    "extensions/deepseek/model-profiles/v4-pro.yml",
+    { defaults: { reasoning: { level: "high", budgetTokens: 64 } } },
+  ],
+  [
+    "extensions/qwen/model-profiles/qwen-4-max.yml",
+    { defaults: { reasoning: { level: "high" }, tools: { choice: "auto" } } },
+  ],
+] as const)("rejects unconsumed built-in chat behavior in %s", async (source, fields) => {
+  files.clear();
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const chat = { ...profile.spec.common?.behavior?.chat, ...fields };
+  put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Unsupported built-in chat behavior or ancestry: openclaw/" + profile.metadata.name,
+  );
+});
+
+it("requires the OpenAI GPT child to inherit the shared prompt", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...profile, extends: "openclaw/base" });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Unsupported built-in chat behavior or ancestry: openclaw/openai-gpt-5",
+  );
+});
+
+it("preserves authored false and an alternate verbosity on the OpenAI child", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const defaults = { tools: { parallelCalls: false }, generation: { verbosity: "high" } };
+  put(source, { ...profile, spec: { common: common(defaults) } });
+  const outputs = await generateModelProfileModules();
+  expect(outputs.get("src/agents/model-profiles/openai-gpt-5.generated.ts")).toContain(
+    JSON.stringify(defaults),
+  );
+});
+
 function setBuiltinLevel(plugin: string, leafName: string, level: string) {
   const source = `extensions/${plugin}/model-profiles/${leafName}.yml`;
   const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
