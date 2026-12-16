@@ -342,6 +342,11 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_LARGE_4",
+    "extensions/mistral/model-profiles/large-4.yml",
+    { provider: "mistral", model: ["mistral-large-4", "mistral-large-4-0"], scope: "catalog" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },

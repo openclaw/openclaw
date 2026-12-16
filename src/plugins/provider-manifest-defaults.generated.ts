@@ -95,6 +95,22 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     defaultThinkingLevel: "off",
   },
   {
+    profileId: "openclaw/mistral-large-4",
+    pluginId: "mistral",
+    provider: "mistral",
+    model: "mistral-large-4",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
+  {
+    profileId: "openclaw/mistral-large-4",
+    pluginId: "mistral",
+    provider: "mistral",
+    model: "mistral-large-4-0",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
+  {
     profileId: "openclaw/zai-glm-5-4",
     pluginId: "zai",
     provider: "zai",

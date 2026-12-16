@@ -64,11 +64,41 @@ vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
 }));
 
 const provider = "mistral";
-const profiles = [
-  { modelId: "mistral-medium-3-5", profileId: "openclaw/mistral-medium-3-5", alias: "my-medium" },
-  { modelId: "mistral-small-latest", profileId: "openclaw/mistral-small-4", alias: "my-small" },
-  { modelId: "mistral-small-2603", profileId: "openclaw/mistral-small-4", alias: "my-pinned" },
-].map(({ modelId, profileId, alias }) => ({
+const profiles = (
+  [
+    {
+      modelId: "mistral-medium-3-5",
+      profileId: "openclaw/mistral-medium-3-5",
+      alias: "my-medium",
+      defaultLevel: "off",
+    },
+    {
+      modelId: "mistral-small-latest",
+      profileId: "openclaw/mistral-small-4",
+      alias: "my-small",
+      defaultLevel: "off",
+    },
+    {
+      modelId: "mistral-small-2603",
+      profileId: "openclaw/mistral-small-4",
+      alias: "my-pinned",
+      defaultLevel: "off",
+    },
+    {
+      modelId: "mistral-large-4",
+      profileId: "openclaw/mistral-large-4",
+      alias: "my-large",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "mistral-large-4-0",
+      profileId: "openclaw/mistral-large-4",
+      alias: "my-large-pinned",
+      defaultLevel: "high",
+    },
+  ] as const
+).map(({ modelId, profileId, alias, defaultLevel }) => ({
+  defaultLevel,
   modelId,
   profileId,
   alias,
@@ -163,33 +193,40 @@ async function registerMistral(bundledRoot: string) {
   return { owner, defaults, result, registered: runtimeRows(result.provider) };
 }
 
-it.each(profiles)("inherits off only if $modelId omits its configured default", (target) => {
-  const { modelId, route, identity } = target;
-  installColdManifest();
-  const preparedModelProfile = prepareCandidateModelProfile({ ...identity, runtime: "openclaw" });
-  for (const level of [undefined, "off", "high"] as const) {
-    const cfg = providerConfig(provider, {
-      api: "openai-completions",
-      baseUrl: "https://api.mistral.ai/v1",
-      models: [
-        configuredModel(modelId, "Configured Mistral", {
-          reasoning: true,
-          ...(level === undefined ? {} : { compat: { defaultThinkingLevel: level } }),
-        }),
-      ],
-    });
-    const [row] = buildThinkingCatalog({ ...route, cfg });
-    expect(row?.compat?.defaultThinkingLevel).toBe(level ?? "off");
-    expect(hasProfileDefaultOrigin(row?.compat)).toBe(level === undefined);
-    const selection = resolveThinkingSelectionCore({ ...route, cfg, preparedModelProfile });
-    expect(selection).toStrictEqual({
-      requestedLevel: level ?? "off",
-      level: level ?? "off",
-      supported: true,
-      ...(level === undefined ? { requestedProfileDefault: true } : {}),
-    });
-  }
-});
+it.each(profiles)(
+  "inherits $defaultLevel only if $modelId omits its configured default",
+  (target) => {
+    const { modelId, route, identity, defaultLevel } = target;
+    installColdManifest();
+    const preparedModelProfile = prepareCandidateModelProfile({ ...identity, runtime: "openclaw" });
+    const overrides =
+      defaultLevel === "high"
+        ? ([undefined, "low", "high"] as const)
+        : ([undefined, "off", "high"] as const);
+    for (const level of overrides) {
+      const cfg = providerConfig(provider, {
+        api: "openai-completions",
+        baseUrl: "https://api.mistral.ai/v1",
+        models: [
+          configuredModel(modelId, "Configured Mistral", {
+            reasoning: true,
+            ...(level === undefined ? {} : { compat: { defaultThinkingLevel: level } }),
+          }),
+        ],
+      });
+      const [row] = buildThinkingCatalog({ ...route, cfg });
+      expect(row?.compat?.defaultThinkingLevel).toBe(level ?? defaultLevel);
+      expect(hasProfileDefaultOrigin(row?.compat)).toBe(level === undefined);
+      const selection = resolveThinkingSelectionCore({ ...route, cfg, preparedModelProfile });
+      expect(selection).toStrictEqual({
+        requestedLevel: level ?? defaultLevel,
+        level: level ?? defaultLevel,
+        supported: true,
+        ...(level === undefined ? { requestedProfileDefault: true } : {}),
+      });
+    }
+  },
+);
 
 it.each(profiles)("resolves $modelId aliases and reselects on model changes", (target) => {
   const { modelId, profileId, alias, identity } = target;
@@ -236,14 +273,16 @@ it.each(profiles)("resolves $modelId aliases and reselects on model changes", (t
 });
 
 it.each(profiles)("sends $modelId effort from cold, static and live catalogs", async (target) => {
-  const { modelId, profileId, route, identity } = target;
+  const { modelId, profileId, route, identity, defaultLevel } = target;
+  const required = defaultLevel === "high";
+  const alternateLevel = required ? "low" : "high";
   const bundledRoot = installColdManifest();
   const preparedModelProfile = prepareCandidateModelProfile({ ...identity, runtime: "openclaw" });
   const { resolved } = preparedModelProfile.modelProfile;
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe("model");
   expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual(["openclaw/base", profileId]);
-  expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "off" });
+  expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: defaultLevel });
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
     profileId,
     packIdentity: "openclaw/built-in",
@@ -251,7 +290,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
   });
   const vibe = prepareCandidateModelProfile({ ...identity, runtime: "acp-vibe" });
   expect(vibe.modelProfile.resolved.profileId).toBe("openclaw/base");
-  const alternate = prepareThinkingProfileFixture({ ...identity, level: "high" });
+  const alternate = prepareThinkingProfileFixture({ ...identity, level: alternateLevel });
   const cold = buildThinkingCatalog({ ...route, cfg: {} });
   expect(cold[0]?.id).toBe(modelId);
   const coldModel = resolveBundledStaticCatalogModel({
@@ -273,7 +312,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     provider,
     model: modelId,
     scope: "catalog",
-    defaultThinkingLevel: "off",
+    defaultThinkingLevel: defaultLevel,
   });
   const defaultRow = expectDefined(
     defaults.mistral?.models.find((row) => row.id === modelId),
@@ -314,7 +353,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
       catalogResolver: () => ({ ...listedModel, id: "changed-wire-id" }),
       preparedModelProfile: alternate,
     }),
-  ).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
+  ).toStrictEqual({ requestedLevel: defaultLevel, level: defaultLevel, supported: true });
   const previewIdentity = { provider, modelId: preview, wireModelId: preview };
   const previewProfile = prepareCandidateModelProfile({
     ...previewIdentity,
@@ -328,9 +367,12 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
       cfg: {},
       model: preview,
       catalog: live,
-      preparedModelProfile: prepareThinkingProfileFixture({ ...previewIdentity, level: "high" }),
+      preparedModelProfile: prepareThinkingProfileFixture({
+        ...previewIdentity,
+        level: alternateLevel,
+      }),
     }),
-  ).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
+  ).toStrictEqual({ requestedLevel: defaultLevel, level: defaultLevel, supported: true });
 
   for (const [catalog, runtimeModel] of [
     [cold, coldModel],
@@ -343,7 +385,10 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
       "registered Mistral transport",
     );
     expect(normalized.api).toBe("openai-completions");
-    expect(normalized.thinkingLevelMap).toMatchObject({ off: "none", high: "high" });
+    expect(normalized.thinkingLevelMap).toMatchObject({
+      off: required ? "low" : "none",
+      high: "high",
+    });
     expect(hasProfileDefaultOrigin(normalized.compat)).toBe(true);
     expect(captureProfileDefaultSources([normalized.compat])).toEqual([source]);
     expect(captureProfileDefaultSources([normalized.compat])[0]?.scope).toBe("catalog");
@@ -351,10 +396,10 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
       captureProfileDefaultSources([model.compat])[0],
     );
     for (const [profile, override, level, effort] of [
-      [preparedModelProfile, undefined, "off", "none"],
-      [alternate, undefined, "high", "high"],
+      [preparedModelProfile, undefined, defaultLevel, required ? "high" : "none"],
+      [alternate, undefined, alternateLevel, alternateLevel],
       [preparedModelProfile, "high", "high", "high"],
-      [alternate, "off", "off", "none"],
+      [alternate, "off", required ? "low" : "off", required ? "low" : "none"],
     ] as const) {
       const selected = resolveThinkingSelectionCore({
         ...route,
@@ -364,9 +409,9 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
         preparedModelProfile: profile,
       });
       expect(selected).toStrictEqual({
-        requestedLevel: level,
+        requestedLevel: override ?? level,
         level,
-        supported: true,
+        supported: override === undefined || override === level,
         ...(override === undefined ? { requestedProfileDefault: true } : {}),
       });
       const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, normalized));
@@ -383,7 +428,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
       expect(wire).not.toContain(profileId);
     }
     const row = catalog.find((entry) => entry.id === modelId);
-    expect(row?.compat?.defaultThinkingLevel).toBe("off");
+    expect(row?.compat?.defaultThinkingLevel).toBe(defaultLevel);
     expect(hasProfileDefaultOrigin(row?.compat)).toBe(true);
   }
 });
@@ -413,7 +458,16 @@ it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (
     catalog: [disabled],
     preparedModelProfile: prepareThinkingProfileFixture({ ...identity, level: "high" }),
   });
-  expect(selected).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
+  if (target.defaultLevel === "off") {
+    expect(selected).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
+  } else {
+    expect(selected).toStrictEqual({
+      requestedLevel: "high",
+      level: "high",
+      supported: true,
+      requestedProfileDefault: true,
+    });
+  }
   const normalized = expectDefined(
     owner.normalizeResolvedModel?.({ provider, modelId, model: disabled }),
     "account model",
@@ -429,7 +483,8 @@ it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (
 });
 
 it.each(profiles)("records $modelId session levels and sends mapped efforts", async (target) => {
-  const { modelId, profileId, route, identity } = target;
+  const { modelId, profileId, route, identity, defaultLevel } = target;
+  const required = defaultLevel === "high";
   const { owner, registered } = await registerMistral(installColdManifest());
   const registeredModel = expectDefined(
     registered.find((row) => row.id === modelId),
@@ -445,10 +500,16 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
     modelParams: normalized.params,
     runtime: route.agentRuntime,
   });
-  const alternate = prepareThinkingProfileFixture({ ...identity, level: "high" });
+  const alternate = prepareThinkingProfileFixture({
+    ...identity,
+    level: required ? "low" : "high",
+  });
   const restricted = {
     ...normalized,
-    thinkingLevelMap: { ...normalized.thinkingLevelMap, off: null },
+    thinkingLevelMap: {
+      ...normalized.thinkingLevelMap,
+      ...(required ? { high: null } : { off: null }),
+    },
   };
   const named = { modelProfile: profileId };
   const defaults = prepareCandidateModelProfile({
@@ -476,20 +537,35 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
     catalog: [{ ...restricted, compat: structuredClone(restricted.compat) }],
   });
   expect(legacy).toStrictEqual({ requestedLevel: "medium", level: "medium", supported: true });
-  expect(select(prepared)).toStrictEqual(legacy);
-  expect(select(masked)).toStrictEqual(legacy);
-  expect(select(defaults)).toStrictEqual({
-    requestedLevel: "off",
-    level: "minimal",
-    supported: false,
-    requestedProfileDefault: true,
-  });
-  expect(select(prepared, "off")).toStrictEqual({
-    requestedLevel: "off",
-    level: "minimal",
-    supported: false,
-  });
-
+  if (required) {
+    expect(select(prepared)).toStrictEqual({
+      requestedLevel: "high",
+      level: "medium",
+      supported: false,
+      requestedProfileDefault: true,
+    });
+    expect(select(masked)).toStrictEqual(select(prepared));
+    expect(select(defaults)).toStrictEqual(select(prepared));
+    expect(select(prepared, "off")).toStrictEqual({
+      requestedLevel: "off",
+      level: "low",
+      supported: false,
+    });
+  } else {
+    expect(select(prepared)).toStrictEqual(legacy);
+    expect(select(masked)).toStrictEqual(legacy);
+    expect(select(defaults)).toStrictEqual({
+      requestedLevel: "off",
+      level: "minimal",
+      supported: false,
+      requestedProfileDefault: true,
+    });
+    expect(select(prepared, "off")).toStrictEqual({
+      requestedLevel: "off",
+      level: "minimal",
+      supported: false,
+    });
+  }
   {
     using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
     for (const available of [true, false]) {
@@ -499,7 +575,7 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       for (const model of [normalized, restricted]) {
         const input = { provider, modelId, model, agentRuntime: route.agentRuntime };
         const initial = resolveInitialThinkLevel(input);
-        expect(initial).toBe(available ? "off" : "medium");
+        expect(initial).toBe(available ? defaultLevel : "medium");
         for (const preparedModelProfile of [prepared, alternate, masked]) {
           expect(resolveInitialThinkLevel({ ...input, preparedModelProfile })).toBe(initial);
         }
@@ -510,7 +586,7 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
             level: initial,
             preparedModelProfile: prepared,
           }),
-        ).toBe(available && model === restricted ? "minimal" : initial);
+        ).toBe(available && model === restricted ? (required ? "medium" : "minimal") : initial);
       }
     }
   }
@@ -530,14 +606,24 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       streamSimpleOpenAICompletions({ ...wireModel, api: "openai-completions" }, context, options),
     );
   });
-  for (const [candidate, preparedModelProfile, requested, level, effort] of [
-    [normalized, prepared, undefined, "off", "none"],
-    [normalized, alternate, undefined, "high", "high"],
-    [normalized, alternate, "off", "off", "none"],
-    [restricted, prepared, undefined, "medium", "high"],
-    [restricted, defaults, undefined, "minimal", "none"],
-    [restricted, prepared, "off", "minimal", "none"],
-  ] as const) {
+  const sessions = required
+    ? ([
+        [normalized, prepared, undefined, "high", "high"],
+        [normalized, alternate, undefined, "low", "low"],
+        [normalized, alternate, "off", "low", "low"],
+        [restricted, prepared, undefined, "medium", "medium"],
+        [restricted, defaults, undefined, "medium", "medium"],
+        [restricted, prepared, "off", "low", "low"],
+      ] as const)
+    : ([
+        [normalized, prepared, undefined, "off", "none"],
+        [normalized, alternate, undefined, "high", "high"],
+        [normalized, alternate, "off", "off", "none"],
+        [restricted, prepared, undefined, "medium", "high"],
+        [restricted, defaults, undefined, "minimal", "none"],
+        [restricted, prepared, "off", "minimal", "none"],
+      ] as const);
+  for (const [candidate, preparedModelProfile, requested, level, effort] of sessions) {
     const selected = resolveThinkingSelectionCore({
       ...route,
       cfg: {},

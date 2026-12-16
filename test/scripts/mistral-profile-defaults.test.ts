@@ -2,6 +2,8 @@ import { it } from "vitest";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 it.each([
+  ["mistral-large-4", "large-4"],
+  ["mistral-large-4-0", "large-4"],
   ["mistral-medium-3-5", "medium-3-5"],
   ["mistral-small-latest", "small-4"],
   ["mistral-small-2603", "small-4"],
@@ -11,11 +13,13 @@ it.each([
     provider: "mistral",
     providerCatalogEntry: null,
     installedProfiles: {
+      "mistral-large-4": "openclaw/mistral-large-4",
+      "mistral-large-4-0": "openclaw/mistral-large-4",
       "mistral-medium-3-5": "openclaw/mistral-medium-3-5",
       "mistral-small-latest": "openclaw/mistral-small-4",
       "mistral-small-2603": "openclaw/mistral-small-4",
     },
-    alternate: "high",
+    alternate: profile === "large-4" ? "low" : "high",
     profileFile: `model-profiles/${profile}.yml`,
     modelId,
     expectedDefaults: {
