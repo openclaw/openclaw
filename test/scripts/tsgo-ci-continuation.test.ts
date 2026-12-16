@@ -113,6 +113,61 @@ export async function checkCoreTsgoGraphBoundary() { throw new Error("fixture bo
   error: "fixture boundary failure",
 };
 
+it.for(["diagnostic", "interrupt"])(
+  "stops after unjoined compiler cleanup following %s",
+  async (firstFailure, { signal }) => {
+    const f = fixture();
+    for (const source of [
+      "scripts/check-tsgo-core-boundary.mts",
+      "src/utils/run-with-concurrency.ts",
+    ]) {
+      const target = f.file(source);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(source, target);
+    }
+    fs.symlinkSync(
+      path.resolve("node_modules/p-map"),
+      f.file("node_modules/p-map"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const env = f.override(
+      "scripts/lib/managed-child-process.mts",
+      `export * from ${JSON.stringify(new URL("../../scripts/lib/managed-child-process.mts", import.meta.url).href)};
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+let queries = 0;
+export async function runManagedCommand(command) {
+  if (command.args.includes("--showConfig")) {
+    const stdout = new EventEmitter();
+    command.onReady({ stdout, stderr: new EventEmitter() });
+    stdout.emit("data", Buffer.from(JSON.stringify({
+      files: [], compilerOptions: { tsBuildInfoFile: command.args[1] + ".tsbuildinfo" },
+    })));
+    return 0;
+  }
+  if (command.args.includes("--listFilesOnly")) {
+    if (queries++ === 0) {
+      ${firstFailure === "interrupt" ? 'command.onSignal("SIGTERM");' : ""}
+      return ${firstFailure === "interrupt" ? 143 : 2};
+    }
+    await new Promise(setImmediate);
+    throw Object.assign(new Error("fixture compiler tree not joined"), {
+      code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate",
+    });
+  }
+  fs.writeFileSync("unexpected-type-build", "started");
+  return 2;
+}
+`,
+    );
+    const result = await f.run(boundaryFailure.args, signal, env);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("EPROCESSGROUP_CLEANUP_FAILED");
+    expect(result.stderr).toContain("fixture compiler tree not joined");
+    expect(fs.existsSync(f.file("unexpected-type-build"))).toBe(false);
+  },
+);
+
 it.for([
   {
     name: "runs changed-path types after boundary validation fails",
