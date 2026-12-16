@@ -1000,7 +1000,7 @@ struct OnboardingAISetupTests {
         await gateway.shutdown()
     }
 
-    @Test func `local models row names the category and lists Llama first`() async throws {
+    @Test func `local models row explains where the model runs and lists Llama first`() async throws {
         let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLocalModelsTests"))
         let session = makeAISetupRequestSession(handler: { task, request in
             guard request.method == "openclaw.setup.detect" else { return }
@@ -1020,7 +1020,7 @@ struct OnboardingAISetupTests {
             returnToGatewayAuthentication: {},
             retryConfiguredGatewayProbe: { _ in }
         ))
-        #expect(surface.labels.contains { $0.contains("Local models") })
+        #expect(surface.labels.contains { $0.contains("Run a local model on your own computer") })
         #expect(surface.labels.contains { $0.contains("Llama, LM Studio and Ollama") })
         await gateway.shutdown()
     }

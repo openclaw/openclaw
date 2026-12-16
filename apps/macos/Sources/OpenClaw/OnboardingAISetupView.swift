@@ -506,7 +506,7 @@ struct OnboardingAISetupView: View {
         case .claude: Text("Claude")
         case .gemini: Text("Gemini")
         case .apiKey: Text("API key")
-        case .localModel: Text("Local models")
+        case .localModel: Text("Run a local model on your own computer")
         case .found: Text(verbatim: row.candidate?.label ?? "")
         }
     }

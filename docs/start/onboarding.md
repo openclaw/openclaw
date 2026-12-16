@@ -136,12 +136,12 @@ if you want to use Git.
 </Step>
 <Step title="Connect your AI">
 Pick one entry from the list: **ChatGPT**, **Claude**, **Gemini**, **API key**,
-or **Local models** (Llama, LM Studio, and Ollama). Logins OpenClaw
-finds on the Gateway host are tagged **On this Mac**, or **On your Gateway**
+or **Run a local model on your own computer** (Llama, LM Studio, and Ollama).
+Logins OpenClaw finds on the Gateway host are tagged **On this Mac**, or **On your Gateway**
 when the Gateway runs elsewhere. Nothing is tested,
 installed, or saved until you pick an entry. Picking an entry, or a sign-in
 under **More providers**, replaces the list with that provider's card: its
-sign-in steps, key form, and live AI test. The **Local models** card
+sign-in steps, key form, and live AI test. The local model card
 links to available downloads. After you install an app and load a model,
 choose **Check again**. **Choose another AI** returns to the list. **More
 providers** lists the other supported sign-in options. OpenClaw runs a live AI
