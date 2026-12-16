@@ -197,6 +197,25 @@ describe("topic-name-cache", () => {
     await expect(getTopicMetadata(-100000, 9999)).resolves.toMatchObject({ name: "Newcomer" });
   });
 
+  it("refreshes an active forum creator across eviction without sharing legacy metadata", async () => {
+    const owner = "/state/sessions.json";
+    const scope = resolveTelegramAccountTopicCacheScope(owner, "work");
+    await updateTopicMetadata(-100000, 1, { name: "Previous", closed: true, creatorUserId: 7 }, owner);
+    await updateTopicMetadata(-100000, 1, { name: "Current" }, scope);
+    for (let id = 2; id <= 2048; id++) {
+      await updateTopicMetadata(-100000, id, { creatorUserId: 8 }, owner);
+    }
+    await getTopicMetadata(-100000, 1, scope, "observe");
+    await updateTopicMetadata(-100000, 2049, { creatorUserId: 9 }, owner);
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    const active = await getTopicMetadata(-100000, 1, scope);
+    expect(active).toMatchObject({ name: "Current", creatorUserId: 7 });
+    expect(active).not.toHaveProperty("closed");
+    await expect(getTopicMetadata(-100000, 2, scope)).resolves.toBeUndefined();
+    await expect(getTopicMetadata(-100000, 2049, scope)).resolves.toMatchObject({ creatorUserId: 9 });
+  });
+
   it("isolates identical private bot topic coordinates by Telegram account", async () => {
     const sharedStore = "/state/sessions.json";
     const firstAccount = resolveTelegramAccountTopicCacheScope(sharedStore, "first-account");

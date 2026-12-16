@@ -261,7 +261,9 @@ export async function getTopicMetadata(
   if (creators) {
     await hydrateTopicStoreState(creators);
   }
-  const creator = creators?.store.get(key);
+  const creator = creators?.store.get(key)?.creatorUserId !== undefined
+    ? await updateTopicMetadata(chatId, threadId, {}, owner)
+    : undefined;
   const topic =
     observation || state.store.has(key)
       ? await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation)
