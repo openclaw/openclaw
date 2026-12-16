@@ -1860,6 +1860,8 @@ update_candidate() {
     CURRENT_PHASE="recovery-update-command"
   fi
   update_outcome="failed"
+  local command_started="$SECONDS"
+  echo "==> upgrade-survivor:package-update-command launch attempted"
   if [ "$SCENARIO" = "recovery-cleanup" ]; then
 
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs \
@@ -1875,6 +1877,7 @@ update_candidate() {
   fi
 
 
+  echo "==> upgrade-survivor:package-update-command wrapper-exit=$update_status elapsed=$((SECONDS - command_started))s"
   installed_version="$(read_installed_version)" || installed_version=""
   update_exit_code="$update_status"
   if [ "$verify_restart" != 1 ] && [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
