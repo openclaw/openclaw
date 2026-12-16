@@ -1194,6 +1194,30 @@ describe("paged supervised history", () => {
     return { readThread: async () => header, listTurnPage, listItemPage };
   }
 
+  it("preserves native offsets across hidden items without retaining their payloads", async () => {
+    const hidden = (id: string) => historyItem(id, "hidden payload", { type: "commandExecution" });
+    const turns = [
+      turn(
+        "mixed",
+        [
+          userItem("u", "hello"),
+          historyItem("thought", "", { type: "reasoning" }),
+          hidden("command"),
+          historyItem("a", "reply"),
+          hidden("trailing"),
+        ],
+        { startedAt: 1_700_000_000, completedAt: 1_700_000_001 },
+      ),
+      turn("quiet", [hidden("quiet")], { status: "failed", error: { message: "failed" } }),
+      turn("last", [hidden("leading"), userItem("follow-up", "next")]),
+    ];
+    const { thread } = await readCodexSupervisionHistory(fromTurns(turns), threadId, {
+      throughTurnId: "last",
+    });
+    expect(project(thread, "last")).toEqual(project(turns));
+    expect(JSON.stringify(thread)).not.toContain("hidden payload");
+  });
+
   it("counts visible messages and failed turns through the frozen boundary", async () => {
     const first = turn("old", [userItem("excluded", "old")]);
     const visible = Array.from({ length: 99 }, (_, i) => exchange(String(i), String(i)));
@@ -1411,16 +1435,14 @@ describe("paged supervised history", () => {
 
   it("counts older steer items without keeping their payload once the tail is full", async () => {
     const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+    const earlier = [
+      historyItem("tool", "irrelevant", { type: "commandExecution" }),
+      userItem("early", "early prompt"),
+    ];
     const latest = turn("large", visible);
     const source = fromTurns([latest]);
     const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
-      data: (cursor
-        ? [
-            userItem("early", "early prompt"),
-            historyItem("tool", "irrelevant", { type: "commandExecution" }),
-          ]
-        : visible.toReversed()
-      ).map((item) => ({ turnId: latest.id, item })),
+      data: (cursor ? earlier : visible).toReversed().map((item) => ({ turnId: latest.id, item })),
       nextCursor: cursor ? null : "older",
     }));
     const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
@@ -1429,7 +1451,10 @@ describe("paged supervised history", () => {
       "continue",
     );
     expect(latestUserMessageCount).toBe(9);
-    expect(thread.turns).toEqual([latest]);
+    expect(thread.turns?.[0]?.items).toEqual(visible);
+    expect(project(thread, latest.id)).toEqual(
+      project([turn(latest.id, [...earlier, ...visible])]),
+    );
     expect(listItemPage).toHaveBeenCalledTimes(2);
   });
 

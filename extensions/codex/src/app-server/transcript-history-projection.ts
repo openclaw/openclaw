@@ -136,9 +136,11 @@ function selectTurnsThroughBoundary(
   return turns.slice(0, boundaryIndex + 1);
 }
 
-const omittedPrefix = Symbol("omitted history prefix");
+// Each gap counts discarded native rows before, between or after retained messages.
+// Their payloads are unnecessary, but their positions affect timestamps and fallback IDs.
+const omittedItems = Symbol("omitted history items");
 type HistoryTurn = CodexTurn & {
-  [omittedPrefix]?: { length: number; hasAnswer: boolean };
+  [omittedItems]?: { gaps: number[]; hasAnswer: boolean };
 };
 
 function isTerminalHistoryAnswer(item: CodexThreadItem) {
@@ -181,10 +183,10 @@ function projectCodexThreadHistory(params: {
             nativeTurnId: turn.id,
           })
         : undefined;
-    const prefix = turn[omittedPrefix];
-    itemOffset += prefix?.length ?? 0;
-    let hasAssistantMessage = prefix?.hasAnswer ?? false;
-    for (const item of turn.items) {
+    const omitted = turn[omittedItems];
+    itemOffset += omitted?.gaps[0] ?? 0;
+    let hasAssistantMessage = omitted?.hasAnswer ?? false;
+    for (const [index, item] of turn.items.entries()) {
       const itemId = normalizeOptionalString(item.id);
       const identity = `${turn.id}:${itemId ?? itemOffset}`;
       const timestampSeconds =
@@ -207,7 +209,7 @@ function projectCodexThreadHistory(params: {
           : item.type === "agentMessage"
             ? ("assistant" as const)
             : undefined;
-      itemOffset += 1;
+      itemOffset += 1 + (omitted?.gaps[index + 1] ?? 0);
       if (!text || !role) {
         continue;
       }
@@ -348,7 +350,9 @@ export function createCodexHistoryTailReader(thread: CodexThread) {
     options: { importing: boolean; baseline: boolean },
   ) => {
     const items: CodexThreadItem[] = [];
-    const omitted = { length: 0, hasAnswer: false };
+    const gaps: number[] = [];
+    let skipped = 0;
+    let hasAnswer = false;
     let userMessageCount = 0;
     let more = true;
     let missingAnswer =
@@ -360,15 +364,16 @@ export function createCodexHistoryTailReader(thread: CodexThread) {
       if (options.importing && (more || missingAnswer)) {
         for (const raw of page) {
           if (!more) {
-            omitted.length++;
+            skipped++;
             if (missingAnswer && isTerminalHistoryAnswer(raw)) {
-              omitted.hasAnswer = true;
+              hasAnswer = true;
               missingAnswer = false;
             }
             continue;
           }
           const item = compactHistoryItem(raw);
           if (!item) {
+            skipped++;
             continue;
           }
           const [projected] = projectCodexThreadHistory({
@@ -380,14 +385,18 @@ export function createCodexHistoryTailReader(thread: CodexThread) {
           const answer = missingAnswer && isTerminalHistoryAnswer(item);
           if (projected && budget.take(projected)) {
             items.push(item);
+            gaps.push(skipped);
+            skipped = 0;
             more = !budget.full;
           } else {
-            omitted.length++;
-            omitted.hasAnswer = answer;
+            skipped++;
+            hasAnswer = answer;
             more = false;
           }
           missingAnswer &&= !answer;
         }
+      } else if (options.importing) {
+        skipped += page.length;
       }
       if (!more && !missingAnswer && !options.baseline) {
         break;
@@ -402,8 +411,9 @@ export function createCodexHistoryTailReader(thread: CodexThread) {
       more = Boolean(failure && budget.take(failure) && !budget.full);
     }
     const selected: HistoryTurn = { ...turn, items: items.toReversed() };
-    if (omitted.length) {
-      selected[omittedPrefix] = omitted;
+    if (skipped || gaps.some(Boolean)) {
+      gaps.push(skipped);
+      selected[omittedItems] = { gaps: gaps.toReversed(), hasAnswer };
     }
     return { selected, userMessageCount, more };
   };

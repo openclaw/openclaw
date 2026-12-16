@@ -244,6 +244,25 @@ describe("resident catalog hydration request lifetime", () => {
 
   afterEach(async () => h.close());
 
+  it("rejects a late final Continue read before the timer fires", async () => {
+    const createSession = vi.fn();
+    const pending = observe(
+      h.control.withPinnedConnection(
+        async (pinned) => {
+          await pinned.readThread("supervised", false);
+          createSession();
+        },
+        { shareRequestTimeout: true },
+      ),
+    );
+    const frame = await h.frame(0);
+    vi.setSystemTime(Date.now() + REQUEST_TIMEOUT_MS + 1);
+    frame.transport.send({ id: frame.id, result: threadStartResult("supervised") });
+    await expect(pending).rejects.toThrow("thread/read timed out");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(h.work.leases).toBe(1);
+  });
+
   it("shares the pinned Continue timeout across metadata, turns and items and releases its lease", async () => {
     const threadId = "supervised";
     const pending = observe(

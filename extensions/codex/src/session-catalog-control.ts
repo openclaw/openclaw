@@ -582,8 +582,10 @@ export function createCodexSessionCatalogControl(params: {
           : undefined;
         const requests = createCodexCatalogRequestSnapshot(
           runtime.requestTimeoutMs,
-          async (method, requestParams, timeoutMs, assertCurrent, observation) =>
-            await requestCodexAppServerClientJson<CodexAppServerRequestResult<typeof method>>({
+          async (method, requestParams, timeoutMs, assertCurrent, observation) => {
+            const response = await requestCodexAppServerClientJson<
+              CodexAppServerRequestResult<typeof method>
+            >({
               client,
               method,
               requestParams,
@@ -594,7 +596,11 @@ export function createCodexSessionCatalogControl(params: {
               ),
               assertCurrent,
               ...(observation ? { controlObservation: observation } : {}),
-            }),
+            });
+            // A decoded response can beat the timer after Continue's deadline has passed.
+            remainingCodexRequestTime(method, undefined, deadline);
+            return response;
+          },
           () => (catalogIndex ??= residentFor(agentId, source)),
           (request) =>
             sourceBackoff.begin(runtimeConfig ?? noConfig, agentId, source?.sourceHomeId, request),
