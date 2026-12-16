@@ -56,6 +56,8 @@ it.each([
   "cold handler",
   "invalid CLI startup",
   "invalid hooks CLI startup",
+  "missing include CLI entry",
+  "missing include hooks CLI entry",
 ])(
   "does not change copied config or state during plugin update preview through %s",
   async (entrypoint) => {
@@ -99,12 +101,16 @@ await withOpenClawTestState(options, async (copied) => {
   fs.cpSync(original.stateDir, copied.stateDir, { recursive: true });
   assert.deepEqual(fs.readFileSync(copied.configPath), fs.readFileSync(original.configPath));
   const invalid = ${JSON.stringify(entrypoint)}.startsWith("invalid");
+  const missingInclude = ${JSON.stringify(entrypoint)}.startsWith("missing include");
   const config = JSON.parse(fs.readFileSync(copied.configPath, "utf8"));
   const logPath = copied.statePath("preview.log");
   const logBytes = "existing log must survive preview\\n";
   config.logging = { level: "info", file: logPath };
   if (invalid) {
     config.gateway.mode = "invalid-for-preview";
+  }
+  if (missingInclude) {
+    config.$include = "missing-preview.json";
   }
   fs.writeFileSync(copied.configPath, JSON.stringify(config));
   fs.writeFileSync(logPath, logBytes);
@@ -124,19 +130,26 @@ await withOpenClawTestState(options, async (copied) => {
   if (${JSON.stringify(entrypoint)} !== "cold handler") {
     const command = ${JSON.stringify(entrypoint)}.includes("hooks") ? "hooks" : "plugins";
     process.argv = [process.execPath, "openclaw", command, "update", "--all", "--dry-run"];
-    const program = new Command().name("openclaw").exitOverride();
-    registerPreActionHooks(program, "0.0.0-test");
-    if (command === "hooks") registerHooksCli(program);
-    else registerPluginsCli(program);
-    let refused = false;
-    try {
-      await program.parseAsync(process.argv);
-    } catch (error) {
-      if (!invalid || !(error instanceof ExitError)) throw error;
-      assert.equal(error.code, 1);
-      refused = true;
+    if (missingInclude) {
+      const { runMainOrRootHelp } = await import("./src/entry.ts");
+      await runMainOrRootHelp(process.argv);
+      assert.equal(process.exitCode, 1);
+      process.exitCode = 0;
+    } else {
+      const program = new Command().name("openclaw").exitOverride();
+      registerPreActionHooks(program, "0.0.0-test");
+      if (command === "hooks") registerHooksCli(program);
+      else registerPluginsCli(program);
+      let refused = false;
+      try {
+        await program.parseAsync(process.argv);
+      } catch (error) {
+        if (!invalid || !(error instanceof ExitError)) throw error;
+        assert.equal(error.code, 1);
+        refused = true;
+      }
+      assert.equal(refused, invalid);
     }
-    assert.equal(refused, invalid);
   } else {
     await runPluginUpdateCommand({ ids: [], opts: { all: true, dryRun: true } });
   }
@@ -148,7 +161,9 @@ await withOpenClawTestState(options, async (copied) => {
 `),
     );
     expect(result.code, result.stderr).toBe(0);
-    if (entrypoint.startsWith("invalid")) {
+    if (entrypoint.startsWith("missing include")) {
+      expect(result.stderr).toContain("missing-preview.json");
+    } else if (entrypoint.startsWith("invalid")) {
       expect(result.stderr).toContain(
         "Cannot update plugins or hooks while the config is invalid.",
       );
