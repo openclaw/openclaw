@@ -760,3 +760,46 @@ it.each(["write", "remove"] as const)(
     });
   },
 );
+
+it("admits the workspace owner before resolving and publishing memory mutations", async () => {
+  await withStateDirEnv("openclaw-memory-owner-order-", async ({ tempRoot }) => {
+    const target = path.join(tempRoot, "MEMORY.md");
+    let admitted = false;
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      withMutation: async (operation) => {
+        expect(admitted).toBe(false);
+        admitted = true;
+        try {
+          await operation();
+        } finally {
+          admitted = false;
+        }
+      },
+      resolveHostPath: (filePath) => {
+        expect(admitted).toBe(true);
+        return filePath;
+      },
+      resolveOriginClass: () => "agent",
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "note",
+      commit: async () => {
+        expect(admitted).toBe(true);
+        await fs.writeFile(target, "note");
+      },
+    });
+    await observer.remove({
+      absolutePath: target,
+      contentBefore: "note",
+      commit: async () => {
+        expect(admitted).toBe(true);
+        await fs.unlink(target);
+      },
+    });
+    expect(admitted).toBe(false);
+  });
+});

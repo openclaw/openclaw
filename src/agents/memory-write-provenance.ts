@@ -124,6 +124,7 @@ export function createMemoryWriteProvenanceObserver(params: {
     filePath: string,
   ) => ReturnType<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>;
   readMutationContent?: (filePath: string) => Promise<Buffer>;
+  withMutation?: (operation: () => Promise<void>) => Promise<void>;
   resolveOriginClass: () => "agent" | "untrusted";
   sessionId?: string;
   sessionKey?: string;
@@ -301,7 +302,7 @@ export function createMemoryWriteProvenanceObserver(params: {
       throw new AggregateError(errors, "Memory provenance settlement failed");
     }
   };
-  return {
+  const observer: MemoryWriteProvenanceObserver = {
     classifies: async (absolutePath) => (await resolveTargets(absolutePath)).length > 0,
     write: async ({ absolutePath, contentAfter, commit }) => {
       const targets = await resolveTargets(absolutePath);
@@ -423,4 +424,12 @@ export function createMemoryWriteProvenanceObserver(params: {
       });
     },
   };
+  const withMutation = params.withMutation;
+  return withMutation
+    ? {
+        classifies: observer.classifies,
+        write: (input) => withMutation(() => observer.write(input)),
+        remove: (input) => withMutation(() => observer.remove(input)),
+      }
+    : observer;
 }

@@ -190,6 +190,9 @@ export function* assembleOpenClawCodingTools(
             signal: options?.abortSignal,
           })
       : undefined,
+    withMutation: sandboxFsBridge?.withMemoryMutation
+      ? (operation) => sandboxFsBridge.withMemoryMutation!(operation, options?.abortSignal)
+      : undefined,
     readMutationContent: sandboxFsBridge
       ? (filePath) =>
           (sandboxFsBridge.readMemoryResource ?? sandboxFsBridge.readFile).call(sandboxFsBridge, {

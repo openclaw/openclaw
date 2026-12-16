@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -255,6 +256,7 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
+  private readonly workspaceAdmission = new AsyncLocalStorage<{ active: boolean }>();
 
   constructor(
     private readonly params: {
@@ -489,8 +491,12 @@ class OpenShellSandboxBackendImpl {
         return bridge.pathMappings;
       },
       resolvePath: (params) => bridge.resolvePath(params),
+      withMemoryMutation: (operation, signal) => this.runWorkspaceOperation(operation, signal),
       resolveMemoryResource: (params) =>
-        this.resolveMemoryResource(bridge.resolvePath(params).containerPath, params.signal),
+        this.runWorkspaceOperation(
+          () => this.resolveMemoryResource(bridge.resolvePath(params).containerPath, params.signal),
+          params.signal,
+        ),
       readMemoryResource: (params) =>
         remote.readFile({ ...params, filePath: bridge.resolvePath(params).containerPath }),
       readFile: (params) =>
@@ -513,11 +519,16 @@ class OpenShellSandboxBackendImpl {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
+    if (this.workspaceAdmission.getStore()?.active) {
+      return operation();
+    }
     const lease = await this.acquireWorkspaceLease();
+    const admission = { active: true };
     try {
       signal?.throwIfAborted();
-      return await operation();
+      return await this.workspaceAdmission.run(admission, operation);
     } finally {
+      admission.active = false;
       lease.release();
     }
   }
