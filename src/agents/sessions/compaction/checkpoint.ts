@@ -422,6 +422,23 @@ export function fitColdHistory(
     tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
     messages[index] = stub;
   }
+  // Results have already been stubbed. Prefer omitting large historical tool
+  // arguments to losing whole turns. Never change the source transcript.
+  for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
+    const message = messages[index]!;
+    if (message.role !== "assistant") {
+      continue;
+    }
+    const content = message.content.map((block) => {
+      if (block.type !== "toolCall" || JSON.stringify(block.arguments ?? {}).length <= 512) {
+        return block;
+      }
+      return { ...block, arguments: { omitted: "[arguments omitted for compaction]" } };
+    });
+    const compacted = { ...message, content };
+    tokens += estimateMessageTokenPressure(compacted) - estimateMessageTokenPressure(message);
+    messages[index] = compacted;
+  }
   const leadTokens = estimateMessageTokenPressure({
     role: "user",
     content: EARLIER_OMITTED,

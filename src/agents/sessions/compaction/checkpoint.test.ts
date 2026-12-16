@@ -835,6 +835,32 @@ describe("checkpoint inputs", () => {
     expect(dropped).toBe(false);
   });
 
+  it("preserves a user request before oversized historical tool arguments", () => {
+    const ask = { role: "user", content: "Keep this request.", timestamp: 1 } as AgentMessage;
+    const args = { command: "x".repeat(12_000) };
+    const call = { type: "toolCall", id: "c", name: "exec", arguments: args };
+    const assistant = { role: "assistant", content: [call], timestamp: 2 } as AgentMessage;
+    const result = {
+      role: "toolResult",
+      toolCallId: "c",
+      toolName: "exec",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      timestamp: 3,
+    } as AgentMessage;
+    const history = [ask, assistant, result].map((message, i) => ({ id: String(i), message }));
+    const fit = fitColdHistory(history, 1_000);
+    expect(fit.dropped).toBe(false);
+    expect(fit.messages[0]).toBe(ask);
+    expect(fit.messages[1]).toMatchObject({
+      content: [{ ...call, arguments: { omitted: "[arguments omitted for compaction]" } }],
+    });
+    expect(fit.messages[2]).toMatchObject({ toolCallId: "c" });
+    expect(call.arguments).toBe(args);
+    expect(fitColdHistory(history, 20_000).messages[1]).toBe(assistant);
+    expect(fitColdHistory(history, 1).dropped).toBe(true);
+  });
+
   it("keeps a tail that starts mid-turn behind one user line", () => {
     const entry = (id: string, role: "user" | "assistant", text: string) => ({
       id,
