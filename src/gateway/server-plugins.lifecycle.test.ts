@@ -201,24 +201,28 @@ describe("gateway plugin instance bindings", () => {
   );
 
   it(
-    "reloads an omitted plugin setting using the replacement manifest default",
+    "reloads a plugin using the replacement manifest's setting defaults and names",
     { timeout: 600_000 },
     async () => {
-      const { bundledRoot } = await prepareBinding();
+      const { bundledRoot, configPath } = await prepareBinding();
+      controlRpcOwnedConfigWatcher(configPath);
       const pluginDir = path.join(bundledRoot, "instance-binding-probe");
       const manifestPath = path.join(pluginDir, "openclaw.plugin.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
-      const writeMode = (mode: string) =>
+      const writeSettings = (properties: Record<string, unknown>) =>
         fs.writeFile(
           manifestPath,
           JSON.stringify({
             ...manifest,
             configSchema: {
               type: "object",
-              properties: { mode: { type: "string", enum: [mode], default: mode } },
+              additionalProperties: false,
+              properties,
             },
           }),
         );
+      const writeMode = (mode: string) =>
+        writeSettings({ mode: { type: "string", enum: [mode], default: mode } });
       await fs.writeFile(
         path.join(pluginDir, "index.js"),
         `module.exports = {
@@ -236,6 +240,14 @@ describe("gateway plugin instance bindings", () => {
       const reloaded = await reloadPlugin(socket);
       expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ ok: true });
       expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "new" });
+
+      await writeSettings({ renamedMode: { type: "string" } });
+      const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+      config.plugins.entries["instance-binding-probe"].config = { renamedMode: "saved" };
+      await fs.writeFile(configPath, JSON.stringify(config));
+      const renamed = await reloadPlugin(socket);
+      expect(renamed, JSON.stringify(renamed)).toMatchObject({ ok: true });
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ renamedMode: "saved" });
     },
   );
 

@@ -37,6 +37,7 @@ vi.mock("../config/config.js", () => ({
     assertConfigWriteAllowedInCurrentMode(params);
   },
   readConfigFileSnapshot: async () => (await mocks.readConfig()).snapshot,
+  readConfigFileSnapshotWithPluginMetadata: () => mocks.readConfig(),
   readConfigFileSnapshotForWrite: () => mocks.readConfig(),
   replaceConfigFile: (params: unknown) => mocks.replaceConfig(params),
 }));
