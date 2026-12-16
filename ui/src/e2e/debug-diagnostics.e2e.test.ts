@@ -76,9 +76,10 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
     sessionId: `active-session-${index}`,
     kind: index === 0 ? "global" : index === 1 ? "unknown" : "direct",
     updatedAt: 1000 - index,
-    hasActiveRun: true,
-    status: index === 1 ? "queued" : "running",
-    activeRunIds: [`active-run-${index}`],
+    hasActiveRun: index !== 3,
+    status: index === 3 ? undefined : index === 1 ? "queued" : "running",
+    activeRunIds: index === 3 ? [] : [`active-run-${index}`],
+    ...(index === 3 ? { waitingForBackgroundProcess: true } : {}),
     archived: index === 2,
   }));
   const recentIdleRows = Array.from({ length: 100 }, (_, index) => ({
@@ -330,16 +331,21 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
     ),
   ).toEqual(snapshotCounts);
   const activeRuns = overlay.locator("section", {
-    has: page.getByRole("heading", { name: "Active runs", exact: true }),
+    has: page.getByRole("heading", { name: "Working sessions", exact: true }),
   });
   const activeCount = activeRuns.locator(".debug-overlay__count").first();
   await activeCount.waitFor();
   await activeCount.scrollIntoViewIfNeeded();
-  expect((await activeCount.textContent())?.trim()).toBe("101 active");
+  expect((await activeCount.textContent())?.trim()).toBe("101 working");
   expect(await activeRuns.getByText("Showing 100 of 101", { exact: true }).count()).toBe(1);
   expect(await activeRuns.locator("li").count()).toBe(100);
   expect(await activeRuns.getByText("active-session-100", { exact: true }).count()).toBe(0);
-  for (const sessionId of ["active-session-0", "active-session-1", "active-session-2"]) {
+  for (const sessionId of [
+    "active-session-0",
+    "active-session-1",
+    "active-session-2",
+    "active-session-3",
+  ]) {
     expect(await activeRuns.getByText(sessionId, { exact: true }).count()).toBe(1);
   }
   expect(
@@ -347,8 +353,8 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
   ).toHaveLength(0);
   await gateway.setMethodResponse("sessions.list", listing([]));
   await page.clock.runFor(10_000);
-  await activeRuns.getByText("No active runs.", { exact: true }).waitFor();
-  expect((await activeCount.textContent())?.trim()).toBe("0 active");
+  await activeRuns.getByText("No working sessions.", { exact: true }).waitFor();
+  expect((await activeCount.textContent())?.trim()).toBe("0 working");
   expect(await activeRuns.locator("li").count()).toBe(0);
   expect(await activeRuns.getByText("Showing 100 of 101", { exact: true }).count()).toBe(0);
   await overlay.getByRole("button", { name: "Minimize system busyness" }).click();

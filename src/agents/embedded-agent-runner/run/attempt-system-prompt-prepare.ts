@@ -30,6 +30,7 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
+import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
@@ -40,7 +41,7 @@ import {
   callableAgentToolNames,
   type buildConfiguredAgentSystemPrompt,
 } from "../../system-prompt-config.js";
-import { buildSystemPromptReport } from "../../system-prompt-report.js";
+import { buildSystemPromptReport, measureSystemPromptText } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -67,6 +68,7 @@ type PromptTools = NonNullable<Parameters<typeof buildConfiguredAgentSystemPromp
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
+  modelProfile?: PreparedModelProfile;
   attempt: Omit<
     EmbeddedRunAttemptParams,
     | "workspaceDir"
@@ -283,9 +285,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     agentId: params.setup.sessionAgentId,
   };
   const promptContributionContext = { ...providerPromptContext, trigger: attempt.trigger };
+  const preparedProfile = params.modelProfile ? { modelProfile: params.modelProfile } : undefined;
   const promptContribution = attempt.runtimePlan
-    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(promptContributionContext)
+    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(
+        promptContributionContext,
+        preparedProfile,
+      )
     : resolveProviderSystemPromptContribution({
+        ...preparedProfile,
         provider: attempt.provider,
         config: attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,
@@ -451,11 +458,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);
+  let currentTurnEnvironment = attemptSystemPrompt.turnEnvironment;
   assertPreparationCurrent();
   phases.mark("attempt.system-prompt.report");
   const reportInputs: Parameters<typeof buildSystemPromptReport>[0] = {
     source: "run",
     generatedAt: Date.now(),
+    modelProfile: params.modelProfile ?? attempt.runtimePlan?.modelProfile,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
     provider: attempt.provider,
@@ -468,7 +477,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       warning: params.bootstrap.bootstrapPromptWarning,
     }),
     sandbox: params.setup.sandboxReport,
-    systemPrompt: attemptSystemPrompt.systemPrompt,
+    systemPrompt: attemptSystemPrompt.systemPrompt.trim(),
     injectedWorkspaceFiles: params.bootstrap.bootstrapInjectionStats,
     skillsPrompt: attemptSystemPrompt.skillsPrompt,
     tools: params.effectiveTools,
@@ -498,11 +507,39 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
-    registerSystemPromptTransform: (transform: (prompt: string) => string) => {
+    registerSystemPromptTransform: (
+      transform: (prompt: string) => string,
+      options?: { replacesBase: boolean },
+    ) => {
       transforms.push(transform);
+      if (options?.replacesBase) {
+        // A full hook replacement drops the workspace on this attempt and every tool refresh.
+        reportInputs.injectedWorkspaceFiles = [];
+        systemPromptReport.injectedWorkspaceFiles = [];
+        delete reportInputs.bootstrapTruncation;
+        delete systemPromptReport.bootstrapTruncation;
+      }
+    },
+    recordPublishedSystemPrompt: (prompt: string) => {
+      // Hooks and session pins can replace the rendered text without changing any tool schemas.
+      const published = prompt.trim();
+      if (published !== reportInputs.systemPrompt) {
+        reportInputs.systemPrompt = published;
+        Object.assign(
+          systemPromptReport,
+          measureSystemPromptText(published, reportInputs.skillsPrompt),
+        );
+      }
     },
     get runtimeContextFragments(): RuntimeContextFragment[] {
-      const fragments = [
+      const cacheReadFork =
+        attempt.sessionForkRequest?.cachedReply === true ||
+        attempt.sessionForkRequest?.cachePrewarm === true;
+      const fragments: RuntimeContextFragment[] =
+        currentTurnEnvironment && !cacheReadFork
+          ? [{ kind: "runtime-instruction", text: currentTurnEnvironment }]
+          : [];
+      fragments.push(
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
           messageToolAvailable: params.capabilityToolNames.has("message"),
@@ -511,7 +548,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
-      ];
+      );
       const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
       if (participationCeiling) {
         fragments.push({
@@ -581,27 +618,27 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const permissionNotice = permissionChanged
           ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
           : undefined;
-        const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
+        const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
           }
           assertPreparationCurrent();
           currentWatchedSessions = refreshedWatchedSessions;
+          currentTurnEnvironment = nextSystemPrompt.turnEnvironment;
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
           const composed = transforms.reduce(
             (prompt, transform) => transform(prompt),
             nextSystemPrompt.systemPrompt,
           );
-          const systemPrompt =
-            permissionNotice && !separateNotice ? `${composed}\n\n${permissionNotice}` : composed;
+          const systemPrompt = permissionNotice ? `${composed}\n\n${permissionNotice}` : composed;
+          reportInputs.systemPrompt = systemPrompt.trim();
+          reportInputs.skillsPrompt = nextSystemPrompt.skillsPrompt;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({
               ...reportInputs,
               generatedAt: Date.now(),
-              systemPrompt,
-              skillsPrompt: nextSystemPrompt.skillsPrompt,
               tools,
               catalogEntries,
             }),

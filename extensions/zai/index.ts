@@ -103,9 +103,16 @@ function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): Stre
     const thinkingLevel =
       selectedReasoning ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
+    // The direct transport treats missing reasoning as disabled. A binary on default needs
+    // the same option as explicit on. Scalar levels are encoded by the wrapper instead.
+    const forwarded =
+      selectedReasoning ??
+      (thinkingLevel === "low" && !resolveZaiReasoningEffort(model.id, thinkingLevel)
+        ? thinkingLevel
+        : undefined);
     const nextOptions =
-      options?.reasoning === undefined && selectedReasoning && selectedReasoning !== "adaptive"
-        ? { ...options, reasoning: selectedReasoning }
+      options?.reasoning === undefined && forwarded && forwarded !== "adaptive"
+        ? { ...options, reasoning: forwarded }
         : options;
     return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
       model,

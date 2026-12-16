@@ -462,7 +462,6 @@ function* createOpenClawToolsSteps(
       })
     : null;
   const transcriptsTool = resolveTranscriptsTool(resolvedConfig, sessionAgentId, options);
-  const githubSettingsOffered = options?.listingClientCaps?.includes("ui-agent-github-settings");
   const sessionsSpawnToolOptions = {
     ...options,
     assertActive: options?.assertInvocationCurrent,
@@ -529,7 +528,8 @@ function* createOpenClawToolsSteps(
           createScreenTool({
             agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
             agentId: sessionAgentId,
-            githubIdentitySettingsAvailable: githubSettingsOffered,
+            githubIdentitySettingsAvailable:
+              options?.clientCaps?.includes("ui-agent-github-settings") === true,
           }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, merge, onSettled, Show } from "solid-js";
+import { createMemo, createProjection, merge, onSettled, Show } from "solid-js";
 import { serializeSidebarEntry } from "../../../app-navigation.ts";
 import { isNativeLocalGateway } from "../../../app/native-editor-locality.runtime.ts";
 import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-session-parent.ts";
@@ -176,7 +176,14 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     };
   });
   const header = createHeaderMenuPresentation(() => inputs.menuProps.readPresentationActions?.());
-  const props = merge(() => inputs.menuProps, panePresentation, header.props);
+  const props = createProjection(
+    () => ({ ...inputs.menuProps, ...panePresentation(), ...header.props() }),
+    null,
+    { key: "id" },
+  );
+  const bubbleTargetKey = createMemo(
+    () => inputs.menuProps.session.target?.key ?? props.session.target?.key,
+  );
   const controls = inputs.controls;
   const presented = () => inputs.presented;
   const onAction = (action: HeaderMenuAction) => {
@@ -341,12 +348,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
             class: "session-menu__item",
             labelClass: "session-menu__text",
             type: "checkbox" as const,
-            checked: isChatBubbleMode(
-              props.settings,
-              inputs.menuProps.session.target?.key ?? props.session.target?.key ?? "",
-              true,
-              props.mainKey,
-            ),
+            checked: isChatBubbleMode(props.settings, bubbleTargetKey() ?? "", true, props.mainKey),
             disabled: props.onboarding,
             attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
             closeOnSelect: false,
@@ -653,7 +655,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         return;
       }
       const setting = value.slice("view:".length);
-      const targetKey = inputs.menuProps.session.target?.key ?? props.session.target?.key;
+      const targetKey = bubbleTargetKey();
       const option = VIEW_SETTINGS.find(([id]) => id === setting);
       if (option) {
         props.onSettingsChange({ [option[1]]: !(props.settings[option[1]] ?? option[4]) });

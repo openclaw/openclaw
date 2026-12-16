@@ -9,6 +9,7 @@ import {
 import { formatSlackFileReferenceList } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import {
+  formatSlackForwardedMessage,
   hasSlackTableBlock,
   isSlackUnfurlAttachment,
   resolveSlackBlocksText,
@@ -57,8 +58,10 @@ function resolveSlackAttachmentFallbackText(
     return undefined;
   }
 
-  const parts: string[] = [];
+  const result: string[] = [];
   for (const attachment of attachments) {
+    const forwarded = attachment.is_share === true;
+    const parts: string[] = forwarded ? [] : result;
     const excludeTableBlocks = isSlackUnfurlAttachment(attachment);
     const fallbackBlocks = (blocks: unknown[] | undefined) =>
       excludeTableBlocks ? blocks?.filter((block) => !hasSlackTableBlock([block])) : blocks;
@@ -81,8 +84,11 @@ function resolveSlackAttachmentFallbackText(
     pushUniqueText(parts, resolveSlackBlocksText(fallbackBlocks(attachment.message_blocks))?.text, {
       preserveWhitespace: true,
     });
+    if (forwarded && parts.length > 0) {
+      result.push(formatSlackForwardedMessage(parts.join("\n"), attachment.author_name));
+    }
   }
-  return parts.length > 0 ? parts.join("\n") : undefined;
+  return result.length > 0 ? result.join("\n") : undefined;
 }
 
 function resolveSlackMessageText(
