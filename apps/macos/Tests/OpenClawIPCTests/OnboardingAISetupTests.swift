@@ -1021,7 +1021,7 @@ struct OnboardingAISetupTests {
             retryConfiguredGatewayProbe: { _ in }
         ))
         #expect(surface.labels.contains { $0.contains("Run a local model on your own computer") })
-        #expect(surface.labels.contains { $0.contains("Llama, LM Studio and Ollama") })
+        #expect(surface.labels.contains { $0.contains("Using Llama, LM Studio and Ollama") })
         await gateway.shutdown()
     }
 

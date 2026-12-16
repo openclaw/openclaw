@@ -536,7 +536,7 @@ struct OnboardingAISetupView: View {
             } else {
                 Text("OpenAI, Anthropic, OpenRouter and more")
             }
-        case .localModel: Text("Llama, LM Studio and Ollama")
+        case .localModel: Text("Using Llama, LM Studio and Ollama")
         case .found: Text(verbatim: row.candidate?.detail ?? "")
         }
     }
