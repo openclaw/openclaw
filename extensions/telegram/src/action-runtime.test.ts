@@ -625,7 +625,13 @@ describe("Telegram registered action authority and input contracts", () => {
     await updateTopicMetadata("456", 77, { name: "Paused" }, scope);
     await updateTopicMetadata("456", 78, { name: "Open" }, scope);
     cfg.channels!.telegram!.direct = { "456": { topics: { "77": { enabled: false } } } };
-    const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      assertCurrent: () => {},
+    };
     const page = await prepareTelegramThreadListing(input);
     expect(page.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
     await page.onRegistered?.();

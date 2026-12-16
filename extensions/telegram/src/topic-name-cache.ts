@@ -109,7 +109,9 @@ function isTopicEntry(value: unknown): value is TopicEntry {
       (Number.isSafeInteger(entry.observedAt) && entry.observedAt > 0)) &&
     (entry.name !== undefined ||
       entry.observedAt !== undefined ||
-      (entry.creatorUserId !== undefined && Number.isSafeInteger(entry.creatorUserId) && entry.creatorUserId > 0) ||
+      (entry.creatorUserId !== undefined &&
+        Number.isSafeInteger(entry.creatorUserId) &&
+        entry.creatorUserId > 0) ||
       typeof entry.iconCustomEmojiId === "string" ||
       typeof entry.closed === "boolean" ||
       typeof entry.hidden === "boolean") &&
@@ -260,12 +262,14 @@ export async function getTopicMetadata(
     await hydrateTopicStoreState(creators);
   }
   const creator = creators?.store.get(key);
-  const topic = observation || state.store.has(key)
-    ? await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation)
-    : undefined;
-  const entry = creator?.creatorUserId !== undefined
-    ? { updatedAt: creator.updatedAt, ...topic, creatorUserId: creator.creatorUserId }
-    : topic;
+  const topic =
+    observation || state.store.has(key)
+      ? await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation)
+      : undefined;
+  const entry =
+    creator?.creatorUserId !== undefined
+      ? { updatedAt: creator.updatedAt, ...topic, creatorUserId: creator.creatorUserId }
+      : topic;
   if (entry?.iconCustomEmojiId === "") {
     const { iconCustomEmojiId: _cleared, ...topic } = entry;
     return topic;
