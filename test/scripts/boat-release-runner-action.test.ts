@@ -1,13 +1,6 @@
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it } from "vitest";
-import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { expect, it } from "vitest";
 import * as workflow from "./ci-workflow.test-support.js";
 
-const roots: string[] = [];
-afterEach(() => cleanupTempDirs(roots));
 const action = workflow.readWorkflow(".github/actions/boat-release-runner/action.yml");
 const steps: workflow.WorkflowStep[] = action.runs.steps;
 const step = (name: string) => workflow.requiredWorkflowStep(steps, name);
@@ -19,37 +12,61 @@ const context = {
   steps: {
     provision: { outputs: { vm: "public-vm-receipt" } },
     vm_receipt: { outputs: {}, outcome: "success" as const },
+    runner_receipt: { outputs: {}, outcome: "success" as const },
     register: { outputs: { runner: "public-runner-receipt" } },
   },
 };
 
-it.skipIf(process.platform === "win32")(
-  "writes only the VM receipt with owner-only file permissions",
-  () => {
-    const root = mkdtempSync(join(tmpdir(), "boat-receipt-test-"));
-    roots.push(root);
-    const file = join(root, "vm.json");
-    const receipt = JSON.stringify({
-      leaseID: "cbx_owned",
-      id: "bx_owned",
-      createdAt: "2026-01-01",
-    });
-    const save = step("Save Boat VM cleanup receipt");
-    const result = workflow.runWorkflowShellScript(expectDefined(save.run, "VM receipt writer"), {
-      env: { ...process.env, BOAT_VM_RECEIPT: receipt, BOAT_VM_RECEIPT_PATH: file },
-    });
-    expect(result.status).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(receipt);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(`${result.stdout}${result.stderr}`).not.toContain(receipt);
-  },
-);
+it("keeps recovery separate from allocation and uses each token for its owner", () => {
+  const recover = step("Recover earlier Boat allocations");
+  expect(recover.if).toBe("inputs.operation == 'recover'");
+  expect(recover.env?.BOAT_WORKFLOW_TOKEN).toBe("${{ github.token }}");
+  expect(recover.env?.BOAT_RUNNER_GROUP).toBe("${{ inputs.runner-group }}");
+  expect(recover.env?.GH_TOKEN).toBe("${{ inputs.runner-token || steps.token.outputs.token }}");
+  expect(recover.run).toContain("scripts/boat-release-runner.mjs recover");
+  for (const name of ["Provision Boat VM", "Register ephemeral runner"]) {
+    expect(
+      workflow.evaluateWorkflow(`\${{ ${step(name).if} }}`, {
+        ...context,
+        inputs: { operation: "recover", role: "nightly" },
+      }),
+    ).toBe(false);
+  }
+});
+
+it("reuses the recovery token without another App request during allocation", () => {
+  const token = step("Create organization runner token");
+  expect(token.if).toBe("inputs.runner-token == ''");
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${token.if} }}`, {
+      ...context,
+      inputs: { ...context.inputs, "runner-token": "scoped-token" },
+    }),
+  ).toBe(false);
+  expect(action.outputs.token.value).toBe(
+    "${{ inputs.runner-token || steps.token.outputs.token }}",
+  );
+  expect(step("Register ephemeral runner").env?.GH_TOKEN).toBe(action.outputs.token.value);
+});
+
+it("authenticates artifact receipts on the hosted provisioner", () => {
+  for (const [name, kind] of [
+    ["Save Boat VM cleanup receipt", "vm"],
+    ["Save Actions runner cleanup receipt", "runner"],
+  ] as const) {
+    const save = step(name);
+    expect(save.run).toContain(`scripts/boat-release-runner.mjs seal-${kind}`);
+    expect(save.env?.BOAT_API_KEY).toBe("${{ inputs.api-key }}");
+    expect(save.env?.BOAT_RUNNER_ROLE).toBe("${{ inputs.role }}");
+  }
+});
 
 it("preserves available receipts after provisioning or registration fails", () => {
   const save = step("Save Boat VM cleanup receipt");
   const vm = step("Upload Boat VM cleanup receipt");
+  const saveRunner = step("Save Actions runner cleanup receipt");
   const runner = step("Upload Actions runner cleanup receipt");
-  for (const candidate of [save, vm, runner]) {
+  for (const candidate of [save, vm, saveRunner, runner]) {
     expect(workflow.evaluateWorkflow(`\${{ ${candidate.if} }}`, { ...context, failed: true })).toBe(
       true,
     );
@@ -70,12 +87,18 @@ it("preserves available receipts after provisioning or registration fails", () =
     }),
   ).toBe(false);
   expect(
-    workflow.evaluateWorkflow(`\${{ ${runner.if} }}`, {
+    workflow.evaluateWorkflow(`\${{ ${saveRunner.if} }}`, {
       ...context,
       steps: { ...context.steps, register: { outputs: { runner: "" } } },
     }),
   ).toBe(false);
-  for (const candidate of [save, runner]) {
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${runner.if} }}`, {
+      ...context,
+      steps: { ...context.steps, runner_receipt: { outputs: {}, outcome: "failure" } },
+    }),
+  ).toBe(false);
+  for (const candidate of [save, saveRunner]) {
     expect(
       workflow.evaluateWorkflow(`\${{ ${candidate.if} }}`, {
         ...context,
@@ -91,7 +114,9 @@ it("archives the VM before registration and scopes each artifact to its allocati
   const register = step("Register ephemeral runner");
   expect(steps.indexOf(step("Save Boat VM cleanup receipt"))).toBeLessThan(steps.indexOf(vm));
   expect(steps.indexOf(vm)).toBeLessThan(steps.indexOf(register));
-  expect(steps.indexOf(register)).toBeLessThan(steps.indexOf(runner));
+  const saveRunner = step("Save Actions runner cleanup receipt");
+  expect(steps.indexOf(register)).toBeLessThan(steps.indexOf(saveRunner));
+  expect(steps.indexOf(saveRunner)).toBeLessThan(steps.indexOf(runner));
   for (const [candidate, kind] of [
     [vm, "vm"],
     [runner, "runner"],
@@ -109,5 +134,4 @@ it("archives the VM before registration and scopes each artifact to its allocati
       );
     }
   }
-  expect(vm.with?.path).toBe(step("Save Boat VM cleanup receipt").env?.BOAT_VM_RECEIPT_PATH);
 });
