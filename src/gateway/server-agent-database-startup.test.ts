@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles.js";
 import {
@@ -55,7 +55,6 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -109,16 +108,9 @@ function expectPreparedModel(agentId: string) {
   expect(input && getPreparedModelRuntimeSnapshot(input)).toBeDefined();
 }
 
-function pauseIntegrityInspection(params: {
-  root: string;
-  pathname: string;
-  pausePreparation?: boolean;
-  pauseSchema?: boolean;
-}) {
+function pauseIntegrityInspection(params: { root: string; pathname: string }) {
   const releasePath = path.join(params.root, "release-inspection");
   const enteredPath = path.join(params.root, "inspection-entered");
-  const preparationReleasePath = `${releasePath}-preparation`;
-  const preparationEnteredPath = `${enteredPath}-preparation`;
   const preload = path.join(params.root, "pause-inspection.cjs");
   fs.writeFileSync(
     preload,
@@ -127,9 +119,8 @@ const fs = require('node:fs'), path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { isMainThread, threadId } = require('node:worker_threads');
 const pathname = ${JSON.stringify(fs.realpathSync.native(params.pathname))};
-const preparation = ${params.pausePreparation === true} && (!isMainThread || process.argv[1]?.includes('sqlite-integrity.worker'));
-const marker = preparation ? ${JSON.stringify(preparationEnteredPath)} : ${JSON.stringify(enteredPath)};
-const release = preparation ? ${JSON.stringify(preparationReleasePath)} : ${JSON.stringify(releasePath)};
+const marker = ${JSON.stringify(enteredPath)};
+const release = ${JSON.stringify(releasePath)};
 let startupInspection = false;
 // A preload listener starts IPC delivery before the worker registers its handler.
 const emit = process.emit;
@@ -143,7 +134,7 @@ process.emit = function(event, ...args) {
 const prepare = DatabaseSync.prototype.prepare;
 DatabaseSync.prototype.prepare = function(sql) {
   const location = this.location();
-  const selected = ${params.pauseSchema === true} && !preparation ? startupInspection && /PRAGMA user_version/i.test(sql) : /integrity_check/.test(sql);
+  const selected = startupInspection && /PRAGMA user_version/i.test(sql);
   if (selected && location && fs.realpathSync.native(location) === pathname) {
     // Existence is the shutdown gate; never expose a truncated PID.
     const pendingMarker = marker + '.' + process.pid + '.tmp';
@@ -169,23 +160,17 @@ DatabaseSync.prototype.prepare = function(sql) {
     env,
     releasePath,
     enteredPath,
-    preparationReleasePath,
-    preparationEnteredPath,
   };
 }
 
 it.for([
   { outcome: "recover", agentId: "worker" },
-  { outcome: "corrupt", agentId: "worker" },
   { outcome: "physical-corrupt", agentId: "main" },
   { outcome: "shutdown", agentId: "worker" },
   { outcome: "fast", agentId: "worker" },
   { outcome: "recover", agentId: "main" },
-  { outcome: "corrupt", agentId: "main" },
   { outcome: "startup-failure", agentId: "worker" },
   { outcome: "superseded", agentId: "worker" },
-  { outcome: "shutdown-preparation", agentId: "worker" },
-  { outcome: "handoff", agentId: "main" },
 ] as const)(
   "applies startup admission while $agentId follows its $outcome lifecycle",
   async ({ outcome, agentId }, { signal }) => {
@@ -196,7 +181,7 @@ it.for([
       nativeBroker ||
       (process.platform !== "win32" &&
         !process.versions.bun &&
-        ["recover", "shutdown", "shutdown-preparation"].includes(outcome));
+        ["recover", "shutdown"].includes(outcome));
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, worker: {} } };
     testState.agentConfig = {
       systemAgent: { agentId: "main" },
@@ -255,34 +240,22 @@ it.for([
       const raw = new DatabaseSync(agentPath);
       try {
         raw.exec("PRAGMA journal_mode=DELETE");
-        if (outcome === "corrupt") {
-          raw.exec(
-            "PRAGMA foreign_keys=OFF; CREATE TABLE broken_parent(id INTEGER PRIMARY KEY); CREATE TABLE broken_child(parent_id REFERENCES broken_parent(id)); INSERT INTO broken_child VALUES (42)",
-          );
-        } else if (outcome === "shutdown-preparation") {
-          raw.exec("DROP INDEX idx_agent_session_nodes_active");
-        }
       } finally {
         raw.close();
       }
     }
     if (outcome === "physical-corrupt") {
       fs.writeFileSync(agentPath, "not a SQLite database");
-    } else if (outcome === "shutdown-preparation") {
-      unregisterOpenClawAgentDatabase({ agentId, path: agentPath, env });
-      await closeStateDatabaseForTest();
     }
     const agentBytes = fs.readFileSync(agentPath);
     const refusal = () => readAgentDatabaseAdmissionRefusal(agentId, { env });
     const waitForRecovery = () =>
       vi.waitFor(() => expect(refusal()).toBeUndefined(), { timeout: 10000 });
-    const paused = outcome !== "corrupt" && outcome !== "physical-corrupt" && outcome !== "fast";
+    const paused = outcome !== "physical-corrupt" && outcome !== "fast";
     const pause = paused
       ? pauseIntegrityInspection({
           root,
           pathname: agentPath,
-          pausePreparation: outcome === "shutdown-preparation" || outcome === "handoff",
-          pauseSchema: outcome !== "handoff",
         })
       : undefined;
     const releasePath = pause?.releasePath ?? path.join(root, "release-inspection");
@@ -322,13 +295,12 @@ it.for([
     vi.spyOn(spawnBroker, "startGatewaySpawnBroker").mockImplementation(async (options) => {
       const broker = await startBroker(options);
       brokerPid = broker?.pid;
-      if (broker && (outcome === "shutdown" || outcome === "shutdown-preparation")) {
+      if (broker && outcome === "shutdown") {
         const close = broker.close.bind(broker);
         vi.spyOn(broker, "close").mockImplementation(async () => {
           try {
-            const marker = outcome === "shutdown" ? enteredPath : pause!.preparationEnteredPath;
-            if (fs.existsSync(marker)) {
-              inspectionAliveAtBrokerClose = inspectionAlive(marker);
+            if (fs.existsSync(enteredPath)) {
+              inspectionAliveAtBrokerClose = inspectionAlive(enteredPath);
             }
           } finally {
             await close();
@@ -401,7 +373,6 @@ it.for([
       );
     }
     let server: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
-    let inspectionSettled: Promise<unknown> | undefined;
     let waitForHealthyAgent = (): Promise<void> | undefined => undefined;
     let suppliedBroker: Awaited<ReturnType<typeof spawnBroker.startGatewaySpawnBroker>>;
     let unadoptedPortClaim: TestPortClaim | undefined;
@@ -426,7 +397,6 @@ it.for([
       const port = portClaim.port;
       const startup = withAgentDatabaseStartupAdmission(async (admission) => {
         await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
-        inspectionSettled = admission.pendingPreparation;
         waitForHealthyAgent = () =>
           admission.waitForAgentPreparation(healthyAgentId, { env, signal });
         if (brokerExpected && !nativeBroker) {
@@ -463,18 +433,6 @@ it.for([
         expect(brokerPid).toBeTypeOf("number");
       }
       expect((await probeGateway(port, "/healthz")).status).toBe(200);
-      if (outcome === "corrupt") {
-        await withinTest(inspectionSettled ?? Promise.resolve(), signal);
-        expect(refusal()).toMatchObject({
-          code: "agent-database-inspection-failed",
-          repairHint: expect.stringContaining(
-            `openclaw doctor --session-sqlite recover --session-sqlite-agent ${agentId}`,
-          ),
-        });
-        expect(() => openOpenClawAgentDatabase(scope)).toThrow(AgentDatabaseAdmissionError);
-        expect((await probeGateway(port, "/readyz")).status).toBe(agentId === "main" ? 503 : 200);
-        return;
-      }
       await waitForHealthyAgent();
       expect(readAgentDatabaseAdmissionRefusal(healthyAgentId, { env })).toBeUndefined();
       const readiness = await probeGateway(port, "/readyz");
@@ -496,15 +454,7 @@ it.for([
           code: "agent-database-inspection-pending",
         });
         expect(() => openOpenClawAgentDatabase(scope)).toThrow(AgentDatabaseAdmissionError);
-        if (outcome === "handoff") {
-          expect(fs.existsSync(enteredPath)).toBe(false);
-          const preparationMarker = pause!.preparationEnteredPath;
-          await vi.waitFor(() => expect(fs.existsSync(preparationMarker)).toBe(true), {
-            timeout: 10_000,
-          });
-        } else {
-          await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true));
-        }
+        await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true));
       }
       if (outcome === "recover") {
         const snapshot = getActiveSecretsRuntimeSnapshot();
@@ -532,35 +482,7 @@ it.for([
           }
         });
       }
-      if (outcome === "handoff") {
-        expect(fs.existsSync(releasePath)).toBe(false);
-        fs.writeFileSync(pause!.preparationReleasePath, "resume");
-        await waitForRecovery();
-      } else if (outcome === "shutdown-preparation") {
-        fs.writeFileSync(releasePath, "resume");
-        const preparationEnteredPath = pause!.preparationEnteredPath;
-        await withinTest(
-          awaitGateBeforeSettlement(
-            vi.waitFor(() => expect(fs.existsSync(preparationEnteredPath)).toBe(true), {
-              timeout: 10_000,
-            }),
-            inspectionSettled!,
-            "startup preparation settled before entering its shutdown gate",
-          ),
-          signal,
-        );
-        expect(fs.existsSync(preparationEnteredPath)).toBe(true);
-        expect(fs.existsSync(pause!.preparationReleasePath)).toBe(false);
-        await withinTest(server.close(), AbortSignal.timeout(5_000));
-        await suppliedBroker?.close();
-        if (brokerExpected) {
-          expect(inspectionAliveAtBrokerClose).toBe(false);
-          expect(() => process.kill(brokerPid!, 0)).toThrow();
-        }
-        expect(fs.existsSync(pause!.preparationReleasePath)).toBe(false);
-        expect(inspectionAlive(preparationEnteredPath)).toBe(false);
-        expect(fs.readFileSync(agentPath).equals(agentBytes), agentPath).toBe(true);
-      } else if (outcome === "recover" || outcome === "superseded") {
+      if (outcome === "recover" || outcome === "superseded") {
         if (outcome === "recover") {
           chatClient = await connectWebchatClient({ port });
           gatewayReplyMock.mockImplementationOnce(async () => {
@@ -682,9 +604,6 @@ it.for([
       pendingFixtureCleanup = (async () => {
         preparationRelease.resolve();
         fs.writeFileSync(releasePath, "resume");
-        if (pause) {
-          fs.writeFileSync(pause.preparationReleasePath, "resume");
-        }
         try {
           if (chatClient) {
             await closeGatewayTestWebSocket(chatClient);

@@ -10,8 +10,8 @@ import {
   resolvePluginNpmGenerationProjectDir,
   resolvePluginNpmGenerationProjectDirPrefix,
   resolvePluginNpmProjectDir,
+  resolvePluginInstallDir,
 } from "./install-paths.js";
-import { resolvePluginInstallDir } from "./install.js";
 import {
   cleanupTrackedTempDirsAsync,
   makeTrackedTempDirAsync,

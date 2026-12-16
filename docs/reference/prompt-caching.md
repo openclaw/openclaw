@@ -87,7 +87,11 @@ the tool from the list:
   current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
-  capability refuses the call and names it. `ask_user` is listed on every turn
+  capability refuses the call and names it. Their definitions do not depend on
+  the requesting client: `show_widget` keeps the same guidance and `screen` keeps
+  `github_identity_settings` when a turn comes from a client without inline
+  widgets or GitHub settings, such as the TUI, and that turn's call is refused.
+  `ask_user` is listed on every turn
   too; a turn whose channel or client cannot take a question refuses the call and
   asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
@@ -522,8 +526,10 @@ reply plus the cache lifetime), the request gets the same bounded
 model switch gets: no model call, and nothing is compacted or rewritten. The
 Gateway logs `idle return view for`. The request's replies record the view as
 an idle handoff, and the session's later turns rebuild the same prefix from
-that record, so they read the cache again. The Control UI marks that turn with the
-number of earlier messages omitted. A warm return, a smaller prompt, a turn that
+that record, so they read the cache again. The Control UI marks that turn
+`Idle compacted`, with the prompt size before and after (for example
+`182.4k → 24.1k tokens`) when both replies report usage; the full transcript
+stays saved. A warm return, a smaller prompt, a turn that
 ended waiting on tools or subagents, an operator fork, and sessions keep-warm
 never pings (such as cron runs) keep the full history. `compaction.idle: false`
 or `compaction.enabled: false` stop new idle views; a view already open stays,
@@ -1025,6 +1031,10 @@ diagnostics:
 | `OPENCLAW_CACHE_TRACE_MESSAGES=0\|1` | Toggles full message payload capture |
 | `OPENCLAW_CACHE_TRACE_PROMPT=0\|1`   | Toggles prompt text capture          |
 | `OPENCLAW_CACHE_TRACE_SYSTEM=0\|1`   | Toggles system prompt capture        |
+
+Stream options omit internal tool-repeat state because its comparison keys contain
+tool arguments. These switches suppress the named payload fields; other diagnostic
+metadata can still contain content, so inspect traces before sharing them.
 
 ### What to inspect
 

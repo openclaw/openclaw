@@ -116,6 +116,30 @@ it.each([
   },
 );
 
+it.each([
+  { auth: { mode: "api_key" }, shared: false },
+  { auth: sharingAuth, shared: true },
+] as const)("handles caller compaction controls for $auth.mode", async ({ auth, shared }) => {
+  const contextManagement = [{ type: "compaction", compact_threshold: 12345 }];
+  const { options, payload } = await request(
+    { input: preserved().input },
+    { auth },
+    {
+      onPayload: async (raw) => ({
+        ...(raw as Record<string, unknown>),
+        context_management: structuredClone(contextManagement),
+      }),
+    },
+  );
+  expect(options).toMatchObject({ replayResponsesItemIds: !shared });
+  expect(payload).toMatchObject({ store: !shared });
+  if (shared) {
+    expect(payload).not.toHaveProperty("context_management");
+  } else {
+    expect(payload).toHaveProperty("context_management", contextManagement);
+  }
+});
+
 it.each([undefined, false])(
   "sends the session_id affinity header on SIWC requests unless the model states %s",
   async (configured) => {

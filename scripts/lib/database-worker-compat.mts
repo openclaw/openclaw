@@ -520,6 +520,7 @@ export function inspectDatabaseWorkerBoundaries(
         .map((file) => program.getSourceFile.gen(path.resolve(root, file))),
     );
   }
+  session.checkpoint?.("sources-prefetch");
   const sources = sourceFiles.map((file) => {
     const source = program.getSourceFile(path.resolve(root, file));
     if (!source) {

@@ -39,6 +39,17 @@ it.each([
     mime: "audio/wav",
     language: "fr",
     prompt: "Preserve the spelling of Lyon.",
+    expectedPrompt: "Preserve the spelling of Lyon.\nTranscription language: fr.",
+  },
+  {
+    method: "transcribeAudio",
+    baseUrl: `${origin}/`,
+    mime: "audio/wav",
+    model: "gemini-3-pro",
+    apiKey: "override",
+    language: "fr",
+    prompt: "",
+    expectedPrompt: "Transcribe the audio.\nTranscription language: fr.",
   },
 ] as const)("builds registered $method requests at '$baseUrl'", async (row) => {
   const { method, baseUrl, mime } = row;
@@ -79,6 +90,7 @@ it.each([
   if ("language" in row) {
     expect(parts?.[0]?.text).toContain(row.prompt);
     expect(parts?.[0]?.text).toMatch(/\bfr\b/u);
+    expect(parts?.[0]?.text).toBe(row.expectedPrompt);
   } else {
     expect(parts?.[0]?.text).toBe(
       method === "describeVideo" ? "Describe the video." : "Transcribe the audio.",

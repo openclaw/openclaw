@@ -2,10 +2,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
-import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
+import {
+  buildSessionEventContext,
+  prepareSessionEventInput,
+} from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
@@ -208,7 +212,7 @@ it.for(["current-writer", undefined] as const)(
         log: { warn },
       });
       const refusal =
-        "OperatorRefusalError: I did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+        "OperatorRefusalError: OpenClaw did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
       expect(warn).toHaveBeenCalledWith(
         `Skipped restart resume for ${target.sessionKey}: ${refusal} ${JSON.stringify({
           sessionId: "unavailable-source",
@@ -223,7 +227,7 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -701,14 +705,31 @@ it.each([
       if (mode === "revoked") {
         setUserProfileRole(person.profile.id, "reader");
       }
-      const resumed: Array<{ profileId?: string; scopes?: readonly string[] }> = [];
+      const resumed: Array<{ profileId?: string; scopes?: readonly string[]; sender?: string }> =
+        [];
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {
           const input = prepareSessionEventInput(text, options);
+          const ctx = buildSessionEventContext({
+            cfg,
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            text,
+            options,
+            occurrenceId: "restored-occurrence",
+            deliveryContext: {
+              channel: person.identity.channelId,
+              to: "channel:maintainers",
+              accountId: person.identity.accountId,
+            },
+            target: expectDefined(options.expectedTarget, "captured restart target"),
+            assertCurrent() {},
+          });
           resumed.push({
             profileId: input.operatorAuthority?.profileId,
             scopes: input.operatorAuthority?.scopes,
+            sender: ctx.SenderId,
           });
           return {
             id: "restored-input",
@@ -737,7 +758,7 @@ it.each([
               "run-failed-before-reply",
             ]);
             expect(report.ok && report.value?.content).toContain(
-              "I did not resume this run after the Gateway restarted.",
+              "OpenClaw did not resume this run after the Gateway restarted.",
             );
           }
         } else {
@@ -748,8 +769,18 @@ it.each([
                 mode === "own-session"
                   ? ["operator.sessions.write"]
                   : ["operator.read", "operator.write"],
+              sender: person.identity.senderId,
             },
           ]);
+          const senderDeny = resolveSenderToolPolicy({
+            config: {
+              tools: {
+                toolsBySender: { [`id:${person.identity.senderId}`]: { deny: ["exec"] } },
+              },
+            },
+            senderId: resumed[0]?.sender,
+          });
+          expect(senderDeny?.deny).toContain("exec");
         }
       } finally {
         enqueue.mockRestore();
