@@ -416,7 +416,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         const known = baseRows.get(key);
         if (!known) {
           if (!admittedParents.has(key) && admittedParents.size >= parentLimit) {
-            deferred.add(row.key);
+            if (!shown) {
+              deferred.add(row.key);
+            }
             break;
           }
           admittedParents.add(key);
@@ -439,7 +441,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     previousWorker = (key) =>
       connection && sessions.isConnectionScopeCurrent(connection) ? baseRows.get(key) : undefined;
     placed = stillShown;
-    const visible = held.filter((row) => !deferred.has(row.key) || placed.has(row.key));
+    const visible = held.filter((row) => !deferred.has(row.key));
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {
         lookup.controller.abort();

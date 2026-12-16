@@ -571,9 +571,10 @@ describe("sidebar session feedback", () => {
       key: child.key + i,
       spawnedBy: worker.key + i,
     }));
-    harness.publishList({ result: page([...first.sessions, ...rows.slice(0, 30)], 31) });
+    const initial = page([...first.sessions, ...rows.slice(0, 30)], 31);
+    harness.publishList({ result: initial });
     const direct = { key: "agent:main:direct", kind: "direct" as const };
-    list.mockResolvedValue(page([...rows, direct]));
+    list.mockResolvedValueOnce(initial).mockResolvedValue(page([...rows.slice(30), direct]));
     vi.useFakeTimers();
     const step = SIDEBAR_SESSION_PAGE_SIZE;
     for (let i = 0; i < rows.length; i += step) {
@@ -593,7 +594,7 @@ describe("sidebar session feedback", () => {
       }
     }
     expect(children()).toContain(rows.at(-1)!.key);
-    expect(list).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledTimes(2);
     expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false);
   });
 
