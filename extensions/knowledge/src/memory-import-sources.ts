@@ -209,13 +209,17 @@ export async function reconcileImportDates(
     );
     const text = normalize(item.text);
     const claim = digest(text);
-    const verbatim = item.text.trim() === learning.excerpt.trim();
+    const phrase =
+      result && learning.excerpt.includes(item.text.trim()) ? digest(item.text.trim()) : undefined;
     const matches = pending.filter((prior) => {
       if (prior.subject !== subject) {
         return false;
       }
+      if (prior.passage === phrase) {
+        return true;
+      }
       if (prior.passage === passage) {
-        return prior.claim === claim || (result && verbatim);
+        return prior.claim === claim;
       }
       return (
         prior.claim === claim &&
@@ -242,7 +246,7 @@ export async function reconcileImportDates(
     if (
       match &&
       matches.length === 1 &&
-      (result.status === "inserted" || match.passage === passage)
+      (result.status === "inserted" || match.passage === passage || match.passage === phrase)
     ) {
       pending.splice(pending.indexOf(match), 1);
     }

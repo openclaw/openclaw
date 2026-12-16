@@ -316,7 +316,7 @@ it.each([
   const event = { kind: "event", text, occurred_at: "2026-11-09" };
   expect(await submit([event])).toMatchObject({ completed: [], unresolvedDate: true });
   const corrected = { ...event, text: correction, occurred_at: date };
-  expect(await submit([corrected], correction)).toMatchObject({ completed: [note], saved: 1 });
+  expect(await submit([corrected])).toMatchObject({ completed: [note], saved: 1 });
   const { records } = await f.tool("knowledge_records", { kind: "claim" });
   expect(records).toHaveLength(1);
   expect((await f.detail(records[0].id)).occurredAt).toBe(date);
