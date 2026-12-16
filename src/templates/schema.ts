@@ -21,6 +21,9 @@ import {
 import {
   conflictsWithTemplatePath,
   isCanonicalClawHubPackageName,
+  hasFiveCronFields,
+  isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
   isExactSemVer,
   isPortableTemplateAvatar,
@@ -71,7 +74,7 @@ export function templateManifestWorkspaceConflictsWithPath(
 }
 
 const agentId = nonEmptyString.regex(
-  /^[a-z][a-z0-9_-]{0,63}$/,
+  TEMPLATE_ID_PATTERN,
   "Agent id must start with a lowercase letter and contain only lowercase letters, digits, underscores, or hyphens.",
 );
 const exactVersion = nonEmptyString.refine(
@@ -382,7 +385,9 @@ const stdioMcpServerSchema = z
   })
   .strict()
   .superRefine((server, ctx) => {
-    if (isTemplatePackageManagerArtifactPinned(server.command, server.args ?? []) === false) {
+    if (
+      isTemplatePackageManagerArtifactPinned(server.command, server.args ?? [], "read") === false
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["args"],
@@ -410,8 +415,7 @@ const remoteMcpServerSchema = z
   .strict()
   .superRefine((server, ctx) => {
     const url = new URL(server.url);
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    if (!isTemplateMcpEndpoint(url)) {
       ctx.addIssue({
         code: "custom",
         path: ["url"],
@@ -447,7 +451,7 @@ export const cronJobSchema = z
   })
   .strict()
   .superRefine((job, ctx) => {
-    if (job.schedule.cron.trim().split(/\s+/).length !== 5) {
+    if (!hasFiveCronFields(job.schedule.cron)) {
       ctx.addIssue({
         code: "custom",
         path: ["schedule", "cron"],
@@ -496,7 +500,7 @@ const manifestSchema = z
     plugins: z.array(dependencySchema).optional().default([]),
     mcpServers: z
       .record(
-        nonEmptyString.regex(/^[a-z][a-z0-9_-]{0,63}$/, "Invalid MCP server name."),
+        nonEmptyString.regex(TEMPLATE_ID_PATTERN, "Invalid MCP server name."),
         mcpServerSchema,
       )
       .optional()

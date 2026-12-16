@@ -283,11 +283,20 @@ extension OpenClawChatViewModel {
     /// True while replacing this model could move an attachment across chats.
     /// An attachment saved in its session's durable draft belongs to that draft instead.
     public var isAttachmentOwnerPinned: Bool {
+        self.hasUnsettledAttachments ||
+            (!self.attachments.isEmpty && self.composerDraftStorage.key != self.composerDraftKey)
+    }
+
+    private var hasUnsettledAttachments: Bool {
         self.composerDraftSync.moving ||
             attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
-            attachments.contains { composerDraftAttachmentPositions[$0.id] == nil }
+            attachments.contains { composerDraftStorage.positions[$0.id] == nil }
+    }
+
+    public var canCarryNewChatDraft: Bool {
+        self.isNewChatDraft && !self.hasUnsettledAttachments
     }
 
     func canCreateSessionForImmediateSwitch() -> Bool {

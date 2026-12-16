@@ -462,6 +462,7 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
                 archived: false,
                 includeGlobal: false,
                 spawnedBy: parentKey,
+                includeDerivedTitles: true,
                 offset: offset,
                 configuredAgentsOnly: true)
             let data = try await gateway.request(request, ifCurrentRoute: route)
@@ -833,6 +834,11 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     func loadSourceContext() async -> OpenClawChatSourceContext? {
         guard let route = await currentSessionMutationRoute() else { return nil }
         return await self.sourceResourceLoader?.loadContext(ifCurrentRoute: route)
+    }
+
+    func loadEmbedScriptsPermission() async -> Bool {
+        guard let route = await currentSessionMutationRoute() else { return false }
+        return await self.sourceResourceLoader?.loadEmbedScriptsPermission(ifCurrentRoute: route) ?? false
     }
 
     func loadSourceFavicon(host: String) async -> CGImage? {

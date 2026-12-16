@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -9,7 +10,7 @@ import { prepareCliMcpToolProjection } from "./prepare-mcp.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-it("uses the policy session's sandbox opt-out for an independent run session", async () => {
+it.each([true, false])("uses the CLI sandbox policy (opt out %s)", async (optOut) => {
   await withOpenClawTestState({ label: "mcp-policy-sandbox" }, async (state) => {
     const sessionKey = "agent:main:direct:execution";
     const policySessionKey = "agent:main:direct:requester";
@@ -20,11 +21,11 @@ it("uses the policy session's sandbox opt-out for an independent run session", a
     await replaceSessionEntry({ agentId: "main", sessionKey, env: state.env }, sessionEntry);
     await replaceSessionEntry(
       { agentId: "main", sessionKey: policySessionKey, env: state.env },
-      { sessionId: "requester", updatedAt: 1, sandboxMode: "off" },
+      { sessionId: "requester", updatedAt: 1, sandboxMode: optOut ? "off" : undefined },
     );
     const prepare = vi
       .spyOn(workspaceSandbox, "preparePluginHarnessWorkspace")
-      .mockRejectedValue(new Error("unexpected sandbox provisioning"));
+      .mockRejectedValue(new Error("sandbox requested"));
     const admission = prepareSystemAgentRunAdmission(cfg, "mcp-policy", "main", "mcp-test");
     using resources = new DisposableStack();
     try {
@@ -38,7 +39,7 @@ it("uses the policy session's sandbox opt-out for an independent run session", a
         sessionFacts: undefined,
         reusable: true,
       });
-      const result = await prepareCliMcpToolProjection(
+      const projection = prepareCliMcpToolProjection(
         {
           provider: "claude-cli",
           model: "claude-sonnet-4-6",
@@ -60,15 +61,22 @@ it("uses the policy session's sandbox opt-out for an independent run session", a
           policySessionKey,
           policyAgentId: "main",
           resources,
-          defaultMediatedToolNames: ["read"],
+          defaultMediatedToolNames: optOut ? ["read"] : undefined,
+          runtimeToolsAllowPolicy: optOut
+            ? undefined
+            : intersectSessionEventToolsAllow(["r*"], ["*ead"]),
           scope: { cfg },
           forGrant: async () => ({}),
           resolvePolicyTools: resolveTools,
           resolveScopedTools: resolveTools,
         },
       );
-      expect(result.preparedSandbox).toBeUndefined();
-      expect(prepare).not.toHaveBeenCalled();
+      if (optOut) {
+        expect((await projection).preparedSandbox).toBeUndefined();
+        expect(prepare).not.toHaveBeenCalled();
+      } else {
+        await expect(projection).rejects.toThrow("sandbox requested");
+      }
     } finally {
       admission.close();
     }

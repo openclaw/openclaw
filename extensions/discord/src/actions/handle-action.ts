@@ -171,14 +171,10 @@ async function dispatchDiscordMessageAction(
   const resolveChannelId = () => resolveDiscordChannelId(readTarget());
 
   if (action === "send" || action === "upload-file") {
-    const target = readTarget(["to", "target"]);
-    const to =
-      action === "send"
-        ? resolveDiscordAttachedOutboundTarget({
-            to: target,
-            threadId: readStringParam(params, "threadId"),
-          })
-        : target;
+    const to = resolveDiscordAttachedOutboundTarget({
+      to: readTarget(["to", "target"]),
+      threadId: readStringParam(params, "threadId"),
+    });
     const asVoice = action === "send" ? readBooleanParam(params, "asVoice") === true : undefined;
     const [firstMediaKey, lastMediaKey] =
       action === "send" ? (["media", "filePath"] as const) : (["filePath", "media"] as const);
@@ -382,7 +378,10 @@ async function dispatchDiscordMessageAction(
   }
 
   if (action === "sticker") {
-    const to = readStringParam(params, "to", { required: true });
+    const to = resolveDiscordAttachedOutboundTarget({
+      to: readTarget(["to", "target"]),
+      threadId: readStringParam(params, "threadId"),
+    });
     const stickerIds =
       readStringArrayParam(params, "stickerId", {
         required: true,

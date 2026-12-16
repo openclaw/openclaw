@@ -161,6 +161,20 @@ describe("ManagedWorktreeService", () => {
     await expect(fs.stat(created.path)).resolves.toBeDefined();
   });
 
+  it("materializes plain Git checkouts with parallel checkout workers", async () => {
+    const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    const created = await service.create({ repoRoot: repo, name: "parallel-checkout" });
+
+    const checkouts = commandSpy.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv[0] === "git" && argv.includes("read-tree") && argv.includes("-u"));
+    expect(checkouts).toHaveLength(1);
+    const configIndex = checkouts[0]!.indexOf("checkout.workers=0");
+    expect(checkouts[0]![configIndex - 1]).toBe("-c");
+    expect(configIndex).toBeLessThan(checkouts[0]!.indexOf("read-tree"));
+    expect(await git(created.path, "status", "--porcelain")).toBe("");
+  });
+
   it.skipIf(process.platform !== "linux").each(["ls-remote", "fetch"] as const)(
     "recovers after %s times out with a transport child still running",
     async (operation) => {
@@ -367,9 +381,11 @@ exec git-upload-pack "$1"
       expect(await git(repo, "worktree", "list", "--porcelain")).toBe(before);
       expect(await git(repo, "branch", "--list", `openclaw/${name}`)).toBe("");
       expect(await service.list()).toEqual([]);
-      await expect(fs.readdir(path.join(env.OPENCLAW_STATE_DIR!, "worktrees"))).resolves.toEqual(
-        [],
-      );
+      await expect(
+        fs.readdir(path.join(env.OPENCLAW_STATE_DIR!, "worktrees")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     },
   );
 
@@ -922,6 +938,12 @@ exec git-upload-pack "$1"
       protectionReasons: {},
       orphansRetired: 0,
       retiredCheckoutPaths: [],
+      retiredCheckoutBacklog: {
+        directories: 0,
+        directoriesComplete: true,
+        bytes: 0,
+        bytesComplete: true,
+      },
       limitsSatisfied: true,
     };
     async function fixture(name: string, repoRoot = repo) {

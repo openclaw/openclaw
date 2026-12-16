@@ -322,6 +322,18 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertNil(middle.value)
     }
 
+    func testFirstSendKeepsTheSameReplyFollowingModeAsLaterSends() {
+        let reader = ChatReadingPosition()
+        let first = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1)
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 2)
+        for messages in [[first], [first, next]] {
+            reader.turnSent(in: messages, keyboardUp: true)
+            XCTAssertEqual(reader.mode, .latest)
+            reader.turnSent(in: messages, keyboardUp: false)
+            XCTAssertEqual(reader.mode, messages.last.map { .turn($0.presentationID) })
+        }
+    }
+
     func testAlreadyLoadedChatAnchorsTheFirstSend() async throws {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))

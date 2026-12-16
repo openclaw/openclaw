@@ -1,0 +1,200 @@
+import { assert, beforeAll, expect, it, vi } from "vitest";
+import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
+import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
+import {
+  registerProviderPlugins,
+  requireRegisteredProvider,
+} from "../../src/test-utils/plugin-registration.js";
+import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
+
+const profileId = "openclaw/google-gemini-4-argon";
+const studio = "https://generativelanguage.googleapis.com/v1beta";
+
+async function loadArgon() {
+  const providers = await registerProviderPlugins(await loadBundledProviderPlugin("google"));
+  const google = requireRegisteredProvider(providers, "google");
+  const modelId = google.normalizeModelId?.({ provider: google.id, modelId: "gemini-4" });
+  assert(modelId === "gemini-4-argon");
+  const result = await runProviderStaticCatalog({ provider: google });
+  assert(result && "providers" in result);
+  const catalog = result.providers.google;
+  assert(catalog?.api === "google-generative-ai");
+  const row = catalog.models.find(({ id }) => id === modelId);
+  assert(row);
+  const route = { provider: google.id, modelId };
+  const model = {
+    ...row,
+    provider: google.id,
+    api: catalog.api,
+    baseUrl: catalog.baseUrl,
+    input: resolveProviderModelInput(row),
+  };
+  const preparedModelProfile = prepareCandidateModelProfile({
+    ...route,
+    wireModelId: row.id,
+    runtime: "openclaw",
+  });
+  const query = {
+    provider: google.id,
+    model: modelId,
+    agentRuntime: "openclaw",
+    providerPolicySource: { providers: [{ provider: google }] },
+    preparedModelProfile,
+  };
+  return { google, route, model, query };
+}
+
+let argon: Awaited<ReturnType<typeof loadArgon>>;
+beforeAll(async () => {
+  argon = await loadArgon();
+});
+
+it("binds only canonical embedded Google Argon after alias normalization", () => {
+  const { resolved } = argon.query.preparedModelProfile.modelProfile;
+  expect(resolved.profileId).toBe(profileId);
+  expect(resolved.selection.source).toBe("model");
+  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual(["openclaw/base", profileId]);
+  expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "medium" });
+  expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+    profileId,
+    packIdentity: "openclaw/built-in",
+    inherited: false,
+  });
+  const candidate = { ...argon.route, wireModelId: argon.model.id, runtime: "openclaw" };
+  for (const other of [
+    { ...candidate, modelId: "gemini-4-argon-preview" },
+    { ...candidate, provider: "google-vertex" },
+    { ...candidate, provider: "google-gemini-cli" },
+    { ...candidate, runtime: "google-gemini-cli" },
+  ]) {
+    const { resolved: sibling } = prepareCandidateModelProfile(other).modelProfile;
+    expect(sibling.profileId).toBe("openclaw/base");
+  }
+});
+
+it("preserves Google's decline, stale candidate and catalog precedence paths", () => {
+  const { query, route, model } = argon;
+  const input = { ...query, cfg: {}, catalog: [model] };
+  const medium = { requestedLevel: "medium", level: "medium", supported: true };
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile: undefined })).toEqual(medium);
+  const alternate = prepareThinkingProfileFixture({
+    ...route,
+    wireModelId: model.id,
+    level: "high",
+  });
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toEqual(medium);
+  for (const [change, level] of [
+    [{ id: "proxy/other-argon" }, "medium"],
+    [{ params: { canonicalModelId: "other-model" } }, "medium"],
+    [{ reasoning: false }, "off"],
+    [{ reasoning: undefined }, "off"],
+    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
+  ] as const) {
+    const catalogResolver = () => ({ ...model, ...change });
+    expect(resolveThinkingSelection({ ...input, catalogResolver })).toEqual({
+      requestedLevel: level,
+      level,
+      supported: true,
+    });
+  }
+});
+
+it.each(["google-interactions", "google-generative-ai"] as const)(
+  "serializes the selected Argon default and explicit controls through %s",
+  async (api) => {
+    const { google, model, route, query } = argon;
+    const interactions = api === "google-interactions";
+    const cfg: OpenClawConfig = interactions
+      ? {}
+      : { models: { providers: { google: { api, baseUrl: studio, models: [] } } } };
+    const normalized = google.normalizeResolvedModel?.({ ...route, model, config: cfg });
+    assert(normalized);
+    expect(normalized).toMatchObject({ api, baseUrl: studio, id: "gemini-4-argon" });
+    const streamFn = google.createStreamFn?.({ ...route, model: normalized });
+    assert(streamFn);
+    const sse = interactions
+      ? 'data: {"event_type":"step.delta","delta":{"type":"text","text":"ok"}}\n\ndata: {"event_type":"interaction.completed"}\n\n'
+      : 'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\ndata: [DONE]\n\n';
+    using fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+    });
+    for (const [requested, configured, expected] of [
+      [undefined, undefined, "medium"],
+      [undefined, "high", "high"],
+      ["off", "high", "off"],
+    ] as const) {
+      const config = configured
+        ? { ...cfg, agents: { defaults: { thinkingDefault: configured } } }
+        : cfg;
+      const selected = resolveThinkingSelection({
+        ...query,
+        cfg: config,
+        catalog: [normalized],
+        level: requested,
+      });
+      expect(selected).toEqual({
+        level: expected,
+        requestedLevel: expected,
+        supported: true,
+        ...(expected === "medium" ? { requestedProfileDefault: true } : {}),
+      });
+      const thinkingLevel = selected.level;
+      assert(thinkingLevel === expected);
+      expect(
+        resolveInitialThinkLevel({
+          ...route,
+          config,
+          requested,
+          model: normalized,
+          agentRuntime: query.agentRuntime,
+          preparedModelProfile: query.preparedModelProfile,
+        }),
+      ).toBe(thinkingLevel);
+      const wrapped = google.wrapStreamFn?.({
+        ...route,
+        model: normalized,
+        streamFn,
+        thinkingLevel,
+      });
+      assert(wrapped);
+      const stream = await wrapped(
+        normalized,
+        { messages: [{ role: "user", content: "Reply ok.", timestamp: 1 }] },
+        { apiKey: "synthetic-key", reasoning: thinkingLevel },
+      );
+      const result = await stream.result();
+      expect(result.stopReason, result.errorMessage).toBe("stop");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [url, init] = fetch.mock.calls[0]!;
+      const request = new Request(url, init);
+      fetch.mockClear();
+      const endpoint = interactions
+        ? "/interactions?alt=sse"
+        : "/models/gemini-4-argon:streamGenerateContent?alt=sse";
+      expect(request.url).toBe(studio + endpoint);
+      expect(request.headers.has("x-goog-api-key")).toBe(true);
+      expect(request.headers.has("authorization")).toBe(false);
+      const body: unknown = await request.json();
+      if (interactions) {
+        expect(body).toHaveProperty("model", "gemini-4-argon");
+        expect(body).toHaveProperty("generation_config", {
+          thinking_level: expected === "off" ? "low" : expected,
+          thinking_summaries: expected === "off" ? "none" : "auto",
+        });
+      } else {
+        expect(body).toHaveProperty(
+          "generationConfig.thinkingConfig",
+          expected === "off"
+            ? { thinkingLevel: "LOW" }
+            : { includeThoughts: true, thinkingLevel: expected.toUpperCase() },
+        );
+      }
+    }
+  },
+);

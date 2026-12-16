@@ -2693,7 +2693,7 @@ private fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
 ) {
-  val tools = item.tools
+  val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
@@ -2782,9 +2782,10 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        (if (showAll) tools else tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEachIndexed { index, tool ->
-          val toolKey = item.toolKeys[index]
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 } ?: item.liveTools[toolKey]?.presentationId ?: toolKey
+        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
+          val tool = entry.activity
+          val toolKey = entry.identity
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
             ToolActivityItem(
               tool = tool,
@@ -2829,7 +2830,7 @@ private fun ToolActivityDisclosure(
 private fun ToolActivityItem(
   tool: ChatToolActivity,
   live: ChatPendingToolCall?,
-  saveableKey: String,
+  saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)

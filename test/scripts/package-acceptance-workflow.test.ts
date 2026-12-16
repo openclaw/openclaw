@@ -42,6 +42,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowExpression,
   evaluateWorkflowRunner,
+  runWorkflowCommand,
   runWorkflowShellScript,
   testNodeExecPath,
 } from "./ci-workflow.test-support.js";
@@ -1278,6 +1279,7 @@ describe("frozen admission workflow barriers", () => {
   );
 
   it.each([
+    { groups: 4, scenarios: "base", admitted: true },
     { groups: 256, scenarios: "base", admitted: true },
     { groups: 64, scenarios: "base ".repeat(800).trim(), admitted: false },
   ])(
@@ -1310,10 +1312,29 @@ describe("frozen admission workflow barriers", () => {
       const plan = f.selection();
       expect(plan.docker).toHaveLength(groups);
       expect(plan.explicitConsumers).toEqual([]);
+      const shellCalls = join(f.root, "contract-shell-calls");
+      const shellBin = join(f.root, "contract-shell-bin");
+      mkdirSync(shellBin);
+      const bash = execFileSync("/bin/sh", ["-c", "command -v bash"], {
+        encoding: "utf8",
+      }).trim();
+      writeExecutable(
+        join(shellBin, "bash"),
+        `#!/bin/sh
+case "$4" in
+  *openclaw_resolve_frozen_upgrade_survivor_capabilities*) printf 'upgrade-survivor\\n' >> ${shellEscape(shellCalls)} ;;
+esac
+exec ${shellEscape(bash)} "$@"
+`,
+      );
+      f.env.PATH = `${shellBin}:${f.env.PATH}`;
+      const evaluationStartedAt = performance.now();
       const result = f.run("Admit frozen source contracts", {}, "printf 'producer-ran\\n'", {
         timeout: 360_000,
       });
+      const evaluationMs = performance.now() - evaluationStartedAt;
       expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
+      const resolutions = readFileSync(shellCalls, "utf8").trim().split("\n");
       const bytes = readFileSync(join(f.root, "frozen-admission.json"));
       if (admitted) {
         expect(bytes.length).toBeLessThanOrEqual(262_144);
@@ -1342,6 +1363,10 @@ describe("frozen admission workflow barriers", () => {
         expect(result.stdout).toBe("");
       }
       expect(existsSync(join(f.root, "forbidden"))).toBe(false);
+      console.info(
+        JSON.stringify({ groups, admitted, evaluationMs, resolutions: resolutions.length }),
+      );
+      expect(resolutions).toEqual(["upgrade-survivor"]);
     },
   );
 
@@ -1432,6 +1457,16 @@ describe("frozen admission workflow barriers", () => {
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
     expect(children).toHaveLength(3);
+    expect(children[1]).toMatchObject({
+      contracts: [
+        {
+          files: expect.arrayContaining([
+            { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/assertions.mjs" },
+            { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs" },
+          ]),
+        },
+      ],
+    });
     const extra = "scripts/e2e/lib/codex-install-utils.mjs";
     for (const [index, child] of children.entries()) {
       const toolingPaths = child.sources.tooling.map(({ path }) => path);
@@ -3005,10 +3040,9 @@ ${functions}
     events: () => readFileSync(eventsPath, "utf8").trim().split("\n"),
     outputs,
     summary: () => readFileSync(join(root, "summary"), "utf8"),
-    run: (step: WorkflowStep, env: NodeJS.ProcessEnv = {}) =>
-      spawnSync("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
+    run: (step: WorkflowStep, env: NodeJS.ProcessEnv = {}) => {
+      const result = runWorkflowCommand("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
         cwd: root,
-        encoding: "utf8",
         timeout: 10_000,
         env: {
           PATH: process.env.PATH,
@@ -3057,7 +3091,14 @@ ${functions}
           ...overrides,
           ...env,
         },
-      }),
+      });
+      if (result.status === null) {
+        throw new Error(
+          `Release publish fixture terminated by signal ${result.signal ?? "unknown"}\n${result.stdout}${result.stderr}`,
+        );
+      }
+      return result;
+    },
   };
 }
 
@@ -3649,6 +3690,9 @@ exit 2
 `,
   );
   writeExecutable(sleepPath, "#!/bin/sh\nexit 0\n");
+  if (existsSync("/usr/bin/shasum")) {
+    writeExecutable(resolve(workdir, "sha256sum"), '#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n');
+  }
   const result = runBash(
     script
       .replaceAll(
@@ -3671,7 +3715,8 @@ exit 2
     calls.push({ args: fields.slice(cursor, cursor + argc), childWorkflowRef, dispatchRunName });
     cursor += argc;
   }
-  return { calls, result };
+  const summary = readOptionalText(env.GITHUB_STEP_SUMMARY);
+  return { calls, result, summary };
 }
 
 function fullReleaseChild(kind: string) {
@@ -6229,6 +6274,16 @@ esac
     expect(result.status, name).toBe(1);
     expect(result.stderr).toContain("Publication requires authenticated P admission");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reports a terminated release fixture with its signal and output",
+    () => {
+      const fixture = createReleasePublishFixture();
+      expect(() => fixture.run({ run: 'printf "fixture-ready\\n"; kill -TERM "$$"' })).toThrow(
+        /signal SIGTERM[\s\S]*fixture-ready/u,
+      );
+    },
+  );
 
   it.each([
     {
@@ -9429,6 +9484,33 @@ test "$package_manager" = "pnpm@12.1.0"
     },
   );
 
+  it.each([
+    ["artifact-docker", "[]", "no exact match observed"],
+    ["plugin-prerelease", "[101,102]", "multiple matches: [101,102]"],
+  ])("records unresolved %s dispatch without reposting", (kind, matches, outcome) => {
+    const child = fullReleaseChild(kind);
+    const { calls, result, summary } = runFullReleaseChildDispatch(child, {
+      MOCK_GH_DISPATCH_ERROR: "HTTP 500: Failed to run workflow dispatch",
+      MOCK_GH_MATCHES: matches,
+    });
+    expect(result.status).toBe(1);
+    expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
+    expect(summary).toContain(`full-release-validation-77-2${child.nonceSuffix}`);
+    const dispatch = calls.find(({ args }) => args[0] === "workflow")!;
+    const request = [
+      "openclaw/openclaw",
+      child.workflow,
+      dispatch.childWorkflowRef,
+      "a".repeat(40),
+      ...dispatch.args.slice(5),
+    ];
+    const digest = createHash("sha256")
+      .update(request.join("\0") + "\0")
+      .digest("hex");
+    expect(summary).toContain(`request SHA256: \`${digest}\``);
+    expect(summary).toContain(outcome);
+  });
+
   it("recovers one ambiguous dispatch by exact name without reposting", () => {
     const { calls, result } = runFullReleaseChildDispatch(FULL_RELEASE_CHILD_DISPATCHES[0], {
       MOCK_GH_DISPATCH_ERROR: "HTTP 500: Failed to run workflow dispatch",
@@ -9498,7 +9580,7 @@ test "$package_manager" = "pnpm@12.1.0"
       "release_execution_plan",
     ];
     expect(decision.uses).toBe(
-      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58",
+      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b",
     );
     expect(drain.uses).toBe(decision.uses);
     expect(decision.with?.mode).toBe("decision");
