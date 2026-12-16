@@ -184,7 +184,7 @@ const enRoles = {
     permanentDescriptionInPlace:
       "Only {name} has {role}, so the tools they were allowed in a session are added to it. Every other setting stays the same.",
     permanentClearsHint:
-      "Once the role includes these tools, {name}’s matching allowances in this session are removed.",
+      "Once the role includes these tools, {name}’s matching allowances in this session are removed. Work they have running with these tools stops; their next message has the tools through the role.",
     permanentClearFailed:
       "Role updated; session allowances couldn’t be removed. Retry, or revoke them in Session details.",
     permanentRetryClear: "Retry removing allowances",

@@ -1,6 +1,7 @@
-import { createSignal, Errored, For, lazy, Loading, Show } from "solid-js";
+import { createSignal, For, lazy, Show } from "solid-js";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { ChatSessionToolGrantRow } from "./chat-session-tool-grants-data.ts";
 import "./chat-session-tool-grants.css";
 
@@ -69,16 +70,14 @@ export function ChatSessionToolGrants(props: {
       </Show>
       <Show when={props.onClearGrants && permanent()}>
         {(tools) => (
-          <Errored fallback={null}>
-            <Loading>
-              <RoleMakePermanentModal
-                person={props.person}
-                tools={tools()}
-                clear={(cleared) => props.onClearGrants?.(cleared) ?? Promise.resolve(false)}
-                onClose={() => setPermanent(null)}
-              />
-            </Loading>
-          </Errored>
+          <ChatLazyBoundary onClose={() => setPermanent(null)}>
+            <RoleMakePermanentModal
+              person={props.person}
+              tools={tools()}
+              clear={(cleared) => props.onClearGrants?.(cleared) ?? Promise.resolve(false)}
+              onClose={() => setPermanent(null)}
+            />
+          </ChatLazyBoundary>
         )}
       </Show>
     </div>

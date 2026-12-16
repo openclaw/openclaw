@@ -5,6 +5,7 @@ import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
+import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   buildDefaultRole,
@@ -363,7 +364,8 @@ function MakePermanentDialog(
   const [updated, setUpdated] = createSignal<string | null>(null);
   const [clearFailed, setClearFailed] = createSignal(false);
   const [clearing, setClearing] = createSignal(false);
-  const loading = () => props.roles.loading() || !props.roles.peopleLoaded();
+  const peopleError = () => (props.roles.peopleLoaded() ? null : props.roles.peopleError());
+  const loading = () => props.roles.loading() || (!props.roles.peopleLoaded() && !peopleError());
   const profile = () => props.roles.profiles().find((entry) => entry.id === props.person);
   const source = () => profile()?.effectiveRole ?? "";
   const definition = () =>
@@ -416,7 +418,7 @@ function MakePermanentDialog(
     if (props.roles.loadError()) {
       return t("rolesPage.loadFailed") + " " + props.roles.loadError();
     }
-    if (loading() || saved()) {
+    if (loading() || saved() || peopleError()) {
       return null;
     }
     if (!profile()) {
@@ -452,7 +454,10 @@ function MakePermanentDialog(
       submitDisabled={
         Boolean(blocked()) ||
         loading() ||
-        (!saved() && (!definition() || (!target() && (!name() || Boolean(problem())))))
+        (!saved() &&
+          (Boolean(peopleError()) ||
+            !definition() ||
+            (!target() && (!name() || Boolean(problem())))))
       }
       onSubmit={() => {
         const base = definition();
@@ -474,6 +479,16 @@ function MakePermanentDialog(
         <p class="roles-hint" role="status">
           {t("rolesPage.permanentLoading")}
         </p>
+      </Show>
+      <Show when={!saved() && peopleError()}>
+        {(error) => (
+          <InlineAlert
+            tone="danger"
+            action={<RetryAction onRetry={() => void props.roles.reloadPeople()} />}
+          >
+            {t("rolesPage.peopleLoadFailed")} {error()}
+          </InlineAlert>
+        )}
       </Show>
       <Show when={blocked()}>
         {(message) => (
