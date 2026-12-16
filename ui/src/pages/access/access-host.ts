@@ -1,6 +1,7 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
 import { accessPageHref, type AccessParams } from "./access-location.ts";
 
@@ -35,6 +36,15 @@ export type AccessHost = {
     }) => Promise<string | null>;
   };
   agents: { readonly defaultId: string | null; readonly selectedId: string | null };
+  config: {
+    readonly canPatch: boolean;
+    patch: (
+      build: (
+        base: Readonly<Record<string, unknown>>,
+      ) => { raw: Record<string, unknown> } | { error: string },
+      note: string,
+    ) => Promise<{ saved: true } | { saved: false; error?: string }>;
+  };
   dock: {
     openSession: (params: {
       sessionKey: string;
@@ -96,6 +106,22 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
       },
       get selectedId() {
         return context.agentSelection.state.selectedId;
+      },
+    },
+    config: {
+      get canPatch() {
+        return canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
+      },
+      patch: async (build, note) => {
+        const runtimeConfig = context.runtimeConfig;
+        await runtimeConfig.ensureLoaded();
+        const patched = await runtimeConfig.patchFromSnapshot((base) => {
+          const built = build(base);
+          return "error" in built ? built : { options: { raw: built.raw, note } };
+        });
+        return patched
+          ? { saved: true }
+          : { saved: false, error: runtimeConfig.state.lastError ?? undefined };
       },
     },
     dock: {

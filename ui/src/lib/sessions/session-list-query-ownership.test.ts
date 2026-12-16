@@ -21,6 +21,34 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
   ).toBe(false);
 });
 
+it("checks complete child membership in one pass on a parent update", () => {
+  const parent = row("parent", { childOwnerSessionKeys: [] });
+  const held = [row("main"), row("matrix:channel:!Room:example.org"), row("subagent:worker")];
+  const result = { ...sessionsResult(held), hasMore: false };
+  const canApply = (childSessions: unknown[]) =>
+    canApplySessionListSnapshot(
+      result,
+      { session: { ...parent, childSessions }, ancestorSessions: [] },
+      { spawnedBy: parent.key },
+    );
+  const first = held[2]!.key;
+  const keys = [first, "Agent:Main:Matrix:Channel:!Room:example.org", " MAIN "];
+  let reads = 0;
+  Object.defineProperty(keys, 0, {
+    get() {
+      reads += 1;
+      return first;
+    },
+  });
+  expect(canApply(keys)).toBe(true);
+  expect(reads).toBe(1);
+  expect(canApply([first, first, "main"])).toBe(false);
+  expect(canApply([first, "agent:main:matrix:channel:!room:example.org", "main"])).toBe(false);
+  expect(canApply([first, null, "main"])).toBe(false);
+  expect(canApply([first, keys[1], " "])).toBe(false);
+  expect(canApply([...keys, "main"])).toBe(false);
+});
+
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {
   const parent = "agent:main:parent";
   const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
