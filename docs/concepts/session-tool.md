@@ -157,10 +157,15 @@ Set `asUser: true` to require a top-level chat or `asUser: false` for a child.
 Include a `message` or use `sessions_send` with the returned `sessionKey`.
 [Visibility](#visibility) still applies. With `tree` visibility, include the
 brief at creation because you may lose access to the worker later.
-The chat shows your messages without forwarding labels. The coordinator's
-tool calls and internal delivery details can still identify delegated work.
+The worker sees your profile without forwarding labels. When an agent reads
+the worker chat with `sessions_history` or previews it with `sessions_list`,
+the messages look like your other requests. Authorized clients reading
+`chat.history` can still see which messages used `sessions_send`. The stored
+transcript keeps the requesting chat's key.
 
-Use `sessions_send` with `timeoutSeconds: 0` for a private review after your turn.
+For a private review after your turn, create the worker without a message.
+Send the assignment separately with `sessions_send` and `timeoutSeconds: 0`.
+An opening brief alone doesn't schedule a review.
 
 - `delivery.status: "pending"` lets the coordinator call `sessions_yield`.
   The worker replies in its own chat. A private notice reports completion or
