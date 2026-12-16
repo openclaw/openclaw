@@ -5,6 +5,8 @@ case "${CONTROL_INCLUDE_ALERT:-false}" in true) ;; *) exit 2 ;; esac
 export CONTROL_INCLUDE_ALERT="${CONTROL_INCLUDE_ALERT:-false}"
 case "${CONTROL_REQUEST_PRIORITY:-}:${CONTROL_REQUEST_TRIGGER:-}" in
   passive:deferred) test_method=testPassiveDeferred ;;
+  passive:calendar) test_method=testPassiveCalendar ;;
+  passive:short) test_method=testPassiveShort ;;
   active:deferred) test_method=testActiveDeferred ;;
   passive:immediate) test_method=testPassiveImmediate ;;
   active:immediate) test_method=testActiveImmediate ;;
@@ -25,7 +27,7 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'request-shape-matrix',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'future-trigger-matrix',
                'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
                'requestPriority':os.environ['CONTROL_REQUEST_PRIORITY'],'requestTrigger':os.environ['CONTROL_REQUEST_TRIGGER'],
                'simulatorUIWasRunning':{'1':True,'0':False}.get(os.getenv('CONTROL_REFERENCE_GUI_PRESENT')),
@@ -198,9 +200,9 @@ probe_status=0
 CONTROL_RESULT="$container/Documents/notification-control.json" python3 - <<'PY' || probe_status=$?
 import json, os, pathlib, time
 p=pathlib.Path(os.environ['CONTROL_PROOF']); result=pathlib.Path(os.environ['CONTROL_RESULT'])
-allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode','bundleMatches','executableMatches','packageTypeMatches','schedulingStartEpochMs','schedulingEndEpochMs','requestPriority','requestTrigger','requestRemoved','oracle'}
-states={'accepted','configuration-failed','ready-for-permission','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
-terminal={'accepted','configuration-failed','passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
+allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode','bundleMatches','executableMatches','packageTypeMatches','schedulingStartEpochMs','schedulingEndEpochMs','requestPriority','requestTrigger','requestRemoved','oracle','triggerDelaySeconds','resolvedTriggerDelayMs'}
+states={'trigger-invalid','accepted','configuration-failed','ready-for-permission','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
+terminal={'trigger-invalid','accepted','configuration-failed','passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
 latest=None
 deadline=time.monotonic()+90
 while time.monotonic()<deadline:
@@ -213,6 +215,10 @@ while time.monotonic()<deadline:
         assert value['requestTrigger']==os.environ['CONTROL_REQUEST_TRIGGER']
         immediate=value['requestTrigger']=='immediate'
         expected='accepted' if immediate else 'passed'
+        expected_delay=0 if immediate else 60 if value['requestTrigger']=='short' else 3600
+        assert type(value['triggerDelaySeconds']) is int and value['triggerDelaySeconds']==expected_delay
+        if 'resolvedTriggerDelayMs' in value:
+            assert type(value['resolvedTriggerDelayMs']) is int and -10000<=value['resolvedTriggerDelayMs']<=10000000
         assert value['oracle']==('add-acceptance-only' if immediate else 'pending-observe-remove')
         for key in ['bundleMatches','executableMatches','packageTypeMatches']:
             if key in value: assert type(value[key]) is bool
@@ -234,6 +240,7 @@ while time.monotonic()<deadline:
             assert 'errorCode' not in value
             assert value['schedulingCallbackReceived'] and value['requestRemoved']
             assert immediate or (value['pendingObserved'] and value['pendingRemoved'])
+            if not immediate: assert abs(value['resolvedTriggerDelayMs']-expected_delay*1000)<=2000
             assert value['initialReadinessMs']<=60000 and value['authorizationElapsedMs']<=30000 and value['schedulingElapsedMs']<=10000
             assert value['schedulingErrorCategory']=='none' and 'schedulingErrorCode' not in value
         latest=value

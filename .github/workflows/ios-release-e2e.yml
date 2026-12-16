@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        priority: [passive, active]
-        trigger: [deferred, immediate]
+        priority: [passive]
+        trigger: [deferred, calendar, short]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,7 +32,7 @@ jobs:
           import json, os, pathlib, platform, re, subprocess
           proof=pathlib.Path(os.environ['RUNNER_TEMP'])/'notification-authorization-control.json'
           d={'schema':1,'kind':'installed-sdk-admission','sourceSha':os.environ['GITHUB_SHA'],
-             'comparisonRole':'request-shape-matrix','qualifiesCurrentTarget':False,'status':'failed',
+             'comparisonRole':'future-trigger-matrix','qualifiesCurrentTarget':False,'status':'failed',
              'architecture':platform.machine()}
           proof.write_text(json.dumps(d))
           def output(args, timeout=30):
@@ -77,7 +77,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: notification-request-shape-${{ github.run_id }}-${{ matrix.priority }}-${{ matrix.trigger }}
+          name: notification-future-trigger-${{ github.run_id }}-${{ matrix.priority }}-${{ matrix.trigger }}
           path: ${{ runner.temp }}/notification-authorization-control.json
           if-no-files-found: error
           retention-days: 14

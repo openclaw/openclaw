@@ -18,6 +18,14 @@ final class NotificationPermissionUITests: XCTestCase {
         self.checkRequest(priority: "active", trigger: "immediate")
     }
 
+    func testPassiveCalendar() {
+        self.checkRequest(priority: "passive", trigger: "calendar")
+    }
+
+    func testPassiveShort() {
+        self.checkRequest(priority: "passive", trigger: "short")
+    }
+
     private func checkRequest(priority: String, trigger: String) {
         let expected = trigger == "immediate" ? "accepted" : "passed"
         self.continueAfterFailure = false
@@ -47,10 +55,11 @@ final class NotificationPermissionUITests: XCTestCase {
         let result = app.staticTexts["NotificationControl.Result"]
         XCTAssertTrue(result.waitForExistence(timeout: 10))
         let terminal = NSPredicate(
-            format: "value == %@ OR value CONTAINS %@ OR value CONTAINS %@",
+            format: "value == %@ OR value CONTAINS %@ OR value CONTAINS %@ OR value CONTAINS %@",
             expected,
             "failed",
-            "timeout")
+            "timeout",
+            "invalid")
         expectation(for: terminal, evaluatedWith: result)
         waitForExpectations(timeout: 30)
         XCTAssertEqual(result.value as? String, expected)

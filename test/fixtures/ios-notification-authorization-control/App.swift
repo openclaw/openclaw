@@ -61,8 +61,15 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var authorizationTimerActive = false
     private let includeAlert = ProcessInfo.processInfo.arguments.contains("--include-alert")
     private let requestPriority = controlArgument("--request-priority", choices: ["passive", "active"])
-    private let requestTrigger = controlArgument("--request-trigger", choices: ["immediate", "deferred"])
+    private let requestTrigger = controlArgument(
+        "--request-trigger",
+        choices: ["immediate", "deferred", "calendar", "short"])
     private var requestRemoved = false
+    private var resolvedTriggerDelayMs: Int?
+    private var triggerDelaySeconds: Int {
+        self.requestTrigger == "immediate" ? 0 : self.requestTrigger == "short" ? 60 : 3600
+    }
+
     private let notificationIdentifier = "openclaw-notification-control"
     private var schedulingStartedAt: Double?
     private var schedulingStartEpochMs: Int?
@@ -231,11 +238,43 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         content.title = "OpenClaw simulator fidelity"
         content.body = "Synthetic notification delivery probe"
         content.interruptionLevel = self.requestPriority == "active" ? .active : .passive
-        let request = UNNotificationRequest(
-            identifier: identifier,
-            content: content,
-            trigger: self.requestTrigger == "immediate" ? nil :
-                UNTimeIntervalNotificationTrigger(timeInterval: 3600, repeats: false))
+        let trigger: UNNotificationTrigger?
+        let nextDate: Date?
+        if self.requestTrigger == "immediate" {
+            trigger = nil
+            nextDate = nil
+        } else if self.requestTrigger == "calendar" {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .gmt
+            var components = calendar.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second],
+                from: Date().addingTimeInterval(3600))
+            components.calendar = calendar
+            components.timeZone = calendar.timeZone
+            let calendarTrigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            trigger = calendarTrigger
+            nextDate = calendarTrigger.nextTriggerDate()
+        } else {
+            let intervalTrigger = UNTimeIntervalNotificationTrigger(
+                timeInterval: TimeInterval(self.triggerDelaySeconds), repeats: false)
+            trigger = intervalTrigger
+            nextDate = intervalTrigger.nextTriggerDate()
+        }
+        if trigger != nil {
+            guard let nextDate else {
+                self.finished = true
+                self.write("trigger-invalid")
+                return
+            }
+            let delay = nextDate.timeIntervalSinceNow
+            self.resolvedTriggerDelayMs = Int(delay * 1000)
+            guard abs(delay - Double(self.triggerDelaySeconds)) <= 2 else {
+                self.finished = true
+                self.write("trigger-invalid")
+                return
+            }
+        }
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request) { @Sendable [weak self] error in
             let category: String
             let code: Int?
@@ -312,6 +351,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "pendingObserved": self.pendingObserved,
             "pendingRemoved": self.pendingRemoved,
             "requestRemoved": self.requestRemoved,
+            "triggerDelaySeconds": self.triggerDelaySeconds,
             "oracle": self.requestTrigger == "immediate" ? "add-acceptance-only" : "pending-observe-remove",
             "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
         ]
@@ -328,6 +368,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let start = schedulingStartedAt {
             result["schedulingElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         }
+        if let delay = self.resolvedTriggerDelayMs { result["resolvedTriggerDelayMs"] = delay }
         if let stamp = self.schedulingStartEpochMs { result["schedulingStartEpochMs"] = stamp }
         if let stamp = self.schedulingEndEpochMs { result["schedulingEndEpochMs"] = stamp }
         if let code = schedulingErrorCode {
