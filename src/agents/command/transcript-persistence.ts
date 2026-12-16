@@ -1,3 +1,4 @@
+import type { AcpRuntimeTurnUsage } from "@openclaw/acp-core/runtime/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
@@ -263,10 +264,36 @@ export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): s
     .join("\n\n");
 }
 
+/**
+ * Tokens the ACP backend reported for one turn, shaped for the assistant row. Cost is left
+ * out on purpose: the row is `openclaw/acp-runtime`, which has no price, so usage reports
+ * count the turn's tokens and list its cost as unknown instead of showing a made-up $0.
+ */
+function resolveAcpTranscriptUsage(
+  usage: AcpRuntimeTurnUsage | undefined,
+): CliTranscriptUsage | undefined {
+  if (!usage) {
+    return undefined;
+  }
+  const input = usage.inputTokens ?? 0;
+  const output = usage.outputTokens ?? 0;
+  const cacheRead = usage.cachedReadTokens ?? 0;
+  const cacheWrite = usage.cachedWriteTokens ?? 0;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    total: usage.totalTokens ?? input + output + cacheRead + cacheWrite,
+  };
+}
+
 export async function persistAcpTurnTranscript(
   params: TextTurnTranscriptContext & {
     prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
     userInput?: UserTurnInput;
+    /** Usage the backend reported for this turn; absent when it reported none. */
+    turnUsage?: AcpRuntimeTurnUsage;
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     assistantIdempotencyKey?: string;
     expectedSessionId?: string;
@@ -275,14 +302,17 @@ export async function persistAcpTurnTranscript(
   },
 ): Promise<PersistTextTurnTranscriptResult> {
   const outcome = classifyAgentRunTerminalOutcome(params.terminalOutcome);
+  const { turnUsage, ...transcript } = params;
+  const usage = resolveAcpTranscriptUsage(turnUsage);
   return await persistTextTurnTranscript({
-    ...params,
+    ...transcript,
     ...(params.userInput ? { userMessage: buildPersistedUserTurnMessage(params.userInput) } : {}),
     assistant: {
       api: "openai-responses",
       provider: "openclaw",
       model: "acp-runtime",
       stopReason: outcome === "success" ? "stop" : outcome === "failure" ? "error" : "aborted",
+      ...(usage ? { usage } : {}),
     },
   });
 }

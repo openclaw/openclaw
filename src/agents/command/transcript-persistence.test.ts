@@ -203,3 +203,46 @@ it.each(["CLI fallback", "ACP fallback"] as const)(
     }
   },
 );
+
+it("records the tokens an ACP backend reported for the turn on the assistant row", async () => {
+  const common = await createSession("Refactor the parser");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-usage",
+    finalText: "Done",
+    terminalOutcome: { reason: "completed", status: "ok" },
+    turnUsage: { inputTokens: 120, outputTokens: 30, cachedReadTokens: 400, cachedWriteTokens: 8 },
+  });
+  const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+  expect(message).toMatchObject({
+    ...assistantMessage("Done"),
+    provider: "openclaw",
+    model: "acp-runtime",
+    usage: { input: 120, output: 30, cacheRead: 400, cacheWrite: 8, totalTokens: 558 },
+  });
+});
+
+it("trusts the backend's own total over the sum of its parts", async () => {
+  const common = await createSession("Plan the migration");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-usage-total",
+    finalText: "Planned",
+    terminalOutcome: { reason: "completed", status: "ok" },
+    turnUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 90 },
+  });
+  const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+  expect(message).toMatchObject({ usage: { input: 10, output: 5, totalTokens: 90 } });
+});
+
+it("keeps an empty usage record when the backend reported none", async () => {
+  const common = await createSession("Check the lockfile");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-no-usage",
+    finalText: "Checked",
+    terminalOutcome: { reason: "completed", status: "ok" },
+  });
+  const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+  expect(message).toMatchObject({ usage: { input: 0, output: 0, totalTokens: 0 } });
+});
