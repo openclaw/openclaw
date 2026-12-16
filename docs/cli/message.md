@@ -355,9 +355,15 @@ private archives.
 With `--json`, `payload.source` and `payload.query` identify the selected listing.
 A true `payload.complete` means there are no more pages in that listing, not
 that all thread history has been searched.
-For the next archived page, pass `payload.nextBefore` to `--before`. It is an
-ISO 8601 archive timestamp, not a thread or message id. If `payload.hasMore`
+Pass `payload.nextBefore` to `--before` with the same guild and parent filters.
+Active pages use the last visible thread ID and return up to 100 threads.
+Public archive pages use an ISO 8601 archive timestamp. If `payload.hasMore`
 is true but `payload.nextBefore` is missing, the response has no usable cursor.
+
+The direct operator can see active private threads the selected bot can access
+within the configured scope. Delegated lists only include private threads when
+OpenClaw can verify the Discord sender's access on that account. Thread and
+membership results use the same filter.
 
 ```bash
 openclaw message thread list --channel discord --guild-id 123 \

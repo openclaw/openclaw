@@ -372,13 +372,11 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       after: optionalStringSchema(),
       around: optionalStringSchema(),
       fromMe: optionalBooleanSchema(),
-      includeArchived: optionalBooleanSchema(),
     }),
     actions: [
       "read",
       "reactions",
       "search",
-      "thread-list",
       "channel-list",
       "channel-info",
       "list-pins",
@@ -387,6 +385,8 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "emoji-list",
     ],
   },
+  {build:()=>({includeArchived:optionalBooleanSchema()}),actions:["channel-list"]},
+  {build:()=>({limit:optionalPositiveIntegerSchema()}),actions:["thread-list"]},
   {
     build: () => ({ query: optionalStringSchema() }),
     actions: ["search", "sticker-search", "channel-list"],

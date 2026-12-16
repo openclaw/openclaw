@@ -631,7 +631,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       "List public archived threads in the parent channel instead of active threads",
       false,
     )
-    .option("--before <timestamp>", "ISO 8601 nextBefore value from the previous archived page")
+    .option("--before <cursor>", "Discord nextBefore value from an active or archived page")
     .option("--limit <n>", "Result limit");
 
   register(thread, "reply", "Reply in a thread", "thread-reply", ["message", "target"])

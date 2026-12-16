@@ -17,6 +17,8 @@ describe("message schema variants", () => {
       expect(schema.properties).not.toHaveProperty(field);
     }
     expect(schema.properties).toHaveProperty(action==="thread-list"?"limit":"messageId");
+    expect(schema.properties).not.toHaveProperty("includeArchived");
+    expect(schema.properties).not.toHaveProperty("around");
   });
 
   it("keeps a starter message ID and title on thread creation",()=>{

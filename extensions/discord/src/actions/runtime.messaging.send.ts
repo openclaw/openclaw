@@ -265,15 +265,19 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
       const rawChannelId = readStringParam(ctx.params, "channelId");
       const channelId = rawChannelId ? resolveDiscordChannelId(rawChannelId) : undefined;
       const includeArchived = readBooleanParam(ctx.params, "includeArchived");
+      const archived = includeArchived === true;
       const before = readStringParam(ctx.params, "before");
+      if (archived && !channelId) {
+        throw new Error("Choose a parent channel ID to list public archived threads.");
+      }
+      if (!archived && before && !/^\d{1,20}$/.test(before)) {
+        throw new Error("Use a Discord thread ID as the active list cursor. Archive pages use ISO timestamps.");
+      }
       const limit = readPositiveIntegerParam(ctx.params, "limit");
-      if (channelId) {
-        await ctx.assertReadTargetAllowed({
-          guildId,
-          channelId,
-          requireGuildMetadata: includeArchived !== true,
-        });
-      } else {
+      const parent = channelId ? await ctx.assertReadTargetAllowed({
+        guildId,channelId,requireGuildMetadata:true,
+      }) : undefined;
+      if (!parent) {
         await ctx.assertGuildReadTargetAllowed({
           guildId,
           channelTargetRequiredMessage:
@@ -281,42 +285,13 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         });
       }
       const query = { guildId, channelId, includeArchived, before, limit };
-      const response = await discordMessagingActionRuntime.listThreadsDiscord(
-        query,
-        ctx.withOpts(),
-      );
-      const threads =
-        channelId && includeArchived !== true
-          ? await ctx.filterActiveThreadList({ guildId, channelId, value: response })
-          : response;
-      const archived = includeArchived === true;
-      const record = asOptionalRecord(threads);
-      const threadItems = Array.isArray(record?.threads) ? record.threads : [];
-      const hasMore = record?.has_more === true;
-      const archiveTimestamp =
-        archived && hasMore
-          ? asOptionalRecord(asOptionalRecord(threadItems[threadItems.length - 1])?.thread_metadata)
-              ?.archive_timestamp
-          : undefined;
-      const nextBefore =
-        typeof archiveTimestamp === "string" && archiveTimestamp.trim()
-          ? archiveTimestamp
-          : undefined;
+      const value = await discordMessagingActionRuntime.listThreadsDiscord(query, ctx.withOpts());
+      const page = await ctx.projectThreadPage({guildId,parent,value,archived,before,limit});
       return jsonResult({
-        ok: true,
-        threads,
-        complete: !hasMore,
-        hasMore,
-        returnedCount: threadItems.length,
+        ok:true,
+        ...page,
         source: archived ? "discord.threadList.archived" : "discord.threadList.active",
-        query: {
-          guildId,
-          ...(channelId ? { channelId } : {}),
-          includeArchived: archived,
-          ...(before ? { before } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        },
-        ...(nextBefore ? { nextBefore } : {}),
+        query:{...query,includeArchived:archived},
       });
     }
     case "threadReply": {
