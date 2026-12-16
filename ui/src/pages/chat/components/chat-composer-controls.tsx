@@ -164,6 +164,7 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
 }
 
 export function ComposerDictationSendAction(props: {
+  includeAudio?: boolean;
   readDictation: () => ComposerDictationOwner;
   onSend: (submissionAction?: Event) => void;
 }) {
@@ -173,7 +174,7 @@ export function ComposerDictationSendAction(props: {
     if (dictation.finalizing) {
       return;
     }
-    if (await dictation.finishForSend()) {
+    if (await dictation.finishForSend(props.includeAudio)) {
       send(event);
     }
   };
@@ -394,7 +395,11 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
         <AbortAction {...props} />
       ) : props.readDictation?.()?.active ? (
         !props.submitDisabledReason || canSubmitBeforeChatHistory(props.draft) ? (
-          <ComposerDictationSendAction readDictation={props.readDictation} onSend={props.onSend} />
+          <ComposerDictationSendAction
+            readDictation={props.readDictation}
+            includeAudio={props.includeDictationAudio}
+            onSend={props.onSend}
+          />
         ) : (
           <SendAction />
         )

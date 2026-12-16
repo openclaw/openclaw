@@ -130,10 +130,10 @@ export class ComposerDictationOwner extends EventTarget {
     return (await this.stop({ commit: true })) === true;
   }
 
-  async finishForSend(): Promise<boolean> {
+  async finishForSend(includeAudio = false): Promise<boolean> {
     const { client, draftKey } = this.options;
     const generation = client?.connectionGeneration;
-    const result = await this.stop({ commit: true });
+    const result = await this.stop({ commit: true, includeAudio });
     return (
       result !== "deferred" &&
       !this.disposed &&
@@ -394,9 +394,10 @@ export class ComposerDictationOwner extends EventTarget {
 
   private stop(options: {
     commit: boolean;
+    includeAudio?: boolean;
     preserveRecovery?: boolean;
   }): Promise<boolean | "deferred"> {
-    const onRecording = this.captureStart?.onRecording;
+    const onRecording = options.includeAudio === false ? undefined : this.captureStart?.onRecording;
     this.captureStart = undefined;
     if (this.phase === "idle" || this.phase === "stopping") {
       return Promise.resolve(false);

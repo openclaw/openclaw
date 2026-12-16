@@ -555,48 +555,59 @@ async function mountRecordedDictation(draft: string) {
   return { view, status, frame };
 }
 
-it.each(["", "old draft"])(
-  "keeps direct Send consistent with the starting draft %j",
-  async (draft) => {
-    const { view, status } = await mountRecordedDictation(draft);
-    expect(status()).toContain(
-      draft
-        ? t("chat.composer.dictationAudioUnavailable")
-        : t("chat.composer.dictationAudioAttached"),
-    );
-    button(view.container, t("chat.runControls.send")).click();
-    await vi.waitFor(() =>
-      expect(view.request).toHaveBeenCalledWith(
-        "talk.session.close",
-        { sessionId: "dictation-1" },
-        { timeoutMs: null },
-      ),
-    );
+it.each([
+  { draft: "", partial: "", audio: true },
+  { draft: "old draft", partial: "", audio: false },
+  { draft: "", partial: "/help", audio: false },
+])("keeps direct Send consistent with the live label for %j", async ({ draft, partial, audio }) => {
+  const { view, status } = await mountRecordedDictation(draft);
+  if (partial) {
     for (const [listener] of view.addEventListener.mock.calls) {
-      for (const payload of [
-        { type: "transcript", text: "Same transcript", final: true },
-        { type: "close", reason: "completed" },
-      ]) {
-        listener({
-          type: "event",
-          event: "talk.event",
-          payload: { transcriptionSessionId: "dictation-1", ...payload },
-        });
-      }
+      listener({
+        type: "event",
+        event: "talk.event",
+        payload: { transcriptionSessionId: "dictation-1", type: "partial", text: partial },
+      });
     }
-    await vi.waitFor(() => expect(view.props.onSend).toHaveBeenCalledOnce());
-    expect(view.props.draft).toBe("Same transcript");
-    if (draft) {
-      expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(MouseEvent));
-    } else {
-      expect(view.props.onSend).toHaveBeenCalledWith(
-        undefined,
-        expect.any(MouseEvent),
-        expect.stringMatching(/^UklGR/),
-      );
+    await vi.waitFor(() => expect(view.textarea.value).toBe(partial));
+  }
+  expect(status()).toContain(
+    !audio
+      ? t("chat.composer.dictationAudioUnavailable")
+      : t("chat.composer.dictationAudioAttached"),
+  );
+  button(view.container, t("chat.runControls.send")).click();
+  await vi.waitFor(() =>
+    expect(view.request).toHaveBeenCalledWith(
+      "talk.session.close",
+      { sessionId: "dictation-1" },
+      { timeoutMs: null },
+    ),
+  );
+  for (const [listener] of view.addEventListener.mock.calls) {
+    for (const payload of [
+      { type: "transcript", text: "Same transcript", final: true },
+      { type: "close", reason: "completed" },
+    ]) {
+      listener({
+        type: "event",
+        event: "talk.event",
+        payload: { transcriptionSessionId: "dictation-1", ...payload },
+      });
     }
-  },
-);
+  }
+  await vi.waitFor(() => expect(view.props.onSend).toHaveBeenCalledOnce());
+  expect(view.props.draft).toBe("Same transcript");
+  if (!audio) {
+    expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(MouseEvent));
+  } else {
+    expect(view.props.onSend).toHaveBeenCalledWith(
+      undefined,
+      expect.any(MouseEvent),
+      expect.stringMatching(/^UklGR/),
+    );
+  }
+});
 
 it("shows direct Send audio eligibility while listening and drops it at the clip limit", async () => {
   const { view, status, frame } = await mountRecordedDictation("");

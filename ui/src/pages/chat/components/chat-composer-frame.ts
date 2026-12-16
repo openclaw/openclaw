@@ -654,6 +654,7 @@ export function createChatComposerContext(
     readDictation: dictation ? () => dictation : undefined,
     talkReady: devicePicker.realtimeStatus === "ready",
     onDirectDictationStart: handleDictationStart,
+    includeDictationAudio: !props.sending && includesAudio,
   };
   const clearSlashMenu =
     props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think";
