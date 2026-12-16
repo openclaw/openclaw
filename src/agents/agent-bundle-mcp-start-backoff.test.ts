@@ -365,17 +365,27 @@ it.each([
 ])(
   "preserves a $mode-to-$nextMode listing cooldown with a $header Retry-After header",
   async ({ mode, nextMode, header }) => {
-    const discoverFor = async (runtime: SessionMcpRuntime, selectedMode = nextMode) => {
+    const discoverFor = async (
+      runtime: SessionMcpRuntime,
+      selectedMode = nextMode,
+      requireNativeListing = false,
+      expectUnavailable = true,
+    ) => {
       if (selectedMode === "embedded") {
         return discover(runtime);
       }
       const started = Date.now();
-      const view = await acquireNativeMcpServer(runtime, "remote", {
+      const listedBefore = listRequests;
+      const acquiring = acquireNativeMcpServer(runtime, "remote", {
         capabilityContext: {},
         capabilities: {},
         roots: { roots: [] },
         assertCurrent() {},
-      }).catch(() => undefined);
+      });
+      const view = expectUnavailable ? await acquiring.catch(() => undefined) : await acquiring;
+      if (requireNativeListing) {
+        expect(listRequests).toBe(listedBefore + 1);
+      }
       try {
         return {
           catalog: await (view?.runtime ?? runtime).getCatalog(),
@@ -396,7 +406,7 @@ it.each([
             : null;
     const delay = header === "seconds" || header === "date" ? 30_000 : 5_000;
     const first = makeRuntime();
-    const failed = await discoverFor(first, mode);
+    const failed = await discoverFor(first, mode, mode === "native");
     expect(failed.waitedMs).toBe(0);
     expect(failed.catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
     expect(listRequests).toBe(1);
@@ -412,7 +422,7 @@ it.each([
     expect(listRequests).toBe(1);
     expect(initializes).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
-    const recovered = await discoverFor(next);
+    const recovered = await discoverFor(next, nextMode, false, false);
     await vi.advanceTimersByTimeAsync(0);
     expect(toolNames(nextMode === "native" ? recovered.catalog : await next.getCatalog())).toEqual([
       "probe",

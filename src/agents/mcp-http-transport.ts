@@ -165,6 +165,34 @@ function withMcpHttpResponseLimits(fetchFn: FetchLike): FetchLike {
   return async (input, init) => limitMcpHttpResponse(await fetchFn(input, init));
 }
 
+function throwMcpCatalogRateLimit(response: Response, init?: RequestInit): void {
+  if (init?.method !== "POST" || response.status !== 429 || typeof init.body !== "string") {
+    return;
+  }
+  const message: unknown = JSON.parse(init.body);
+  if (
+    message !== null &&
+    typeof message === "object" &&
+    "method" in message &&
+    message.method === "tools/list" &&
+    "id" in message
+  ) {
+    const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+    void response.body?.cancel().catch(() => undefined);
+    throw new SdkHttpError(
+      SdkErrorCode.ClientHttpNotImplemented,
+      "Error POSTing to endpoint: MCP tool listing rate limited",
+      {
+        status: 429,
+        mcpMethod: "tools/list",
+        ...(retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterMs: monotonicDeadlineAfter(retryAfterSeconds * 1_000) }),
+      },
+    );
+  }
+}
+
 type EventSourceFetch = NonNullable<
   NonNullable<SSEClientTransportOptions["eventSourceInit"]>["fetch"]
 >;
@@ -397,6 +425,7 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       ...options,
       fetch: async (input, init) => {
         const response = await limitedFetch(input, init);
+        throwMcpCatalogRateLimit(response, init);
         if (init?.method === "POST" && response.status === 404) {
           const text = await response.text().catch(() => null);
           throw new McpSseSessionExpiredError(`Error POSTing to endpoint (HTTP 404): ${text}`);
@@ -541,32 +570,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
         this.failedStartupSessionId =
           response.headers.get("mcp-session-id") || this.failedStartupSessionId;
       }
-      if (post && response.status === 429 && typeof init.body === "string") {
-        const message: unknown = JSON.parse(init.body);
-        if (
-          message !== null &&
-          typeof message === "object" &&
-          "method" in message &&
-          message.method === "tools/list" &&
-          "id" in message
-        ) {
-          const retryAfterSeconds = parseRetryAfterHeaderSeconds(
-            response.headers.get("retry-after"),
-          );
-          void response.body?.cancel().catch(() => undefined);
-          throw new SdkHttpError(
-            SdkErrorCode.ClientHttpNotImplemented,
-            "Error POSTing to endpoint: MCP tool listing rate limited",
-            {
-              status: 429,
-              mcpMethod: "tools/list",
-              ...(retryAfterSeconds === undefined
-                ? {}
-                : { retryAfterMs: monotonicDeadlineAfter(retryAfterSeconds * 1_000) }),
-            },
-          );
-        }
-      }
+      throwMcpCatalogRateLimit(response, init);
       if (init?.method === "GET" && !response.ok) {
         void response.body?.cancel().catch(() => undefined);
       }
