@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
-import { expect, it } from "vitest";
+import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   openOpenClawAgentDatabase,
@@ -113,3 +117,95 @@ if (!require("node:worker_threads").isMainThread) {
     });
   });
 }, 40_000);
+
+it("removes scratch databases after repeated refresh deadlines and accepts a later refresh", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    const scope = resolveSqliteTranscriptScope({
+      agentId: "main",
+      sessionKey: "agent:main:usage-deadline",
+      sessionId: "usage-deadline",
+      storePath: database.path,
+    });
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        writeSessionEntry(owner, scope.sessionKey, {
+          sessionId: scope.sessionId,
+          updatedAt: Date.now(),
+        });
+        appendTranscriptEventsInTransaction(
+          owner,
+          scope,
+          [
+            {
+              ...createUsageTranscriptEntry(1, { provider: "openai", model: "gpt-4o" }),
+              id: "message",
+              parentId: null,
+            },
+          ],
+          { scheduleProjectionReconcile: false },
+        );
+      },
+      { agentId: "main", path: database.path },
+    );
+    const allocations = state.path("scratch-allocations");
+    const preload = state.path("scratch-observer.cjs");
+    await fs.writeFile(
+      preload,
+      `
+const fs = require("node:fs");
+const path = require("node:path");
+const openSync = fs.openSync;
+fs.openSync = function(file, ...args) {
+  const fd = Reflect.apply(openSync, this, [file, ...args]);
+  const directory = path.dirname(String(file));
+  if (path.basename(String(file)) === "navigation.sqlite" && path.basename(directory).startsWith("openclaw-archive-selection-")) {
+    fs.appendFileSync(${JSON.stringify(allocations)}, directory + "\\n");
+  }
+  return fd;
+};
+require("node:module").syncBuiltinESMExports();
+`,
+    );
+    const readAllocations = async () => (await fs.readFile(allocations, "utf8")).trim().split("\n");
+    await withUsageWorkerPreload(state.stateDir, preload, async () => {
+      const request = {
+        agentId: "main",
+        sessionFiles: [formatSqliteSessionFileMarker({ ...scope, storePath: database.path })],
+      };
+      const run = costRefreshLane.pool.run;
+      try {
+        for (let iteration = 0; iteration < 2; iteration++) {
+          const pricing = createDeferred();
+          using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+            run(input, {
+              ...options,
+              timeoutMs: 2_000,
+              onRequest: async (value, context) => {
+                if (isRecord(value) && value.kind === "pricing") {
+                  pricing.resolve();
+                  await withinTest(new Promise<never>(() => {}), context.signal);
+                }
+                return options.onRequest!(value, context);
+              },
+            }),
+          );
+          const refreshing = refreshCostUsageCacheForAgent(request);
+          const timedOut = expect(refreshing).rejects.toMatchObject({ code: "timeout" });
+          await Promise.race([pricing.promise, refreshing]);
+          const directories = await readAllocations();
+          expect(directories).toHaveLength(iteration + 1);
+          expect(existsSync(path.join(directories.at(-1)!, "navigation.sqlite"))).toBe(true);
+          await timedOut;
+          expect(directories.filter(existsSync)).toEqual([]);
+        }
+        await expect(refreshCostUsageCacheForAgent(request)).resolves.toBe("refreshed");
+        expect((await readAllocations()).filter(existsSync)).toEqual([]);
+      } finally {
+        for (const directory of await readAllocations().catch(() => [])) {
+          await fs.rm(directory, { recursive: true, force: true });
+        }
+      }
+    });
+  });
+}, 30_000);

@@ -1,4 +1,4 @@
-import type { MessageOptions } from "@github/copilot-sdk";
+import type { MessageOptions } from "@microsoft/copilot-sdk";
 import type { AgentMessage, SandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   detectAndLoadAgentHarnessPromptImages,

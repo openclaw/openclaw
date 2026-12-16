@@ -297,7 +297,11 @@ export const CORE_GATEWAY_METHOD_SPECS = [
     "restart",
     "operator.read",
     "<=2026.7",
-    { compatibilityRestored: true },
+    {
+      compatibilityRestored: true,
+      description:
+        "Deprecated read-only preview of restart blockers. To request a restart, use gateway.restart.request.",
+    },
   ],
   ["gateway.restart.request", "restart", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["system-presence", "system", "operator.sessions.read", "<=2026.7"],

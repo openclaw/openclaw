@@ -276,7 +276,7 @@ final class HealthStore {
             guard self.ownsRefresh(refresh) else { return }
             if reason != .background { self.output.snapshot = nil }
             guard !(error is CancellationError), self.refreshIsCurrent(refresh) else { return }
-            let desc = error.localizedDescription
+            let desc = MacOpenClawIDConnectionIssue.current(error)?.message ?? error.localizedDescription
             self.output.lastError = desc
             if previousError != desc {
                 Self.logger.error("health refresh failed \(desc, privacy: .public)")

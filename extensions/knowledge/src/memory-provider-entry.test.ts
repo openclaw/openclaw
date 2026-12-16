@@ -354,13 +354,14 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await mkdir(path.join(workspace, "memory"));
   await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-  const checkpoints = new Map<string, string>();
+  const checkpoints = new Map<string, unknown>();
   Object.assign(f.api.runtime.state, {
     openKeyedStoreV2: () => ({
       lookup: checkpoints.get.bind(checkpoints),
       lookupMany: async (keys: string[]) =>
         keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
       register: checkpoints.set.bind(checkpoints),
+      delete: checkpoints.delete.bind(checkpoints),
     }),
   });
   Object.assign(f.tool.tool, {
@@ -407,10 +408,15 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
   ).resolves.toMatchObject({ completed: [], saved: 1 });
-  expect(checkpoints.size).toBe(0);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
+  });
   const verified = { ...complete, result, readReceipt: "read" };
   await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
     completed: [file.path],
+    saved: 0,
+    alreadyKnown: 1,
   });
   expect(await facts()).toHaveLength(1);
   await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
