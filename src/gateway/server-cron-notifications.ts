@@ -251,15 +251,29 @@ function cronErrorWithoutProviderDetails(text: string, agentTurn: boolean): stri
     : renderProviderErrorWithoutDetails(text);
 }
 
+const CRON_ALERT_GUIDANCE_LINE =
+  /^(?:Next run: |OpenClaw will check again |Your model provider needs a new login\. |Couldn't sign in to the AI service\.)/u;
+
 function cronAlertWithoutProviderDetails(text: string, agentTurn: boolean): string {
   const stripped = stripProviderErrorDetails(text);
-  return !agentTurn || stripped !== text
-    ? stripped
-    : text.replace(
-        /^(Last error: )(.+)$/mu,
-        (_line, label: string, value: string) =>
-          `${label}${cronErrorWithoutProviderDetails(value, true)}`,
-      );
+  if (!agentTurn || stripped !== text) {
+    return stripped;
+  }
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith("Last error: "));
+  if (start < 0) {
+    return text;
+  }
+  let end = start + 1;
+  while (end < lines.length && !CRON_ALERT_GUIDANCE_LINE.test(lines[end] ?? "")) {
+    end += 1;
+  }
+  const value = lines.slice(start, end).join("\n").slice("Last error: ".length);
+  return [
+    ...lines.slice(0, start),
+    `Last error: ${cronErrorWithoutProviderDetails(value, true)}`,
+    ...lines.slice(end),
+  ].join("\n");
 }
 
 function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
