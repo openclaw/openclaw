@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +27,43 @@ describe("sdk-loader", () => {
     vi.doUnmock("@microsoft/copilot-sdk");
     vi.unstubAllEnvs();
     rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  it("uses the installed SDK for both the client and the tool bridge when primary resolution fails", async () => {
+    mkdirSync(fallbackPath, { recursive: true });
+    writeFileSync(
+      path.join(fallbackPath, "package.json"),
+      JSON.stringify({ name: "@microsoft/copilot-sdk", main: "./index.cjs" }),
+    );
+    writeFileSync(
+      path.join(fallbackPath, "index.cjs"),
+      `
+      exports.CopilotClient = class {};
+      exports.convertMcpCallToolResult = function({content}) {
+        return {textResultForLlm: "fallback: " + content[0].text, resultType: "success"};
+      }
+    `,
+    );
+    const { loadCopilotSdkWithIdentity } = await import("./sdk-loader.js");
+    const { sdk, identity } = await loadCopilotSdkWithIdentity();
+    expect(identity.entryPath).toBe(realpathSync(path.join(fallbackPath, "index.cjs")));
+    expect(sdk.CopilotClient).toBeDefined();
+    const { createOwnerBackedContractTool, textToolResult } =
+      await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
+    const { convertOpenClawToolToSdkToolForTest, runSdkTool } =
+      await import("./tool-bridge.test-support.js");
+    const tool = await convertOpenClawToolToSdkToolForTest(
+      createOwnerBackedContractTool({
+        pluginId: "fixture",
+        name: "tool-a",
+        result: textToolResult("ready"),
+      }),
+      {},
+    );
+    await expect(runSdkTool(tool, {})).resolves.toMatchObject({
+      textResultForLlm: "fallback: ready",
+      resultType: "success",
+    });
   });
 
   it("resolves and imports the installed SDK entry from OPENCLAW_STATE_DIR", async () => {
