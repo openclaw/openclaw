@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readArchiveEntry } from "../infra/archive.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
@@ -178,6 +179,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
+  npm?: string;
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -239,10 +241,12 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    // npm view honors npm pack's registry and auth; hosts without npm read the public registry.
+    const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
     const runCommand: NpmMetadataCommandRunner | undefined =
-      process.versions.bun || resolveExecutablePath("npm")
-        ? (argv, options) => runCommandWithTimeout(resolveNpmCommand(argv.slice(1)), options)
+      params.npm || process.versions.bun || resolveExecutablePath("npm")
+        ? (argv, options) =>
+            runCommandWithTimeout([...npm, ...argv.slice(1)], { ...options, baseEnv })
         : undefined;
     const selected = params.tag
       ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })

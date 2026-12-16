@@ -25,7 +25,7 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   return {
     ...actual,
     runCommandWithTimeout: (...args: Parameters<typeof actual.runCommandWithTimeout>) =>
-      args[0].includes("view") ? npmView(args[0]) : actual.runCommandWithTimeout(...args),
+      args[0].includes("view") ? npmView(...args) : actual.runCommandWithTimeout(...args),
   };
 });
 
@@ -46,6 +46,19 @@ it("reads release metadata through npm so configured mirrors and credentials app
     engines: { node: ">=24" },
   });
   expect(npmView).toHaveBeenCalledWith(expect.arrayContaining(["view", "openclaw@latest"]));
+});
+
+it("reads release metadata with the npm beside the selected Node", async () => {
+  viewReturns("2026.12.5");
+  resolveExecutablePath.mockReturnValueOnce(undefined);
+  const npm = path.join("/opt/node24/bin", "npm");
+  await expect(resolveTarget({ kind: "package", channel: "stable", npm })).resolves.toMatchObject({
+    spec: "openclaw@2026.12.5",
+  });
+  const [argv, options] = npmView.mock.lastCall ?? [];
+  expect(argv).toEqual(expect.arrayContaining([npm, "view", "openclaw@latest"]));
+  expect(argv[0]).toBe(npm);
+  expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm));
 });
 
 it("reads the public registry directly when npm is not installed", async () => {

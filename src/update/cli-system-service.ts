@@ -312,8 +312,7 @@ export async function updateSystemServicePackage(
     runStep: (step) =>
       runUpdateStep({
         ...step,
-        timeoutMs:
-          step.timeoutMs === undefined ? remaining() : Math.min(step.timeoutMs, remaining()),
+        timeoutMs: Math.min(step.timeoutMs ?? Infinity, remaining()),
       }),
     timeoutMs: remaining(),
     workTimeoutMs: remaining(),
