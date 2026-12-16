@@ -458,6 +458,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);
+  let currentTurnEnvironment = attemptSystemPrompt.turnEnvironment;
   assertPreparationCurrent();
   phases.mark("attempt.system-prompt.report");
   const reportInputs: Parameters<typeof buildSystemPromptReport>[0] = {
@@ -510,7 +511,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       transforms.push(transform);
     },
     get runtimeContextFragments(): RuntimeContextFragment[] {
-      const fragments = [
+      const cacheReadFork =
+        attempt.sessionForkRequest?.cachedReply === true ||
+        attempt.sessionForkRequest?.cachePrewarm === true;
+      const fragments: RuntimeContextFragment[] =
+        currentTurnEnvironment && !cacheReadFork
+          ? [{ kind: "runtime-instruction", text: currentTurnEnvironment }]
+          : [];
+      fragments.push(
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
           messageToolAvailable: params.capabilityToolNames.has("message"),
@@ -519,7 +527,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
-      ];
+      );
       const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
       if (participationCeiling) {
         fragments.push({
@@ -589,20 +597,20 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const permissionNotice = permissionChanged
           ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
           : undefined;
-        const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
+        const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
           }
           assertPreparationCurrent();
           currentWatchedSessions = refreshedWatchedSessions;
+          currentTurnEnvironment = nextSystemPrompt.turnEnvironment;
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
           const composed = transforms.reduce(
             (prompt, transform) => transform(prompt),
             nextSystemPrompt.systemPrompt,
           );
-          const systemPrompt =
-            permissionNotice && !separateNotice ? `${composed}\n\n${permissionNotice}` : composed;
+          const systemPrompt = permissionNotice ? `${composed}\n\n${permissionNotice}` : composed;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({

@@ -17,15 +17,14 @@ import {
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
-import { resolveRunBootstrapWorkspaceDir } from "../../workspace-run.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   isWorkspaceBootstrapPending,
   type WorkspaceBootstrapFile,
 } from "../../workspace.js";
 import { log } from "../logger.js";
-import { remapInjectedContextFilesToWorkspace } from "./attempt-setup.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
+import { resolveEmbeddedBootstrapWorkspace } from "./bootstrap-workspace.js";
 import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.js";
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
@@ -41,15 +40,11 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   isRawModelRun: boolean;
 }) {
   const { attempt } = params;
-  const bootstrapWorkspaceDir = await resolveRunBootstrapWorkspaceDir({
-    ...attempt,
-    workspaceDir: params.setup.resolvedWorkspace,
-    agentId: params.setup.sessionAgentId,
-  });
-  const bootstrapPromptWorkspaceDir =
-    bootstrapWorkspaceDir === params.setup.resolvedWorkspace
-      ? params.setup.effectiveWorkspace
-      : bootstrapWorkspaceDir;
+  const {
+    workspaceDir: bootstrapWorkspaceDir,
+    executionWorkspaceDir,
+    remapContextFiles,
+  } = await resolveEmbeddedBootstrapWorkspace(attempt, params.setup);
   const suppressAmbientContext =
     params.isRawModelRun || attempt.operation === "settled-tool-finalization";
   const contextInjectionMode = resolveContextInjectionMode(
@@ -69,7 +64,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
       sessionId: attempt.sessionId,
       chatType: attempt.chatType,
       workspaceDir: bootstrapWorkspaceDir,
-      executionWorkspaceDir: attempt.sessionRoot ?? params.setup.resolvedWorkspace,
+      executionWorkspaceDir,
       agentId: params.setup.sessionAgentId,
       warn: bootstrapWarn,
       contextMode: attempt.bootstrapContextMode,
@@ -125,7 +120,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const profileBudget = prepareBootstrapProfileBudget(
     attempt.runtimePlan?.modelProfile?.workspaceContext?.defaults,
   );
-  if (!shouldSkipBootstrapInjection) {
+  if (effectiveContextInjectionMode !== "never") {
     hookAdjustedBootstrapFiles =
       preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());
     resolvedContextFiles = buildBootstrapContextForFiles(hookAdjustedBootstrapFiles, {
@@ -151,11 +146,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     injectedFiles: injectedContextFiles,
     profileBudget,
   });
-  const contextFiles = remapInjectedContextFilesToWorkspace({
-    files: injectedContextFiles,
-    sourceWorkspaceDir: bootstrapWorkspaceDir,
-    targetWorkspaceDir: bootstrapPromptWorkspaceDir,
-  });
+  const contextFiles = remapContextFiles(injectedContextFiles);
   const bootstrapBudgetFiles = bootstrapRouting.includeBootstrapInSystemContext
     ? bootstrapInjectionStats
     : bootstrapInjectionStats.filter(

@@ -236,7 +236,7 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
     },
   );
 
-  it("skips injection for a completed limited-bootstrap continuation", async () => {
+  it("resolves eligible files for a completed limited-bootstrap continuation", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const workspace = state.workspaceDir;
       await fs.writeFile(path.join(workspace, "AGENTS.md"), "Already delivered instructions");
@@ -267,9 +267,12 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       });
 
       expect(result).toMatchObject({
-        ...noInjection,
         bootstrapMode: "limited",
+        shouldRecordCompletedBootstrapTurn: false,
       });
+      expect(result.contextFiles).toEqual(
+        expect.arrayContaining([instructions(workspace, "Already delivered instructions")]),
+      );
     });
   });
 

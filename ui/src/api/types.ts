@@ -134,7 +134,7 @@ export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "upda
 export type SessionsListResult = SessionsListResultBase<
   GatewayWireSessionsDefaults,
   GatewaySessionRow
->;
+> & { activityExclusions?: ReadonlyMap<string, "hidden" | "removed"> };
 
 export type SessionsPatchResult = SessionsPatchResultBase<{
   sessionId: string;

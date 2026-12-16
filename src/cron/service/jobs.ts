@@ -104,18 +104,17 @@ function normalizeJobSchedule(
     if (explicitStaggerMs !== undefined) {
       return { ...schedule, staggerMs: explicitStaggerMs };
     }
-    if (
+    const staggerMs =
       context.kind !== "create" &&
       context.previous.kind === "cron" &&
       context.previous.expr === schedule.expr
-    ) {
-      return { ...schedule, staggerMs: context.previous.staggerMs };
+        ? context.previous.staggerMs
+        : resolveDefaultCronStaggerMs(schedule.expr);
+    if (staggerMs !== undefined) {
+      return { ...schedule, staggerMs };
     }
-    const defaultStaggerMs = resolveDefaultCronStaggerMs(schedule.expr);
-    if (defaultStaggerMs !== undefined) {
-      return { ...schedule, staggerMs: defaultStaggerMs };
-    }
-    return context.kind === "declarative" ? { ...schedule } : schedule;
+    const { staggerMs: _staggerMs, ...withoutStagger } = schedule;
+    return withoutStagger;
   }
   const input = context.kind === "declarative" ? structuredClone(schedule) : schedule;
   return normalizeStreamScheduleBounds(input);
