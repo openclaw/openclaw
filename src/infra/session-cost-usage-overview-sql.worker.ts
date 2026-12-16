@@ -273,7 +273,7 @@ function readVisibleOverviewKeys(
   if (hasSessionUsageIndex(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
     const draftKeys = new Set<string>();
     const incognitoKeys = new Set<string>();
-    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery(keys))) {
+    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery(db, keys))) {
       if (row.kind === 2) {
         incognitoKeys.add(row.session_key);
       } else if (row.kind === 1) {

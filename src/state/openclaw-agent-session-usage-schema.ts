@@ -1,5 +1,6 @@
 import type { Generated } from "kysely";
 import { expressionBuilder, sql } from "kysely";
+import { engineIndexHint } from "../infra/database-engine/index-hint.js";
 import { jsonArrayTextElement } from "../infra/database-engine/json-values.js";
 import {
   getNodeSqliteKysely,
@@ -44,12 +45,15 @@ export function hasSessionUsageIndex(db: EngineConnection, name: string): boolea
   return readSqliteSchemaObjects(db).some((row) => row.type === "index" && row.name === name);
 }
 
-export function sessionNodeUsageRestrictedQuery(sessionKeys: readonly string[]) {
+export function sessionNodeUsageRestrictedQuery(
+  db: EngineConnection,
+  sessionKeys: readonly string[],
+) {
   return /* kysely-allow-raw: the partial index predicate and projection are schema constants. */ sql<{
     session_key: string;
     kind: number;
   }>`SELECT session_key, (${SESSION_NODE_USAGE_RESTRICTED_KIND}) AS kind
-    FROM session_nodes INDEXED BY idx_agent_session_nodes_usage_restricted
+    FROM session_nodes ${engineIndexHint(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)}
     WHERE session_key IN ${sqliteStringSet(sessionKeys)}
       AND (${SESSION_NODE_USAGE_RESTRICTED_KIND}) IS NOT NULL`;
 }
