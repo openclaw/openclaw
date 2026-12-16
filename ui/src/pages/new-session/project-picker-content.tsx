@@ -24,7 +24,6 @@ import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
@@ -35,33 +34,7 @@ import { PlaceBrowser } from "./place-browser.tsx";
 import { disambiguate } from "./place-labels.ts";
 import { projectCloneInput } from "./project-chip.ts";
 import type { ProjectChipProps } from "./project-chip.tsx";
-import { ProjectFolderIcon } from "./project-folder-icon.tsx";
-import { ProjectIcon } from "./project-icon.tsx";
-
-function ProjectRowIcon(props: Parameters<typeof ProjectIcon>[0]) {
-  const [visible, setVisible] = createSignal(typeof IntersectionObserver === "undefined");
-  let glyph!: HTMLSpanElement;
-  createIntersectionObserver(
-    () => (visible() ? [] : [glyph]),
-    (entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setVisible(true);
-      }
-    },
-  );
-  return (
-    <span
-      class="project-picker-icon"
-      ref={(element) => {
-        glyph = element;
-      }}
-    >
-      <Show when={visible()} fallback={<ProjectFolderIcon />}>
-        <ProjectIcon context={props.context} projectId={props.projectId} />
-      </Show>
-    </span>
-  );
-}
+import { ProjectRowIcon } from "./project-icon.tsx";
 
 function DevicePathEntry(props: ProjectChipProps) {
   const [path, setPath] = createSignal(() => props.params.place.deviceFolder?.path ?? "");

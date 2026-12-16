@@ -4,6 +4,7 @@ import type {
   ProjectsMoveSessionResult,
 } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import type { ApplicationContext } from "../../../app/context.ts";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import { Picker } from "../../../components/select-picker.ts";
 import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
@@ -13,11 +14,12 @@ import { registerChatMoveToProjectEnglish } from "../../../i18n/locales/en-chat-
 import { formatUiError } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
+import { ProjectRowIcon } from "../../new-session/project-icon.tsx";
 
 registerEnglishCatalog(registerChatMoveToProjectEnglish);
 
 export type MoveToProjectRequest = {
-  client: GatewayBrowserClient;
+  context: ApplicationContext;
   key: string;
   agentId?: string;
   signal?: AbortSignal;
@@ -26,12 +28,13 @@ export type MoveToProjectRequest = {
 let active = false;
 
 export function showMoveToProjectDialog(request: MoveToProjectRequest): Promise<boolean> {
-  if (active) {
+  const client = request.context.gateway.snapshot.client;
+  if (active || !client) {
     return Promise.resolve(false);
   }
   active = true;
   return withPromiseModalHost<boolean>({ signal: request.signal, value: false }, (modal) =>
-    modal.render(() => renderMoveToProjectDialog(request, modal.finish)),
+    modal.render(() => renderMoveToProjectDialog(request, client, modal.finish)),
   ).finally(() => {
     active = false;
   });
@@ -39,9 +42,10 @@ export function showMoveToProjectDialog(request: MoveToProjectRequest): Promise<
 
 function renderMoveToProjectDialog(
   request: MoveToProjectRequest,
+  client: GatewayBrowserClient,
   finish: (moved: boolean) => void,
 ) {
-  const { client, key, agentId } = request;
+  const { context, key, agentId } = request;
   const scope = agentId ? { sessionKey: key, agentId } : { sessionKey: key };
   const options = createMemo(() =>
     client.request<ProjectsMoveSessionOptionsResult>("projects.moveSessionOptions", scope),
@@ -170,7 +174,11 @@ function renderMoveToProjectDialog(
                         label: name,
                         description: originUrl,
                       })),
-                      renderLeading: () => <Icon name="folder" style="width:16px;height:16px" />,
+                      renderLeading: (option) => (
+                        <span style={{ display: "inline-flex", width: "16px", height: "16px" }}>
+                          <ProjectRowIcon context={context} projectId={option.value} />
+                        </span>
+                      ),
                       onChange: setProjectChoice,
                     }}
                   />
