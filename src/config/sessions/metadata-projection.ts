@@ -239,10 +239,12 @@ export function projectSessionMetaPatch(params: {
           ...clientPatch,
           topicName: title.name,
           topicNameSource:
-            title.source === "created" ? "explicit" as const : title.source ??
-            (params.existing?.topicName === title.name
-              ? params.existing.topicNameSource
-              : undefined),
+            title.source === "created"
+              ? ("explicit" as const)
+              : (title.source ??
+                (params.existing?.topicName === title.name
+                  ? params.existing.topicNameSource
+                  : undefined)),
         }
       : clientPatch;
   if (!groupPatch && !origin) {

@@ -496,12 +496,17 @@ describe("Telegram recorded session destinations", () => {
       setTelegramPluginStateRuntimeForTests();
       const reopened = await createBot(false, true, cfg, true);
       if (replayImplicit !== undefined) {
-        await receive(reopened,serviceMessage({
-          ...topic,
-          forum_topic_created:{name:"Builds",icon_color:7322096,
-            ...(replayImplicit ? {is_name_implicit:true as const}:{}),
-          },
-        }));
+        await receive(
+          reopened,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: {
+              name: "Builds",
+              icon_color: 7322096,
+              ...(replayImplicit ? { is_name_implicit: true as const } : {}),
+            },
+          }),
+        );
         expect(entry(privateTopicKey)?.topicName).toBe(title);
       }
       await receive(reopened, {
@@ -521,8 +526,11 @@ describe("Telegram recorded session destinations", () => {
       expect(label).toHaveBeenCalledTimes(implicit ? 2 : 0);
       expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
       if (replayImplicit !== undefined) {
-        await receive(reopened,serviceMessage({...topic,forum_topic_edited:{name:"Newer edit"}}));
-        await receive(reopened,{...commandMessage("Read current name"), chat, ...topic});
+        await receive(
+          reopened,
+          serviceMessage({ ...topic, forum_topic_edited: { name: "Newer edit" } }),
+        );
+        await receive(reopened, { ...commandMessage("Read current name"), chat, ...topic });
         expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("Newer edit");
         expect(entry(privateTopicKey)?.topicName).toBe("Newer edit");
       }

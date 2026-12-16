@@ -176,7 +176,12 @@ export async function updateTopicMetadata(
   };
   const merged: TopicEntry = {
     ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
-    ...(applyTitle ? { name: patch.name, nameSource: patch.nameSource ?? (source === "creation" ? "created" : "explicit") } : {}),
+    ...(applyTitle
+      ? {
+          name: patch.name,
+          nameSource: patch.nameSource ?? (source === "creation" ? "created" : "explicit"),
+        }
+      : {}),
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {
