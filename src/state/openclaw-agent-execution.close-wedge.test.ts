@@ -428,7 +428,8 @@ it("keeps a fifth worker warm when the oldest idle agent cannot release its leas
   const peer = capture(env, "second");
   const fifth = capture(env, "fifth");
   const initial = [first, peer, capture(env, "third"), capture(env, "fourth")];
-  await using _initial = releaseOnExit(...initial, fifth);
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.use(releaseOnExit(...initial, fifth));
   // The first two opens use separate workers. With shared SQLite workers,
   // the third open shares the failed worker and must recover independently.
   for (const execution of [first, fifth, ...initial.slice(1)]) {
@@ -450,7 +451,7 @@ it("keeps a fifth worker warm when the oldest idle agent cannot release its leas
     const healthy = capture(env, "fifth");
     const retry = capture(env);
     const sibling = capture(env, "second");
-    await using _borrowers = releaseOnExit(healthy, retry, sibling);
+    await using _ = releaseOnExit(healthy, retry, sibling);
     expect(healthy.capturePreparedGenerationClaim()?.incarnation).toBe(incarnation);
     await expect(readEntries(healthy, "probe")).resolves.toMatchObject({ entries: [] });
     const peerSurvived = readAgentDatabaseExecutionAuthority(peerClaim.authority);
@@ -465,7 +466,7 @@ it("keeps a fifth worker warm when the oldest idle agent cannot release its leas
   }
 
   const recovered = capture(env);
-  await using _recovered = releaseOnExit(recovered);
+  cleanup.use(releaseOnExit(recovered));
   await recovered.prepare(source);
   await expect(readEntries(recovered, "recovered")).resolves.toMatchObject({ entries: [] });
   const replacement = lease.all();
