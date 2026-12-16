@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { runMessageAction } from "./message-action-runner.js";
@@ -97,6 +99,39 @@ describe("runMessageAction core send routing", () => {
       text: "synthetic channel policy probe",
     });
   });
+
+  it.each([88, "88"])(
+    "checks the effective Telegram send topic before dispatch for %s",
+    async (threadId) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const target = "-1001:topic:77";
+      await expect(
+        runMessageAction({
+          cfg: {
+            channels: { telegram: { botToken: "123:test" } },
+            tools: { message: { crossContext: { allowWithinProvider: false } } },
+          },
+          action: "send",
+          params: { channel: "telegram", target, threadId, message: "threaded" },
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: target,
+            currentThreadTs: "77",
+          },
+          dryRun: true,
+        }),
+      ).rejects.toMatchObject({
+        reasonCode: "message_cross_context_denied",
+        policyRef: "message-cross-context:target",
+      });
+    },
+  );
 
   it("accepts Telegram numeric forum topic targets through plugin-owned grammar", async () => {
     setActivePluginRegistry(
