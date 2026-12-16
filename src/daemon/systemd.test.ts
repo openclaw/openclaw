@@ -1896,7 +1896,11 @@ describe("systemd service install and uninstall", () => {
         await writeUnit(path.join(env.HOME!, ".env"), "OPENCLAW_STATE_DIR=/other/state\n");
       }
       const owned = [
-        kind === "default-bun" ? "/usr/bin/bun" : process.execPath,
+        kind === "default-bun"
+          ? "/usr/bin/bun"
+          : defaultProfile
+            ? "/usr/bin/node"
+            : process.execPath,
         ...(kind === "default-runtime-env"
           ? [`--env-file=${runtimeEnv}`]
           : kind === "default-runtime-preload"
