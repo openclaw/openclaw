@@ -5,7 +5,7 @@ import {
   createXaiRealtimeTranscriptionProviderMetadata,
   normalizeXaiRealtimeTranscriptionProviderConfig,
 } from "./capability-provider-metadata-factory.js";
-import { normalizeXaiRealtimeBaseUrl } from "./realtime-voice-config.js";
+import { XAI_BASE_URL } from "./model-definitions.js";
 import { xaiUserAgentHeaderFor } from "./src/xai-user-agent.js";
 
 function readErrorDetail(value: unknown): string {
@@ -31,7 +31,7 @@ export function buildXaiRealtimeTranscriptionProvider(
     ...createXaiRealtimeTranscriptionProviderMetadata(runtime),
     createSession: (req) => {
       const config = normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
-      const baseUrl = normalizeXaiRealtimeBaseUrl(config.baseUrl);
+      const baseUrl = config.baseUrl ?? XAI_BASE_URL;
       const callbacks = { ...req };
       let lastTranscript: string | undefined;
       let speechStarted = false;

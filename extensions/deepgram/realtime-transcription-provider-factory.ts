@@ -66,7 +66,7 @@ function normalizeDeepgramEncoding(
 }
 
 function normalizeDeepgramRealtimeBaseUrl(value?: string): string {
-  const resolved = normalizeOptionalString(value ?? process.env.DEEPGRAM_BASE_URL);
+  const resolved = value;
   if (!resolved) {
     return DEFAULT_DEEPGRAM_AUDIO_BASE_URL;
   }

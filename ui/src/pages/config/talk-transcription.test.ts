@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
+import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-state.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createTalkMutationHarness } from "./talk.test-support.tsx";
@@ -200,6 +201,38 @@ it("retries voice notes without clearing a working dictation action for another 
     release();
   }
   await waitForSolid(() => expect(open()).toHaveLength(2));
+});
+
+it("keeps the working setup action during a delayed and failed same-agent focus refresh", async () => {
+  const { page } = mountTalkWithTranscriptionFallback();
+  const action = () =>
+    [...page.querySelectorAll("button")].find(
+      (button) => button.textContent === t("talkPage.transcription.openModels"),
+    );
+  await waitForSolid(() => expect(action()).toBeDefined());
+  const client = page.context.gateway.snapshot.client!;
+  invalidateModelAuthStatusRequests(client, "writer");
+  const original = client.request.bind(client);
+  let fail: () => void = () => {};
+  const pending = new Promise<never>((_, reject) => {
+    fail = () => reject(new Error("unavailable"));
+  });
+  const lookup = vi.fn(() => pending);
+  vi.spyOn(client, "request").mockImplementation((method, params) =>
+    method === "models.authStatus" && (params as { agentId: string }).agentId === "writer"
+      ? lookup()
+      : original(method, params),
+  );
+  window.dispatchEvent(new Event("focus"));
+  await waitForSolid(() => expect(lookup).toHaveBeenCalledOnce());
+  expect(action()).toBeDefined();
+  fail();
+  await pending.catch(() => undefined);
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  flush();
+  expect(action()).toBeDefined();
 });
 
 it("shows the Talk catalog without waiting for Models", async () => {

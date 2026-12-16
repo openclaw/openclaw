@@ -388,6 +388,8 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const [mediaCapabilities, setMediaCapabilities] =
     createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
   const [mediaSetupFailed, setMediaSetupFailed] = createSignal(false);
+  let streamingOwner: string | undefined;
+  let mediaOwner: string | undefined;
   let lastCatalogConfigRevision: string | null | undefined;
 
   const refreshOnFocus = () => {
@@ -411,7 +413,9 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       return;
     }
     catalogState.connection = connection;
+    streamingOwner = mediaOwner = undefined;
     setModelCapabilities(undefined);
+    setMediaCapabilities(undefined);
     catalogState.value = { kind: client && connected ? "loading" : "unavailable" };
     if (!client || !connected) {
       catalogState.read = catalogState.value;
@@ -468,11 +472,13 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     const media = group?.mediaOwnerAgentId || streaming;
     const targets = retry ? [retry === "media" ? media : streaming] : [streaming, media];
     for (const agentId of new Set(targets)) {
-      if (agentId === streaming) {
+      if (agentId === streaming && (retry || agentId !== streamingOwner)) {
+        streamingOwner = agentId ?? undefined;
         setModelCapabilities(undefined);
         setSetupFailed(!streaming);
       }
-      if (agentId === media) {
+      if (agentId === media && (retry || agentId !== mediaOwner)) {
+        mediaOwner = agentId ?? undefined;
         setMediaCapabilities(undefined);
         setMediaSetupFailed(!media);
       }
@@ -484,12 +490,12 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
           return;
         }
         if (agentId === streaming) {
-          setModelCapabilities(capabilities);
-          setSetupFailed(!capabilities);
+          setModelCapabilities((previous) => capabilities ?? previous);
+          setSetupFailed(!capabilities && !modelCapabilities());
         }
         if (agentId === media) {
-          setMediaCapabilities(capabilities);
-          setMediaSetupFailed(!capabilities);
+          setMediaCapabilities((previous) => capabilities ?? previous);
+          setMediaSetupFailed(!capabilities && !mediaCapabilities());
         }
       };
       void loadModelAuthStatus(client, { agentId, refresh: Boolean(retry) }).then(

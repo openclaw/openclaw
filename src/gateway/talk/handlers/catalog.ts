@@ -90,6 +90,7 @@ type TalkCatalogEntry = {
   snapshotConfig?: OpenClawConfig;
   profileChange?: () => boolean;
   snapshot?: TalkCatalogSnapshot;
+  siblings?: TalkCatalogSnapshot;
   revision?: readonly unknown[];
   refreshAfter: number;
   pending?: Promise<void>;
@@ -323,6 +324,7 @@ function readTalkCatalog(
   ) {
     if (entry?.pending) {
       entry.superseded = true;
+      entry.siblings ??= entry.snapshot;
       entry.snapshot = undefined;
       return entry;
     }
@@ -333,7 +335,13 @@ function readTalkCatalog(
       }
       entries.delete(oldest[0]);
     }
-    entry = { route, owners, ownerConfig: config, refreshAfter: 0 };
+    entry = {
+      route,
+      owners,
+      ownerConfig: config,
+      siblings: entry?.snapshot ?? entry?.siblings,
+      refreshAfter: 0,
+    };
     entries.set(key, entry);
   }
   entry.ownerConfig = config;
@@ -403,8 +411,39 @@ function readTalkCatalog(
       deadline.unref();
       try {
         const baseline = captureDictationProfiles(owners);
+        const publish = (snapshot: TalkCatalogSnapshot) => {
+          if (lifetime?.aborted || retained.superseded) {
+            return;
+          }
+          const changed = watchDictationProfiles(snapshot, baseline, config);
+          if (changed?.()) {
+            retained.superseded = true;
+            retained.siblings ??= retained.snapshot;
+            retained.snapshot = undefined;
+            return;
+          }
+          retained.profileChange = changed;
+          if (!isDeepStrictEqual(retained.snapshot, snapshot)) {
+            retained.snapshot = snapshot;
+          }
+          retained.snapshotConfig = config;
+          retained.siblings = undefined;
+        };
         const build = () =>
-          buildTalkCatalog(config, params, measure, retained.snapshot !== undefined);
+          buildTalkCatalog(
+            config,
+            params,
+            measure,
+            retained.snapshot !== undefined,
+            retained.siblings
+              ? (transcription) => {
+                  if (retained.siblings) {
+                    publish({ ...retained.siblings, transcription });
+                    reachDeadline();
+                  }
+                }
+              : undefined,
+          );
         const snapshot = await admission.run(() =>
           withPluginRuntimeGatewayContextResolver(
             resolver,
@@ -418,17 +457,7 @@ function readTalkCatalog(
             { inheritRequestScope: false },
           ),
         );
-        if (!lifetime?.aborted && !retained.superseded) {
-          const changed = watchDictationProfiles(snapshot, baseline, config);
-          if (changed?.()) {
-            retained.superseded = true;
-            retained.snapshot = undefined;
-            return;
-          }
-          retained.profileChange = changed;
-          retained.snapshot = snapshot;
-          retained.snapshotConfig = config;
-        }
+        publish(snapshot);
         if (!expired) {
           logSlow("completed");
         }
@@ -441,7 +470,8 @@ function readTalkCatalog(
     }).finally(() => {
       retained.pending = undefined;
       if (retained.superseded && !lifetime?.aborted) {
-        entries.delete(key);
+        retained.superseded = false;
+        retained.refreshAfter = 0;
         try {
           readTalkCatalog(context, context.getRuntimeConfig(), params);
         } catch {
@@ -461,6 +491,7 @@ async function buildTalkCatalog(
   params: TalkCatalogParams,
   measure: <T>(phase: string, run: () => Promise<T>) => Promise<T>,
   hasSnapshot: boolean,
+  onTranscription?: (value: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>>) => void,
 ) {
   const onReadinessError = (error: unknown): false => {
     if (hasSnapshot) {
@@ -474,6 +505,16 @@ async function buildTalkCatalog(
     { readOnly: true, allowKeychainPrompt: false },
   );
   pendingAuthStore.catch(() => undefined);
+  const markApiKeyRequired = <T extends Record<string, unknown>>(
+    authStore: Awaited<typeof pendingAuthStore>,
+    entries: T[],
+  ): T[] =>
+    entries.map((entry) =>
+      entry.configured === false && signInNeedsApiKeyForVoice(authStore, String(entry.id))
+        ? { ...entry, apiKeyRequired: true }
+        : entry,
+    );
+
   const talkResolved = resolveActiveTalkProviderConfig(config.talk);
   const activeSpeechProvider = canonicalizeSpeechProviderId(talkResolved?.provider, config);
   const requestedProvider = normalizeOptionalString(params.provider);
@@ -557,9 +598,14 @@ async function buildTalkCatalog(
         }),
       ),
     ),
-    measure("transcription", () =>
-      buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError),
-    ),
+    measure("transcription", async () => {
+      const result = await buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError);
+      if (onTranscription) {
+        const store = await pendingAuthStore;
+        onTranscription({ ...result, providers: markApiKeyRequired(store, result.providers) });
+      }
+      return result;
+    }),
     measure("realtimeProviders", () =>
       settleTalkCatalogTasks(
         listRealtimeVoiceProviders(config, realtimeProviderIds).map(async (provider) => {
@@ -706,12 +752,6 @@ async function buildTalkCatalog(
     ),
   ]);
   const authStore = await pendingAuthStore;
-  const markApiKeyRequired = <T extends Record<string, unknown>>(entries: T[]): T[] =>
-    entries.map((entry) =>
-      entry.configured === false && signInNeedsApiKeyForVoice(authStore, String(entry.id))
-        ? { ...entry, apiKeyRequired: true }
-        : entry,
-    );
   return {
     modes: ["realtime", "stt-tts", "transcription"],
     transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
@@ -721,16 +761,16 @@ async function buildTalkCatalog(
         speechProviders.find((provider) => provider.id === activeSpeechProvider)?.configured ===
         true,
       ...(activeSpeechProvider ? { activeProvider: activeSpeechProvider } : {}),
-      providers: markApiKeyRequired(speechProviders),
+      providers: markApiKeyRequired(authStore, speechProviders),
     },
     transcription: {
       ...transcription,
-      providers: markApiKeyRequired(transcription.providers),
+      providers: markApiKeyRequired(authStore, transcription.providers),
     },
     realtime: {
       ready: realtimeSelection.ready,
       ...(activeRealtimeProvider ? { activeProvider: activeRealtimeProvider } : {}),
-      providers: markApiKeyRequired(realtimeProviders),
+      providers: markApiKeyRequired(authStore, realtimeProviders),
     },
   };
 }
@@ -750,10 +790,15 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
     const config = context.getRuntimeConfig();
     const respondCatalog = (resolvedParams: TalkCatalogParams) => {
       const current = context.getRuntimeConfig();
-      const catalog =
+      const result =
         resolvedParams.sessionKey && current !== config && !isDeepStrictEqual(current, config)
           ? undefined
-          : readTalkCatalog(context, current, resolvedParams)?.snapshot;
+          : readTalkCatalog(context, current, resolvedParams);
+      const catalog =
+        result?.snapshot ??
+        (result?.siblings
+          ? { ...result.siblings, transcription: { ready: false, providers: [] } }
+          : undefined);
       if (catalog) {
         respond(
           true,

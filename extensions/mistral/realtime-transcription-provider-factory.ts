@@ -81,7 +81,7 @@ function normalizeMistralEncoding(
 }
 
 function normalizeMistralRealtimeBaseUrl(value?: string): string {
-  const raw = normalizeOptionalString(value ?? process.env.MISTRAL_REALTIME_BASE_URL);
+  const raw = value;
   if (!raw) {
     return MISTRAL_REALTIME_DEFAULT_BASE_URL;
   }
