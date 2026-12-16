@@ -336,7 +336,8 @@ describe("SQLite session owner assignment", () => {
         { agentId: "main", env: state.env },
       );
 
-      // Control 3 & 4: Promoted continuation input (inside active continuation turn context) is stamped with linA
+      // Control 3 & 4: Promoted continuation input, assistant reply quoting it, AND an unrelated
+      // mid-turn inbound message arriving while ALS context is active!
       runWithContinuationTurnContext(
         {
           db: dbA.db as import("node:sqlite").DatabaseSync,
@@ -355,7 +356,30 @@ describe("SQLite session owner assignment", () => {
                     type: "message",
                     id: "msg-promoted-A",
                     timestamp: new Date(1003).toISOString(),
-                    message: { role: "user", content: "owner-A promoted continuation payload" },
+                    message: {
+                      role: "user",
+                      content: "owner-A promoted continuation payload",
+                      __openclaw: { inputRunId: "T_PROMOTED_A" },
+                    },
+                  },
+                  {
+                    type: "message",
+                    id: "msg-unrelated-midturn",
+                    timestamp: new Date(1003).toISOString(),
+                    message: {
+                      role: "user",
+                      content: "unrelated mid-turn inbound message",
+                    },
+                  },
+                  {
+                    type: "message",
+                    id: "msg-reply-quoting-A",
+                    timestamp: new Date(1004).toISOString(),
+                    message: {
+                      role: "assistant",
+                      content: "Quoting: owner-A promoted continuation payload",
+                      __openclaw: { runId: "T_PROMOTED_A" },
+                    },
                   },
                 ],
               );
@@ -373,13 +397,21 @@ describe("SQLite session owner assignment", () => {
         owner_lineage_id: string | null;
       }>;
       const ordinaryRow = rowsUnderA.find((r) => r.event_json?.includes("ordinary shared history"));
+      const midTurnRow = rowsUnderA.find((r) =>
+        r.event_json?.includes("unrelated mid-turn inbound message"),
+      );
       const promotedRow = rowsUnderA.find((r) =>
-        r.event_json?.includes("owner-A promoted continuation payload"),
+        r.event_json?.includes("msg-promoted-A"),
+      );
+      const replyRow = rowsUnderA.find((r) =>
+        r.event_json?.includes("msg-reply-quoting-A"),
       );
       expect(ordinaryRow?.owner_lineage_id).toBeNull();
+      expect(midTurnRow?.owner_lineage_id).toBeNull();
       expect(promotedRow?.owner_lineage_id).toBe(linA);
+      expect(replyRow?.owner_lineage_id).toBe(linA);
 
-      // Control 4: Same-owner read sees BOTH ordinary history AND owner-A's promoted continuation input
+      // Control 4: Same-owner read sees ordinary history, mid-turn inbound, promoted input, and reply
       const visibleToA = loadTranscriptEventsFromDatabase(dbA, "sess-handover-iso");
       expect(visibleToA.some((ev) => JSON.stringify(ev).includes("ordinary shared history"))).toBe(
         true,
@@ -400,16 +432,22 @@ describe("SQLite session owner assignment", () => {
       closeOpenClawAgentDatabasesForTest();
       const dbB = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
 
-      // Control 1 + Control 3: Replacement owner-B sees ordinary history (SURVIVES reassignment)
-      // AND sees ZERO bytes of owner-A's promoted continuation input!
+      // Control 1 + Control 3: Replacement owner-B sees ordinary history AND unrelated mid-turn inbound
+      // (both survive reassignment), and sees ZERO bytes of owner-A's promoted input OR reply quoting it!
       const visibleToB = loadTranscriptEventsFromDatabase(dbB, "sess-handover-iso");
       expect(visibleToB.some((ev) => JSON.stringify(ev).includes("ordinary shared history"))).toBe(
         true,
       );
       expect(
+        visibleToB.some((ev) => JSON.stringify(ev).includes("unrelated mid-turn inbound message")),
+      ).toBe(true);
+      expect(
         visibleToB.some((ev) =>
           JSON.stringify(ev).includes("owner-A promoted continuation payload"),
         ),
+      ).toBe(false);
+      expect(
+        visibleToB.some((ev) => JSON.stringify(ev).includes("msg-reply-quoting-A")),
       ).toBe(false);
     });
   });

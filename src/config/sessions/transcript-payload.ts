@@ -108,13 +108,40 @@ const TRANSCRIPT_INSERT_COLUMNS = [
   "owner_lineage_id",
 ] as const;
 
-function readPromotedContinuationOwnerLineageId(
+function eventBelongsToContinuationTurnRun(
+  eventJson: string,
+  parsedEvent: unknown,
+  turnRunId: string,
+): boolean {
+  if (!eventJson.includes(turnRunId)) {
+    return false;
+  }
+  try {
+    const parsed = (parsedEvent ?? JSON.parse(eventJson)) as {
+      runId?: unknown;
+      __openclaw?: { runId?: unknown; inputRunId?: unknown };
+      message?: {
+        runId?: unknown;
+        __openclaw?: { runId?: unknown; inputRunId?: unknown };
+      };
+    };
+    return (
+      parsed.runId === turnRunId ||
+      parsed.__openclaw?.runId === turnRunId ||
+      parsed.__openclaw?.inputRunId === turnRunId ||
+      parsed.message?.runId === turnRunId ||
+      parsed.message?.__openclaw?.runId === turnRunId ||
+      parsed.message?.__openclaw?.inputRunId === turnRunId
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readActiveContinuationTurnLineageContext(
   database: EngineConnection,
   sessionId: string,
-): string | null {
-  // Narrow scope (🩸 ruling): ordinary transcript rows keep owner_lineage_id = NULL so
-  // ordinary history survives reassignment; stamp owner_lineage_id ONLY on promoted
-  // continuation turns (active continuation turn context).
+): { turnRunId: string; ownerLineageId: string } | null {
   const activeCtx = getActiveContinuationTurnContext();
   if (!activeCtx) {
     return null;
@@ -123,9 +150,10 @@ function readPromotedContinuationOwnerLineageId(
     const row = database
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
       .get(sessionId) as { owner_lineage_id?: string | null } | undefined;
-    return typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0
-      ? row.owner_lineage_id
-      : null;
+    if (typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0) {
+      return { turnRunId: activeCtx.turnRunId, ownerLineageId: row.owner_lineage_id };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -135,7 +163,7 @@ function readPromotedContinuationOwnerLineageId(
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
     getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
-  const ownerLineageId = readPromotedContinuationOwnerLineageId(database, sessionId);
+  const continuationTurn = readActiveContinuationTurnLineageContext(database, sessionId);
   const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
     return prepared?.eventJson === row.eventJson &&
@@ -148,7 +176,11 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     session_id: sessionId,
     seq: row.seq,
     ...prepare(row).payload,
-    owner_lineage_id: ownerLineageId,
+    owner_lineage_id:
+      continuationTurn &&
+      eventBelongsToContinuationTurnRun(row.eventJson, row.parsedEvent, continuationTurn.turnRunId)
+        ? continuationTurn.ownerLineageId
+        : null,
     created_at: row.createdAt,
   });
   type StoredRow = ReturnType<typeof prepareRow>;
@@ -166,7 +198,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
   };
   // Each executor is used only with the chunk lengths that define its bound indexes.
   const insertColumns =
-    ownerLineageId !== null ? TRANSCRIPT_INSERT_COLUMNS : TRANSCRIPT_PAYLOAD_COLUMNS;
+    continuationTurn !== null ? TRANSCRIPT_INSERT_COLUMNS : TRANSCRIPT_PAYLOAD_COLUMNS;
   const createBatchInsert = (count: number, identityCount = 0) =>
     prepareSqliteQuerySync<BatchRows>(database, (parameter) => {
       const events = kysely.insertInto("transcript_events").values(
@@ -186,7 +218,7 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             (chunk) => chunk.events[index]!.navigation_last_custom_type,
           ),
           navigation_valid: parameter((chunk) => chunk.events[index]!.navigation_valid),
-          ...(ownerLineageId !== null
+          ...(continuationTurn !== null
             ? { owner_lineage_id: parameter((chunk) => chunk.events[index]!.owner_lineage_id) }
             : {}),
           created_at: parameter((chunk) => chunk.events[index]!.created_at),

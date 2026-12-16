@@ -459,6 +459,19 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
         ALTER TABLE subagent_runs ADD COLUMN owner_lineage_id text COLLATE "C";
         ALTER TABLE continuation_records ADD COLUMN owner_lineage_id text COLLATE "C";
         ALTER TABLE continuation_records ADD COLUMN obligation_state text COLLATE "C";
+        UPDATE continuation_records
+        SET
+          obligation_state = CASE
+            WHEN phase = 'Held after session reset: payload released' THEN 'held_reset_released'
+            WHEN phase = 'Held: interrupted notice refused (requester replaced)' THEN 'held_unproved'
+            WHEN terminal_notice_pending IS NOT NULL THEN 'owed'
+            ELSE obligation_state
+          END,
+          terminal_notice_pending = CASE
+            WHEN phase = 'Held after session reset: payload released' THEN NULL
+            ELSE terminal_notice_pending
+          END
+        WHERE obligation_state IS NULL;
         ${stateContinuationLineagePostgresSql(statePostgresSchema.postgres)}
         ${statePostgresVersionSql(43)}`,
     },

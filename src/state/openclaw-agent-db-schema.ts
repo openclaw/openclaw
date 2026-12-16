@@ -236,8 +236,16 @@ function ensureAgentSchema(
         created = true;
         return;
       }
+      const isLegacyForkV42WithRecipientAuthority =
+        !isEmptyDatabase &&
+        previousVersion === AGENT_TOOL_USAGE_SCHEMA_VERSION &&
+        !tableExists(db, "agent_tool_usage") &&
+        tableExists(db, "session_recipient_authority");
+      const effectivePreviousVersion = isLegacyForkV42WithRecipientAuthority
+        ? AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION
+        : previousVersion;
       const crossesVersion = (version: number) =>
-        !isEmptyDatabase && previousVersion < version && targetVersion >= version;
+        !isEmptyDatabase && effectivePreviousVersion < version && targetVersion >= version;
       const requiresCanonicalWriterMigration = crossesVersion(
         CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION,
       );
@@ -363,7 +371,7 @@ function ensureAgentSchema(
         assertAgentSchemaVersion(
           db,
           { agentId, pathname, version: previousVersion },
-          getOpenClawAgentMigrationSchema(previousVersion),
+          getOpenClawAgentMigrationSchema(effectivePreviousVersion),
         );
         // Schema-25 writers predate later startup columns; read-only session
         // readers refuse a migrated database that still lacks them.

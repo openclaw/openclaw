@@ -8,6 +8,8 @@ import {
   commitDeliveryAdoptionInAgentDatabase,
 } from "./continuation-lineage-adoption.js";
 import { closeOpenClawAgentDatabasesForTest } from "./openclaw-agent-db-lifecycle.js";
+import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
+import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -216,6 +218,114 @@ describe("Class A Tier 6: end-to-end custody, lineage, payload transfer, and amb
       expect(row.val).toBe("untouched");
     } finally {
       verifyDb.close();
+    }
+  });
+
+  it("C13_item8_real_f9fcd3a5_v39_v42_paired_upgrade_and_two_store_ambiguous_refusal", async () => {
+    const fixturesDir = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures");
+    const stateFixture = path.join(fixturesDir, "f9fcd3a5-state-v39.sqlite");
+    const agentFixture = path.join(fixturesDir, "f9fcd3a5-agent-v42.sqlite");
+
+    const stateDir = makeTempDir("oc-c13-item8-f9-upgrade-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const statePath = resolveOpenClawStateSqlitePath(env);
+    const agentPath = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+    fs.copyFileSync(stateFixture, statePath);
+    fs.copyFileSync(agentFixture, agentPath);
+
+    // 1. Confirm authentic deployed f9fcd3a5 pre-upgrade versions (state 39 / agent 42)
+    const preState = new DatabaseSync(statePath);
+    const preAgent = new DatabaseSync(agentPath);
+    try {
+      expect((preState.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(39);
+      expect((preAgent.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(42);
+    } finally {
+      preState.close();
+      preAgent.close();
+    }
+
+    // 2. Open BOTH through canonical openers:
+    // - state auto-upgrades v39 -> v43
+    // - agent v42 refuses fail-closed until upgraded through doctor maintenance lease -> v50
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    expect(() => openOpenClawAgentDatabase({ env, agentId: "main" })).toThrow(/doctor --fix/i);
+    await withAgentDatabaseMaintenanceLease({ env }, async (maintenance) => {
+      await migrateOpenClawAgentDatabaseForMaintenance(
+        { agentId: "main", pathname: agentPath, env },
+        maintenance,
+      );
+    });
+    const agentDb = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    expect((stateDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(43);
+    expect((agentDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(50);
+
+    // 3. Verify v43 data backfill on real f9fcd3a5 rows
+    const resetRec = stateDb
+      .prepare(
+        `SELECT obligation_state, terminal_notice_pending FROM continuation_records WHERE record_id = 'rec-f9-reset-released'`,
+      )
+      .get() as { obligation_state: string | null; terminal_notice_pending: string | null };
+    expect(resetRec.obligation_state).toBe("held_reset_released");
+    expect(resetRec.terminal_notice_pending).toBeNull();
+
+    const owedRec = stateDb
+      .prepare(
+        `SELECT obligation_state, terminal_notice_pending FROM continuation_records WHERE record_id = 'rec-f9-owed-notice'`,
+      )
+      .get() as { obligation_state: string | null; terminal_notice_pending: string | null };
+    expect(owedRec.obligation_state).toBe("owed");
+    expect(owedRec.terminal_notice_pending).toBe("delegate-spawn-interrupted");
+
+    // 4. Verify real f9fcd3a5-written queued delegate & Row 2 running claim preserved with owner_lineage_id = NULL
+    const f9Records = stateDb
+      .prepare(
+        `SELECT status, owner_lineage_id FROM continuation_records WHERE owner_session_key = 'agent:main:f9-intact'`,
+      )
+      .all() as Array<{ status: string; owner_lineage_id: string | null }>;
+    expect(f9Records.some((r) => r.status === "queued" && r.owner_lineage_id === null)).toBe(true);
+    expect(f9Records.some((r) => r.status === "running" && r.owner_lineage_id === null)).toBe(true);
+
+    // 5. Two-store ambiguous standalone v42 pre-mutation refusal (neither store mutated!)
+    const ambigDir = makeTempDir("oc-c13-item8-ambig-v42-");
+    const ambigEnv = { ...process.env, OPENCLAW_STATE_DIR: ambigDir };
+    const ambigStatePath = resolveOpenClawStateSqlitePath(ambigEnv);
+    const ambigAgentPath = path.join(ambigDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(ambigStatePath), { recursive: true });
+    fs.mkdirSync(path.dirname(ambigAgentPath), { recursive: true });
+    const rawS = new DatabaseSync(ambigStatePath);
+    const rawA = new DatabaseSync(ambigAgentPath);
+    try {
+      rawS.exec(`
+        CREATE TABLE sentinel_state (id TEXT PRIMARY KEY, val TEXT);
+        INSERT INTO sentinel_state VALUES ('s', 'intact');
+        PRAGMA user_version = 42;
+      `);
+      rawA.exec(`
+        CREATE TABLE sentinel_agent (id TEXT PRIMARY KEY, val TEXT);
+        INSERT INTO sentinel_agent VALUES ('a', 'intact');
+        PRAGMA user_version = 999;
+      `);
+    } finally {
+      rawS.close();
+      rawA.close();
+    }
+    expect(() => openOpenClawAgentDatabase({ env: ambigEnv, agentId: "main" })).toThrow();
+    const checkS = new DatabaseSync(ambigStatePath);
+    const checkA = new DatabaseSync(ambigAgentPath);
+    try {
+      expect(
+        (checkS.prepare(`SELECT val FROM sentinel_state WHERE id = 's'`).get() as { val: string })
+          .val,
+      ).toBe("intact");
+      expect(
+        (checkA.prepare(`SELECT val FROM sentinel_agent WHERE id = 'a'`).get() as { val: string })
+          .val,
+      ).toBe("intact");
+    } finally {
+      checkS.close();
+      checkA.close();
     }
   });
 });

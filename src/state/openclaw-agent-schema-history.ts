@@ -341,8 +341,8 @@ function withLegacyAgentWriteLayout(schema: string): string {
 }
 
 const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
-  ",\n  archive_undo_marker TEXT\n",
-  "\n",
+  ",\n  archive_undo_marker TEXT",
+  "",
 );
 const AGENT_SCHEMA_BEFORE_MEMBER_ACCESS = withoutAgentMemberAccess(
   AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO,
