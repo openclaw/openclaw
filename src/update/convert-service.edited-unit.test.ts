@@ -13,56 +13,53 @@ it.each([
   ["converted", ""],
   ["stage-failed", "previous definition was restored: Error: failed after staging"],
   ["not-inspected", "daemon reload is pending"],
-] as const)(
-  "changes only ExecStart in an edited systemd unit (%s)",
-  async (outcome, refusal) => {
-    const f = await fixture("linux");
-    const runningRoot = path.join(f.env.HOME!, "lib/node_modules/openclaw");
-    const entry = path.join(runningRoot, "dist/index.js");
-    const launcher = path.join(f.env.OPENCLAW_STATE_DIR!, "git-install/openclaw-launcher.mjs");
-    await fs.mkdir(path.dirname(entry), { recursive: true });
-    await fs.writeFile(entry, "");
-    await fs.writeFile(
-      path.join(runningRoot, "package.json"),
-      JSON.stringify({ name: "openclaw", version: "2026.12.12" }),
+] as const)("changes only ExecStart in an edited systemd unit (%s)", async (outcome, refusal) => {
+  const f = await fixture("linux");
+  const runningRoot = path.join(f.env.HOME!, "lib/node_modules/openclaw");
+  const entry = path.join(runningRoot, "dist/index.js");
+  const launcher = path.join(f.env.OPENCLAW_STATE_DIR!, "git-install/openclaw-launcher.mjs");
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  await fs.writeFile(entry, "");
+  await fs.writeFile(
+    path.join(runningRoot, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "2026.12.12" }),
+  );
+  f.command.programArguments = ["/usr/bin/node", entry, "gateway", "%t/%n", f.env.HOME!];
+  const edited = buildSystemdUnit(f.command)
+    .replace(`%%t/%%n ${f.env.HOME}`, "%t/%%n %h")
+    .replace("Description=OpenClaw Gateway", "Description=My gateway")
+    .replace(
+      "ExecStart=",
+      "# mine\nIOAccounting=yes\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\nExecStart=",
     );
-    f.command.programArguments = ["/usr/bin/node", entry, "gateway", "%t/%n", f.env.HOME!];
-    const edited = buildSystemdUnit(f.command)
-      .replace(`%%t/%%n ${f.env.HOME}`, "%t/%%n %h")
-      .replace("Description=OpenClaw Gateway", "Description=My gateway")
-      .replace(
-        "ExecStart=",
-        "# mine\nIOAccounting=yes\nRestartStpes=5\nEnvironmentFile=/etc/my.env\nExecStart=\nExecStart=",
-      );
-    const original = edited.replaceAll("\n", "\r\n");
-    await fs.writeFile(f.sourcePath, original);
-    if (outcome === "not-inspected") {
-      f.command.reloadPending = true;
-    }
-    vi.spyOn(service, "resolveGatewayService").mockReturnValue(
-      createMockGatewayService({
-        readCommand: native.command,
-        stage: async (args) => {
-          await stageSystemdService(args);
-          if (outcome === "stage-failed") {
-            throw new Error("failed after staging");
-          }
-        },
-      }),
+  const original = edited.replaceAll("\n", "\r\n");
+  await fs.writeFile(f.sourcePath, original);
+  if (outcome === "not-inspected") {
+    f.command.reloadPending = true;
+  }
+  vi.spyOn(service, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({
+      readCommand: native.command,
+      stage: async (args) => {
+        await stageSystemdService(args);
+        if (outcome === "stage-failed") {
+          throw new Error("failed after staging");
+        }
+      },
+    }),
+  );
+  const warn = vi.fn();
+  const staged = stageReleaseService({ runningRoot, launcher, env: f.env, warn });
+  if (outcome === "converted") {
+    await staged;
+    expect(await fs.readFile(f.sourcePath, "utf8")).toBe(
+      edited.replace("ExecStart=\n", "").replace(entry, launcher),
     );
-    const warn = vi.fn();
-    const staged = stageReleaseService({ runningRoot, launcher, env: f.env, warn });
-    if (outcome === "converted") {
-      await staged;
-      expect(await fs.readFile(f.sourcePath, "utf8")).toBe(
-        edited.replace("ExecStart=\n", "").replace(entry, launcher),
-      );
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining("Service.RestartStpes contains an unrecognized setting."),
-      );
-    } else {
-      await expect(staged).rejects.toThrow(refusal);
-      expect(await fs.readFile(f.sourcePath, "utf8")).toBe(original);
-    }
-  },
-);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Service.RestartStpes contains an unrecognized setting."),
+    );
+  } else {
+    await expect(staged).rejects.toThrow(refusal);
+    expect(await fs.readFile(f.sourcePath, "utf8")).toBe(original);
+  }
+});
