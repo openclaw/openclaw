@@ -343,6 +343,12 @@ describe("runGatewayConversationList", () => {
     });
     await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
     expect(onRegistered).toHaveBeenCalledOnce();
+    current = config;
+    onRegistered.mockImplementationOnce(async () => {
+      current = {};
+    });
+    await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
+    expect(onRegistered).toHaveBeenCalledTimes(2);
   });
 
   it("merges live directory adapters with config-backed entries", async () => {

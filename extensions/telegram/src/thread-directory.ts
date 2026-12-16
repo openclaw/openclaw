@@ -18,6 +18,8 @@ import {
 
 type PrepareListing = NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>;
 
+const NOTICE_DISPLAY_WINDOW_MS = 60_000;
+
 export const prepareTelegramThreadListing: PrepareListing = async ({
   cfg,
   agentId,
@@ -116,9 +118,20 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         await progress.register(key, true, { assertCurrent });
         return undefined;
       }
-      return (await progress.lookup(key))
-        ? undefined
-        : "OpenClaw can only list known Telegram topics. Send a command in a missing topic or add its ID to the chat configuration.";
+      const store = openTelegramTopicProgress(assertCurrent);
+      const { value, comparison } = await store.observe(key);
+      const now = Date.now();
+      if (value === true || (value && value.displayUntil > now)) {
+        return undefined;
+      }
+      const claim = await store.compareAndApply(key, comparison, {
+        operation: "update",
+        action: "set",
+        value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
+      });
+      return claim.status === "applied"
+        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or add its ID to the chat configuration."
+        : undefined;
     },
   };
 };

@@ -545,6 +545,28 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it("reports confirmed changes once and gives a recovery step on a local state failure", async () => {
+    cfg.channels!.telegram!.actions = { manageForumTopics: true };
+    resetTelegramTopicNameCacheForTest();
+    const storage = vi
+      .spyOn(getTelegramRuntime().state, "openKeyedStoreV2")
+      .mockImplementationOnce(() => {
+        throw new Error("state unavailable");
+      });
+    try {
+      const result = await invoke("thread-close", { to: "-1001:topic:77" }, trusted);
+      expect(result.details).toMatchObject({
+        ok: true,
+        closed: true,
+        threadId: 77,
+        warning: expect.stringContaining("Check the topic in Telegram before retrying"),
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["closeForumTopic"]);
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
   it("calls dedicated General methods and persists only confirmed states after reopening the store", async () => {
     cfg.channels!.telegram!.actions = { manageForumTopics: true, sendMessage: false };
     const scope = resolveStorePath(cfg.session?.store, { agentId: "main" });
@@ -743,11 +765,19 @@ describe("Telegram registered action authority and input contracts", () => {
     const first = await prepareTelegramThreadListing(input);
     expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
     const view = { operatorId: "operator-a", acknowledge: false, assertCurrent: () => {} };
-    expect(await first.notice?.(view)).toContain("known Telegram topics");
+    const competing = await prepareTelegramThreadListing(input);
+    const displayed = await Promise.all([first.notice?.(view), competing.notice?.(view)]);
+    expect(displayed.filter(Boolean)).toEqual([expect.stringContaining("known Telegram topics")]);
     await first.onRegistered?.(view.assertCurrent);
     const next = await prepareTelegramThreadListing(input);
     expect(next.entries).toEqual([]);
-    expect(await next.notice?.(view)).toContain("known Telegram topics");
+    expect(await next.notice?.(view)).toBeUndefined();
+    const interruptedDisplay = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    try {
+      expect(await next.notice?.(view)).toContain("known Telegram topics");
+    } finally {
+      interruptedDisplay.mockRestore();
+    }
     await next.notice?.({ ...view, acknowledge: true });
     resetTelegramTopicNameCacheForTest();
     const reopened = await prepareTelegramThreadListing(input);
