@@ -6,6 +6,24 @@ const MAX_SPEC_LENGTH = 16_384;
 const KIND = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+function isRecipeSpec(spec: unknown): spec is PluginManifestRecipe["spec"] {
+  if (!isRecord(spec)) {
+    return false;
+  }
+  try {
+    let finite = true;
+    const encoded = JSON.stringify(spec, (_key, item: unknown) => {
+      if (typeof item === "number" && !Number.isFinite(item)) {
+        finite = false;
+      }
+      return item;
+    });
+    return finite && encoded.length <= MAX_SPEC_LENGTH;
+  } catch {
+    return false;
+  }
+}
+
 export function validatePluginManifestRecipes(
   value: unknown,
 ): { ok: true; recipes?: PluginManifestRecipe[] } | { ok: false; error: string } {
@@ -28,14 +46,7 @@ export function validatePluginManifestRecipes(
     if (typeof id !== "string" || !ID.test(id) || seen.has(`${kind} ${id}`)) {
       return { ok: false, error: "id must be a short lowercase id, unique within its kind" };
     }
-    let finite = true;
-    const encoded = JSON.stringify(spec, (_key, item: unknown) => {
-      if (typeof item === "number" && !Number.isFinite(item)) {
-        finite = false;
-      }
-      return item;
-    });
-    if (!isRecord(spec) || !finite || encoded.length > MAX_SPEC_LENGTH) {
+    if (!isRecipeSpec(spec)) {
       return {
         ok: false,
         error: `spec must be an object of at most ${MAX_SPEC_LENGTH} characters with finite numbers`,

@@ -12,6 +12,7 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import { validatePluginManifestRecipes } from "./manifest-recipes.js";
+import { loadPluginManifest } from "./manifest.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { listPluginRecipes } from "./plugin-recipes.js";
 
@@ -110,4 +111,20 @@ it("rejects a non-finite number inside a recipe before transport", () => {
     '[{"kind":"garden.report","id":"daily","version":1,"spec":{"measurements":[1e400]}}]',
   );
   expect(validatePluginManifestRecipes(recipes).ok).toBe(false);
+});
+
+it("keeps plugin metadata when a recipe is too deeply nested to serialize", () => {
+  const root = makePluginLoaderTempDir();
+  const nested = "[".repeat(10_000) + "0" + "]".repeat(10_000);
+  fs.writeFileSync(
+    path.join(root, "openclaw.plugin.json"),
+    `{"id":"notes","name":"Notes","configSchema":{},"recipes":[{"kind":"notes.daily","id":"summary","version":1,"spec":{"items":${nested}}}]}`,
+  );
+  const loaded = loadPluginManifest(root);
+  expect(loaded).toMatchObject({
+    ok: true,
+    manifest: { id: "notes", name: "Notes" },
+    warnings: [expect.stringContaining("ignoring invalid plugin manifest recipes")],
+  });
+  expect(loaded.ok && loaded.manifest.recipes).toBeUndefined();
 });
