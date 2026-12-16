@@ -1016,7 +1016,15 @@
     },
     {
       "source": "/wizard",
-      "destination": "/start/wizard"
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/wizard",
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/onboarding-overview",
+      "destination": "/start/onboarding"
     },
     {
       "source": "/start/wizard-cli-flow",
@@ -1372,8 +1380,6 @@
                 "group": "First steps",
                 "pages": [
                   "start/getting-started",
-                  "start/onboarding-overview",
-                  "start/wizard",
                   "start/onboarding"
                 ]
               },

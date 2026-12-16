@@ -10,7 +10,7 @@
         },
         {
           "group": "Primi passi",
-          "pages": ["it/start/getting-started", "it/start/wizard"]
+          "pages": ["it/start/getting-started", "it/start/onboarding"]
         }
       ]
     }

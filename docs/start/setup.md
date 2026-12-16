@@ -8,7 +8,7 @@ title: "Setup"
 
 <Note>
 If you are setting up for the first time, start with [Getting Started](/start/getting-started).
-For onboarding details, see [Onboarding (CLI)](/start/wizard).
+For onboarding details, see [Onboarding](/start/onboarding#cli-onboarding).
 </Note>
 
 ## TL;DR
