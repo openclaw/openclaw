@@ -258,15 +258,15 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           );
         }
         const remove = async (selected: SharedWorkspaceRuntime) => {
-          const signal = createSharedWorkspaceProbeSignal(params.signal);
-          await validateSharedWorkspaceEngineTarget(engine, target, signal);
-          if ((await captureSharedWorkspaceEngineStore(engine, signal)) !== engineStore) {
+          const inspectionSignal = createSharedWorkspaceProbeSignal(params.signal);
+          await validateSharedWorkspaceEngineTarget(engine, target, inspectionSignal);
+          if ((await captureSharedWorkspaceEngineStore(engine, inspectionSignal)) !== engineStore) {
             throw new Error("Original sandbox container store changed; recovery retained");
           }
           const named = await containerState(engine, selected.entry.containerName, {
             strict: true,
             includePaused: true,
-            signal,
+            signal: inspectionSignal,
           });
           assertCurrent();
           if (named.exists && named.id !== params.id) {
