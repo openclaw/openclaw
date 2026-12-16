@@ -9,6 +9,7 @@ import {
   completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
+  hasCompletedPendingFinalDeliveryForRun,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -236,6 +237,14 @@ export function resolveStartupRestartMarker(
     restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lastRunId)
   ) {
     return { orphanedRun, marker: undefined, reason: "marker-run-completed" };
+  }
+  if (
+    sameRunAsSnapshot &&
+    !parked &&
+    !skip &&
+    hasCompletedPendingFinalDeliveryForRun(selected, savedMarker?.sourceRunId ?? orphanedRun)
+  ) {
+    return { orphanedRun, marker: undefined, reason: "reply-completed" };
   }
   const inCrashWindow = windows?.some(
     (window) =>

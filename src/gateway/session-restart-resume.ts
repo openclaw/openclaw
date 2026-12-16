@@ -586,17 +586,25 @@ async function resumeRestartStore(
                     event: {
                       runId: orphanedRun,
                       ts: Date.now(),
-                      data: { phase: "end", aborted: true, stopReason: "restart" },
+                      data:
+                        reason === "reply-completed"
+                          ? { phase: "end" }
+                          : { phase: "end", aborted: true, stopReason: "restart" },
                     },
                   })
-                : {}),
+                : reason === "reply-completed" &&
+                    (selected.abortedLastRun || selected.status === "killed")
+                  ? { status: "done" as const, abortedLastRun: false }
+                  : {}),
             };
             return {
               result: marker ? { entry, marker, parked, skip, childResume } : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
-                entry.resumeAfterRestart !== selected.resumeAfterRestart
+                entry.resumeAfterRestart !== selected.resumeAfterRestart ||
+                entry.abortedLastRun !== selected.abortedLastRun ||
+                entry.status !== selected.status
                   ? [{ sessionKey, entry }]
                   : undefined,
             };

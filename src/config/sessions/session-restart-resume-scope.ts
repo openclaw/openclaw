@@ -16,6 +16,20 @@ export function hasAdmittedRestartSource(
   return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
+export function hasCompletedPendingFinalDeliveryForRun(
+  entry: Pick<InternalSessionEntry, "pendingFinalDelivery" | "lifecycleRunId" | "lastRunId">,
+  source: string | undefined,
+): boolean {
+  const final = entry.pendingFinalDelivery;
+  return Boolean(
+    source &&
+    source === (entry.lifecycleRunId ?? entry.lastRunId) &&
+    final?.sourceRunId === source &&
+    final.deliveries?.length &&
+    final.deliveries.every((d) => d.state !== "prepared" && d.state !== "suppressed"),
+  );
+}
+
 export function isCompletedRequesterSettleTurn(
   entry: Pick<
     InternalSessionEntry,
