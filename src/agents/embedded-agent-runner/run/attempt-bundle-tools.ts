@@ -25,11 +25,7 @@ import { participationAllowsTool, participationToolPolicy } from "../../particip
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
 import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-  replaceWithEffectiveToolAllowlist,
-} from "../../tool-policy.js";
+import { replaceWithEffectiveToolAllowlist } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
 import {
   withRuntimeToolSchemaQuarantine,
@@ -123,19 +119,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     participationCeiling && participationToolPolicy(participationCeiling).allow;
   const runGrant = readToolGrant(params.attempt);
   const bundleToolsAllow =
-    participationAllow && isExactToolGrant(runGrant)
+    participationAllow && runGrant
       ? intersectRuntimeToolGrants(runGrant, participationAllow)
-      : participationAllow
-        ? attachToolAllowlistIntersection(
-            [...participationAllow],
-            [
-              ...readToolAllowlistIntersection(participationAllow)!,
-              ...(runGrant && !isExactToolGrant(runGrant)
-                ? (readToolAllowlistIntersection(runGrant) ?? [runGrant])
-                : []),
-            ],
-          )
-        : runGrant;
+      : (runGrant ?? participationAllow);
   const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
   const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();

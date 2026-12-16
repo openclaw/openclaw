@@ -221,19 +221,14 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   normalizeThinkingLevelOverride: undefined,
 } as const satisfies Partial<AgentCommandOpts>;
 
-type AgentCommandGatewayOnlyKey = Exclude<
-  keyof typeof AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS,
-  "senderIsOwner"
->;
-
 export type AgentCommandIngressOpts = Omit<
   AgentCommandOpts,
-  AgentCommandGatewayOnlyKey | "senderIsOwner" | "allowModelOverride"
+  keyof typeof AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS | "allowModelOverride" | "toolsAllow"
 > & {
   /** @deprecated Public and named-channel ingress ignore this claim; trusted channel-less plugins may use it. */
   senderIsOwner?: boolean;
   allowModelOverride: boolean;
+  toolsAllow?: string[];
 };
 
-export type AgentCommandGatewayIngressOpts = AgentCommandIngressOpts &
-  Pick<AgentCommandOpts, AgentCommandGatewayOnlyKey>;
+export type AgentCommandGatewayIngressOpts = AgentCommandOpts & { allowModelOverride: boolean };
