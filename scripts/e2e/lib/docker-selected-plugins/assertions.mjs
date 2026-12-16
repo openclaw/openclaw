@@ -119,4 +119,33 @@ assertAbsent("/app/dist/extensions/signal");
 assertAbsent("/app/extensions/signal");
 assertAbsent("/home/node/.cache/ms-playwright");
 
+const onnxSelected =
+  process.env.OPENCLAW_DOCKER_SELECTED_PLUGINS?.split(/[\s,]+/u).includes("onnx");
+if (onnxSelected) {
+  assertFile("/app/dist/extensions/onnx/openclaw.plugin.json");
+  const require = createRequire("/app/dist/extensions/onnx/package.json");
+  assertFile(require.resolve("onnxruntime-node"));
+} else {
+  assertAbsent("/app/dist/extensions/onnx");
+  assertAbsent("/app/extensions/onnx");
+}
+
+const onnxPackages = fs.globSync([
+  "/app/node_modules/onnxruntime-node/package.json",
+  "/app/node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/package.json",
+]);
+if (!onnxSelected && onnxPackages.length) {
+  const root = readJson("/app/package.json");
+  const shared =
+    root.dependencies?.["onnxruntime-node"] ||
+    root.optionalDependencies?.["onnxruntime-node"] ||
+    fs
+      .globSync([
+        "/app/{extensions,packages}/*/node_modules/onnxruntime-node",
+        "/app/node_modules/.pnpm/*/node_modules/onnxruntime-node",
+      ])
+      .some((dir) => fs.lstatSync(dir).isSymbolicLink());
+  assert(shared, `unexpected onnxruntime-node without a runtime owner: ${onnxPackages.join(", ")}`);
+}
+
 console.log(`Selected-plugin runtime proof passed (${process.arch})`);

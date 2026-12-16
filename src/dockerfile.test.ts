@@ -132,10 +132,11 @@ describe("Dockerfile", () => {
           dependencies: { "@openclaw/onnx": "workspace:*" },
         }),
       );
-      const install = stages
-        .get("build")
-        ?.match(/^RUN --mount=\S+ (.*pnpm install --frozen-lockfile .*)$/m)?.[1];
+      const build = stages.get("build");
+      assert(build, "Docker build stage is missing");
+      const install = build.match(/^RUN --mount=\S+ (.*pnpm install --frozen-lockfile .*)$/m)?.[1];
       assert(install, "Docker build install is missing");
+      expect(build.slice(0, build.indexOf(install))).toMatch(/^ARG OPENCLAW_BUNDLED_PLUGIN_DIR$/m);
       const command = install
         .replace("pnpm install --frozen-lockfile", "pnpm -r list --depth -1 --parseable")
         .replaceAll("/tmp/", `${inputsRoot}/tmp/`);
