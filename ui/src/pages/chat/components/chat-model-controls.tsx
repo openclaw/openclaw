@@ -8,7 +8,6 @@ import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-con
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
 import {
   buildQualifiedChatModelValue,
-  normalizeChatModelOverrideValue,
   normalizeChatModelProviderId,
   resolvePreferredServerChatModelValue,
 } from "../../../lib/chat/model-ref.ts";
@@ -45,15 +44,29 @@ function formatPickerModelLabel(label: string): string {
   return match?.[1] ?? label;
 }
 
+function canonicalModelSettingsIdentity(model: string, provider: string): string {
+  return normalizeAgentModelRefForConfig(
+    buildQualifiedChatModelValue(model, normalizeChatModelProviderId(provider)),
+  ).toLowerCase();
+}
+
 function modelSettingsIdentity(
   model: string | null | undefined,
   provider: string | null | undefined,
   catalog: ModelCatalogEntry[],
 ): string {
   const explicitProvider = normalizeChatModelProviderId(provider ?? "");
-  const value = explicitProvider
-    ? (model?.trim() ?? "")
-    : normalizeChatModelOverrideValue(model, catalog);
+  const value = model?.trim() ?? "";
+  if (!explicitProvider && value && !value.includes("/")) {
+    const candidates = catalog.flatMap((entry) => {
+      const identity = canonicalModelSettingsIdentity(entry.id, entry.provider);
+      return canonicalModelSettingsIdentity(value, entry.provider) === identity ? [identity] : [];
+    });
+    const candidate = candidates[0];
+    if (candidate && candidates.every((identity) => identity === candidate)) {
+      return candidate;
+    }
+  }
   const ref = parseModelCatalogRef(value);
   const providerId = explicitProvider || normalizeChatModelProviderId(ref?.provider ?? "");
   const modelId =
@@ -63,12 +76,13 @@ function modelSettingsIdentity(
       explicitProvider &&
       catalog.some(
         (entry) =>
-          normalizeChatModelProviderId(entry.provider) === providerId && entry.id === value,
+          normalizeChatModelProviderId(entry.provider) === providerId &&
+          entry.id.trim().toLowerCase() === value.toLowerCase(),
       )
     )
       ? ref.modelId
       : value;
-  return normalizeAgentModelRefForConfig(buildQualifiedChatModelValue(modelId, providerId));
+  return canonicalModelSettingsIdentity(modelId, providerId);
 }
 
 const MODEL_SELECTION_SCOPE_LABELS = new Map([

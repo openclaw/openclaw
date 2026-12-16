@@ -6,6 +6,12 @@ import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { CyberAccessProgram } from "../../../api/types.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../../i18n/lib/translate.test-support.ts";
+import { sessionsResult as createSessionResult } from "../../../lib/sessions/session-capability.test-support.ts";
+import {
+  patchReceipt,
+  sessionRow,
+  sessionRpcHarness,
+} from "../../../lib/sessions/session-rpc.test-support.ts";
 import { createSessionsListResult } from "../../../test-helpers/chat-model.ts";
 import { createMediaQueryList } from "../../../test-helpers/media-query.ts";
 import { installModelPickerLayout } from "../../../test-helpers/model-picker-layout.ts";
@@ -417,6 +423,8 @@ it.each([
   ["legacy provider", "openai-codex/shared", "openai-codex", "shared", "openai"],
   ["declared model alias", "gemini-3-pro", "google", "gemini-3.1-pro-preview", "google"],
   ["literal namespaced id", "acme/foo-1", "acme", "acme/foo-1", "acme"],
+  ["case-variant namespaced id", "acme/FOO-1", "acme", "acme/foo-1", "acme"],
+  ["case-variant declared alias", "gemini-3-pro", "google", "GEMINI-3.1-PRO-PREVIEW", "google"],
 ])(
   "unlocks confirmed %s settings with a retained override",
   async (_name, model, provider, id, canonicalProvider) => {
@@ -438,6 +446,109 @@ it.each([
     view.slider.value = "0";
     view.slider.dispatchEvent(new Event("change", { bubbles: true }));
     expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "main");
+  },
+);
+
+it.each([
+  {
+    name: "bare provider aliases",
+    requested: "gpt-5",
+    model: "gpt-5",
+    provider: "openai",
+    otherProviders: ["openai-codex"],
+    editable: true,
+  },
+  {
+    name: "bare declared alias",
+    requested: "gemini-3-pro",
+    model: "gemini-3.1-pro-preview",
+    provider: "google",
+    otherProviders: [],
+    editable: true,
+  },
+  {
+    name: "ambiguous bare id",
+    requested: "shared",
+    model: "shared",
+    provider: "openai",
+    otherProviders: ["example"],
+    editable: false,
+  },
+])(
+  "handles owner-confirmed $name without guessing a provider",
+  async ({ requested, model, provider, otherProviders, editable }) => {
+    const profile = {
+      thinkingLevel: "high",
+      thinkingLevels: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+      contextWindow: "standard",
+      contextWindows: [
+        { id: "standard", label: "Standard", contextWindow: 100_000 },
+        { id: "extended", label: "Extended", contextWindow: 200_000 },
+      ],
+    };
+    const initial = sessionRow("main", {
+      ...profile,
+      model: "old",
+      modelProvider: "example",
+      updatedAt: 1,
+    });
+    const { sessions, request } = sessionRpcHarness({
+      "sessions.list": () => createSessionResult([initial]),
+      "sessions.subscribe": () => ({ subscribed: true }),
+      "sessions.patch": () => ({
+        ...patchReceipt(initial.key, {
+          sessionId: initial.sessionId,
+          updatedAt: 2,
+          modelOverrideSource: "user",
+        }),
+        resolved: { ...profile, model, modelProvider: provider },
+      }),
+    });
+    await sessions.refresh({ force: true });
+    await sessions.patch(initial.key, { model: requested }, { deferListRefresh: true });
+    expect(request).toHaveBeenCalledWith(
+      "sessions.patch",
+      expect.objectContaining({
+        key: initial.key,
+        model: requested,
+      }),
+    );
+    expect(sessions.state.modelOverrides[initial.key]).toBe(requested);
+    const selectedSession = sessions.state.result?.sessions[0];
+    expect(selectedSession).toMatchObject({
+      model,
+      modelProvider: provider,
+      thinkingLevel: "high",
+    });
+    const view = await controls({ sessionKey: initial.key });
+    view.update({
+      modelCatalog: [provider, ...otherProviders].map((entryProvider) => ({
+        id: model,
+        provider: entryProvider,
+        name: "Confirmed model",
+        supportsFastMode: true,
+      })),
+      modelOverrides: sessions.state.modelOverrides,
+      selectedSession,
+      thinkingSession: selectedSession,
+      sessionsResult: sessions.state.result,
+    });
+    expect(view.effort.textContent).toContain("High");
+    expect(view.effort.getAttribute("aria-disabled")).toBe(String(!editable));
+    expect(view.slider.disabled).toBe(!editable);
+    expect(
+      view.container.querySelector<HTMLButtonElement>(".chat-controls__context-trigger")?.disabled,
+    ).toBe(!editable);
+    view.slider.value = "0";
+    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+    if (editable) {
+      expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", initial.key);
+    } else {
+      expect(view.onThinkingSelect).not.toHaveBeenCalled();
+    }
   },
 );
 

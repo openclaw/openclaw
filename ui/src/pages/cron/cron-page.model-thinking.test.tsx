@@ -44,46 +44,58 @@ it("validates only explicit agent settings backed by current catalog evidence", 
   ).toEqual({});
 });
 
-it("blocks an incompatible new pair at submit, then saves after a supported repair", async () => {
-  const request = cronRpc({
-    "models.list": () => ({ models: [fixtureModel] }),
-    "cron.add": () => ({ id: "created" }),
-  });
-  const { page } = mountCronPage(createTestGatewayClient(request));
-  page.querySelector<HTMLButtonElement>('[data-test-id="cron-new-task"]')!.click();
-  await waitForCronPage(() =>
-    expect(page.cronCatalogModels).toEqual(["fixture-provider/fixture-model"]),
-  );
-  page.patchForm({
-    name: "Fixture automation",
-    payloadText: "Run the fixture.",
-    payloadModel: "fixture-provider/fixture-model",
-    payloadThinking: "medium",
-  });
+it.each([
+  { name: "canonical", model: "fixture-provider/fixture-model" },
+  { name: "case-variant", model: "fixture-provider/FIXTURE-MODEL" },
+])(
+  "blocks an incompatible new pair, then saves a supported UI repair ($name)",
+  async ({ model }) => {
+    const request = cronRpc({
+      "models.list": () => ({ models: [fixtureModel] }),
+      "cron.add": () => ({ id: "created" }),
+    });
+    const { page } = mountCronPage(createTestGatewayClient(request));
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-new-task"]')!.click();
+    await waitForCronPage(() =>
+      expect(page.cronCatalogModels).toEqual(["fixture-provider/fixture-model"]),
+    );
+    page.patchForm({
+      name: "Fixture automation",
+      payloadText: "Run the fixture.",
+      payloadModel: model,
+      payloadThinking: "medium",
+    });
 
-  page.submitForm();
-  await waitForCronPage(() =>
-    expect(page.querySelector<HTMLButtonElement>('[data-test-id="cron-submit"]')?.disabled).toBe(
-      true,
-    ),
-  );
-  expect(request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
+    page.submitForm();
+    await waitForCronPage(() =>
+      expect(page.querySelector<HTMLButtonElement>('[data-test-id="cron-submit"]')?.disabled).toBe(
+        true,
+      ),
+    );
+    expect(request.mock.calls.some(([method]) => method === "cron.add")).toBe(false);
 
-  page.patchForm({ payloadThinking: "ultra" });
-  page.submitForm();
-  await waitForCronPage(() =>
-    expect(request).toHaveBeenCalledWith(
-      "cron.add",
-      expect.objectContaining({
-        payload: expect.objectContaining({
-          model: "fixture-provider/fixture-model",
-          thinking: "ultra",
+    const effort = page.querySelector<HTMLElement>("[data-chat-thinking-select]")!;
+    expect(effort.getAttribute("aria-disabled")).toBe("false");
+    effort.click();
+    await waitForCronPage(() =>
+      expect(page.querySelector('[data-chat-thinking-option="ultra"]')).not.toBeNull(),
+    );
+    page.querySelector<HTMLButtonElement>('[data-chat-thinking-option="ultra"]')!.click();
+    page.submitForm();
+    await waitForCronPage(() =>
+      expect(request).toHaveBeenCalledWith(
+        "cron.add",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            model,
+            thinking: "ultra",
+          }),
         }),
-      }),
-    ),
-  );
-  page.remove();
-});
+      ),
+    );
+    page.remove();
+  },
+);
 
 it("shows an unchanged legacy mismatch but allows its unrelated edit to save", async () => {
   const job = createCronViewJob("legacy-fixture", {
