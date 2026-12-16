@@ -8,6 +8,13 @@ read_when:
 
 # OpenShell worker inference
 
+<Warning>
+OpenClaw sessions no longer run on worker-local inference: a profile with
+`settings.inference: "worker"` is refused for them. See
+[Worker-local inference](/gateway/cloud-workers/native-inference) to move the
+profile to Gateway inference.
+</Warning>
+
 The OpenShell plugin can prepare and run a dedicated node for
 [worker-local inference](/gateway/cloud-workers/native-inference). Unlike its
 [sandbox-only backend](/gateway/openshell), the native agent loop and coding

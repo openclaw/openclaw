@@ -4,6 +4,7 @@ import {
   type WorkerPlacementSessionRuntime,
 } from "./server-worker-placement-session-target.js";
 import { resolveDevicePlacementEligibility } from "./worker-environments/device-placement-eligibility.js";
+import { workerInferenceProfileError } from "./worker-environments/inference-placement.js";
 import { resolveWorkerPlacementDestination } from "./worker-environments/placement-destination.js";
 import type * as placementSessionRuntime from "./worker-environments/placement-session-runtime.js";
 import type {
@@ -63,6 +64,12 @@ export function createGatewayWorkerPlacementMoveDestinationResolver(params: {
       sessionRuntime.resolveWorkerPlacementCapabilities(runtime);
     if (!executionMode) {
       throw new Error(`Runtime ${runtime} lacks cloud placement support`);
+    }
+    const inferenceError = devicePlacement?.sandboxExec
+      ? workerInferenceProfileError(config, destination.value.profileId)
+      : undefined;
+    if (inferenceError) {
+      throw new Error(inferenceError);
     }
     if (moveTarget.kind === "profile") {
       if (!params.environments.supportsExecutionMode(moveTarget.profileId, executionMode)) {

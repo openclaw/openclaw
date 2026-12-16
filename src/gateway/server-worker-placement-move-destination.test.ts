@@ -18,8 +18,14 @@ const SESSION_KEY = "agent:main:move-source";
 const CODEX_COMMAND = "codex.exec-server.stdio.v1";
 const DEVICE_REQUIREMENT = { requiredNodeCommands: [CODEX_COMMAND], consumesWorkerSlot: false };
 const DEVICE_TARGET = { kind: "device", deviceId: "paired-build-mac" } as const;
+const OPENCLAW_REQUIREMENT = {
+  requiredNodeCommands: [],
+  consumesWorkerSlot: false,
+  sandboxExec: true,
+};
+const WORKER_INFERENCE = { kind: "profile", profileId: "worker-inference" } as const;
 
-it.each<[WorkerPlacementMoveTarget, boolean, string]>([
+it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
   [DEVICE_TARGET, true, "source placement barrier started"],
   [DEVICE_TARGET, false, "runtime codex does not support paired-device placement"],
   [
@@ -32,9 +38,11 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
     true,
     "source placement barrier started",
   ],
+  [WORKER_INFERENCE, false, "uses worker-local inference", OPENCLAW_REQUIREMENT],
+  [WORKER_INFERENCE, true, "source placement barrier started"],
 ])(
   "validates worker move destination %j (device-capable runtime: %s)",
-  (target, supported, expectedError) =>
+  (target, supported, expectedError, requirement = DEVICE_REQUIREMENT) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const sessionId = "session-move-source";
       const source = { generation: 4, environmentId: "environment-source", ownerEpoch: 2 };
@@ -49,6 +57,10 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
           profiles: {
             compatible: { provider: "multimode-cloud" },
             incompatible: { provider: "worker-only" },
+            "worker-inference": {
+              provider: "device",
+              settings: { device: "paired-build-mac", inference: "worker" },
+            },
           },
         },
         gateway: { nodes: { commands: { allow: [CODEX_COMMAND] } } },
@@ -59,7 +71,8 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
         entry,
       );
       const environments = {
-        supportsExecutionMode: (profileId: string) => profileId === "compatible",
+        supportsExecutionMode: (profileId: string) =>
+          profileId === "compatible" || profileId === "worker-inference",
       };
       bindDeviceWorkerAvailability(environments, async (deviceId) => ({
         available: true,
@@ -84,7 +97,9 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
               resolveWorkerPlacementSessionRuntimeAsync: async () => "codex",
               resolveWorkerPlacementCapabilities: () => ({
                 executionMode: "remote-exec",
-                ...(supported ? { devicePlacement: DEVICE_REQUIREMENT } : {}),
+                ...(supported || requirement !== DEVICE_REQUIREMENT
+                  ? { devicePlacement: requirement }
+                  : {}),
               }),
             }) as never,
         }),
@@ -122,7 +137,7 @@ it.each<[WorkerPlacementMoveTarget, boolean, string]>([
       if (supported) {
         await expect(resolveDestination.mock.results[0]?.value).resolves.toMatchObject({
           executionMode: "remote-exec",
-          devicePlacement: DEVICE_REQUIREMENT,
+          devicePlacement: requirement,
           ...(target.kind === "profile"
             ? { machineClass: target.machineClass, os: target.os }
             : {}),

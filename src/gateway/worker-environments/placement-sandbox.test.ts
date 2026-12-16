@@ -146,6 +146,22 @@ it("attaches the node sandbox backend and filesystem bridge for native OpenClaw 
   expect(openNodeSandboxProcess).not.toHaveBeenCalled();
 });
 
+it("refuses worker-local inference only for the native OpenClaw node sandbox", async () => {
+  const environment = {
+    ...nodeEnvironment(),
+    profileSnapshot: { settings: { device: "paired-node-1", inference: "worker" } },
+  };
+  const openNodeSandboxProcess = vi.fn<WorkerEnvironmentService["openNodeSandboxProcess"]>();
+
+  await expect(sandboxFor({ get: () => environment })).resolves.toMatchObject({
+    backendId: "node",
+  });
+  await expect(
+    sandboxFor({ get: () => environment, openNodeSandboxProcess }, remoteExecPlacement(), true),
+  ).rejects.toThrow("worker-local inference, which OpenClaw sessions no longer support");
+  expect(openNodeSandboxProcess).not.toHaveBeenCalled();
+});
+
 it.each([
   { label: "POSIX root", workspaceDir: "/" },
   { label: "Windows root", workspaceDir: "C:\\" },

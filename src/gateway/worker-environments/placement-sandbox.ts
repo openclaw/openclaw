@@ -7,6 +7,7 @@ import { createPreprovisionedSshSandboxBackend } from "../../agents/sandbox/ssh-
 import type { SandboxConfig, SandboxContext } from "../../agents/sandbox/types.js";
 import { resolveSessionSkillResourceMounts } from "../../agents/session-placement-skill-resources.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { workerInferencePlacement } from "./inference-placement.js";
 import { createNodeSandboxBackend } from "./node-sandbox-backend.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
@@ -154,6 +155,11 @@ export async function createPlacementSandbox(params: {
     if (!params.nativeTools) {
       assertCurrentEnvironment();
       return nodePlacement;
+    }
+    if (workerInferencePlacement(environment) === "worker") {
+      throw new Error(
+        'This session was placed with worker-local inference, which OpenClaw sessions no longer support. Stop the cloud device from the placement chip, set the profile\'s settings.inference to "gateway", then dispatch the session again.',
+      );
     }
     if (!path.posix.isAbsolute(remoteWorkspaceDir)) {
       throw new Error("OpenClaw sessions on a device need a POSIX managed workspace");
