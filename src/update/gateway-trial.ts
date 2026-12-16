@@ -46,7 +46,7 @@ export function schedulePluginMaintenance(): void {
           { resolvePluginBatchReload },
           { pluginConvergenceSettled },
         ] = await Promise.all([
-          import("./run.js"),
+          import("./release-commands.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
           import("../infra/update-install-status.js"),

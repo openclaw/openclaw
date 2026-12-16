@@ -47,6 +47,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
       "GatewayRequestHandlerOptions.context.githubPublicationService.deferOrphanedRequests",
       "GatewayRequestHandlerOptions.context.githubPublicationService.listUnreportedResults",
       "GatewayRequestHandlerOptions.context.githubPublicationService.markReported",
+      "GatewayRequestHandlerOptions.context.githubPublicationService.read",
       "GatewayRequestHandlerOptions.context.githubPublicationService.personalStatus",
       "GatewayRequestHandlerOptions.context.githubOAuthService.cancelAuthorization",
       "GatewayRequestHandlerOptions.context.githubOAuthService.retireProfile",
@@ -58,7 +59,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
       "getPluginRuntimeGatewayRequestScope().context.githubOAuthService.personal",
     ],
     diagnostics: [
-      "TypeScript @deprecated annotations naming the V2 or Async replacement; one shared runtime DEP_PLUGIN_SDK warning per plugin and github-publication family per process, including bounded unscoped SDK use",
+      "TypeScript @deprecated annotations naming the V2 or Async replacement; one DEP_PLUGIN_SDK warning per plugin and method in the github-publication family per process. Unscoped callers share one warning per method.",
     ],
   },
   {

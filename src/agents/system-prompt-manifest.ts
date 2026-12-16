@@ -156,7 +156,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "memory",
     owner: "memory plugin prompt (plugins/memory-state.ts)",
     region: "dynamic",
-    includedWhen: "full prompt with memory tools",
+    includedWhen: "selected plugin workspace guidance and full recall when enabled",
     budgetBytes: 256,
   },
   {
