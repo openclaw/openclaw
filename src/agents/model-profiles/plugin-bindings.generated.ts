@@ -6,6 +6,7 @@ import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generate
 import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
 import { ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE } from "./anthropic-opus-sonnet-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
+import { BASETEN_BINARY_TEMPLATE_MODEL_PROFILE } from "./baseten-binary-template.generated.js";
 import { BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE } from "./baseten-deepseek-v4-1-flash.generated.js";
 import { BASETEN_GLM_52_MODEL_PROFILE } from "./baseten-glm-5-2.generated.js";
 import { DEEPINFRA_ANTHROPIC_MODEL_PROFILE } from "./deepinfra-anthropic.generated.js";
@@ -17,6 +18,7 @@ import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash
 import { GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE } from "./google-gemini-3-7-flash.generated.js";
 import { GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE } from "./google-gemini-3-8-flash.generated.js";
 import { GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE } from "./google-gemini-4-argon.generated.js";
+import { KIMI_CODING_MODEL_PROFILE } from "./kimi-coding.generated.js";
 import { KIMI_K3_1_PRO_MODEL_PROFILE } from "./kimi-k3-1-pro.generated.js";
 import { KIMI_K3_256K_MODEL_PROFILE } from "./kimi-k3-256k.generated.js";
 import { KIMI_K3_MODEL_PROFILE } from "./kimi-k3.generated.js";
@@ -50,9 +52,11 @@ import { TENCENT_TOKENHUB_HY4_MODEL_PROFILE } from "./tencent-tokenhub-hy4.gener
 import { TENCENT_TOKENPLAN_HY4_MODEL_PROFILE } from "./tencent-tokenplan-hy4.generated.js";
 import { VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE } from "./vercel-claude-opus-4-6.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
+import { XAI_GROK_43_MODEL_PROFILE } from "./xai-grok-4-3.generated.js";
 import { XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-5-pro.generated.js";
 import { XIAOMI_MIMO_2_5_MODEL_PROFILE } from "./xiaomi-mimo-2-5.generated.js";
 import { XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE } from "./xiaomi-mimo-2-6-flash.generated.js";
+import { XIAOMI_MIMO_2_6_PRO_ULTRASPEED_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro-ultraspeed.generated.js";
 import { XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
@@ -67,6 +71,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
+  [XAI_GROK_43_MODEL_PROFILE, { canonicalModelId: "grok-4.3" }],
   [AMAZON_BEDROCK_ERGO_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-ergo" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
@@ -84,13 +89,17 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_256K_MODEL_PROFILE, { canonicalModelId: "k3-256k" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
+  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
+  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE, { classId: "openclaw:baseten-deepseek-v4-1-flash" }],
   [BASETEN_GLM_52_MODEL_PROFILE, { classId: "openclaw:baseten-glm-5-2" }],
+  [BASETEN_BINARY_TEMPLATE_MODEL_PROFILE, { classId: "openclaw:baseten-binary-template" }],
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
   [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-latest" }],
   [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-2603" }],
+  [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-latest" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4-0" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
@@ -104,6 +113,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
   [XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro" }],
+  [XIAOMI_MIMO_2_6_PRO_ULTRASPEED_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro-ultraspeed" }],
   [XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-flash" }],
   [XIAOMI_MIMO_2_5_MODEL_PROFILE, { canonicalModelId: "mimo-v2.5" }],
   [XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.5-pro" }],

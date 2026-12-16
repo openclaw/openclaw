@@ -85,6 +85,12 @@ const profiles = (
       defaultLevel: "off",
     },
     {
+      modelId: "mistral-large-latest",
+      profileId: "openclaw/mistral-large-4",
+      alias: "my-large-latest",
+      defaultLevel: "high",
+    },
+    {
       modelId: "mistral-large-4",
       profileId: "openclaw/mistral-large-4",
       alias: "my-large",
@@ -259,7 +265,7 @@ it.each(profiles)("resolves $modelId aliases and reselects on model changes", (t
   for (const other of [
     { modelId: alias },
     { modelId: modelId.toUpperCase() },
-    { modelId: "mistral-large-latest" },
+    { modelId: "mistral-large-latest-preview" },
     { provider: "other" },
   ]) {
     const candidate = prepareCandidateModelProfile({
@@ -606,6 +612,25 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       streamSimpleOpenAICompletions({ ...wireModel, api: "openai-completions" }, context, options),
     );
   });
+  if (required) {
+    // The direct client maps omission through the provider's off policy.
+    // Only a managed turn has selected the catalog's high default here.
+    const stream = runWithAiTransportHost(host, () =>
+      streamSimpleOpenAICompletions(
+        { ...normalized, api: "openai-completions" },
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        { apiKey: "fixture" },
+      ),
+    );
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const request = expectDefined(requests.shift(), "direct Mistral request");
+    expect(await request.json()).toMatchObject({
+      model: modelId,
+      reasoning_effort: "low",
+      stream: true,
+    });
+  }
   const sessions = required
     ? ([
         [normalized, prepared, undefined, "high", "high"],

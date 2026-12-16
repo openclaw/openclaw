@@ -48,7 +48,12 @@ const profileSources = /** @type {const} */ ([
   [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
-    { provider: "azure-speech", task: "speech-synthesis", language: true },
+    {
+      provider: "azure-speech",
+      task: "speech-synthesis",
+      language: true,
+      outputFormats: ["mp3", "wav"],
+    },
   ],
   [
     "GOOGLE_GEMINI_3_5_FLASH",
@@ -215,6 +220,11 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "XAI_GROK_43",
+    "extensions/xai/model-profiles/grok-4-3.yml",
+    { provider: "xai", model: "grok-4.3", scope: "catalog" },
+  ],
+  [
     "MISTRAL_REALTIME_TRANSCRIPTION",
     "extensions/mistral/model-profiles/realtime-transcription.yml",
     {
@@ -337,6 +347,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
+    "KIMI_CODING",
+    "extensions/kimi-coding/model-profiles/coding.yml",
+    { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     { selector: { canonicalModelId: "glm-5.2" } },
@@ -356,6 +371,15 @@ const profileSources = /** @type {const} */ ([
     {
       provider: "baseten",
       classId: "openclaw:baseten-glm-5-2",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "BASETEN_BINARY_TEMPLATE",
+    "extensions/baseten/model-profiles/binary-template.yml",
+    {
+      provider: "baseten",
+      classId: "openclaw:baseten-binary-template",
       fallback: "defaultThinkingLevel",
     },
   ],
@@ -381,12 +405,21 @@ const profileSources = /** @type {const} */ ([
   [
     "MISTRAL_LARGE_4",
     "extensions/mistral/model-profiles/large-4.yml",
-    { provider: "mistral", model: ["mistral-large-4", "mistral-large-4-0"], scope: "catalog" },
+    {
+      provider: "mistral",
+      model: ["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"],
+      scope: "catalog",
+    },
   ],
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
+    {
+      provider: "volcengine",
+      task: "speech-synthesis",
+      speed: [0.2, 3],
+      outputFormats: ["mp3", "opus"],
+    },
   ],
   [
     "DEEPGRAM_REALTIME_TRANSCRIPTION",
@@ -489,6 +522,11 @@ const profileSources = /** @type {const} */ ([
     "XIAOMI_MIMO_2_6_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
     { selector: { canonicalModelId: "mimo-v2.6-pro" } },
+  ],
+  [
+    "XIAOMI_MIMO_2_6_PRO_ULTRASPEED",
+    "extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml",
+    { selector: { canonicalModelId: "mimo-v2.6-pro-ultraspeed" } },
   ],
   [
     "XIAOMI_MIMO_2_6_FLASH",
