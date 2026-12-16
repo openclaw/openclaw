@@ -151,7 +151,7 @@ it("counts a worker command collected in the child wake without inventing an ans
   process.notifySessionTarget = { sessionKey: "worker", sessionId: "worker", generation: "worker" };
   await markProcessAwaitedByYield(process, "initial");
   beginNotifyOnExit(process);
-  const wait = waitForExecYieldWake("initial", "worker", "all");
+  const wait = waitForExecYieldWake("initial", "worker", new AbortController().signal, "all");
   acknowledgeNotifyOnExitFrom(process, undefined);
   settleNotifyOnExit(process);
   expect(await wait?.settled).toBe("silent");
@@ -176,7 +176,7 @@ it.each([
       await markProcessAwaitedByYield(session, "initial");
       beginNotifyOnExit(session);
     }
-    const wait = waitForExecYieldWake("initial", "worker", "all");
+    const wait = waitForExecYieldWake("initial", "worker", new AbortController().signal, "all");
     markExitNoticeAdopted(first, { silent });
     settleNotifyOnExit(first);
     if (other === "polled") {

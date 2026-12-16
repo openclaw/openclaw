@@ -7,11 +7,18 @@ import {
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { listRunningSessions, listUnclaimedExecExits } from "./bash-process-registry.js";
+import {
+  canAwaitWorkerCommand,
+  listRunningSessions,
+  listUnclaimedExecExits,
+} from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
-import { hasPendingWorkerReply } from "./subagents/completion/session-followup-completion.js";
+import {
+  workerAssignmentSignal,
+  hasPendingWorkerReply,
+} from "./subagents/completion/session-followup-completion.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import type {
   SessionsYieldClaimResult,
@@ -162,8 +169,12 @@ export function createRequesterYieldCallback(params: {
     }
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
-      await awaitExecsForYield(execs, params.requesterTurnRunId);
-      return { execWakeArmed: true };
+      const assignment = workerAssignmentSignal(runId);
+      const awaitable = execs.filter((session) => canAwaitWorkerCommand(session, assignment));
+      if (awaitable.length > 0) {
+        await awaitExecsForYield(awaitable, runId);
+        return { execWakeArmed: true };
+      }
     }
     if (completionClaimed) {
       return true;

@@ -24,6 +24,8 @@ import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   addSession,
+  waitForExecYieldWake,
+  markProcessAwaitedByYield,
   beginNotifyOnExit,
   deleteSession,
   hasExecYieldWake,
@@ -224,6 +226,33 @@ function watcherTool(options: NonNullable<Parameters<typeof createOpenClawCoding
 }
 
 describe("requester yield ownership", () => {
+  it("keeps a second assignment active when only a different worker request has an exit wake", async () => {
+    const key = "agent:main:dashboard:shared-worker";
+    const command = Object.assign(backgroundProcess(key), {
+      agentId: "main",
+      notifySessionTarget: { sessionKey: key, sessionId: "worker", generation: "worker" },
+      exitWakeAfterYield: true as const,
+      processActivity: {
+        deadlineAtMs: Date.now() + 60000,
+        resultSettled: false,
+        lastOutputAtMs: Date.now(),
+      },
+    });
+    await markProcessAwaitedByYield(command, "first");
+    const wait = waitForExecYieldWake("first", key, new AbortController().signal, "all");
+    try {
+      expect(wait).toBeDefined();
+      const tool = createYieldToolForTurn({
+        requesterSessionKey: key,
+        requesterTurnRunId: "second",
+        onYield: vi.fn(),
+      });
+      await expectYield(tool, "nothing_pending");
+    } finally {
+      settleNotifyOnExit(command);
+      deleteSession(command.id);
+    }
+  });
   beforeEach(async () => {
     await resetSubagentRegistryForTests();
     resetProcessRegistryForTests();
