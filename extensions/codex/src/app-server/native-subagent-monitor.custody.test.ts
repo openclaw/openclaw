@@ -600,6 +600,32 @@ it("leaves an absent receipt pending without reading older turns", async () => {
   expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
 });
 
+it("settles a verified failed submission from the turn error without fetching items", async () => {
+  const { client, runtime, submissionStore, submit } = await createSubmissionFixture();
+  vi.useFakeTimers({ shouldClearNativeTimers: true });
+  await submit("turn-b");
+  const { thread } = threadRead({ threadStatus: "systemError" });
+  client.setThreadRead("child-thread", {
+    thread: { ...thread, historyMode: "paginated", turns: [] },
+  });
+  client.setThreadTurns("child-thread", {
+    data: [
+      { id: "turn-b", status: "failed", items: [], error: { message: "submission failed" } },
+      { id: "turn-a", status: "completed", items: [] },
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      childSessionKey: "codex-thread:child-thread:turn:turn-b",
+      status: "failed",
+      result: "submission failed",
+    }),
+  );
+  expect(client.request.mock.calls.some(([method]) => method === "thread/items/list")).toBe(false);
+  expect(await submissionStore.read()).toEqual([]);
+});
+
 it.each(["notification", "history"])(
   "admits a delayed exact start from %s and retains completion ownership",
   async (source) => {

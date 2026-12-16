@@ -465,7 +465,8 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!successor || !this.isObserving(state, custody)) {
       return undefined;
     }
-    const turn = await history.withItems(thread, successor);
+    const turn =
+      successor.status === "completed" ? await history.withItems(thread, successor) : successor;
     if (!isJsonObject(turn) || !this.isObserving(state, custody)) {
       return undefined;
     }

@@ -66,10 +66,15 @@ export class CodexNativeSubagentHistoryRecovery {
     const recordedOnly = recordedCompletion && !assignment.nativeTurnId && !predecessorNativeTurnId;
     const thread = await history.readThread({
       metadataOnly: Boolean(recordedOnly && !pendingTurnIds.size),
-      onLegacyReadFailure:
-        restoreParentThreadId && !predecessorNativeTurnId
-          ? (error) => logRecoveryFailure(childThreadId, error)
-          : undefined,
+      onLegacyReadFailure(error, metadata) {
+        if (
+          predecessorNativeTurnId ||
+          (!restoreParentThreadId && metadata.status?.type !== "systemError")
+        ) {
+          throw error;
+        }
+        logRecoveryFailure(childThreadId, error);
+      },
     });
     const parentThreadId = readThreadParentThreadId(thread);
     if (recordedOnly && !pendingTurnIds.size) {
@@ -105,7 +110,14 @@ export class CodexNativeSubagentHistoryRecovery {
       [predecessorNativeTurnId ?? assignment.nativeTurnId, ...pendingTurnIds].filter(
         (id) => !predecessorNativeTurnId || id !== assignment.nativeTurnId,
       ),
-      needFirst,
+      {
+        needFirst,
+        allowMissingLatest:
+          !needFirst &&
+          !predecessorNativeTurnId &&
+          !pendingTurnIds.size &&
+          thread.status?.type === "systemError",
+      },
     );
     if (options.predecessorNativeTurnId) {
       const turns = rawTurns.filter(isJsonObject);
@@ -152,6 +164,12 @@ export class CodexNativeSubagentHistoryRecovery {
     const threadStatus = isJsonObject(thread.status)
       ? normalizeIdentifier(readString(thread.status, "type"))
       : undefined;
+    const completionTurn = async (turn: CodexTurn | undefined) =>
+      turn &&
+      (turn.status === "completed" ||
+        (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
+        ? history.withItems(thread, turn)
+        : turn;
     let recovery = readTurnRecovery(undefined, childThreadId);
     let fallbackCompletion: RecoveredCompletion | undefined;
     let threadState: ThreadRecovery["threadState"] =
@@ -177,7 +195,7 @@ export class CodexNativeSubagentHistoryRecovery {
       }
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
-      recovery = readTurnRecovery(await history.withItems(thread, turn), childThreadId);
+      recovery = readTurnRecovery(await completionTurn(turn), childThreadId);
       threadState = turnStatus === "inprogress" ? "active" : turnStatus ? "other" : "unavailable";
     } else if (threadStatus === "active") {
       const turn = rawTurns.at(-1);
@@ -187,7 +205,7 @@ export class CodexNativeSubagentHistoryRecovery {
       }
     } else if (threadStatus !== "systemerror") {
       recovery = readTurnRecovery(
-        await history.withItems(thread, rawTurns.findLast(isJsonObject)),
+        await completionTurn(rawTurns.findLast(isJsonObject)),
         childThreadId,
       );
     }
@@ -209,7 +227,7 @@ export class CodexNativeSubagentHistoryRecovery {
               .catch(() => undefined)
           )?.data?.[0];
       const candidate =
-        latest?.status === "failed" && !turnId ? await history.withItems(thread, latest) : latest;
+        latest?.status === "failed" && !turnId ? await completionTurn(latest) : latest;
       const latestTurn = isJsonObject(candidate) ? candidate : undefined;
       const latestTurnId = readString(latestTurn, "id");
       if (!paginated && latestTurnId && pendingTurnIds.has(latestTurnId)) {
@@ -312,6 +330,16 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
   };
 }
 
+function readTurnErrorMessage(value: unknown): string | undefined {
+  const error = isJsonObject(value) ? value : undefined;
+  return (
+    normalizeOptionalString(readString(error, "message")) ??
+    normalizeOptionalString(
+      isJsonObject(error?.codexErrorInfo) ? readString(error.codexErrorInfo, "message") : undefined,
+    )
+  );
+}
+
 export function readTurnCompletion(
   turn: JsonObject,
   childThreadId: string,
@@ -321,7 +349,6 @@ export function readTurnCompletion(
   if (status === "inprogress" || !status) {
     return undefined;
   }
-  const result = readLastAgentMessage(turn);
   const completedAtSeconds = asFiniteNumber(turn.completedAt);
   const timestamp =
     source === "history"
@@ -331,6 +358,7 @@ export function readTurnCompletion(
         }
       : {};
   if (status === "completed") {
+    const result = readLastAgentMessage(turn);
     return {
       childThreadId,
       status: "succeeded",
@@ -344,19 +372,13 @@ export function readTurnCompletion(
     };
   }
   if (status === "failed") {
-    const error = isJsonObject(turn.error) ? turn.error : undefined;
     return {
       childThreadId,
       status: "failed",
       statusLabel: source === "history" ? "task_failed" : "turn_failed",
       result:
-        normalizeOptionalString(readString(error, "message")) ??
-        normalizeOptionalString(
-          isJsonObject(error?.codexErrorInfo)
-            ? readString(error.codexErrorInfo, "message")
-            : undefined,
-        ) ??
-        (source === "history" ? result : undefined) ??
+        readTurnErrorMessage(turn.error) ??
+        (source === "history" ? readLastAgentMessage(turn) : undefined) ??
         "Subagent failed.",
       ...timestamp,
     };

@@ -67,6 +67,49 @@ describe("native child history", () => {
     ]);
   });
 
+  it.each([
+    { error: { message: "first", codexErrorInfo: { message: "second" } }, result: "first" },
+    { error: { message: " ", codexErrorInfo: { message: "second" } }, result: "second" },
+    { error: { message: " " }, result: "from history" },
+  ])("reads only the evidence needed for a failed turn ($result)", async ({ error, result }) => {
+    const { owner, request } = recovery(async (method) => {
+      if (method === "thread/read") {
+        return { thread: { ...thread, historyMode: "paginated" } };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [{ ...second, status: "failed", error }, first] };
+      }
+      if (result === "from history" && method === "thread/items/list") {
+        return { data: [message("m", result)] };
+      }
+      throw new Error("items unavailable");
+    });
+    await expect(owner.read(assignment, options)).resolves.toMatchObject({
+      nativeTurnId: "second",
+      completion: { status: "failed", result },
+    });
+    expect(request).toHaveBeenCalledTimes(result === "from history" ? 3 : 2);
+  });
+
+  it("uses the latest legacy turn after an inline read timeout", async () => {
+    const { owner, request } = recovery(async (method, params) => {
+      if (method === "thread/read") {
+        if ((params as { includeTurns: boolean }).includeTurns) {
+          throw new Error("timeout");
+        }
+        return { thread: { ...thread, status: { type: "systemError" } } };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [{ ...second, status: "failed", error: { message: "current failure" } }] };
+      }
+      throw new Error(method);
+    });
+    await expect(owner.read(assignment, { resumeInterrupted: true })).resolves.toMatchObject({
+      completion: { status: "failed", result: "current failure" },
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["inProgress", "interrupted"])(
     "resumes an %s successor without loading items",
     async (status) => {

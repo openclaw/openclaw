@@ -531,15 +531,24 @@ describe("CodexNativeSubagentMonitor", () => {
     },
   );
 
-  it.each(["unavailable", "inProgress"])(
-    "observes a paginated system error without a notification when the turn remains %s",
-    async (outcome) => {
+  it.each([
+    { historyMode: "paginated", anchored: false, outcome: "unavailable" },
+    { historyMode: "paginated", anchored: true, outcome: "unavailable" },
+    { historyMode: "legacy", anchored: true, outcome: "unavailable" },
+    { historyMode: "paginated", anchored: false, outcome: "inProgress" },
+    { historyMode: "paginated", anchored: true, outcome: "inProgress" },
+  ] as const)(
+    "handles $historyMode system errors without a notification ($anchored, $outcome)",
+    async ({ historyMode, anchored, outcome }) => {
       vi.useFakeTimers();
       const client = createClient();
       try {
         const { thread } = threadRead({ threadStatus: "systemError", status: "failed" });
-        client.setThreadRead("child-thread", {
-          thread: { ...thread, historyMode: "paginated", turns: [] },
+        client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+          if (includeTurns) {
+            throw new Error("full read unavailable");
+          }
+          return { thread: { ...thread, historyMode, turns: [] } };
         });
         client.setThreadTurns("child-thread", new Error("Turn list unavailable"));
         const runtime = createRuntime();
@@ -548,6 +557,9 @@ describe("CodexNativeSubagentMonitor", () => {
           retainClient: () => releaseClient,
         });
         await registerDetachedChild(client, monitor);
+        if (anchored) {
+          await client.startTurn("current-turn");
+        }
         await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
         await vi.advanceTimersByTimeAsync(2_000);
         expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();

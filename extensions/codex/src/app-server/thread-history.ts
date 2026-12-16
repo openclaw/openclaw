@@ -54,7 +54,7 @@ export class CodexThreadHistory {
   async readThread(
     options: {
       metadataOnly?: boolean;
-      onLegacyReadFailure?: (error: unknown) => void;
+      onLegacyReadFailure?: (error: unknown, metadata: CodexThread) => void;
     } = {},
   ): Promise<CodexThread> {
     const read = (includeTurns: boolean) =>
@@ -74,7 +74,7 @@ export class CodexThreadHistory {
         if (!options.onLegacyReadFailure) {
           throw error;
         }
-        options.onLegacyReadFailure(error);
+        options.onLegacyReadFailure(error, thread);
       }
       return { thread };
     });
@@ -84,7 +84,7 @@ export class CodexThreadHistory {
   async turns(
     thread: CodexThread,
     ids: readonly (string | undefined)[],
-    needFirst = false,
+    { needFirst, allowMissingLatest }: { needFirst?: boolean; allowMissingLatest?: boolean } = {},
   ): Promise<CodexTurn[]> {
     if (thread.historyMode !== "paginated") {
       return thread.turns ?? [];
@@ -106,12 +106,7 @@ export class CodexThreadHistory {
           this.options(),
         )
         .catch((error: unknown) => {
-          if (
-            !cursor &&
-            !needFirst &&
-            missing.size === 0 &&
-            thread.status?.type === "systemError"
-          ) {
+          if (!cursor && allowMissingLatest) {
             return { data: [] };
           }
           throw error;
@@ -136,12 +131,8 @@ export class CodexThreadHistory {
     return turns.toReversed();
   }
 
-  async withItems<T extends CodexTurn | undefined>(thread: CodexThread, turn: T): Promise<T> {
-    if (
-      thread.historyMode !== "paginated" ||
-      !turn ||
-      !(turn.status === "completed" || turn.status === "failed")
-    ) {
+  async withItems<T extends CodexTurn>(thread: CodexThread, turn: T): Promise<T> {
+    if (thread.historyMode !== "paginated") {
       return turn;
     }
     const items: CodexThreadItem[] = [];
