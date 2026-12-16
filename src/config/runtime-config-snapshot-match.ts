@@ -71,6 +71,8 @@ export function isCredentialNeutralAgentDefault(key: string): boolean {
   return (
     isCredentialNeutralAgentPreference(key) ||
     key === "typingIntervalSeconds" ||
+    key === "silentReply" ||
+    key === "silentReply.group" ||
     key === "imageMaxDimensionPx" ||
     key === "imageQuality" ||
     key === "pdfMaxMb" ||

@@ -80,6 +80,7 @@ it(
       fastModeDefault: "auto",
       typingMode: "instant",
       typingIntervalSeconds: 3,
+      silentReply: { group: "allow" },
       imageMaxDimensionPx: 960,
       imageQuality: "balanced",
       pdfMaxMb: 8,
@@ -121,6 +122,7 @@ it(
     await patchAgents({
       defaults: {
         typingIntervalSeconds: null,
+        silentReply: null,
         imageQuality: null,
         pdfMaxPages: null,
         startupContext: { enabled: false, dailyMemoryDays: null, maxFileChars: 400 },
@@ -138,6 +140,7 @@ it(
       },
     });
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
+    expect(getRuntimeConfig().agents?.defaults?.silentReply).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.imageQuality).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.pdfMaxPages).toBeUndefined();
     expect(getRuntimeConfig().agents?.defaults?.startupContext).toEqual({
