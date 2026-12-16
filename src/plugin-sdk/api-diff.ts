@@ -404,28 +404,6 @@ function collectDeclarationReportChanges(
   );
 }
 
-function appendDeclarationChanges(
-  lines: string[],
-  title: string,
-  changes: readonly PluginSdkApiDeclarationChange[],
-  limit: number,
-): void {
-  if (!changes.length) {
-    return;
-  }
-  lines.push("", `## ${title} (${changes.length})`);
-  for (const change of changes.slice(0, limit)) {
-    lines.push("", `- \`${change.name}\``);
-    if (change.before !== null) {
-      appendText(lines, "before", change.before);
-    }
-    appendText(lines, "after", change.after);
-  }
-  if (changes.length > limit) {
-    lines.push("", `… ${changes.length - limit} more reachable declarations`);
-  }
-}
-
 export function formatPluginSdkApiDiffReport(params: {
   baseLabel: string;
   diff: PluginSdkApiDiff;
@@ -478,15 +456,30 @@ export function formatPluginSdkApiDiffReport(params: {
   }
   const reachable = collectDeclarationReportChanges(diff.exports);
   const existing = reachable.filter((change) => change.before !== null);
-  appendDeclarationChanges(lines, "Reachable declarations changed", existing, REPORT_ITEM_LIMIT);
+  function appendReachable(title: string, changes: PluginSdkApiDeclarationChange[], limit: number) {
+    if (!changes.length) {
+      return;
+    }
+    lines.push("", `## Reachable declarations ${title} (${changes.length})`);
+    for (const change of changes.slice(0, limit)) {
+      lines.push("", `- \`${change.name}\``);
+      if (change.before !== null) {
+        appendText(lines, "before", change.before);
+      }
+      appendText(lines, "after", change.after);
+    }
+    if (changes.length > limit) {
+      lines.push("", `… ${changes.length - limit} more reachable declarations`);
+    }
+  }
+  appendReachable("changed", existing, REPORT_ITEM_LIMIT);
   appendExportChanges(
     lines,
     "Exports added",
     diff.exports.filter((change) => change.change === "added"),
   );
-  appendDeclarationChanges(
-    lines,
-    "Reachable declarations added",
+  appendReachable(
+    "added",
     reachable.filter((change) => change.before === null),
     Math.max(0, REPORT_ITEM_LIMIT - existing.length),
   );
