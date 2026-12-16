@@ -125,6 +125,7 @@ export async function assertLegacySharedWorkspaceRetired(
     config?: OpenClawConfig;
     rootDir: string;
     workspaceDir?: string;
+    ownerWorkspaceDir?: string;
     scopeKey: string;
     assertCurrent: () => void;
     guard?: WorkspaceStateGuard;
@@ -137,6 +138,11 @@ export async function assertLegacySharedWorkspaceRetired(
   const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
     params.workspaceDir ?? params.rootDir,
   );
+  const ownerWorkspaceDir = params.ownerWorkspaceDir ?? params.workspaceDir;
+  const ownerWorkspace =
+    ownerWorkspaceDir === undefined
+      ? undefined
+      : resolveSandboxHostPathViaExistingAncestor(ownerWorkspaceDir);
   const pending = await readSharedWorkspaceMigrations();
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   params.assertCurrent();
@@ -372,6 +378,7 @@ export async function assertLegacySharedWorkspaceRetired(
       };
       return {
         sources,
+        ownerSource: ownerWorkspace === undefined ? undefined : daemonSource(ownerWorkspace),
         daemonSource,
         runtimeSource,
         verifiedRuntimeSource,
@@ -442,8 +449,14 @@ export async function assertLegacySharedWorkspaceRetired(
         }
         runtime = undefined;
       }
-      const { sources, daemonSource, runtimeSource, verifiedRuntimeSource, namespaced } =
-        (comparison ??= await loadComparison());
+      const {
+        sources,
+        ownerSource,
+        daemonSource,
+        runtimeSource,
+        verifiedRuntimeSource,
+        namespaced,
+      } = (comparison ??= await loadComparison());
       const layoutOwner = runtime;
       const ownerAgentId = layoutOwner
         ? parseAgentSessionKey(layoutOwner.entry.sessionKey)?.agentId
@@ -518,18 +531,18 @@ export async function assertLegacySharedWorkspaceRetired(
             (!intentional.readOnly || !mount.writable),
         );
       const ownsRequestedWorkspace =
-        params.workspaceDir !== undefined &&
+        ownerWorkspace !== undefined &&
         layoutOwner?.entry.sessionKey === params.scopeKey &&
         layoutOwner.entry.workspaceDir !== undefined &&
         layoutOwner.entry.workspaceDir.length > 0 &&
         getSandboxHostPathPolicyKey(
           resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
-        ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
+        ) === getSandboxHostPathPolicyKey(ownerWorkspace) &&
         (!namespaced ||
           state.mounts.some(
             (mount) =>
               mount.type === "bind" &&
-              (runtimeSource(mount.source) === sources[0] || isIntentionalMount(mount)) &&
+              (runtimeSource(mount.source) === ownerSource || isIntentionalMount(mount)) &&
               normalizeMountContainerPath(mount.destination) ===
                 normalizeMountContainerPath(dockerConfig?.workdir ?? params.cfg.docker.workdir),
           ));

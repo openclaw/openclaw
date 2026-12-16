@@ -28,12 +28,15 @@ import {
   writeSharedWorkspaceMigration,
 } from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
+import { resolveSandboxSession } from "./session-selection.js";
 import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
 import { assertLegacySharedWorkspaceRetired } from "./shared-workspace-migration.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 import { prepareLegacySharedWorkspaceRecreation } from "./shared-workspace-recreate.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import { buildSandboxContainerName, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { admitSandboxWorkspaceLayout } from "./workspace-layout.js";
 
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
@@ -1284,6 +1287,95 @@ it.each([
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(retained ? 0 : 1);
   },
 );
+
+it.each([
+  { worktree: false, translated: false, parent: undefined },
+  { worktree: true, translated: false, parent: undefined },
+  { worktree: false, translated: true, parent: undefined },
+  { worktree: true, translated: true, parent: undefined },
+  { worktree: true, translated: false, parent: "workspace" },
+  { worktree: true, translated: true, parent: "workspace" },
+  { worktree: true, translated: false, parent: "skills" },
+  { worktree: true, translated: true, parent: "skills" },
+] as const)("admits the selected writable workspace and skills (%j)", async (scenario) => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.workspace = agentWorkspace;
+  config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+  const sessionKey = "agent:private:main";
+  const resolved = await resolveSandboxSession({
+    config,
+    sessionKey,
+    preparedRuntimeStatus: resolveSandboxRuntimeStatus({
+      cfg: config,
+      sessionKey,
+      preparedSessionEntry: null,
+    }),
+  });
+  if (!resolved) {
+    throw new Error("Expected a sandboxed session");
+  }
+  const selected = scenario.worktree
+    ? { ...resolved, cfg: { ...resolved.cfg, scope: "session" as const } }
+    : resolved;
+  const projection = scenario.worktree ? path.join(state.root, "projection") : undefined;
+  if (projection) {
+    await fs.mkdir(projection);
+  }
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg: selected.cfg,
+    rawSessionKey: sessionKey,
+    agentId: selected.runtime.agentId,
+    isolationSubject: projection
+      ? { kind: "session", sessionKey }
+      : selected.runtime.isolationSubject,
+    workspaceDir: projection ?? agentWorkspace,
+  });
+  const primary = scenario.translated ? "/daemon-data/workspace" : layout.workspaceDir;
+  const skills = scenario.translated ? "/daemon-skills/current" : layout.materializedSkillsRoot;
+  if (scenario.translated) {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      { type: "bind", source: primary, destination: layout.workspaceDir, writable: true },
+      { type: "bind", source: skills, destination: layout.materializedSkillsRoot, writable: true },
+    ]);
+  }
+  await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: layout.workspaceDir });
+  mounts = [
+    {
+      Type: "bind",
+      Source: scenario.parent === "workspace" ? path.dirname(primary) : primary,
+      Destination: "/workspace",
+      RW: true,
+    },
+    {
+      Type: "bind",
+      Source: path.join(
+        skills,
+        path.relative(layout.materializedSkillsRoot, layout.skillsWorkspaceDir),
+        "skills",
+      ),
+      Destination: "/workspace/.openclaw/sandbox-skills/skills",
+      RW: false,
+    },
+  ];
+  if (scenario.parent === "skills") {
+    mounts.push({
+      Type: "bind",
+      Source: path.dirname(skills),
+      Destination: "/legacy-skills",
+      RW: false,
+    });
+  }
+  const admitted = await admitSandboxWorkspaceLayout(
+    { config, workspaceDir: agentWorkspace, assertCurrent: owner.assertCurrent },
+    selected,
+    undefined,
+    projection,
+  );
+  expect(admitted.workspaceDir).toBe(layout.workspaceDir);
+  expect(legacyExists).toBe(scenario.parent === undefined);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(scenario.parent ? 1 : 0);
+});
 
 it("reopens its own legacy workspace with protected skills and unrelated support mounts", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

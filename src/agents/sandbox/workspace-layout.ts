@@ -69,6 +69,7 @@ export async function admitSandboxWorkspaceLayout(
     cfg,
     config: params.config,
     scopeKey: paths.scopeKey,
+    ownerWorkspaceDir: paths.workspaceDir,
     guard,
     assertCurrent,
     signal: params.abortSignal,
