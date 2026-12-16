@@ -62,7 +62,7 @@ export function readSessionsToolPatch(params: Record<string, unknown>): Sessions
     }
     patch.ttlMinutes = params.ttlMinutes;
   }
-  for (const field of ["pinned", "archived"] as const) {
+  for (const field of ["pinned", "archived", "sidebarRoot"] as const) {
     const value = params[field];
     if (value !== undefined) {
       if (typeof value !== "boolean") {
