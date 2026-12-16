@@ -15,7 +15,7 @@ private actor ChatSendHydrationGateway {
     }
 
     enum OpeningHistory: CaseIterable {
-        case bundled, unavailable, unsupported, legacy, offsetOnly, active
+        case bundled, unavailable, unsupported, legacy, offsetOnly, active, oversized
     }
 
     private let openingHistory: OpeningHistory?
@@ -236,13 +236,10 @@ private actor ChatSendHydrationGateway {
                     history["inFlightRun"] = ["runId": "active-opening-run", "text": ""]
                 }
                 payload["initialHistory"] = ["ok": true, "payload": history] as [String: Any]
-            case .offsetOnly:
+            case .offsetOnly, .oversized:
                 let key = try XCTUnwrap(params["key"] as? String)
                 payload["key"] = key
-                payload["initialHistory"] = ["ok": true, "payload": [
-                    "sessionKey": key, "hasMore": true, "nextOffset": 32,
-                    "messages": [["role": "assistant", "content": [["type": "text", "text": "Recent reply"]]]],
-                ]] as [String: Any]
+                payload["initialHistory"] = ["ok": true, "payload": self.clippedOpeningHistory(sessionKey: key)]
             case .unavailable:
                 payload["initialHistory"] = ["ok": false, "error": ["code": "UNAVAILABLE"]] as [String: Any]
             case .unsupported, .legacy:
@@ -270,11 +267,9 @@ private actor ChatSendHydrationGateway {
                 details: [:])))
             return
         }
-        if self.openingHistory == .offsetOnly, params["maxBytes"] != nil {
-            try self.respond(socket: socket, id: id, payload: [
-                "sessionKey": Self.sessionKey(params), "hasMore": true, "nextOffset": 32,
-                "messages": [["role": "assistant", "content": [["type": "text", "text": "Recent reply"]]]],
-            ])
+        if self.openingHistory == .offsetOnly || self.openingHistory == .oversized, params["maxBytes"] != nil {
+            try self.respond(
+                socket: socket, id: id, payload: self.clippedOpeningHistory(sessionKey: Self.sessionKey(params)))
             return
         }
         if self.historyRefusalsRemaining > 0 {
@@ -321,6 +316,17 @@ private actor ChatSendHydrationGateway {
             return
         }
         try self.respond(socket: socket, id: id, payload: payload)
+    }
+
+    private func clippedOpeningHistory(sessionKey: String) -> [String: Any] {
+        let oversized = self.openingHistory == .oversized
+        var message: [String: Any] = [
+            "role": "assistant", "content": [["type": "text", "text": "Recent reply"]],
+        ]
+        if oversized { message["__openclaw"] = ["truncated": true, "reason": "oversized"] }
+        var payload: [String: Any] = ["sessionKey": sessionKey, "hasMore": !oversized, "messages": [message]]
+        if !oversized { payload["nextOffset"] = 32 }
+        return payload
     }
 
     private func respond(socket: GatewayTestWebSocketTask, id: String, payload: [String: Any]) throws {
@@ -449,7 +455,7 @@ final class ChatSendHydrationTests: XCTestCase {
         let subscriptions = await fixture.subscriptionReads
         let standalone = await fixture.historyReads
         let legacy = outcome == .legacy
-        let retriesHistory = legacy || outcome == .offsetOnly || outcome == .active
+        let retriesHistory = legacy || outcome == .offsetOnly || outcome == .active || outcome == .oversized
         XCTAssertEqual(subscriptions, outcome == .unsupported || legacy ? 2 : 1, "subscription frames: \(outcome)")
         XCTAssertEqual(standalone, outcome == .bundled ? 0 : (retriesHistory ? 2 : 1), "history frames: \(outcome)")
         let openingBudgets = await fixture.bundledHistoryMaxBytes

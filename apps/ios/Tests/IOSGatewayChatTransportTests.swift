@@ -1608,10 +1608,11 @@ struct LocalFixtureChatTransportTests {
 }
 
 extension IOSGatewayChatTransportTests {
-    @Test(arguments: [nil, "tip-1"] as [String?], ["none", "maxBytes", "other", "offset"])
+    @Test(arguments: [nil, "tip-1"] as [String?], ["none", "maxBytes", "other", "offset", "receipts"])
     func `history pages preserve cursor budgets and decode delta envelopes`(
         cursor: String?, rejection: String) async throws
     {
+        let receiptRead = rejection == "receipts" && cursor == nil
         let recorder = ProgressRequestRecorder()
         let socketSession = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(
@@ -1628,6 +1629,15 @@ extension IOSGatewayChatTransportTests {
                     let params = try #require(frame["params"] as? [String: Any])
                     #expect(frame["method"] as? String == "chat.history")
                     try await recorder.append(JSONSerialization.data(withJSONObject: params))
+                    if receiptRead, params["inputRunIds"] != nil {
+                        #expect(params["maxBytes"] == nil)
+                        try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                            id: id,
+                            code: "INVALID_REQUEST",
+                            message: "invalid chat.history params: at root: unexpected property 'inputRunIds'",
+                            details: [:])))
+                        return
+                    }
                     if ["maxBytes", "other"].contains(rejection), await recorder.snapshot().count == 1 {
                         let field = rejection == "maxBytes" ? "maxBytes" : "sessionKey"
                         try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
@@ -1688,7 +1698,9 @@ extension IOSGatewayChatTransportTests {
                 globalAgentId: "main")
             let shouldFail = rejection == "other" || (rejection == "maxBytes" && cursor != nil)
             do {
-                let payload = if let cursor {
+                let payload = if receiptRead {
+                    try await transport.requestHistory(sessionKey: "main", cursor: nil, inputRunIDs: ["run-1"])
+                } else if let cursor {
                     try await transport.requestHistory(sessionKey: "main", cursor: cursor)
                 } else {
                     try await transport.requestHistory(sessionKey: "main")
@@ -1702,7 +1714,7 @@ extension IOSGatewayChatTransportTests {
                 #expect(error.code == "INVALID_REQUEST")
             }
             let requests = await recorder.snapshot()
-            let retried = ["maxBytes", "offset"].contains(rejection) && cursor == nil
+            let retried = (["maxBytes", "offset"].contains(rejection) && cursor == nil) || receiptRead
             #expect(requests.count == (retried ? 2 : 1))
             let data = try #require(requests.first)
             let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -1711,11 +1723,11 @@ extension IOSGatewayChatTransportTests {
             } else {
                 #expect(params["cursor"] == nil)
             }
-            #expect(params["maxBytes"] as? Int == 256 * 1024)
+            #expect(params["maxBytes"] as? Int == (receiptRead ? nil : 256 * 1024))
             #expect(params["limit"] == nil)
             if retried {
                 var expected = params
-                expected.removeValue(forKey: "maxBytes")
+                expected.removeValue(forKey: receiptRead ? "inputRunIds" : "maxBytes")
                 let retry = try #require(JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
                 #expect(NSDictionary(dictionary: retry).isEqual(to: expected))
             }

@@ -645,7 +645,7 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
             agentID: nil,
             cursor: cursor,
             inputRunIDs: inputRunIDs,
-            maxBytes: Self.historyPageMaxBytes,
+            maxBytes: cursor == nil && !inputRunIDs.isEmpty ? nil : Self.historyPageMaxBytes,
             route: route)
         if let route, await self.gateway.currentRoute() != route { throw CancellationError() }
         return payload
@@ -998,8 +998,11 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     }
 
     static func requiresDefaultOpeningHistoryWindow(_ payload: OpenClawChatHistoryPayload) -> Bool {
-        // Active snapshots share the message budget; older Gateways can omit rows without a usable cursor.
-        payload.inFlightRun != nil || (payload.hasMore == true && payload.olderCursor == nil)
+        // Keep the former window when the cap clips live text, a complete display group, or unpageable rows.
+        if payload.inFlightRun != nil || (payload.hasMore == true && payload.olderCursor == nil) { return true }
+        return payload.messages?.contains {
+            $0.dictionaryValue?["__openclaw"]?.dictionaryValue?["reason"]?.stringValue == "oversized"
+        } == true
     }
 
     private static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
