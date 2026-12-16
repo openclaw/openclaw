@@ -962,6 +962,61 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("allows a verified result past an opaque submission after rotation", async () => {
+    const { f, client, parent } = await startAssignment(true);
+    await completeInForeground(client);
+    await submitFollowup(client);
+    await parent.unregister();
+    parent.closeCaller();
+    client.close();
+    const [pending] = (await f.assignments()) ?? [];
+    assert(pending?.submission);
+    const saved = {
+      runId: "codex-thread:child-thread:turn:later-turn",
+      childThreadId: pending.childThreadId,
+      nativeTurnId: "later-turn",
+      nativeParentThreadId: pending.nativeParentThreadId,
+      owner: pending.owner,
+    };
+    await f.record(saved);
+    const owner = f.historyOwner("rotated-parent");
+    await f.rotate(owner.parentThreadId);
+    expect(await f.submissions(owner)).toEqual([]);
+    const completed = finalHistory("child-turn", "Native result");
+    const next = createClient();
+    try {
+      next.setThreadRead(
+        "child-thread",
+        prependHistory(finalHistory("later-turn", "Independent result"), completed),
+      );
+      await f.settle(next, owner);
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: saved.runId,
+          result: "Independent result",
+        }),
+      );
+      expect(await f.assignments(owner)).toMatchObject([{ runId: pending.runId }]);
+    } finally {
+      next.close();
+    }
+    const returned = createClient();
+    try {
+      returned.setThreadRead(
+        "child-thread",
+        prependHistory(finalHistory("followup-turn", "Delayed result"), completed),
+      );
+      await f.settle(returned, owner);
+      expect(f.deliver).toHaveBeenCalledTimes(2);
+      expect(f.deliver).toHaveBeenLastCalledWith(
+        expect.objectContaining({ childSessionKey: pending.runId, result: "Delayed result" }),
+      );
+      expect(await f.assignments(owner)).toEqual([]);
+    } finally {
+      returned.close();
+    }
+  });
+
   it.each([
     "unchanged",
     "recorded again",
@@ -969,6 +1024,9 @@ describe("native pending assignment inventory through registered monitor admissi
     "bound during backoff",
     "another owner",
     "live receipt",
+    "live before retry",
+    "live unbound",
+    "live resumed",
   ])(
     "restores an earlier run before a newer active run on the same worker (%s)",
     async (change) => {
@@ -982,11 +1040,13 @@ describe("native pending assignment inventory through registered monitor admissi
       });
       const first = saved("first-turn");
       await f.record(
-        change === "bound during backoff"
+        change === "bound during backoff" || change === "live unbound"
           ? { ...first, runId: "codex-thread:child-thread", nativeTurnId: undefined }
-          : change === "canonical locator"
-            ? { ...first, runId: "codex-thread:child-thread" }
-            : first,
+          : change === "live resumed"
+            ? saved("interrupted-turn")
+            : change === "canonical locator"
+              ? { ...first, runId: "codex-thread:child-thread" }
+              : first,
       );
       const receipt = {
         parentTurnId: "parent-turn",
@@ -996,7 +1056,7 @@ describe("native pending assignment inventory through registered monitor admissi
         predecessorRunId: first.runId,
         predecessorNativeTurnId: first.nativeTurnId,
       };
-      const live = change === "live receipt";
+      const live = change.startsWith("live ");
       await f.record({ ...saved("second-turn"), ...(live ? { submission: receipt } : {}) });
       if (live) {
         await f.store.mutate(
@@ -1012,6 +1072,9 @@ describe("native pending assignment inventory through registered monitor admissi
         threadRead({ turnId: "second-turn", status: "inProgress", threadStatus: "active" }),
         finalHistory("first-turn", "First result"),
       );
+      if (change === "live resumed") {
+        prependHistory(latest, threadRead({ turnId: "interrupted-turn", status: "interrupted" }));
+      }
       let unavailable = true;
       client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
         if (reconciling) {
@@ -1039,7 +1102,11 @@ describe("native pending assignment inventory through registered monitor admissi
           await f.record(first);
         }
         expect((await f.assignments())?.map((entry) => entry.nativeTurnId)).toEqual([
-          "first-turn",
+          change === "live unbound"
+            ? undefined
+            : change === "live resumed"
+              ? "interrupted-turn"
+              : "first-turn",
           "second-turn",
         ]);
         if (change === "another owner") {
@@ -1051,11 +1118,20 @@ describe("native pending assignment inventory through registered monitor admissi
           await vi.advanceTimersByTimeAsync(0);
           expect(recovered.listPendingChildren()).toHaveLength(1);
         }
+        if (change === "live before retry") {
+          await completeChild(client, "Second result", "second-turn");
+        }
         await vi.advanceTimersByTimeAsync(2_000);
         if (live) {
+          expect((await f.assignments())?.map((entry) => entry.nativeTurnId)).toEqual([
+            "first-turn",
+            "second-turn",
+          ]);
           client.setThreadRead("child-thread", new Error("notifications only"));
         }
-        await completeChild(client, "Second result", "second-turn");
+        if (change !== "live before retry") {
+          await completeChild(client, "Second result", "second-turn");
+        }
         await peer?.unregister();
         await recovered.unregister();
         expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual([
@@ -1066,6 +1142,14 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(await f.assignments()).toEqual([]);
         if (live) {
           expect(await f.submissions()).toEqual([]);
+          const restart = createClient();
+          restart.setThreadRead("child-thread", latest);
+          try {
+            await f.settle(restart);
+            expect(f.deliver).toHaveBeenCalledTimes(2);
+          } finally {
+            restart.close();
+          }
         }
       } finally {
         promotion.resolve(latest);

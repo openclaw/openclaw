@@ -29,8 +29,6 @@ type CompletionDeliveryDependencies = {
 };
 
 export class CodexNativeSubagentCompletionDelivery {
-  private readonly pending = new Set<ChildState>();
-
   constructor(private readonly dependencies: CompletionDeliveryDependencies) {}
 
   deliverPending(state: ParentState, child: ChildState): Promise<void> {
@@ -44,7 +42,6 @@ export class CodexNativeSubagentCompletionDelivery {
       }
       return Promise.resolve();
     }
-    this.pending.add(child);
     child.completionDelivery ??= registerAgentHarnessCompletion(registration);
     return child.completionDelivery.complete(child.pendingCompletion);
   }
@@ -92,21 +89,26 @@ export class CodexNativeSubagentCompletionDelivery {
   }
 
   deliverDetached(state: ParentState): void {
-    for (const child of this.pending) {
-      if (child.parentThreadId === state.parentThreadId && child.pendingCompletion) {
+    // A live receipt can arrive before history recovers a previous turn. Drain
+    // saved runs in assignment order, followed by any newly registered children.
+    const children = this.dependencies.children;
+    const ids = state.restoredRunIds
+      ? new Set([...state.restoredRunIds, ...children.keys()])
+      : children.keys();
+    for (const id of ids) {
+      const child = children.get(id);
+      if (child?.parentThreadId === state.parentThreadId && child.pendingCompletion) {
         void this.deliverPending(state, child);
       }
     }
   }
 
   reset(child: ChildState): void {
-    this.pending.delete(child);
     child.completionDelivery?.release();
     child.completionDelivery = undefined;
   }
 
   release(child: ChildState): void {
-    this.pending.delete(child);
     child.completionCustody?.release();
     child.completionDelivery?.release();
   }

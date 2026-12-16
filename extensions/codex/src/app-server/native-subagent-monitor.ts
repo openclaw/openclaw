@@ -1458,10 +1458,14 @@ class Monitor {
     observedTurn = false,
   ): ChildState | undefined {
     const known = this.knownChildren.get(child.childThreadId);
-    if (!child.nativeTurnId || known?.parent !== state || known.assignment.runId !== child.runId) {
+    if (!child.nativeTurnId || known?.parent !== state) {
       return child;
     }
+    // Settlement consumes the recovered turn ID, even when a later run owns the worker.
     this.assignments.record(state, child);
+    if (known.assignment.runId !== child.runId) {
+      return child;
+    }
     known.assignment.nativeTurnId = child.nativeTurnId;
     known.assignment.unanchored = undefined;
     if (!known.observedTurns.has(child.nativeTurnId)) {

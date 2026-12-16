@@ -324,8 +324,23 @@ export class CodexNativeSubagentAssignmentInventory {
           return;
         }
         const assignments = await store.read();
+        if (!active()) {
+          return;
+        }
+        state.restoredRunIds =
+          assignments.length > 1 ? assignments.map((entry) => entry.runId) : undefined;
         const queue = retries ? [...retries.values()].flat() : assignments;
         const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
+        const blocked = new Set<string>();
+        const defer = (assignment: CodexNativeSubagentPendingAssignment, block = true) => {
+          const { childThreadId } = assignment;
+          const entries = failed.get(childThreadId) ?? [];
+          entries.push(assignment);
+          failed.set(childThreadId, entries);
+          if (block) {
+            blocked.add(childThreadId);
+          }
+        };
         for (const saved of queue) {
           if (!active()) {
             return;
@@ -344,16 +359,15 @@ export class CodexNativeSubagentAssignmentInventory {
           if (!assignment) {
             continue;
           }
-          const earlier = failed.get(childThreadId);
-          if (earlier) {
-            earlier.push(assignment);
+          if (blocked.has(childThreadId)) {
+            defer(assignment);
             continue;
           }
           let recovery: ThreadRecovery | undefined;
           try {
             recovery = await this.dependencies.readHistory(assignment);
           } catch (error) {
-            failed.set(childThreadId, [assignment]);
+            defer(assignment);
             embeddedAgentLog.warn("Native assignment history unavailable", {
               error: formatErrorMessage(error),
             });
@@ -373,7 +387,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (recovery.awaitingTurn) {
-            failed.set(childThreadId, [assignment]);
+            defer(assignment, recovery.awaitingTurn !== "submission");
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
@@ -384,7 +398,7 @@ export class CodexNativeSubagentAssignmentInventory {
             (recovery.resumable || !recovery.nativeTurnId) &&
             findPendingAssignment(pending, assignment)
           ) {
-            failed.set(childThreadId, [assignment]);
+            defer(assignment);
           }
         }
         batch.failed = failed;

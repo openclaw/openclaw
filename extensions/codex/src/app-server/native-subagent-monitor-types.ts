@@ -185,6 +185,7 @@ export type ParentState = {
   agentId?: string;
   submissionStore?: CodexNativeSubagentSubmissionStore;
   assignmentStore?: CodexNativeSubagentAssignmentStore;
+  restoredRunIds?: string[];
 };
 
 export type NativeSubagentsReadRequest = {
@@ -273,7 +274,7 @@ export type RecoveredCompletion = CodexNativeSubagentCompletion & {
 
 export type ThreadRecovery = {
   parentThreadId?: string;
-  awaitingTurn?: boolean;
+  awaitingTurn?: "history" | "submission";
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;
