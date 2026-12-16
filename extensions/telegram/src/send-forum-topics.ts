@@ -7,6 +7,7 @@ import {
 import type { TelegramThreadControl } from "./action-names.js";
 import { buildTelegramInboundOriginTarget } from "./bot/helpers.js";
 import {
+  hasTelegramDmThreadSession,
   inspectTelegramConversationRouteAsync,
   resolveTelegramTargetSession,
 } from "./conversation-route.js";
@@ -75,16 +76,11 @@ async function recordPrivateTopicRename(
     threadSpec: { scope: "dm", id },
     topicAgentId: topicConfig?.agentId,
   });
-  if (bindingMode.kind !== "none") {
+  const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
+  if (!hasTelegramDmThreadSession(target)) {
     return;
   }
-  const sessionKey = resolveTelegramTargetSession({
-    ...peer,
-    route,
-    bindingMode,
-    dmThreadId: id,
-    botHasTopicsEnabled: true,
-  });
+  const sessionKey = resolveTelegramTargetSession(target);
   await recordSessionMetaFromInbound({
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),

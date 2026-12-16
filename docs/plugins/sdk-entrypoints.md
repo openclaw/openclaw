@@ -449,6 +449,7 @@ already includes the thread. Its peer is `456` and its thread is `77`.
 
 If the saved title belongs to a different conversation or its owner is unknown,
 the result omits the topic name, its source and any matching display name.
+Changing the delivery account does not transfer ownership of a saved title.
 A separate local label stays available.
 
 For background work, capture the session generation before starting. Then

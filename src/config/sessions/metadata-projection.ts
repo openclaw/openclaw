@@ -18,11 +18,17 @@ import {
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { buildGroupDisplayName } from "./group-display.js";
-import { sessionThreadTitleRoute } from "./thread-title.js";
-import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
+import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
+import type {
+  GroupKeyResolution,
+  InternalSessionEntry,
+  SessionEntry,
+  SessionOrigin,
+} from "./types.js";
 
 type SessionMetaSource = Pick<
-  SessionEntry,
+  InternalSessionEntry,
+  | "otherThreadTitles"
   | "delivery"
   | "displayName"
   | "label"
@@ -223,12 +229,31 @@ function projectGroupSessionPatch(
   return patch;
 }
 
+export function projectSessionDeliveryChange(
+  existing: SessionMetaSource | undefined,
+  delivery: NonNullable<SessionEntry["delivery"]>,
+  freshLabel?: string,
+): Pick<SessionEntry, "delivery" | "topicNameRoute"> {
+  if (existing?.topicName && existing.topicNameRoute === undefined) {
+    const owner = sessionThreadTitleRoute(existing);
+    if (owner !== sessionThreadTitleRoute({ delivery })) {
+      return {
+        delivery: freshLabel
+          ? delivery
+          : deliveryWithoutMirroredTitle({ delivery, topicName: existing.topicName }),
+        topicNameRoute: owner ?? null,
+      };
+    }
+  }
+  return { delivery };
+}
+
 export function projectSessionMetaPatch(params: {
   prepared: PreparedSessionMetaPatch;
   sessionKey: string;
   existing?: SessionMetaSource;
   preserveExistingDeliveryRoute?: boolean;
-}): Partial<SessionEntry> | null {
+}): Partial<InternalSessionEntry> | null {
   const { origin, internalTurn } = params.prepared;
   const groupPatch = projectGroupSessionPatch(
     params.prepared.group,
@@ -238,38 +263,73 @@ export function projectSessionMetaPatch(params: {
   const clientCapabilities = params.prepared.clientCapabilities;
   const clientPatch = clientCapabilities !== undefined ? { clientCapabilities } : null;
   const title = params.prepared.privateThreadTitle;
-  let metadataPatch: Partial<SessionEntry> | null = clientPatch;
+  let metadataPatch: Partial<InternalSessionEntry> | null = clientPatch;
+  let sourceDelivery = params.existing?.delivery;
+  let titleOnly = false;
   if (title && !internalTurn) {
-    const matches = title.route === sessionThreadTitleRoute(params.existing);
-    if (title.matchExisting && (!title.route || !matches)) {
-      return clientPatch;
-    }
-    const prior = matches ? params.existing : undefined;
-    const replace =
+    const existing = params.existing;
+    const activeRoute = sessionThreadTitleRoute(existing);
+    const stored = title.route ? existing?.otherThreadTitles?.[title.route] : undefined;
+    const matches = !stored && activeRoute === title.route;
+    const prior = matches ? existing : stored;
+    const replacement =
       title.name &&
       (!prior?.topicName ||
         title.source === "explicit" ||
-        (title.source === undefined && prior.topicNameSource !== "explicit"));
-    if (replace || (!matches && params.existing?.topicName)) {
+        (title.source === undefined && prior.topicNameSource !== "explicit"))
+        ? {
+            topicName: title.name,
+            topicNameSource:
+              title.source === "created"
+                ? ("explicit" as const)
+                : (title.source ??
+                  (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
+          }
+        : undefined;
+    if (title.matchExisting && (!title.route || !matches)) {
+      return title.route && stored && replacement
+        ? {
+            ...clientPatch,
+            otherThreadTitles: { ...existing?.otherThreadTitles, [title.route]: replacement },
+          }
+        : clientPatch;
+    }
+    if (replacement || stored || (!matches && existing?.topicName)) {
+      const next = replacement ?? stored;
+      sourceDelivery = deliveryWithoutMirroredTitle(existing);
       metadataPatch = {
         ...clientPatch,
-        ...(params.existing?.topicName && params.existing.displayName === params.existing.topicName
-          ? { displayName: title.name }
+        ...(existing?.topicName && existing.displayName === existing.topicName
+          ? { displayName: next?.topicName }
           : {}),
-        topicName: title.name,
-        topicNameRoute: title.name ? title.route : undefined,
-        topicNameSource:
-          title.source === "created"
-            ? "explicit"
-            : (title.source ??
-              (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
+        topicName: next?.topicName,
+        topicNameRoute: next ? (title.route ?? null) : undefined,
+        topicNameSource: next?.topicNameSource,
       };
+      if (!matches && (stored || (activeRoute && existing?.topicName))) {
+        const other = { ...existing?.otherThreadTitles };
+        if (activeRoute && existing?.topicName) {
+          other[activeRoute] = {
+            topicName: existing.topicName,
+            topicNameSource: existing.topicNameSource,
+          };
+        }
+        if (title.route) {
+          delete other[title.route];
+        }
+        metadataPatch.otherThreadTitles = Object.keys(other).length ? other : undefined;
+      }
     }
+    titleOnly =
+      title.matchExisting === true &&
+      title.route !== sessionThreadTitleRoute({ delivery: sourceDelivery });
   }
-  if (!groupPatch && !origin) {
-    return metadataPatch;
+  if (titleOnly || (!groupPatch && !origin)) {
+    return sourceDelivery === params.existing?.delivery
+      ? metadataPatch
+      : { ...metadataPatch, delivery: sourceDelivery };
   }
-  const existingOrigin = sessionDeliveryOrigin(params.existing);
+  const existingOrigin = sessionDeliveryOrigin({ delivery: sourceDelivery });
   const nextProvider = origin?.provider;
   const nextOwnsExternalRoute = Boolean(
     nextProvider &&
@@ -304,27 +364,7 @@ export function projectSessionMetaPatch(params: {
     ...groupPatch,
     ...metadataPatch,
   };
-  const existingTelegramTopicName = normalizeOptionalString(params.existing?.topicName);
-  const keepExistingTelegramTopicOriginLabel =
-    origin?.threadId != null &&
-    !title?.name &&
-    existingTelegramTopicName !== undefined &&
-    existingOrigin?.provider === "telegram" &&
-    existingOrigin.chatType === "direct" &&
-    origin?.provider === "telegram" &&
-    origin.chatType === "direct" &&
-    normalizeOptionalString(existingOrigin.accountId) !== undefined &&
-    existingOrigin.accountId === origin.accountId &&
-    normalizeOptionalString(existingOrigin.from) !== undefined &&
-    normalizeOptionalString(existingOrigin.from) === normalizeOptionalString(origin.from) &&
-    normalizeOptionalString(existingOrigin.to) !== undefined &&
-    normalizeOptionalString(existingOrigin.to) === normalizeOptionalString(origin.to) &&
-    String(existingOrigin.threadId ?? "") === String(origin?.threadId) &&
-    normalizeOptionalString(existingOrigin.label) === existingTelegramTopicName;
-  const mergedOrigin = mergeSessionOrigin(
-    existingOrigin,
-    keepExistingTelegramTopicOriginLabel && origin ? { ...origin, label: undefined } : origin,
-  );
+  const mergedOrigin = mergeSessionOrigin(existingOrigin, origin);
 
   if (origin && mergedOrigin && params.prepared.clearAvatar) {
     delete mergedOrigin.avatar;
@@ -345,7 +385,7 @@ export function projectSessionMetaPatch(params: {
       Boolean(nextProvider) &&
       !freshRouteOwnsNextProvider &&
       hasExternalOriginChange(existingOrigin, origin);
-    patch.delivery = normalizeSessionDeliveryState({
+    const delivery = normalizeSessionDeliveryState({
       route: deliveryIdentityChanged ? undefined : sessionDeliveryRoute(params.existing),
       context: deliveryIdentityChanged
         ? {
@@ -357,6 +397,7 @@ export function projectSessionMetaPatch(params: {
         : deliveryContextFromSession(params.existing),
       origin: mergedOrigin,
     });
+    return { ...projectSessionDeliveryChange(params.existing, delivery, origin?.label), ...patch };
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
@@ -422,15 +463,14 @@ export function projectLastRoutePatch(params: {
     context: mergeDeliveryContext(mergedInput, fallbackContext),
     origin: fallbackOrigin,
   });
-  const nextEntry = { ...existing, delivery };
+  const basePatch = projectSessionDeliveryChange(existing, delivery);
   const metaPatch = params.metadata
     ? projectSessionMetaPatch({
         prepared: params.metadata,
         sessionKey: params.sessionKey,
-        existing: nextEntry,
+        existing: { ...existing, ...basePatch },
         preserveExistingDeliveryRoute: routeContext != null,
       })
     : null;
-  const basePatch: Partial<SessionEntry> = { delivery };
   return metaPatch ? { ...basePatch, ...metaPatch } : basePatch;
 }

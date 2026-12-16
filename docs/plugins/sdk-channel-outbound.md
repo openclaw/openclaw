@@ -23,11 +23,22 @@ quotes, notification flags, account state, ingress inspection and payload
 encoding, lane keys, non-retryable predicates, optional supersede
 authorization, and platform-specific side effects.
 
-If a native parameter can override `threadId`, expose your transport's parser
-as `threading.readDeliveryThreadId(args)`. Core uses that selection when
-checking the destination of a send, poll, sticker, file upload, or thread
-reply. Return `undefined` when no explicit ID is present. Keep automatic
-replies in `threading.resolveAutoThreadId`.
+If a native parameter can override `threadId`, expose a parser for each
+affected action in `threading.deliveryThreadIds`. For example, register
+`{ send: readTopicId, sticker: readTopicId }` if both actions deliver to a
+topic. A sticker action that only uses the channel address should omit
+that entry. Each parser receives the action arguments and returns the ID
+or `undefined` when absent. Match the transport's precedence for delivery.
+For example, a Telegram poll with `messageThreadId: 88` and `threadId: 77`
+goes to topic 88. For explicit controls such as closing a forum topic,
+register the native aliases and reject conflicting IDs before choosing an
+account.
+
+When `threading.resolveCurrentChannelId` projects topics into conversation
+addresses, OpenClaw also calls `threading.resolveAutoThreadId` before
+account selection for delivery actions. It can receive an unset account
+ID. The inherited topic then participates in binding, policy and delivery.
+Use `topLevel: true` or `threadId: null` to suppress inheritance.
 
 ## Durable ingress monitors
 
