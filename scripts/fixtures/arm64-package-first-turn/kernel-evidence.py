@@ -7,6 +7,12 @@ import subprocess
 import sys
 
 
+def journal_command(boot):
+    # journalctl expects the compact boot ID and names its kernel filter --dmesg.
+    return ['journalctl', '--dmesg', '--boot=' + boot.replace('-', ''),
+            '--output=json', '--no-pager']
+
+
 def classify_cgroup(value, owned):
     if value is None:
         return 'missing'
@@ -84,14 +90,13 @@ def collect(value):
     start, end = float(scope['startEpoch']), float(scope['endEpoch'])
     assert 0 < end - start < 400
     # An empty interval alone cannot prove that this host exposes its kernel journal.
-    probe = subprocess.run(['journalctl', '--kernel', '--boot=' + boot, '--lines=1',
-                            '--output=json', '--no-pager'], capture_output=True, timeout=5)
+    probe = subprocess.run(journal_command(boot) + ['--lines=1'],
+                           capture_output=True, timeout=5)
     assert probe.returncode == 0 and 0 < len(probe.stdout) < 131072
     assert json.loads(probe.stdout.splitlines()[-1]).get('_BOOT_ID') == boot.replace('-', '')
     def stamp(value):
         return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f UTC')
-    proc = subprocess.Popen(['journalctl', '--kernel', '--boot=' + boot, '--since=' + stamp(start),
-                             '--until=' + stamp(end), '--output=json', '--no-pager'],
+    proc = subprocess.Popen(journal_command(boot) + ['--since=' + stamp(start), '--until=' + stamp(end)],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     def items():
         total = 0

@@ -1,7 +1,12 @@
 import ast
 import importlib.util
+import io
+import json
 from pathlib import Path
+import shutil
+import subprocess
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent
 source = ast.parse((ROOT / 'host.py').read_text())
@@ -20,6 +25,36 @@ def cmd(*args):
 
 
 class ObserverTest(unittest.TestCase):
+    def test_journal_command_uses_native_filter_and_compact_boot_id(self):
+        boot = '01234567-89ab-cdef-0123-456789abcdef'
+        self.assertEqual(kernel.journal_command(boot),
+                         ['journalctl', '--dmesg', '--boot=0123456789abcdef0123456789abcdef',
+                          '--output=json', '--no-pager'])
+
+    @unittest.skipUnless(shutil.which('journalctl'), 'journalctl is not installed')
+    def test_native_journalctl_accepts_collector_arguments(self):
+        # --version validates the preceding options without returning journal payloads.
+        result = subprocess.run(kernel.journal_command('01234567-89ab-cdef-0123-456789abcdef') +
+                                ['--lines=0', '--version'], capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0)
+
+    def test_probe_and_interval_query_both_use_canonical_arguments(self):
+        boot = '01234567-89ab-cdef-0123-456789abcdef'
+        identifier = 'a' * 64
+        scope = {'bootId': boot, 'containerId': identifier, 'cgroup': '/sys/fs/cgroup/' + identifier,
+                 'startEpoch': 1, 'endEpoch': 2}
+        probe = subprocess.CompletedProcess([], 0, json.dumps({'_BOOT_ID': boot.replace('-', '')}).encode())
+        child = Mock(stdout=io.BytesIO(b''))
+        child.wait.return_value = child.poll.return_value = 0
+        with patch.object(Path, 'read_text', return_value=boot), \
+             patch.object(kernel.subprocess, 'run', return_value=probe) as run, \
+             patch.object(kernel.subprocess, 'Popen', return_value=child) as popen:
+            self.assertEqual(kernel.collect({'scope': scope, 'receipt': {'frames': []}})['status'], 'readable')
+        expected = kernel.journal_command(boot)
+        self.assertEqual(run.call_args.args[0], expected + ['--lines=1'])
+        self.assertEqual(popen.call_args.args[0], expected +
+                         ['--since=1970-01-01 00:00:01.000000 UTC', '--until=1970-01-01 00:00:02.000000 UTC'])
+
     def test_exact_linux_plugin_child(self):
         self.assertEqual(classify(cmd(b'node', ENTRY, b'update', b'plugins', b'--json')), (21, 0))
 

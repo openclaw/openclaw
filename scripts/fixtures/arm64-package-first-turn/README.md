@@ -84,3 +84,15 @@ recent process sample remains a sampled association: the kernel record supplies
 no process birth. Missing journal access or rows remain unknown. The optional
 query runs after measurement, has a 15-second process-group deadline, and does
 not change acceptance or the product lifecycle.
+
+[Run 49815038118](https://github.com/openclaw/openclaw/actions/runs/49815038118)
+executed `b033a83e1b84f3a44cee87a57906b4f715e75f9e` and stopped on a service OOM.
+Its optional collector returned only `AssertionError`; that receipt cannot locate
+the failed assertion or identify the victim. That source used unsupported
+`--kernel` and a dashed boot ID. The follow-up uses journalctl's documented
+`--dmesg` and compact boot ID for both queries. It does not repair the old receipt.
+The runner image inventory lists systemd `255.4-1ubuntu8.19`; its
+[Noble manual](https://manpages.ubuntu.com/manpages/noble/man1/journalctl.1.html)
+defines the option contract. The corrected command was separately exercised as
+an empty query on an existing Linux systemd `259.5` installation, without another
+ARM or product trial.
