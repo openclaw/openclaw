@@ -661,6 +661,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
         prompt: "delegate",
         provider: "claude-cli",
         model: "fixture",
+        runId: "cli-parent-run",
         timeoutMs: 1000,
       },
       {
@@ -674,7 +675,10 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       },
     );
     expect(mcpGrant?.context.toolsAllow).toEqual(names);
-    const result = await resolveTools(mcpGrant?.context);
+    const result = await resolveTools({
+      ...mcpGrant?.context,
+      nativeCronCreatorToolAllowlist: mcpGrant?.context.nativeCronCreatorToolAllowlist ?? undefined,
+    });
     result.captureFinalToolAllowlists?.(new Set(names));
     expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual([]);
   });
