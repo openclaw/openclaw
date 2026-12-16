@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { resolvePinnedClientMetadata } from "./connect-device-metadata.js";
+import {
+  FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+  PAIRING_SETUP_BOOTSTRAP_PROFILE,
+  VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+} from "../../../shared/device-bootstrap-profile.js";
+import {
+  isSetupCodeHandoffBootstrapClient,
+  resolvePinnedClientMetadata,
+} from "./connect-device-metadata.js";
 
 const unpinnedRuntime = { clientId: "test", clientMode: "test", pairedDeviceFamily: undefined };
 
@@ -103,4 +111,72 @@ describe("resolvePinnedClientMetadata", () => {
       });
     },
   );
+});
+
+describe("isSetupCodeHandoffBootstrapClient voice-node clients", () => {
+  const ohrClient = {
+    id: "node-host",
+    platform: "android",
+    deviceFamily: "Android",
+  };
+  const ohrUserAgent = "ohr-talk/0.7.0";
+
+  it("keeps the ESP32 voice-node client unchanged", () => {
+    expect(
+      isSetupCodeHandoffBootstrapClient({
+        profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+        client: { id: "node-host", platform: "esp32", deviceFamily: "ESP32" },
+      }),
+    ).toBe(true);
+  });
+
+  it("admits the Ohr Android voice client only with its explicit app marker", () => {
+    expect(
+      isSetupCodeHandoffBootstrapClient({
+        profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+        client: ohrClient,
+        userAgent: ohrUserAgent,
+      }),
+    ).toBe(true);
+    expect(
+      isSetupCodeHandoffBootstrapClient({
+        profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+        client: { ...ohrClient, platform: "Android 15" },
+        userAgent: ohrUserAgent,
+      }),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["missing app marker", ohrClient, undefined],
+    ["foreign app marker", ohrClient, "node-host/0.7.0"],
+    ["foreign Android client id", { ...ohrClient, id: "openclaw-android" }, ohrUserAgent],
+    [
+      "non-Android platform",
+      { ...ohrClient, platform: "ios", deviceFamily: "iPhone" },
+      ohrUserAgent,
+    ],
+    ["mismatched Android family", { ...ohrClient, deviceFamily: "iPhone" }, ohrUserAgent],
+  ])("rejects %s for voice-node handoff", (_label, client, userAgent) => {
+    expect(
+      isSetupCodeHandoffBootstrapClient({
+        profile: VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+        client,
+        userAgent,
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["limited mobile setup", PAIRING_SETUP_BOOTSTRAP_PROFILE],
+    ["full mobile setup", FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE],
+  ])("does not admit the Ohr marker into %s", (_label, profile) => {
+    expect(
+      isSetupCodeHandoffBootstrapClient({
+        profile,
+        client: ohrClient,
+        userAgent: ohrUserAgent,
+      }),
+    ).toBe(false);
+  });
 });

@@ -222,6 +222,20 @@ describe("device bootstrap tokens", () => {
     await expectVerification(baseDir, issued.token, false);
   });
 
+  it("keeps voice-node setup credentials limited to ten minutes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-14T12:00:00Z"));
+    const issued = await issueSetupToken(baseDir, VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE);
+    expect(issued.expiresAtMs).toBe(Date.now() + 10 * 60 * 1000);
+    vi.setSystemTime(issued.expiresAtMs);
+    await expectVerification(baseDir, issued.token, true);
+    vi.setSystemTime(issued.expiresAtMs + 1);
+    await expectVerification(baseDir, issued.token, false);
+    await expect(
+      getBoundDeviceBootstrapContext(boundIdentity(baseDir, issued.token)),
+    ).resolves.toBeNull();
+  });
+
   it("reuses one setup bearer until the exact handoff completes", async () => {
     const setupId = "worker-environment-setup";
     const first = await ensureDevicePairSetupBootstrapToken({

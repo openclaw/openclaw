@@ -1067,6 +1067,7 @@ export async function connectReq(
         permissions: opts?.permissions ?? undefined,
         role,
         scopes: requestedScopes,
+        userAgent: opts?.userAgent,
         auth:
           token || bootstrapToken || password || deviceToken
             ? {
