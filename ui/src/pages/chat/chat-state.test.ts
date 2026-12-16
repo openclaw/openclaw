@@ -937,6 +937,27 @@ describe("chat state render lifecycle", () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  it("distinguishes reply changes from repeated publication of the same draft", () => {
+    const { controller } = createOwner(createRenderer());
+    const state = createPageState(
+      createChatPageStateContext(),
+      controller.createRenderLifecycle(),
+      {
+        sessionKey: "agent:main:reply",
+        dispatchEvent: () => true,
+      },
+    );
+    state.chatMessage = "Review this";
+    state.chatReplyTarget = { messageId: "first", text: "First" };
+    controller.attach(state);
+    const first = state.getComposerDraftRevision?.();
+    state.composerDraftChanged?.();
+    expect(state.getComposerDraftRevision?.()).toBe(first);
+    state.chatReplyTarget = { messageId: "second", text: "Second" };
+    state.composerDraftChanged?.();
+    expect(state.getComposerDraftRevision?.()).not.toBe(first);
+  });
+
   it("publishes a cleared draft before an offline Stop waits for reconnect", async () => {
     const controller = createChatState<ChatPageHost>({ awaitDomCommit: async () => true });
     onTestFinished(controller.dispose);

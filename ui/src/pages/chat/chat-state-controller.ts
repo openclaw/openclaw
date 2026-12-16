@@ -88,6 +88,7 @@ export function createChatState<TState extends ChatPageHost>(
   let attachmentDestination: ReturnType<typeof captureAttachmentDestination> | undefined;
   let composerDraftRevision = 0;
   let publishedDraft: ReturnType<typeof composerDraft.read> | undefined;
+  let publishedReplyTarget: ChatPageHost["chatReplyTarget"];
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
   const composerPersistence = new ChatComposerPersistence(
     () => stateValue,
@@ -409,6 +410,7 @@ export function createChatState<TState extends ChatPageHost>(
       draft.draft !== publishedDraft.draft ||
       draft.mentions !== publishedDraft.mentions ||
       draft.attachments !== publishedDraft.attachments ||
+      stateValue?.chatReplyTarget !== publishedReplyTarget ||
       draft.goalDraftMode !== publishedDraft.goalDraftMode
     ) {
       composerDraftRevision += 1;
@@ -421,6 +423,7 @@ export function createChatState<TState extends ChatPageHost>(
       return;
     }
     publishedDraft = draft;
+    publishedReplyTarget = stateValue?.chatReplyTarget;
     publishedAttachmentReads = attachmentReadsValue;
     composerDraft.publish();
   }
