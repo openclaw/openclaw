@@ -145,7 +145,6 @@ export function createSharedWorkspaceMigration(params: {
   };
 }
 
-/** Admission selects scope; this operation owns one locally registered physical generation. */
 export async function retireLegacySharedWorkspaceRuntime(params: {
   runtime: SharedWorkspaceRuntime;
   engine: SandboxContainerEngine;

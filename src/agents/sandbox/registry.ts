@@ -133,7 +133,6 @@ export async function readSharedWorkspaceMigrations(
   return reply?.migrations ?? [];
 }
 
-/** Reads registered sandbox runtime containers, optionally for one workspace. */
 export async function readRegistry(
   options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
 ): Promise<SandboxRegistry> {

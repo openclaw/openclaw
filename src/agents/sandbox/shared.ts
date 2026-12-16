@@ -111,8 +111,6 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     params.agentId,
     params.isolationSubject,
   );
-  // Every managed workspace is a leaf. Mounting the namespace root for shared
-  // scope would also expose agent, session, and required-sandbox siblings.
   const sandboxWorkspaceDir = resolveSandboxWorkspaceDir(workspaceRoot, scopeKey);
   const workspaceDir =
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;

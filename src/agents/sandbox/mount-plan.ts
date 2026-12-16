@@ -64,7 +64,6 @@ type ContainerMountInfo = {
   filesystem: string;
 };
 
-/** Actual running mount namespace, shared by mount comparison and recovery. */
 async function readContainerMountInfo(params: {
   engine: SandboxContainerEngine;
   containerName: string;

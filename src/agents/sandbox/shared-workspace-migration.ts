@@ -45,7 +45,6 @@ import {
 } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
 
-/** A configured root may be an alias; a generated managed leaf may not. */
 export async function createManagedSandboxWorkspaceDirectory(params: {
   rootDir: string;
   workspaceDir: string;
@@ -119,11 +118,6 @@ export function createSharedWorkspaceMigrationInventory() {
   };
 }
 
-/**
- * Old shared containers mounted the namespace root, so changing future mount
- * selection cannot revoke their access. The canonical runtime owner preserves
- * recoverable work and retires only locally owned, idle generations.
- */
 export async function assertLegacySharedWorkspaceRetired(
   params: {
     cfg: SandboxConfig;
@@ -396,11 +390,6 @@ export async function assertLegacySharedWorkspaceRetired(
       }
       const state = await containerState(engine, id, { strict: true, signal: probeSignal() });
       params.assertCurrent();
-      // This immutable-generation label is emitted only by the canonical
-      // creator after selecting the shared sibling layout or the configured
-      // rw workspace. Broader binds on that generation are intentional sharing.
-      // Historical registry paths can survive a workspaceRoot change and do
-      // not establish this fact.
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
@@ -490,15 +479,20 @@ export async function assertLegacySharedWorkspaceRetired(
       }
       const ownsRequestedWorkspace =
         params.workspaceDir !== undefined &&
-        !namespaced &&
         layoutOwner?.entry.sessionKey === params.scopeKey &&
         layoutOwner.entry.workspaceDir !== undefined &&
         layoutOwner.entry.workspaceDir.length > 0 &&
         getSandboxHostPathPolicyKey(
           resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
-        ) === getSandboxHostPathPolicyKey(requestedWorkspace);
-      // Browser images keep their image workdir, so inspect all mounts
-      // rather than infer the legacy workspace from Config.WorkingDir.
+        ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
+        (!namespaced ||
+          state.mounts.some(
+            (mount) =>
+              mount.type === "bind" &&
+              runtimeSource(mount.source) === sources[0] &&
+              path.posix.normalize(mount.destination) ===
+                path.posix.normalize(dockerConfig?.workdir ?? params.cfg.docker.workdir),
+          ));
       if (
         !state.mounts.some((mount) => {
           if (mount.type !== "bind") {

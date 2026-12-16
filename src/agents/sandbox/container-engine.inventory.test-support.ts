@@ -1,6 +1,5 @@
 import type { SandboxContainerEngine } from "./container-engine.js";
 
-/** A host-side context fixture with no existing shared sandbox writers. */
 export async function execEmptySandboxContainerInventory(
   engine: SandboxContainerEngine,
   args: string[],

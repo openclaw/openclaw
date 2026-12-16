@@ -578,8 +578,6 @@ it("preserves intentional binds and rejects an alias at the generated leaf", asy
   runtimeSharedWorkspaceCutover = true;
   const outside = path.join(state.root, "outside");
   await fs.mkdir(outside);
-  // The writer's primary workspace is a new sibling. Its explicit custom bind
-  // retains the operator's sharing policy.
   mounts = [
     {
       Type: "bind",
@@ -625,12 +623,8 @@ it("preserves an intentional workdir override after the managed-root cutover", a
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  // The actual primary mount is the configured root, but the immutable runtime
-  // records that it was allocated after the sibling-layout cutover.
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
 
-  // Even an exact-looking historical row with a matching configuration cannot
-  // certify the layout used to create a pre-upgrade generation.
   runtimeSharedWorkspaceCutover = false;
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
@@ -1204,6 +1198,54 @@ it("preserves an expressly configured legacy custom bind", async () => {
   expect(legacyExists).toBe(true);
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
+
+it.each(["exact", "ancestor", "unverified"] as const)(
+  "reuses only an exact translated private workspace in a containerized Gateway (%s)",
+  async (sourceKind) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: resolveSandboxConfigForAgent(config, "private"),
+      rawSessionKey: "agent:private:main",
+      agentId: "private",
+      workspaceDir: agentWorkspace,
+    });
+    await fs.mkdir(layout.workspaceDir, { recursive: true });
+    const translated = path.posix.join(
+      "/daemon-data",
+      path.relative(state.root, layout.workspaceDir).split(path.sep).join("/"),
+    );
+    await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: layout.workspaceDir });
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+    ]);
+    mounts = [
+      {
+        Type: "bind",
+        Source:
+          sourceKind === "exact"
+            ? translated
+            : sourceKind === "ancestor"
+              ? path.posix.dirname(translated)
+              : "/daemon-alias",
+        Destination: "/workspace",
+        RW: true,
+      },
+      { Type: "bind", Source: `${translated}/skills`, Destination: "/workspace/skills", RW: false },
+      {
+        Type: "bind",
+        Source: "/daemon-data/tmp/agent-git",
+        Destination: "/openclaw/git-tools",
+        RW: false,
+      },
+    ];
+    expect((await prepare())?.workspaceDir).toBe(layout.workspaceDir);
+    expect(legacyExists).toBe(sourceKind === "exact");
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(
+      sourceKind === "exact" ? 0 : 1,
+    );
+  },
+);
 
 it("reopens its own legacy workspace with protected skills and unrelated support mounts", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

@@ -106,8 +106,6 @@ export async function listWorkspaceStateDirs(params: {
   );
   for (const [index, { agentId, sandbox, workspaceRoot }] of agentWorkspaces.entries()) {
     if (sandbox.scope === "shared") {
-      // Shipped shared workspaces stored their data and setup state at this
-      // root. Doctor must still discover that recoverable state after cutover.
       dirs.add(workspaceRoot);
     }
     const sessionKeys =

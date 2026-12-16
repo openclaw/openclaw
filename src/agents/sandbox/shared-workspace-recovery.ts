@@ -169,7 +169,6 @@ async function archive(
   }
 }
 
-/** Only the exact idle generation's lifecycle owner may enter this operation. */
 export async function preserveSharedWorkspaceRuntime(params: {
   engine: SandboxContainerEngine;
   migration: SharedWorkspaceMigration;
@@ -222,8 +221,6 @@ export async function preserveSharedWorkspaceRuntime(params: {
       "Legacy sandbox has a stopped writable root; start it on the original engine and retry recovery. Runtime retained.",
     );
   }
-  // Failed removal can leave the runtime alive. Its old archive is not a
-  // snapshot of work accumulated since then, so recapture the surviving ID.
   if (migration.phase === "recovered") {
     migration = { ...migration, phase: "pending", files: [], pausedByMigration: false };
     await params.recovered(migration);
@@ -370,8 +367,6 @@ export async function preserveSharedWorkspaceRuntime(params: {
           params.signal,
         ),
       );
-      // Bind and volume contents remain with their original external owner.
-      // The receipt preserves their actual locations; removal never uses -v.
       const mountsPath = path.join(attempt, "mounts.json");
       await fs.writeFile(
         mountsPath,
