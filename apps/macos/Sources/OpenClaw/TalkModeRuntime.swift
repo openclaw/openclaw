@@ -1142,24 +1142,25 @@ extension TalkModeRuntime {
             method: .talkSpeak,
             params: params,
             timeoutMs: max(30000, input.synthTimeoutSeconds * 1000 + 5000))
-        guard let audioData = Data(base64Encoded: result.audiobase64), !audioData.isEmpty else {
+        let sampleRate = TalkTTSValidation.pcmSampleRate(from: result.outputformat)
+        let minimumBytes = sampleRate == nil ? 1 : MemoryLayout<Int16>.size
+        guard let audioData = Data(base64Encoded: result.audiobase64), audioData.count >= minimumBytes else {
             throw NSError(domain: "TalkSpeak", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "gateway talk.speak returned empty audio",
+                NSLocalizedDescriptionKey: "gateway talk.speak returned no playable audio",
             ])
         }
         _ = await self.dependencies.stopPCM()
         _ = await self.dependencies.stopMP3()
         guard await self.beginSpeaking(generation: input.generation) else { return }
         let playback: StreamingPlaybackResult
-        if let sampleRate = TalkTTSValidation.pcmSampleRate(from: result.outputformat) {
-            self.lastPlaybackWasPCM = true
+        self.lastPlaybackWasPCM = sampleRate != nil
+        if let sampleRate {
             let stream = AsyncThrowingStream<Data, Error> { continuation in
                 continuation.yield(audioData)
                 continuation.finish()
             }
             playback = await self.playPCM(stream: stream, sampleRate: sampleRate)
         } else {
-            self.lastPlaybackWasPCM = false
             playback = await self.playTalkAudio(data: audioData)
         }
         self.ttsLogger
