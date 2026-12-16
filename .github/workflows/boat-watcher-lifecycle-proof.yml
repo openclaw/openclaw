@@ -1,0 +1,159 @@
+name: Boat watcher lifecycle proof
+on:
+  push:
+    branches: [ci/boat-release-watchers-20261216]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  checks:
+    name: Provision Boat decision watcher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      label: ${{ steps.identity.outputs.label }}
+    env:
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Check watcher contracts
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs test/scripts/full-release-state-watcher.test.ts test/scripts/full-release-validation-nightly.test.ts --maxWorkers=1
+          pnpm exec oxfmt --check .github/workflows/full-release-state-watcher.yml test/scripts/full-release-state-watcher.test.ts docs/ci/runners.md
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json test/scripts/full-release-state-watcher.test.ts
+          pnpm check:workflows
+          node scripts/docs-list.js >/dev/null
+          git diff --check
+          echo BOAT_WATCHER_CHECKS_PASSED
+      - id: identity
+        run: echo "label=boat-offline-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+  sibling:
+    name: Provision Boat drain watcher
+    needs: [checks]
+    if: "!cancelled() && needs.checks.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Simulate an in-flight sibling allocation without a VM
+        run: sleep 330
+  watch:
+    name: Watch
+    needs: [checks]
+    if: "!cancelled() && needs.checks.result == 'success'"
+    runs-on: [self-hosted, "${{ needs.checks.outputs.label }}"]
+    timeout-minutes: 10
+    steps:
+      - run: exit 99
+  startup:
+    needs: [checks]
+    if: "!cancelled() && needs.checks.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          WATCHER_ROLE: decision
+          WATCHER_LABEL: ${{ needs.checks.outputs.label }}
+        with:
+          script: |
+            const startupDeadline = Date.now() + 5 * 60_000;
+            const settlementDeadline = Date.now() + 45 * 60_000;
+            const provisionName = `Provision Boat ${process.env.WATCHER_ROLE} watcher`;
+            const isProvision = (job) => /(?:^| \/ )Provision Boat (?:decision|drain) watcher$/.test(job.name);
+            while (Date.now() < settlementDeadline) {
+              try {
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                  ...context.repo, run_id: context.runId,
+                  attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100,
+                  request: { timeout: 10_000 },
+                });
+                const matches = jobs.filter((job) => job.labels.includes(process.env.WATCHER_LABEL));
+                if (matches.length > 1) throw new Error("Ambiguous Boat watcher job.");
+                const job = matches[0];
+                if (job) {
+                  if (job.head_sha !== context.sha || !(job.name === "Watch" || job.name.endsWith(" / Watch"))) {
+                    throw new Error("Boat watcher does not match this workflow.");
+                  }
+                  if (job.status === "completed" || (job.status === "in_progress" &&
+                      job.runner_id > 0 && job.runner_name === process.env.WATCHER_LABEL)) return;
+                }
+              } catch (error) {
+                core.warning(`Could not verify Boat watcher startup: ${error.message}`);
+              }
+              if (Date.now() >= startupDeadline) {
+                try {
+                  // Cancellation must not interrupt the sibling between VM creation
+                  // and receipt publication. Latest jobs include selective reruns.
+                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                    ...context.repo, run_id: context.runId, filter: "latest", per_page: 100,
+                    request: { timeout: 10_000 },
+                  });
+                  const provisions = jobs.filter(isProvision);
+                  const ownsProvision = provisions.some((job) => job.name === provisionName || job.name.endsWith(` / ${provisionName}`));
+                  if (ownsProvision && provisions.every((job) => job.head_sha === context.sha && job.status === "completed")) {
+                    await github.rest.actions.cancelWorkflowRun({
+                      ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
+                    });
+                    core.setFailed("Boat watcher startup was not confirmed. Cancelled this run after provisioning settled; wait for Remove Boat watcher before retrying provisioning.");
+                    return;
+                  }
+                } catch (error) {
+                  core.warning(`Could not confirm settled Boat provisioning: ${error.message}`);
+                }
+              }
+              await new Promise((resolve) => setTimeout(resolve, 5_000));
+            }
+            core.setFailed(`Boat provisioning could not be confirmed settled. Use pnpm frv cancel --run ${context.runId} to reconcile this run before replacing it.`);
+  cleanup:
+    needs: [checks, watch]
+    if: always() && needs.checks.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout Boat runner tooling
+        if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node environment
+        if: always()
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Setup Boat
+        if: always()
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        if: always()
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - if: always()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...context.repo, run_id: context.runId,
+              attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100,
+            });
+            const watch = jobs.find((job) => job.name === "Watch");
+            if (watch?.status !== "completed" || watch.conclusion !== "cancelled") {
+              throw new Error("Cleanup ran before the queued watcher was cancelled.");
+            }
+            const sibling = jobs.find((job) => job.name === "Provision Boat drain watcher");
+            if (sibling?.status !== "completed" || sibling.conclusion !== "success") {
+              throw new Error("Cancellation interrupted the sibling allocation.");
+            }
+            console.log("BOAT_QUEUED_WATCHER_CANCELLED_AFTER_SIBLING_SETTLED_BEFORE_CLEANUP");
