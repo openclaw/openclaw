@@ -288,8 +288,11 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "audio.transcription",
     migration: "src/commands/doctor/shared/legacy-config-migrations.audio.ts",
-    replacement: "capability-tagged tools.media.models",
+    replacement:
+      "Add the CLI command to tools.media.models with the audio capability unless an audio model is already configured.",
     docsPath: "/tools/media-overview",
+    notes:
+      "The 2026.6.35 and 2026.7.35 config schemas still accept audio.transcription. Keep the repair while supported upgrades can preserve the command, its arguments and timeout.",
   }),
   compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",

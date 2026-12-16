@@ -30,6 +30,7 @@ import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.m
 import {
   decodeNodeTestGroups,
   encodeNodeTestGroups,
+  nodeTestVolumeEnvironment,
 } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { listNodeTestConfigFiles } from "../../scripts/lib/ci-node-test-inventory.mts";
 import {
@@ -13246,12 +13247,31 @@ describe("ci workflow guards", () => {
   it("keeps the volume-enabled PR manifest within bounds and aligned through warm runtime admission", async () => {
     const databaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
     const targets = listNodeTestConfigFiles(databaseConfig)!;
-    const fullInventory = {
-      count: targets.length,
-      digest: createHash("sha256")
-        .update(JSON.stringify([...new Set(targets)].toSorted()))
-        .digest("hex"),
-    };
+    const fullPlan = volumeFullPlan(targets, "blacksmith", true);
+    const profileFiles = new Map<string, Set<string>>();
+    for (const job of fullPlan) {
+      for (const group of job.groups) {
+        if (!group.configs.includes(databaseConfig)) {
+          continue;
+        }
+        const environment = {
+          OPENCLAW_E2E_USE_PREBUILT_DIST: job.pretestBuildMode === "private-qa" ? "1" : "",
+          ...job.env,
+          ...group.env,
+        };
+        const profile = nodeTestVolumeEnvironment(environment, Object.keys(environment)).semantic;
+        const files = profileFiles.get(profile) ?? new Set<string>();
+        for (const file of group.includePatterns ?? targets) {
+          if (targets.includes(file)) {
+            files.add(file);
+          }
+        }
+        profileFiles.set(profile, files);
+      }
+    }
+    expect(
+      [...new Set([...profileFiles.values()].flatMap((files) => Array.from(files)))].toSorted(),
+    ).toEqual([...targets].toSorted());
     const planner = pathToFileURL(path.resolve("scripts/lib/ci-changed-node-test-plan.mts")).href;
     const sourceRoot = process.cwd();
     const normalEnv = {
@@ -13264,7 +13284,7 @@ describe("ci workflow guards", () => {
       OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: "[]",
     };
     const manifest = runBundledManifest({
-      nodeTestShards: volumeFullPlan(targets, "blacksmith", true),
+      nodeTestShards: fullPlan,
       historicalCompatibility: false,
       eventName: "pull_request",
       changedPaths: targets,
@@ -13326,8 +13346,28 @@ describe("ci workflow guards", () => {
           continue;
         }
         for (const entry of plan.plan.volume?.entries ?? []) {
+          expect(entry.config).toBe(databaseConfig);
           expect(entry.runtime).toBe("node");
-          expect(entry.full).toMatchObject(fullInventory);
+          const environment = {
+            OPENCLAW_E2E_USE_PREBUILT_DIST: row.pretest_build_mode === "private-qa" ? "1" : "",
+            ...row.env,
+            ...plan.plan.env,
+          };
+          const profile = nodeTestVolumeEnvironment(environment, Object.keys(environment)).semantic;
+          const files = profileFiles.get(profile);
+          const selectedFiles = (plan.plan.includePatterns ?? targets).filter((file) =>
+            targets.includes(file),
+          );
+          if (files && selectedFiles.every((file) => files.has(file))) {
+            expect(entry.full).toMatchObject({
+              count: files.size,
+              digest: createHash("sha256")
+                .update(JSON.stringify([...files].toSorted()))
+                .digest("hex"),
+            });
+          } else {
+            expect(entry.full).toBeNull();
+          }
           if (entry.full) {
             const key = JSON.stringify([entry.config, entry.runtime, entry.profile]);
             denominators.set(key, [...(denominators.get(key) ?? []), entry.full.id]);
@@ -13399,6 +13439,7 @@ describe("ci workflow guards", () => {
             env: {
               ...process.env,
               ...normalEnv,
+              OPENCLAW_E2E_USE_PREBUILT_DIST: row.pretest_build_mode === "private-qa" ? "1" : "",
               RUNNER_ENVIRONMENT: "self-hosted",
               FROZEN_TARGET: "false",
               NODE_OPTIONS: "--max-old-space-size=8192",
