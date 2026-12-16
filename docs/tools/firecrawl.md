@@ -1,5 +1,5 @@
 ---
-summary: "Use Firecrawl in OpenClaw to search the web, read any page, and pull data from providers with Firecrawl Alexandria."
+summary: "Firecrawl search, scrape, and web_fetch fallback"
 read_when:
   - You want Firecrawl-backed web extraction
   - You want keyless Firecrawl Search (Free) or keyless web_fetch
@@ -9,15 +9,15 @@ read_when:
 title: "Firecrawl"
 ---
 
-Use [Firecrawl](https://www.firecrawl.dev/) in OpenClaw to search the web, read any page, and pull data from providers with [Firecrawl Alexandria](https://alexandria.firecrawl.dev/).
-
-OpenClaw can use Firecrawl in three ways:
+OpenClaw can use [Firecrawl](https://www.firecrawl.dev/) in three ways:
 
 - as the `web_search` provider
 - as explicit plugin tools: `firecrawl_search` and `firecrawl_scrape`
 - as a fallback extractor for `web_fetch`
 
 It is a hosted extraction/search service that supports bot circumvention and caching, which helps with JS-heavy sites or pages that block plain HTTP fetches.
+
+For structured data such as company filings or court records, see [Firecrawl Alexandria](https://alexandria.firecrawl.dev/). It uses the same Firecrawl API key but is separate from the OpenClaw plugin.
 
 ## Install plugin
 
