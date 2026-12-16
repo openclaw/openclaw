@@ -106,7 +106,10 @@ export function isLocalChatInputAdmission(
 }
 
 export function isChatSessionResetFresh(
-  params: ChatSendAdmissionParams,
+  params: {
+    session: Pick<ChatSendAdmissionParams["session"], "agentId">;
+    context: Pick<ChatSendAdmissionParams["context"], "getRuntimeConfig">;
+  },
   current: {
     entry?: SessionEntry;
     canonicalKey: string;

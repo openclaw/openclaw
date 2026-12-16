@@ -9,7 +9,7 @@ import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineag
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { areGatewayUploadsEnabled } from "../upload-policy.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
-import { isLocalDirectChat } from "./chat-send-local-input.js";
+import { isChatSessionResetFresh, isLocalDirectChat } from "./chat-send-local-input.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { hasCompetingChatWork } from "./chat-send-work-admission.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
@@ -113,13 +113,17 @@ export async function handleChatDictationSupport(options: GatewayRequestHandlerO
     const access = options.sessionAccessAuthority;
     if (access) {
       const { agentId, sessionKey, sessionId } = access.target;
-      const { entry, storePath } = await withGatewaySessionEntry(
+      const current = await withGatewaySessionEntry(
         sessionKey,
-        { agentId },
+        { agentId, includeLifecycle: true },
         (read) => read,
         cfg,
       );
-      if (entry?.sessionId === sessionId) {
+      const { entry, storePath } = current;
+      if (
+        entry?.sessionId === sessionId &&
+        isChatSessionResetFresh({ session: current, context }, current, entry)
+      ) {
         const resolvedSessionModel = await resolveGatewaySessionTurnModelRef({
           cfg,
           agentId,

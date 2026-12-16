@@ -426,7 +426,7 @@ export function normalizeChatSendRequest(params: {
   const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
-    ...(dictationAudio ? [{ dictationAudio: true }] : []),
+    ...(dictationAudio ? [{ dictationAudio: dictationAudio.wavBase64 }] : []),
     ...(params.activeSteer
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),

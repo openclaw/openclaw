@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
+import { dispatchInboundMessageMock, installGatewayTestHooks, testState } from "../test-helpers.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import {
@@ -81,6 +81,20 @@ it("sends one transient WAV for an idle established empty chat and confirms only
   const transcript = JSON.stringify(chat.readTranscript());
   expect(transcript).toContain(chat.params.message);
   expect(transcript).not.toContain(wavBase64);
+});
+
+it("keeps the first send after an automatic session reset text only", async () => {
+  testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 30 } };
+  await using chat = await browser({ active: false, emptyTranscript: true });
+  expect((await chat.support()).slice(0, 2)).toEqual([true, { supported: true }]);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31 * 60 * 1000);
+  try {
+    expect((await chat.support()).slice(0, 2)).toEqual([true, { supported: false }]);
+    expect(audio.support).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("does not queue a recording behind a running turn", async () => {
