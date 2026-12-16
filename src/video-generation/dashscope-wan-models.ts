@@ -133,11 +133,13 @@ export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
       ...dashscopeWanR2vCapabilities,
       imageToVideo: {
         ...dashscopeWanR2vCapabilities.imageToVideo,
+        supportedImageRoles: ["first_frame", "reference_image"],
         supportsAspectRatio: true,
         supportsAudio: false,
       },
       videoToVideo: {
         ...dashscopeWanR2vCapabilities.videoToVideo,
+        supportedImageRoles: ["first_frame", "reference_image"],
         supportsAspectRatio: true,
         supportsAudio: false,
       },

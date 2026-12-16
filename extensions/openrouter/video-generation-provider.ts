@@ -146,7 +146,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         enabled: true,
         maxVideos,
         maxInputImages: 4,
-        supportedImageRoles: [],
+        supportedImageRoles: ["first_frame", "last_frame", "reference_image"],
         ...imageToVideoCapabilities,
       },
       videoToVideo: {

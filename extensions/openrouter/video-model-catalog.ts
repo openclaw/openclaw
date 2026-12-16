@@ -67,7 +67,7 @@ function buildOpenRouterVideoModelCapabilities(
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
   const referencesOnly = inputImageRoles.every(
-    (role) => normalizeOptionalString(role) === "reference_image",
+    (role) => normalizeOptionalString(role)?.toLowerCase() === "reference_image",
   );
   const maxInputImages = referencesOnly
     ? Math.max(frameImages.length, inputImageRoles.length)

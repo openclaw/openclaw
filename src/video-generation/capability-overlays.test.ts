@@ -96,6 +96,28 @@ it.each(["provider", "generate", "imageToVideo"] as const)("clears %s options", 
 });
 
 it.each([
+  {
+    inputImages: [
+      { url: "https://example.com/first.png", role: "first_frame" },
+      { url: "https://example.com/reference.png", role: "reference_image" },
+    ],
+  },
+  {
+    inputImages: [{ url: "https://example.com/first.png", role: "first_frame" }],
+    inputVideos: [{ url: "https://example.com/reference.mp4", role: "reference_video" }],
+  },
+])("preserves Wan 2.7 first-frame control with reference media %#", async (request) => {
+  const runtime = overlayRuntime(
+    DASHSCOPE_WAN_VIDEO_CAPABILITIES,
+    DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL["wan2.7-r2v"]?.capabilities ?? {},
+    "wan2.7-r2v",
+    DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
+  );
+  await runtime.run(request);
+  expect(runtime.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(request));
+});
+
+it.each([
   { model: "wan2.6-t2v", supported: [true, true, false] },
   { model: "wan2.6-i2v", supported: [false, true, false] },
   { model: "wan2.6-r2v", supported: [false, true, true] },
