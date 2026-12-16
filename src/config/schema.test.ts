@@ -25,6 +25,57 @@ const tupleSchema = {
 } as unknown as Parameters<typeof lookupConfigSchema>[0];
 
 describe("config schema", () => {
+  it("keeps local $ref pointers of plugin and channel schemas resolvable in the merged schema", () => {
+    const withDefs = (name: string) => ({
+      type: "object",
+      properties: {
+        account: { $ref: "#/$defs/account" },
+        fallback: { type: "string", default: "#/$defs/not-a-ref" },
+      },
+      $defs: {
+        account: { type: "object", properties: { token: { $ref: "#/$defs/token" } } },
+        token: { type: "string", title: name },
+      },
+    });
+    const res = buildConfigSchemaCore({
+      plugins: [{ id: "mail/box", configSchema: withDefs("plugin") }],
+      channels: [{ id: "chat", configSchema: withDefs("channel") }],
+    });
+    const resolve = (pointer: string) =>
+      pointer
+        .slice(2)
+        .split("/")
+        .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
+        .reduce<unknown>(
+          (node, part) => (node as Record<string, unknown> | undefined)?.[part],
+          res.schema,
+        );
+    const refs: string[] = [];
+    const collect = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(collect);
+      } else if (node && typeof node === "object") {
+        for (const [key, value] of Object.entries(node)) {
+          if (key === "$ref" && typeof value === "string") {
+            refs.push(value);
+          } else {
+            collect(value);
+          }
+        }
+      }
+    };
+    collect(res.schema);
+    const local = refs.filter((ref) => ref.startsWith("#/"));
+    expect(local.length).toBeGreaterThanOrEqual(4);
+    for (const ref of local) {
+      expect(resolve(ref), ref).toBeDefined();
+    }
+    const plugin = asSchemaObject(
+      asSchemaObject(asSchemaObject(res.schema.properties)?.plugins)?.properties,
+    );
+    expect(JSON.stringify(plugin)).toContain('"default":"#/$defs/not-a-ref"');
+  });
+
   it("requires concrete Gateway policy identities and accepts an explicitly empty ceiling", () => {
     expect(acceptsTools({ gatewayPolicy: { allow: [] } })).toBe(true);
     expect(
