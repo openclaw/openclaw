@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
+import type { CreateSnapshotParams } from "typescript/sync";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCallsiteGuard } from "../../scripts/lib/callsite-guard.mts";
 import { collectCallExpressionLines, unwrapExpression } from "../../scripts/lib/ts-guard-utils.mts";
@@ -24,7 +25,7 @@ vi.mock("typescript/sync", async (importOriginal) => {
         this.native = new actual.API(options);
       }
       get createSnapshot() {
-        return (options: Parameters<InstanceType<typeof actual.API>["createSnapshot"]>[0]) => {
+        return (options: CreateSnapshotParams) => {
           stats.snapshots++;
           return this.native.createSnapshot(options);
         };
