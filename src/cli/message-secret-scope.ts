@@ -28,7 +28,6 @@ export function resolveMessageTargetChannel(
     return undefined;
   }
   const prefix = trimmed.slice(0, separator).trim().toLowerCase();
-  // CLI inspection loads configured plugins without replacing the process registry.
   return registry
     ? resolveRegisteredChannelPluginLookup(registry).byKey.get(prefix)?.plugin.id
     : resolveScopedChannelCandidate(prefix);

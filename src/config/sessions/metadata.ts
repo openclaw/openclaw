@@ -139,15 +139,12 @@ export function prepareSessionMetaPatch(params: {
       ? {
           name: normalizeOptionalString(params.ctx.ThreadLabel),
           source: params.ctx.ThreadLabelSource,
-          route: directThreadTitleRef(
-            {
-              channel: sourceChannel,
-              accountId: params.ctx.AccountId,
-              to: params.ctx.OriginatingTo ?? params.ctx.To,
-              threadId: params.ctx.MessageThreadId,
-            },
-            params.ctx.NativeDirectUserId,
-          ),
+          route: directThreadTitleRef({
+            channel: sourceChannel,
+            accountId: params.ctx.AccountId,
+            peerId: params.ctx.NativeDirectUserId ?? params.ctx.OriginatingTo ?? params.ctx.To,
+            threadId: params.ctx.MessageThreadId,
+          }),
           matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
         }
       : undefined;

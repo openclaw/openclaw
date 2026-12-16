@@ -129,7 +129,7 @@ export function resolveThreadContextTarget(
     typeof rawThread === "number" && Number.isSafeInteger(rawThread)
       ? String(rawThread)
       : normalizeOptionalString(rawThread);
-  return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId }) ?? to : to;
+  return threadId ? (threading?.resolveCurrentChannelId?.({ to, threadId }) ?? to) : to;
 }
 
 export function enforceCrossContextPolicy(params: {
