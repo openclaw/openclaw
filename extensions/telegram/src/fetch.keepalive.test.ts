@@ -174,7 +174,7 @@ it.each(["close", "body"] as const)(
   },
 );
 
-it("recovers a Telegram media download from a real mid-body TCP reset with a fresh getFile path", async () => {
+it("recovers a Telegram media download from a real mid-body TCP reset on the next route", async () => {
   const payload = Buffer.from("recovered-after-real-tcp-reset");
   let getFileCalls = 0;
   const downloadPaths: string[] = [];
@@ -190,7 +190,7 @@ it("recovers a Telegram media download from a real mid-body TCP reset with a fre
             response.end(
               JSON.stringify({
                 ok: true,
-                result: { file_id: "file-1", file_path: `documents/v${getFileCalls}.txt` },
+                result: { file_id: "file-1", file_path: "documents/note.txt" },
               }),
             );
             return;
@@ -235,11 +235,10 @@ it("recovers a Telegram media download from a real mid-body TCP reset with a fre
               maxBytes: 1_024,
             });
             assert(media);
-            expect(getFileCalls).toBe(2);
-            expect(downloadPaths).toEqual([
-              "/file/bot123456:fixture-token/documents/v1.txt",
-              "/file/bot123456:fixture-token/documents/v2.txt",
-            ]);
+            expect(getFileCalls).toBe(1);
+            expect(downloadPaths).toEqual(
+              Array(2).fill("/file/bot123456:fixture-token/documents/note.txt"),
+            );
             expect(await readFile(media.path)).toEqual(payload);
           } finally {
             await transport.close();

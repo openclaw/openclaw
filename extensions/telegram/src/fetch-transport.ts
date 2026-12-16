@@ -552,13 +552,12 @@ export function createTelegramTransport(
     }
     const method = extractTelegramApiMethod(input);
     const freshConnection = method === "sendmessage" || method === "sendrichmessage";
-    const isReadOnlyResetFallbackMethod = method === "getfile";
+    // getFile is read-only, so a reset is safe to replay on the next route; sends are not.
     const shouldRetryRequest = (error: unknown) =>
       !closed &&
-      shouldRetryTelegramTransportFallback(error) &&
+      (shouldRetryTelegramTransportFallback(error) ||
+        (method === "getfile" && isTelegramDownloadConnectionReset(error))) &&
       (!freshConnection || isSafeToRetrySendError(error));
-    const shouldRetryReadOnlyResetFallback = (error: unknown) =>
-      !closed && isReadOnlyResetFallbackMethod && isTelegramDownloadConnectionReset(error);
     const requestFetch = bindTelegramTransportAuthority(
       sourceFetch,
       getTelegramRequestAuthority(init),
@@ -619,23 +618,21 @@ export function createTelegramTransport(
       }
     }
 
-    let shouldPromoteNextAttempt = true;
-    let usedReadOnlyResetFallback = false;
-    for (let step = 0; step < transportAttempts.length; step += 1) {
-      const attemptIndex = (startIndex + step) % transportAttempts.length;
+    for (
+      let attemptIndex = startIndex;
+      attemptIndex < transportAttempts.length;
+      attemptIndex += 1
+    ) {
       const attempt = expectDefined(
         transportAttempts[attemptIndex],
         "transport attempt loop index",
       );
-      if (step > 0 && shouldPromoteNextAttempt) {
+      if (attemptIndex > startIndex) {
         promoteStickyAttempt(attemptIndex, err);
       }
       const cooldownError = getAttemptCooldownError(attemptIndex);
       if (cooldownError) {
         err = cooldownError;
-        if (!usedReadOnlyResetFallback && attemptIndex === transportAttempts.length - 1) {
-          break;
-        }
         continue;
       }
       let requestStarted = false;
@@ -663,9 +660,7 @@ export function createTelegramTransport(
         const response = await requestFetch(input, init, requestDispatcher);
         signal?.throwIfAborted();
         captureResponse(response, attemptIndex === startIndex ? undefined : attemptIndex);
-        if (!usedReadOnlyResetFallback) {
-          recordSuccessfulAttempt(attemptIndex);
-        }
+        recordSuccessfulAttempt(attemptIndex);
         return response;
       } catch (caught) {
         signal?.throwIfAborted();
@@ -688,25 +683,10 @@ export function createTelegramTransport(
           );
         }
         err = caught;
-        if (!usedReadOnlyResetFallback) {
-          recordAttemptFailure(attemptIndex, err);
-        }
-        const retryableTransportFallback = shouldRetryRequest(err);
-        const promoteFallback = !usedReadOnlyResetFallback && retryableTransportFallback;
-        const readOnlyResetFallback =
-          !promoteFallback &&
-          (shouldRetryReadOnlyResetFallback(err) ||
-            (usedReadOnlyResetFallback && retryableTransportFallback));
-        if (!promoteFallback && !readOnlyResetFallback) {
+        recordAttemptFailure(attemptIndex, err);
+        if (!shouldRetryRequest(err)) {
           throw err;
         }
-        if (readOnlyResetFallback) {
-          usedReadOnlyResetFallback = true;
-        }
-        if (attemptIndex === transportAttempts.length - 1 && !usedReadOnlyResetFallback) {
-          throw err;
-        }
-        shouldPromoteNextAttempt = promoteFallback;
       }
     }
 
