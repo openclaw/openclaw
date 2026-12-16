@@ -56,6 +56,7 @@ import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.types.js";
+import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
@@ -346,6 +347,15 @@ export async function backupDoctorMigrationDatabases(params: {
           ...migration,
           versionMigrationOnly: params.versionMigrationsOnly,
         }).includes("session_windows")
+      ) {
+        return false;
+      }
+      // A quarantined store stays untouched until checked Doctor recovery.
+      if (
+        readOpenClawDatabaseQuarantineFailure("agent", target.path, {
+          env: params.env,
+          fresh: true,
+        })
       ) {
         return false;
       }

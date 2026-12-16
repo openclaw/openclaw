@@ -73,7 +73,9 @@ runs), and other automatic maintenance never run `PRAGMA integrity_check`,
 `PRAGMA quick_check`, or a whole-file `PRAGMA foreign_key_check` on a live
 database. SQLite reports corruption when it reads a damaged page. Whole-file
 checks run only in an explicit `openclaw doctor` run, explicit verification,
-backups, and copies.
+backups, and copies. The one exception is a store already recorded as damaged:
+Doctor repair, including the pass inside an update, checks it before clearing
+its quarantine.
 
 Any rejected clean-close seal takes bounded admission on an otherwise current
 agent database; its rejection reason is diagnostic, not evidence of corruption.
@@ -1644,30 +1646,16 @@ session recovery uses this same repair instead of moving the database aside.
 Unknown or changed FTS definitions and findings mixed with structural damage
 are not eligible for this repair.
 
-When required schema or index repair keeps Gateway startup in foreground
-verification, startup makes one automatic FTS repair attempt per database per
-process if every finding names a canonical, schema-validated FTS table. Under
-exclusive writer custody, it uses the same pre-repair backup and transactional
-rebuild as Doctor, then requires clean integrity and foreign-key checks before
-admission. One warning names the agent, affected tables and row counts, SQLite
-version, and backup. Status and Doctor retain this startup outcome. A failed backup
-or rebuild, live foreign writer, unknown FTS definition, or mixed damage keeps the
-database quarantined with the precise Doctor command.
-
-An exact current schema takes bounded startup admission. Its later background
-check treats malformed FTS indexes as corruption: it quarantines the database and
-directs the operator to Doctor without rebuilding indexes or changing content.
-Header and schema checks cannot recognize a tokenizer mismatch, and automatic
-repair cannot borrow the exclusive pre-admission custody after runtime writes
-have begun. Ordinary runtime opens do not attempt this repair. Stop the Gateway and run
-`openclaw doctor --fix` with the Node version that will run the Gateway, then
-restart it. Switching SQLite versions again may require another rebuild,
-without changing stored content or the database schema.
+Startup and runtime never detect or repair a tokenizer mismatch on their own. A
+malformed FTS index surfaces as a SQLite error when a search reads it. Stop the
+Gateway and run `openclaw doctor --fix` with the Node version that will run the
+Gateway, then restart it. Switching SQLite versions again may require another
+rebuild, without changing stored content or the database schema.
 
 Update rehearsal snapshots and update database backups do not repair these
 indexes. When every finding names a canonical, schema-validated FTS table, they
-copy the database unchanged. Rebuild through startup's required repair path or
-offline Doctor under the runtime that will serve the database: a check under the
+copy the database unchanged. Rebuild through
+Doctor under the runtime that will serve the database: a check under the
 target SQLite can flag an index the previous runtime reads correctly. Such a
 check is not recorded as a full verification.
 
