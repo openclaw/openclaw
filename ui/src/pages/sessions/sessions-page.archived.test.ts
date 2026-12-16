@@ -46,6 +46,73 @@ afterEach(() => {
   vi.mocked(showConfirmDialog).mockReset();
   vi.restoreAllMocks();
 });
+it.each([true, false])(
+  "restores only selected Archived sessions (accepted: %s)",
+  async (accepted) => {
+    const target = { ...archived("agent:main:notes"), sessionId: "notes-id", label: "Notes" };
+    const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
+    let rows = [target, sibling];
+    const request = mockSessionRequests({
+      "sessions.list": () => sessionsResult(rows),
+      "sessions.subscribe": () => ({ subscribed: true }),
+      "sessions.patchMany": () => {
+        if (accepted) {
+          rows = [sibling];
+          return { outcomes: [{ key: target.key, ok: true }] };
+        }
+        return {
+          outcomes: [
+            {
+              key: target.key,
+              ok: false,
+              error: { code: "INVALID_REQUEST", message: "Restore not permitted" },
+            },
+          ],
+        };
+      },
+    });
+    const { sessions, context } = createLiveSessionContext({
+      request,
+    } as unknown as GatewayBrowserClient);
+    onTestFinished(() => sessions.dispose());
+    const page = await createRenderedPage(context, sessionsResult(rows), "archived");
+    page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+    await page.updateComplete;
+    selectRows(page, target);
+    await page.updateComplete;
+    const button = page.querySelector<HTMLButtonElement>(".sessions-selection__archive")!;
+    expect(button.getAttribute("aria-label")).toBe("Restore");
+    expect(button.textContent).toBe("Restore");
+    button.click();
+    await waitForFast(() =>
+      expect(
+        request.mock.calls.filter(([method]) => method === "sessions.patchMany"),
+      ).toMatchObject([
+        [
+          "sessions.patchMany",
+          {
+            targets: [{ key: target.key, expectedSessionId: target.sessionId }],
+            patch: { archived: false },
+          },
+        ],
+      ]),
+    );
+    if (accepted) {
+      await waitForFast(() => expect(page.querySelector(".sessions-selection__count")).toBeNull());
+      expect(page.selectedSessions.size).toBe(0);
+    } else {
+      await waitForFast(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+          "Restore not permitted",
+        ),
+      );
+      expect(page.selectedSessions.get(target.key)?.sessionId).toBe(target.sessionId);
+      expect(button.disabled).toBe(false);
+    }
+    expect(page.result?.sessions.map((row) => row.key)).toEqual(rows.map((row) => row.key));
+  },
+);
+
 it.each(["success", "rejection", "replacement"] as const)(
   "hides only the held Archived row before Restore settles (%s)",
   async (outcome) => {

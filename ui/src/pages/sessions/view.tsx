@@ -329,6 +329,8 @@ function SelectionControls(
     onArchived: () => void;
   },
 ) {
+  const restoring = () => props.statusFilter === "archived";
+  const archiveLabel = () => (restoring() ? t("common.restore") : t("sessionsView.archive"));
   const count = () => props.selectedKeys.size;
   const allSelected = () =>
     props.rootKeys.length > 0 && props.rootKeys.every((key) => props.selectedKeys.has(key));
@@ -351,7 +353,7 @@ function SelectionControls(
       <button
         type="button"
         class="btn btn--ghost sessions-selection__archive"
-        aria-label={t("sessionsView.archive")}
+        aria-label={archiveLabel()}
         disabled={count() === 0 || props.loading || Boolean(props.archiveDisabledReason)}
         title={props.archiveDisabledReason ?? undefined}
         onClick={() => {
@@ -362,8 +364,8 @@ function SelectionControls(
           });
         }}
       >
-        <Icon name="archive" />
-        <span class="sessions-selection__label">{t("sessionsView.archive")}</span>
+        <Icon name={restoring() ? "archiveRestore" : "archive"} />
+        <span class="sessions-selection__label">{archiveLabel()}</span>
       </button>
       <button
         type="button"

@@ -543,7 +543,7 @@ export function createSessionsPage(
       }),
       archiveDisabledReason: mutationDisabledReason({
         method: "sessions.patch",
-        params: { key: "", archived: true },
+        params: { key: "", archived: state.statusFilter !== "archived" },
         sessionScope: true,
       }),
       deleteArchivedDisabledReason: mutationDisabledReason({
@@ -617,9 +617,14 @@ export function createSessionsPage(
       onArchive: (row: GatewaySessionRow) => actions.archive(row),
       onArchiveSelected: async () => {
         const rows = (state.result?.sessions ?? []).filter(
-          (row) => state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
+          (row) =>
+            state.selectedSessions.has(row.key) &&
+            state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
         );
-        const outcome = await archiveActions.archiveMany(rows);
+        const outcome = await archiveActions.setArchivedMany(
+          rows,
+          state.statusFilter !== "archived",
+        );
         if (outcome === "completed") {
           state.selectedSessions = new Map();
         }

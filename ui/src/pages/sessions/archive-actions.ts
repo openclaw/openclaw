@@ -108,8 +108,9 @@ export function createSessionsArchive(host: {
     }
   }
 
-  async function archiveMany(
+  async function setArchivedMany(
     rows: readonly GatewaySessionRow[],
+    archived: boolean,
   ): Promise<SessionsPageMutationResult | void> {
     const scope = host.captureScope({ allowDeferred: true });
     if (!scope || rows.length === 0) {
@@ -117,18 +118,33 @@ export function createSessionsArchive(host: {
     }
     host.clearError();
     try {
+      const sessions = rows.map((row) => actionRow(row));
+      const deps = actionHost(scope);
+      const mutationScope = mutationScopeFor(scope);
+      if (!archived) {
+        const { patchSessionRows } = await retryControlUiImport(
+          () => import("../../components/session-organizer-batch-mutations.ts"),
+        );
+        if (!host.isCurrent(scope)) {
+          return "stale";
+        }
+        const restored = await patchSessionRows(
+          deps,
+          sessions,
+          { archived: false },
+          mutationScope,
+          { sessionScope: true },
+        );
+        return restored?.length === sessions.length ? "completed" : undefined;
+      }
       const operations = await loadOperations();
       if (!host.isCurrent(scope)) {
         return "stale";
       }
-      return operations.archiveSessionsWithUndo(
-        actionHost(scope),
-        rows.map((row) => actionRow(row)),
-        mutationScopeFor(scope),
-      );
+      return operations.archiveSessionsWithUndo(deps, sessions, mutationScope);
     } catch (error) {
       return host.publishError(scope, error);
     }
   }
-  return { archive, archiveMany };
+  return { archive, setArchivedMany };
 }
