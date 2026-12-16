@@ -109,8 +109,8 @@ describe("BrowserPanel capture and input ownership", () => {
           running: true,
           tabs: [...visibleTabs],
         }),
-        ...captureRoutes(
-          (request) => visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
+        ...captureRoutes((request) =>
+          visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
         ),
       });
       controller.tabs = [remoteTab("active-tab", active.targetId, active.title, initialUrl)];

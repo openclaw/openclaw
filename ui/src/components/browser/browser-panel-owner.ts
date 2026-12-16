@@ -392,6 +392,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("errorText", null);
       panel.setState("pendingNewTab", false);
       let previousNavigationQueued = false;
+      let destinationUrl = url;
       let shouldNavigate = !options.newTab && Boolean(panel.activeTargetId);
       try {
         if (options.newTab || !panel.activeTargetId) {
@@ -406,13 +407,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             if (!tab) {
               throw new Error(t("browser.tabUnavailable"));
             }
-            url = opening.url;
+            destinationUrl = opening.url;
             shouldNavigate = true;
           }
           if (!invocation.isCurrent()) {
             if (shouldNavigate && tab) {
               await operations.queueNavigation(client, tab.id, async () => {
-                await navigateBrowser(client, { url, targetId: tab.id });
+                await navigateBrowser(client, { url: destinationUrl, targetId: tab.id });
                 operations.markNavigationCommitted(client, tab.id);
               });
             }
@@ -436,7 +437,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           previousNavigationQueued = operations.hasPendingNavigation(client, targetId);
           await operations.queueNavigation(client, targetId, async () => {
             if (invocation.isCurrent()) {
-              await navigateBrowser(client, { url, targetId });
+              await navigateBrowser(client, { url: destinationUrl, targetId });
               operations.markNavigationCommitted(client, targetId);
             }
           });
@@ -530,11 +531,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         operations.resetRoute(route);
         panel.resetBrowserState();
-      } else if (
-        targetId === panel.activeTargetId &&
-        !route &&
-        options?.focusBrowserTab !== true
-      ) {
+      } else if (targetId === panel.activeTargetId && !route && options?.focusBrowserTab !== true) {
         return;
       } else if (
         options?.focusBrowserTab === false &&
