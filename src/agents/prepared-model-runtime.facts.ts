@@ -44,7 +44,6 @@ import { prepareAgentFacts } from "./prepared-model-runtime.agent-facts.js";
 import type {
   PreparedModelRuntimeAgentBaseFacts,
   PreparedModelRuntimeAgentFacts,
-  PreparedModelRuntimeCatalogFacts,
 } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareCapturedRuntimeFacts } from "./prepared-model-runtime.configured-catalog.js";
 import { completeConfiguredRuntimeModels } from "./prepared-model-runtime.configured-completion.js";
@@ -537,7 +536,10 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
   registries?: PreparedConfiguredModelRegistries;
   ownedCatalogProviders?: ReadonlyMap<PreparedModelRuntimeInput, readonly string[]>;
 }) {
-  const catalogs = new Map<PreparedModelRuntimeInput, PreparedModelRuntimeCatalogFacts>();
+  const catalogs = new Map<
+    PreparedModelRuntimeInput,
+    ReturnType<typeof prepareCapturedRuntimeFacts>
+  >();
   let registryCount = 0;
   const preparedStaticProviderConfigs = resolvePreparedProviderStaticConfigs(
     params.pluginGeneration.preparedStaticProviderCatalog,
@@ -624,12 +626,19 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
     params.assertCurrent?.(facts.input);
     catalogs.set(
       facts.input,
-      prepareCapturedRuntimeFacts({
-        agentFacts: facts,
-        workspaceFacts: params.pluginGeneration,
-        templateModelRegistry,
-        configuredRuntimeModels,
-      }),
+      withPluginRuntimeGenerationScope(
+        {
+          metadataSnapshot: pluginMetadataSnapshot,
+          pluginRegistry: params.pluginGeneration.pluginRegistry,
+        },
+        () =>
+          prepareCapturedRuntimeFacts({
+            agentFacts: facts,
+            workspaceFacts: params.pluginGeneration,
+            templateModelRegistry,
+            configuredRuntimeModels,
+          }),
+      ),
     );
   }
   return { catalogs, registryCount };

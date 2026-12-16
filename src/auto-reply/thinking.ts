@@ -16,7 +16,10 @@ import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
-import { hasProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
+import {
+  hasProfileDefaultOrigin,
+  isCatalogOnlyProfileDefault,
+} from "../plugins/provider-manifest-defaults.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import type {
   ProviderThinkingPolicySource,
@@ -354,14 +357,25 @@ function resolveModelThinkingProfile(
     context.thinkingLevelMap,
     rowLevels?.length ? [] : mappedLevels,
   );
-  const excludedAutomaticOff =
+  const excludedAutomaticDefault =
     resolvedModelProfile?.selection.source === "model" &&
-    rowDefaultLevel === "off" &&
-    modelProfileDefaultThinkingLevel === "off" &&
-    context.thinkingLevelMap?.off === null;
+    rowDefaultLevel !== undefined &&
+    rowDefaultLevel === modelProfileDefaultThinkingLevel &&
+    isProviderThinkLevel(rowDefaultLevel) &&
+    rowDefaultLevel !== "adaptive" &&
+    context.thinkingLevelMap?.[rowDefaultLevel] === null &&
+    (rowDefaultLevel === "off" ||
+      // A catalog-only preference follows the row's optional effort list.
+      // Keep the supported request for status and admission even when clamping
+      // would produce the same execution level.
+      (rowLevels?.length &&
+        compat?.thinkingRequired !== true &&
+        isCatalogOnlyProfileDefault(compat)) ||
+      resolveSupportedThinkingLevelFromProfile(normalized, rowDefaultLevel) !==
+        resolveCatalogThinkingDefault(normalized, candidate));
   const requestedDefaultLevel =
     rowOwned &&
-    !excludedAutomaticOff &&
+    !excludedAutomaticDefault &&
     hasProfileDefaultOrigin(compat) &&
     normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
@@ -494,6 +508,16 @@ export function resolveThinkingDefaultForModel(
   return resolveThinkingSelectionForModel(params).requestedLevel;
 }
 
+function resolveCatalogThinkingDefault(
+  profile: ResolvedThinkingProfile,
+  candidate: ThinkingCatalogEntry | undefined,
+): ThinkLevel {
+  return (
+    profile.defaultLevel ??
+    (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off")
+  );
+}
+
 export function resolveThinkingSelectionForModel(
   params: ThinkingProfileParams & { level?: ThinkLevel },
 ): {
@@ -509,10 +533,7 @@ export function resolveThinkingSelectionForModel(
   });
   const profileDefault = params.level === undefined ? profile.requestedDefaultLevel : undefined;
   const requestedLevel =
-    params.level ??
-    profileDefault ??
-    profile.defaultLevel ??
-    (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off");
+    params.level ?? profileDefault ?? resolveCatalogThinkingDefault(profile, candidate);
   return {
     requestedLevel,
     level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),

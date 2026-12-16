@@ -42,8 +42,8 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Workflow: `git diff --check` + `pnpm check:workflows`.
 - Docs only: relevant docs/link/format checks + `git diff --check`; no runtime tests.
 
-- Read on demand: [local commands](../../../docs/reference/test.md),
-  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
+- Read on demand: [local commands](../../../contributing/reference/test.md),
+  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../contributing/reference/test/remote-proof.md),
   [package/Docker proof](references/package-and-docker.md),
   [release CI](../release-openclaw-ci/SKILL.md),
   [plugin release matrix](../release-openclaw-plugin-testing/SKILL.md),
@@ -61,7 +61,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Source and state boundaries
 
 - Never execute untrusted contributor/fork code, wrappers, config locally.
-  Use secretless fork CI or the [AWS build warmup](../../../docs/reference/test/remote-proof.md#untrusted-aws-builds)
+  Use secretless fork CI or the [AWS build warmup](../../../contributing/reference/test/remote-proof.md#untrusted-aws-builds)
   from trusted `main`: `node scripts/crabbox-wrapper.mjs warmup --provider aws`
   with the required isolation flags. Never use a credential-hydrated Testbox.
   Credentialed execution: maintainer approval after review required; never hydrate untrusted lease.

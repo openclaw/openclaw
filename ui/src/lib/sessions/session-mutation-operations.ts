@@ -1,6 +1,6 @@
 import type { SessionConnectionOwner, SessionConnectionScope } from "./session-types.ts";
 
-export type SessionMutationOperations = Pick<
+type SessionMutationOperations = Pick<
   typeof import("./session-mutation-operations.runtime.ts"),
   | "reconcileConfirmedSessionConnection"
   | "runSessionPatch"

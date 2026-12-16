@@ -11,7 +11,7 @@ import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 export type ThemeName = ThemeId | "custom";
 export type { ThemeMode };
 type ThemeFamily = Exclude<BuiltinThemeId, "claw" | "knot"> | "openknot" | "custom";
-export type ResolvedTheme = "dark" | "light" | ThemeFamily | `${ThemeFamily}-light`;
+type ResolvedTheme = "dark" | "light" | ThemeFamily | `${ThemeFamily}-light`;
 
 export function parseThemeSelection(
   themeRaw: unknown,

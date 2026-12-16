@@ -87,13 +87,17 @@ the tool from the list:
   current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
-  capability refuses the call and names it. `ask_user` is listed on every turn
+  capability refuses the call and names it. Their definitions do not depend on
+  the requesting client: `show_widget` keeps the same guidance and `screen` keeps
+  `github_identity_settings` when a turn comes from a client without inline
+  widgets or GitHub settings, such as the TUI, and that turn's call is refused.
+  `ask_user` is listed on every turn
   too; a turn whose channel or client cannot take a question refuses the call and
   asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
   section, not the `tool_search` definition. An MCP server that connects,
-  disconnects, or changes its tools later reaches the model as an appended
-  prompt update.
+  disconnects, or changes its tools later reaches the model in the next turn's
+  system prompt.
 
 An invited participant's turn lists the same tools as the session owner's turn,
 so switching between the owner and a participant keeps the prompt cache. The
@@ -101,9 +105,13 @@ participant's tool limit applies when a tool is called: a call outside it does
 not run and returns a refusal that says whether the session creator can grant
 that tool. Tool search and `tool_describe` show the session's whole catalog, and
 calling a catalog tool outside the limit is refused the same way. The
-participant's turn message says which tools they can call. Code Mode stays off
-for participant turns, so a session that uses Code Mode still lists different
-tools for the owner and a participant.
+participant's turn message says which tools they can call. Under the QuickJS
+Code Mode executor, a participant turn reuses the owner's Code Mode list once an
+owner turn has started it and that list covers every tool the participant's turn
+built, and calls a participant's cell makes are refused the same way. Under the default
+`node` executor, or when QuickJS is unavailable, participant turns run without
+Code Mode, so a session that uses Code Mode lists different tools for the owner
+and a participant.
 
 An isolated cron run and a Side chat question each start their own request series.
 They list only the tools allowed for that run. A memory flush reuses matching
@@ -187,8 +195,7 @@ including turns without a current-prompt reaction grant. Scheduled sessions reta
 their creator's account scope; sessions without a bound account use the configured default.
 Code Mode keeps its `exec` and `wait` schemas stable when the enabled catalog
 changes. Its current callable index and capability guidance follow the stable
-prompt prefix; supported in-history prompt updates append changes to the
-conversation. Reaction
+prompt prefix; a changed index replaces the system prompt on the next turn. Reaction
 execution still requires the current prompt's live authority; an advertised
 action does not grant permission to execute it.
 
@@ -729,7 +736,7 @@ cache billing are described in [Model Studio context caching](https://www.alibab
 - Cache hits surface via `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses API), mapped to `cacheRead`.
 - Responses API payloads can also expose `input_tokens_details.cache_write_tokens`, mapped to `cacheWrite` and priced at the model's cache-write rate; Responses payloads that omit the field keep `cacheWrite` at `0`. Chat Completions payloads that include `prompt_tokens_details.cache_write_tokens` also populate `cacheWrite`; availability depends on the model and route.
 - Captured consecutive Responses request bodies retained byte-identical history prefixes, so history rewriting did not explain the observed shortfall. Provider breakpoint placement can affect reported `cacheRead`: OpenAI documents message-end breakpoints for GPT-5.6 and later on the Platform API, while the ChatGPT-backed Responses route was observed to report hits in 1,024-token steps. See [OpenAI live expectations](#openai-live-expectations) below.
-- On native OpenAI Responses routes the system prompt is pinned for the session and sent unchanged as `instructions`. Later changes to its sections (skills, workspace memory, temporal context, config-driven sections) arrive as instruction messages after the current user turn, so the cached `instructions` prefix and earlier history stay byte-identical. Changing the route or selected personal profile, resetting, or compacting starts a new series and re-caches from the start; see [Context](/concepts/context#how-openclaw-builds-the-system-prompt) and [Session prefix stability](#session-prefix-stability).
+- On native OpenAI Responses routes the system prompt is pinned for the session and sent unchanged as `instructions` while it renders the same. Per-turn facts (temporal context, the channel and its guidance, the reasoning setting) travel as runtime context after the current user turn and keep the cached prefix. An edit to persistent instructions (skills, workspace files, the tool directory, permissions) replaces `instructions` on the next request, once, and costs one cache miss; nothing is appended as an instruction message. Changing the route or selected personal profile, resetting, or compacting also starts a new series and re-caches from the start; see [Context](/concepts/context#how-openclaw-builds-the-system-prompt) and [Session prefix stability](#session-prefix-stability).
 - Some models never cache the `instructions` field. Their catalog entry sets `compat.cachesInstructions: false` (including GPT-6.2 Astra and Sol). On the OpenAI API-key Responses route, OpenClaw sends the same pinned system prompt as a `developer` input item so it is eligible for caching. The prompt leads fresh input and follows the compaction item on replay, because OpenAI can discard input placed before the checkpoint. The separate `/responses/compact` call still uses `instructions` so the returned window does not retain an old copy of the prompt. With `previous_response_id`, the stored item carries forward and deltas do not send it again. If the system prompt changes, OpenClaw drops `previous_response_id` and sends the full history with only the new item, so the model never sees two system prompts.
 
 ### OpenAI 12-hour cache lifetime
@@ -1028,6 +1035,10 @@ diagnostics:
 | `OPENCLAW_CACHE_TRACE_PROMPT=0\|1`   | Toggles prompt text capture          |
 | `OPENCLAW_CACHE_TRACE_SYSTEM=0\|1`   | Toggles system prompt capture        |
 
+Stream options omit internal tool-repeat state because its comparison keys contain
+tool arguments. These switches suppress the named payload fields; other diagnostic
+metadata can still contain content, so inspect traces before sharing them.
+
 ### What to inspect
 
 Prompt-cache observations record `input`, `cacheRead`, and `cacheWrite` per completed foreground model request alongside its stable system-prefix, volatile-suffix, and tools fingerprints, and flag cache-read drops from the previous request, including reported zero reads; billing totals remain separate. The baseline is the prefix the previous measured request made reusable: its cache read plus its cache write. Multi-iteration responses report cumulative cache totals that exceed their final prompt size, or that sit beside an unreadable final iteration (context usage unavailable without explicit cache telemetry). OpenAI Responses and OpenAI-compatible completions mark cache telemetry available when they report a valid cache read count, including zero, so their counts stay the baseline even if context totals are incomplete. A report without a valid read count marks cache telemetry unavailable, even when it reports cache writes: a write does not show that nothing was read. Anthropic Messages responses whose start and delta usage carry no valid cache read count are marked unavailable as well; an explicit zero read stays measured. An invalid cache write count (missing, negative, non-numeric or non-finite) counts as no write. A cache split larger than the reported prompt keeps its billed counts but carries no cache telemetry, so it is not used as a baseline either. Those totals cannot show which prefix is reusable, so the next request is not compared; comparison resumes after the next measured request. Usage that carries no context metadata at all still uses read plus write. A first request that only writes the cache, followed by a request that reads none of it, is therefore flagged as a drop. The warning prints the baseline and the current read, then the previous read and write, for example `cache read dropped 6000 -> 0 (previous read 0 + write 6000)`. A flagged drop lists the tracked changes since the last request (`model`, `cacheRetention`, `transport`, `streamStrategy`, `systemPrompt`, `systemPromptSuffix`, `tools`, `aggregateToolResultTruncation`). `systemPrompt` and `systemPromptSuffix` changes identify built-in sections such as `Skills` or `Runtime` by name, other headings by bounded section positions, and text before the first heading as `Other`. Reported suffix drops also name changed facts, such as `Runtime.model`, `Session routing.hidden delegation`, or `Tooling.tool list order`; arbitrary context uses line positions. Changed tool descriptions use tool positions (or the built-in `computer` name) and line or capability-clause labels. These fact details never print values, arbitrary headings, custom tool names, descriptions, or fact digests. Fact comparison and hashing run only when a drop is reported. The tracker privately retains at most 32,768 UTF-16 code units of suffix text and 16,384 code units of tool descriptions per request snapshot, alongside its existing digests. Unchanged suffixes share the retained text; oversized sources report that fact detail is unavailable. These before-images follow the current/last-measured snapshot lifecycle and the existing 512-tracker bound and session cleanup. Trace snapshots contain digests, never these before-images; section and fact change lists are capped. Trace results require cache tracing (`diagnostics.cacheTrace.enabled` or `OPENCLAW_CACHE_TRACE=1`) and identify each request within its attempt.
@@ -1096,13 +1107,19 @@ earlier grant. Execution still checks each call against the current turn's
 grant.
 
 Runtime facts (exec wakes, inter-session input, and subagent completions) go out
-as appended user-side context. Persistent prompt changes (skills, workspace
-files, and permissions) use an in-history system message where the model API
-supports one, otherwise a user-role note. Tools change only at a rebuild point or a tool configuration
-change. Reordering existing `##` sections also appends an update, even when their
-text is unchanged. That update includes the complete current prompt in its new
-order; ordinary text edits still send only the changed sections. The pinned
-prefix and earlier messages remain unchanged.
+as appended user-side context. The turn environment (the channel's messaging,
+formatting, approval-card, and reaction guidance, the reasoning setting, and the
+turn's channel and active node) is one of these snapshots too: a channel switch
+or `/reasoning` toggle sends the new environment, not a new system prompt.
+Persistent prompt changes (skills, workspace
+files, the deferred tool directory, and permissions) are instructions, not
+conversation: the next request sends the newly rendered system prompt in place
+of the old one, once, and earlier messages stay unchanged. The edited
+instructions never appear as chat text, so the model can tell them apart from a
+user who pastes similar text. A turn that renders the same prompt keeps the
+pinned bytes, including a `continuation-skip` turn: it sends the same
+currently eligible workspace files, so unchanged files cost no cache miss. Tools
+change only at a rebuild point or a tool configuration change.
 
 The session prompt rebuilds only at these points:
 
@@ -1110,6 +1127,10 @@ The session prompt rebuilds only at these points:
 - An explicit compaction (`/compact` or automatic compaction).
 - A move from the default workspace into a project when the session had the
   project move tool. The fresh series removes that tool and its guidance.
+- A change to the rendered system prompt, such as an edited workspace file, a
+  new skill, a changed MCP tool directory, or a permission change. It costs one
+  prompt-cache miss, and a permission notice stays in the prompt until the next
+  change.
 - A model or provider switch, including a change of API, base URL, agent
   harness, tool surface (direct tools, tool search, or Code Mode), or the
   session's selected personal profile. The selection is a session fact (its
@@ -1125,8 +1146,8 @@ Known exceptions:
 
 - Routes that merge consecutive user turns (strict Chat Completions
   compatibility, Google, Bedrock) can rewrite the last message once. This
-  happens when a turn with a prompt update ends without a stored assistant
-  reply, so the next input merges into that update.
+  happens when a session saved by an older version ends with a prompt update
+  and no stored assistant reply, so the next input merges into that update.
 
 Outside these points and exceptions, a changed prefix is a bug. Tests fail on it
 (`OPENCLAW_PROMPT_CACHE_ASSERT=1` is the test default), and the Gateway logs one

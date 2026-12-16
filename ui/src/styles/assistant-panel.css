@@ -101,11 +101,13 @@ openclaw-assistant-panel {
 }
 
 .assistant-panel--home {
-  --chat-mobile-pane-header-height: 75px;
+  --home-identity-top: 16px;
+  --home-identity-bottom: calc(var(--home-identity-top) + 69px);
+  --chat-mobile-pane-header-height: var(--home-identity-bottom);
 
   & .assistant-panel-title {
     position: absolute;
-    inset: 6px calc(2 * var(--rail-header-action-size) + 18px) auto;
+    inset: var(--home-identity-top) calc(2 * var(--rail-header-action-size) + 18px) auto;
     justify-content: center;
     pointer-events: none;
   }
@@ -148,21 +150,46 @@ openclaw-assistant-panel {
     inset: 0 0 auto;
     justify-content: flex-end;
     border: 0;
+    background: transparent;
   }
 
-  & > .assistant-panel-header::before {
+  & > .assistant-panel-header::before,
+  & > .assistant-panel-header::after {
     position: absolute;
     z-index: -1;
     inset: 0 0 auto;
-    height: 93px;
-    background: linear-gradient(var(--rail-header-background) 69px, transparent);
+    height: calc(var(--home-identity-bottom) + 12px);
     content: "";
     pointer-events: none;
   }
 
+  & > .assistant-panel-header::before {
+    backdrop-filter: blur(3px);
+    mask-image: linear-gradient(black 60%, rgb(0 0 0 / 78%) 76%, transparent);
+  }
+
+  & > .assistant-panel-header::after {
+    background: color-mix(in srgb, var(--rail-header-background) 35%, transparent);
+    backdrop-filter: blur(9px);
+    mask-image: linear-gradient(black, transparent 95%);
+  }
+
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    & > .assistant-panel-header::before {
+      height: var(--home-identity-bottom);
+      background: var(--rail-header-background);
+      backdrop-filter: none;
+      mask-image: none;
+    }
+
+    & > .assistant-panel-header::after {
+      content: none;
+    }
+  }
+
   & .assistant-panel-context,
   & .assistant-panel-loading {
-    margin-top: 75px;
+    margin-top: var(--home-identity-bottom);
   }
 
   & .chat-thread-viewport,
@@ -174,7 +201,7 @@ openclaw-assistant-panel {
     --chat-mobile-pane-header-height: 0px;
 
     & .chat-main__conversation-column {
-      margin-top: 93px;
+      margin-top: calc(var(--home-identity-bottom) + 18px);
     }
   }
 }
