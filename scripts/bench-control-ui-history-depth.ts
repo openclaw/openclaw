@@ -26,6 +26,7 @@ import {
   type ColdLoadCpuProfile,
 } from "./lib/control-ui-cold-load-trace.ts";
 import { startEngineMeasurement, type EngineMetrics } from "./lib/control-ui-engine-metrics.ts";
+import { trackHistoryRpc, type HistoryRpc } from "./lib/control-ui-history-rpc.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 
@@ -154,22 +155,6 @@ type ProbeWindow = typeof window & {
     state: () => { started: boolean; idle: boolean };
     result: () => ProbeResult;
   };
-};
-type HistoryRpc = {
-  id: string;
-  sessionKey: string;
-  phase: string;
-  branches?: number;
-  activeLeaf?: string;
-  activeHeadline?: string;
-  method: string;
-  sentAt: number;
-  receivedAt?: number;
-  ok?: boolean;
-  cursor: boolean;
-  olderCursor?: boolean;
-  messages?: number;
-  responseBytes?: number;
 };
 
 function seedTranscript(count: number, label: string, baseTime: number) {
@@ -384,77 +369,6 @@ async function cliJson(owner: OpenClawTestInstance, args: string[]) {
 async function readBuildId(dir: string) {
   const source = await readFile(path.join(dir, "sw.js"), "utf8").catch(() => "");
   return /EMBEDDED_CACHE_VERSION = "([^"]+)"/u.exec(source)?.[1] ?? null;
-}
-
-function trackHistoryRpc(page: Page) {
-  let phase = "cold-open";
-  const records: HistoryRpc[] = [];
-  const pending = new Map<string, HistoryRpc>();
-  page.on("websocket", (socket) => {
-    socket.on("framesent", ({ payload }) => {
-      const frame = JSON.parse(payload.toString()) as {
-        id?: unknown;
-        method?: unknown;
-        params?: Record<string, unknown>;
-      };
-      const params = frame.params ?? {};
-      const initial = params.initialHistory as Record<string, unknown> | undefined;
-      const branchRead =
-        values.scenario === "branch-demand" && frame.method === "sessions.branches.list";
-      const history = frame.method === "chat.history" || branchRead ? params : initial;
-      if (
-        typeof frame.id !== "string" ||
-        !history ||
-        !(values.scenario === "branch-demand" ? branchKeys : [sessionKey]).includes(
-          String(params.sessionKey ?? params.key),
-        )
-      ) {
-        return;
-      }
-      const record: HistoryRpc = {
-        id: frame.id,
-        sessionKey: String(params.sessionKey ?? params.key),
-        phase,
-        method: String(frame.method),
-        sentAt: Date.now(),
-        cursor: typeof history.cursor === "string",
-      };
-      records.push(record);
-      pending.set(frame.id, record);
-    });
-    socket.on("framereceived", ({ payload }) => {
-      const text = payload.toString();
-      const frame = JSON.parse(text) as { id?: unknown; ok?: unknown; payload?: unknown };
-      const record = typeof frame.id === "string" ? pending.get(frame.id) : undefined;
-      if (!record || typeof frame.id !== "string") {
-        return;
-      }
-      pending.delete(frame.id);
-      const body = (frame.payload ?? {}) as Record<string, unknown>;
-      const initial = body.initialHistory as Record<string, unknown> | undefined;
-      const history = (
-        record.method === "chat.history" ? body : (initial?.payload ?? {})
-      ) as Record<string, unknown>;
-      record.receivedAt = Date.now();
-      record.ok = frame.ok === true;
-      record.responseBytes = Buffer.byteLength(text);
-      record.branches = Array.isArray(body.branches) ? body.branches.length : undefined;
-      const active = Array.isArray(body.branches)
-        ? body.branches.find((entry) => entry.active === true)
-        : undefined;
-      record.activeLeaf = active?.leafEntryId;
-      record.activeHeadline = active?.headline;
-      record.olderCursor = typeof history.olderCursor === "string";
-      record.messages = Array.isArray(history.messages) ? history.messages.length : undefined;
-    });
-  });
-  return {
-    records,
-    inFlight: () => pending.size,
-    setPhase: (next: string) => {
-      phase = next;
-    },
-  };
 }
 
 async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs: number) {
@@ -816,6 +730,7 @@ async function runSample(params: {
   });
   const pages: PageRecord[] = [];
   let page!: Page;
+  let rpc: ReturnType<typeof trackHistoryRpc> | undefined;
   const browserCleanup: { ok: boolean; error?: string } = { ok: true };
   try {
     await browser.context.addInitScript({ content: createControlUiPaneRuntimeTestAdapterScript() });
@@ -827,7 +742,10 @@ async function runSample(params: {
         JSON.stringify({ dismissedAtMs: 1770000000000 }),
       ),
     );
-    const rpc = trackHistoryRpc(page);
+    rpc = trackHistoryRpc(page, {
+      sessionKeys: values.scenario === "branch-demand" ? branchKeys : [sessionKey],
+      trackBranches: values.scenario === "branch-demand",
+    });
     const bootStarted = Date.now();
     await page.goto(url.toString());
     const login = page.getByRole("link", { name: "Log in", exact: true });
@@ -943,6 +861,8 @@ async function runSample(params: {
             Object.assign({}, read, {
               sentAt: read.sentAt - startedAt,
               receivedAt: read.receivedAt === undefined ? undefined : read.receivedAt - startedAt,
+              closedAt: read.closedAt === undefined ? undefined : read.closedAt - startedAt,
+              disposedAt: read.disposedAt === undefined ? undefined : read.disposedAt - startedAt,
               latencyMs: read.receivedAt === undefined ? undefined : read.receivedAt - read.sentAt,
             }),
           ),
@@ -1027,6 +947,7 @@ async function runSample(params: {
     );
     throw error;
   } finally {
+    rpc?.dispose();
     await browser.close().catch(async (error: unknown) => {
       process.exitCode = 1;
       browserCleanup.ok = false;
