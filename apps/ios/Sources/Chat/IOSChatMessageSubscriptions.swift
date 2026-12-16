@@ -79,6 +79,16 @@ actor IOSChatMessageSubscriptions {
                     page = {
                         guard let snapshot = Self.decodeOpeningPage(data), await gateway.currentRoute() == route
                         else { return nil }
+                        if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(snapshot) {
+                            let historyRequest = OpenClawChatGatewayRequests.history(
+                                sessionKey: scope.sessionKey, agentID: scope.agentID)
+                            return try? await gateway.request(
+                                method: historyRequest.method,
+                                params: historyRequest.params,
+                                timeoutMs: historyRequest.timeoutMs,
+                                ifCurrentRoute: route,
+                                as: OpenClawChatHistoryPayload.self)
+                        }
                         return snapshot
                     }
                 }
@@ -121,7 +131,6 @@ actor IOSChatMessageSubscriptions {
               let history = response.initialHistory, history.ok, let page = history.payload,
               page.sessionKey == response.key, page.kind != "reset", page.kind != "delta",
               page.messages != nil else { return nil }
-        if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
         return page
     }
 
