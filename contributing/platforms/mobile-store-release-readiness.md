@@ -12,10 +12,10 @@ App Review submission and Play production promotion remain release-owner decisio
 
 ## Identify the candidate
 
-| Distribution                | Evidence to inspect                                                                                                                                                                                                           |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| iOS App Store or TestFlight | Exported IPA, including the main app, share extension, Live Activity widget, and watch companion. Record which distribution path produced the build.                                                                          |
-| Google Play                 | Signed phone `playRelease` and Wear release AABs. Inspect the two bundles independently, including on the internal track.                                                                                                     |
+| Distribution                | Evidence to inspect                                                                                                                                                                                                                                   |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| iOS App Store or TestFlight | Exported IPA, including the main app, share extension, Live Activity widget, and watch companion. Record which distribution path produced the build.                                                                                                  |
+| Google Play                 | Signed phone `playRelease` and Wear release AABs. Inspect the two bundles independently, including on the internal track.                                                                                                                             |
 | Android outside Play        | Signed `thirdPartyRelease` APK, when distributing one. Current Android store releases are independent of Gateway tags. See [Install outside Google Play](https://docs.openclaw.ai/platforms/android#install-outside-google-play) for historical APKs. |
 
 Use the [iOS release runbook](https://github.com/openclaw/openclaw/blob/main/apps/ios/VERSIONING.md)
