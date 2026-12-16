@@ -1,6 +1,7 @@
 import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
@@ -31,7 +32,6 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
-  // Acknowledgement only advances a prior display claim. A premature call must not suppress the FYI.
   if (pending && pending !== true) {
     await progress.register(key, true);
   }
@@ -105,7 +105,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   }
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
-    const key = sha256Hex(`backfill.v1\0${accountId}\0${chatId}\0${kind}\0${agentId}`);
+    const store = resolveStorePath(cfg.session?.store, { agentId });
+    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
     if (!(await progress.lookup(key))) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
