@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the installed iPhone app's enrollment and deep links against Gateway handlers."""
 
+import ctypes
 import importlib.util
 import hashlib
 import json
@@ -8,6 +9,8 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import select
+import signal
 import ssl
 import subprocess
 import sys
@@ -109,18 +112,228 @@ def stop_child(child):
             child.wait()
 
 
-def prepare_gateway_workers(environment, log):
-    start = time.monotonic()
-    print("[ios-personal-node] preparing compiled Gateway test workers", file=log, flush=True)
-    child = subprocess.Popen(["node", "scripts/prepare-vitest-worker-cache.mts"],
-                             env=environment, stdout=log, stderr=subprocess.STDOUT)
+def preparation_observer_status(log, status, **fields):
     try:
+        print("[ios-personal-node] observer " + json.dumps({"status": status, **fields}),
+              file=log, flush=True)
+    except Exception:
+        pass
+
+
+def start_preparation_observer(log):
+    try:
+        return subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--observe-preparation",
+             str(Path(log.name).resolve().parent)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            bufsize=0, start_new_session=True,
+            env={"PATH": os.defpath, "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1"})
+    except Exception as error:
+        preparation_observer_status(log, "unavailable", stage="start", errorType=type(error).__name__)
+        return None
+
+
+def stop_preparation_observer(observer, log):
+    if observer is None:
+        return
+    try:
+        observer.stdin.close()
+    except Exception as error:
+        preparation_observer_status(log, "unavailable", stage="pipe", errorType=type(error).__name__)
+    try:
+        if observer.returncode is None:
+            try:
+                os.killpg(observer.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        try:
+            observer.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(observer.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            observer.wait()
+        preparation_observer_status(log, "stopped", exitCode=observer.returncode)
+    except Exception as error:
+        preparation_observer_status(log, "unavailable", stage="stop", errorType=type(error).__name__)
+    try:
+        with (Path(log.name).parent / "worker-preparation.json").open("rb") as data:
+            contents = data.read(3 * 1024 * 1024 + 1)
+        if len(contents) > 3 * 1024 * 1024:
+            raise ValueError("Observation size limit")
+        preparation_observer_status(log, "observations", records=json.loads(contents))
+    except Exception as error:
+        preparation_observer_status(log, "unavailable", stage="records", errorType=type(error).__name__)
+
+
+def preparation_processes(root_pid):
+    result = subprocess.run(["/bin/ps", "-axo", "pid=,ppid="], check=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
+    parents = {int(pid): int(parent) for pid, parent in
+               (line.split() for line in result.stdout.splitlines() if len(line.split()) == 2)}
+    if root_pid not in parents:
+        return []
+    owned = [root_pid]
+    for parent in owned:
+        for pid, owner in parents.items():
+            if owner == parent and pid not in owned and len(owned) < 64:
+                owned.append(pid)
+    result = subprocess.run(
+        ["/bin/ps", "-p", ",".join(map(str, owned)), "-o", "pid=,ppid=,lstart=,stat=,pcpu=,rss=,comm="],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
+    rows = []
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 10)
+        if len(fields) == 11 and int(fields[0]) in owned:
+            rows.append({"pid": int(fields[0]), "parent": int(fields[1]),
+                         "started": " ".join(fields[2:7]), "state": fields[7], "cpuPercent": float(fields[8]),
+                         "rssKiB": int(fields[9]), "command": Path(fields[10]).name})
+    return sorted(rows, key=lambda row: owned.index(row["pid"]))
+
+
+def preparation_node_identity(pid):
+    library = ctypes.CDLL("/usr/lib/libproc.dylib")
+    library.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    library.proc_pidpath.restype = ctypes.c_int
+    buffer = ctypes.create_string_buffer(4096)
+    if library.proc_pidpath(pid, buffer, len(buffer)) <= 0:
+        raise OSError("Executable identity unavailable")
+    executable = Path(os.fsdecode(buffer.value))
+    if executable.name != "node":
+        raise ValueError("Unexpected preparation executable")
+    digest = hashlib.sha256()
+    with executable.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    result = subprocess.run([str(executable), "--version"], check=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, timeout=2)
+    version = result.stdout.strip()
+    if re.fullmatch(r"v\d+\.\d+\.\d+", version) is None:
+        raise ValueError("Unexpected runtime version")
+    return {"executable": str(executable), "sha256": digest.hexdigest(), "version": version}
+
+
+def observe_preparation(directory):
+    records = []
+    def record(value):
+        records.append(value)
+        temporary = directory / "worker-preparation.tmp"
+        temporary.write_text(json.dumps(records))
+        temporary.replace(directory / "worker-preparation.json")
+    def stopped(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stopped)
+    signal.signal(signal.SIGINT, stopped)
+    try:
+        if sys.platform != "darwin":
+            raise OSError("macOS observation unavailable")
+        root_pid = int(sys.stdin.readline(32).strip())
+        if root_pid <= 0:
+            raise ValueError("Invalid preparation PID")
+        started = time.monotonic()
+        root_identity = None
+        identities = {}
+        sampled = set()
+        compiler_path = str(Path(__file__).resolve().parent / "lib/vitest-worker-compiler.mts")
+        record({"event": "start", "pid": root_pid, "intervalSeconds": 10,
+                "stackAtSeconds": [240, 280], "stackDurationSeconds": 1})
+        while time.monotonic() - started < 300:
+            if select.select([sys.stdin], [], [], 0)[0]:
+                break
+            rows = preparation_processes(root_pid)
+            root = next((row for row in rows if row["pid"] == root_pid), None)
+            if root is None:
+                break
+            current_root = (root["parent"], root["started"])
+            if root_identity is None:
+                root_identity = current_root
+            if root_identity != current_root:
+                break
+            compiler = None
+            for row in rows:
+                if row["command"] != "node":
+                    continue
+                key = (row["pid"], row["started"])
+                if key not in identities:
+                    try:
+                        identity = preparation_node_identity(row["pid"])
+                        command = subprocess.run(
+                            ["/bin/ps", "-p", str(row["pid"]), "-o", "args="], check=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
+                        identity["role"] = ("preparation" if row["pid"] == root_pid else
+                                            "compiler" if compiler_path in command.stdout else "helper")
+                        identities[key] = identity
+                    except Exception as error:
+                        row["identityError"] = type(error).__name__
+                        continue
+                row.update(identities[key])
+                if row.get("role") == "compiler":
+                    compiler = row
+            elapsed = time.monotonic() - started
+            record({"event": "processes", "elapsedSeconds": round(elapsed, 3), "processes": rows})
+            for moment in (240, 280):
+                if elapsed < moment or moment in sampled:
+                    continue
+                sampled.add(moment)
+                result = {"event": "stack", "atSeconds": moment, "status": "unavailable"}
+                try:
+                    current = preparation_processes(root_pid)
+                    if compiler is None or not any(
+                        row["pid"] == root_pid and (row["parent"], row["started"]) == root_identity
+                        for row in current
+                    ) or not any(
+                        row["pid"] == compiler["pid"] and row["parent"] == compiler["parent"]
+                        and row["started"] == compiler["started"] for row in current
+                    ):
+                        result["reason"] = "compiler-not-current"
+                    else:
+                        with tempfile.TemporaryDirectory(prefix=".worker-sample-", dir=directory) as scratch:
+                            output = Path(scratch) / "stack.txt"
+                            process = subprocess.run(
+                                ["/usr/bin/sample", str(compiler["pid"]), "1", "-file", str(output)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                            result.update(pid=compiler["pid"], exitCode=process.returncode)
+                            if process.returncode == 0:
+                                with output.open("rb") as sample:
+                                    data = sample.read(1024 * 1024 + 1)
+                                result.update(status="captured", truncated=len(data) > 1024 * 1024,
+                                              stack=data[:1024 * 1024].decode(errors="replace"))
+                except Exception as error:
+                    result["errorType"] = type(error).__name__
+                record(result)
+            remaining = 300 - (time.monotonic() - started)
+            if remaining <= 0 or select.select([sys.stdin], [], [], min(10, remaining))[0]:
+                break
+        record({"event": "stop", "elapsedSeconds": round(time.monotonic() - started, 3)})
+    except Exception as error:
+        record({"event": "unavailable", "errorType": type(error).__name__})
+
+
+def prepare_gateway_workers(environment, log):
+    observer = start_preparation_observer(log)
+    child = None
+    start = time.monotonic()
+    try:
+        print("[ios-personal-node] preparing compiled Gateway test workers", file=log, flush=True)
+        child = subprocess.Popen(["node", "scripts/prepare-vitest-worker-cache.mts"],
+                                 env=dict(environment, OPENCLAW_VITEST_PRINT_IMPORT_BREAKDOWN="1"),
+                                 stdout=log, stderr=subprocess.STDOUT)
+        if observer is not None:
+            try:
+                observer.stdin.write(f"{child.pid}\n".encode())
+            except Exception as error:
+                preparation_observer_status(log, "unavailable", stage="pid", errorType=type(error).__name__)
         code = child.wait(timeout=300)
         apple.require(code == 0, f"Gateway worker preparation exited {code}; inspect {log.name}")
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"Gateway worker preparation deadline expired; inspect {log.name}") from error
     finally:
-        stop_child(child)
+        try:
+            if child is not None:
+                stop_child(child)
+        finally:
+            stop_preparation_observer(observer, log)
     print(f"[ios-personal-node] workers prepared in {time.monotonic() - start:.1f}s; starting Gateway",
           file=log, flush=True)
 
@@ -258,9 +471,12 @@ def main(simulator):
 
 
 if __name__ == "__main__":
-    try:
-        apple.require(len(sys.argv) == 2 and bool(sys.argv[1]), "Expected simulator UDID")
-        main(sys.argv[1])
-    except Exception as error:
-        print(f"[ios-personal-node] FAILED: {error}", file=sys.stderr)
-        sys.exit(1)
+    if len(sys.argv) == 3 and sys.argv[1] == "--observe-preparation":
+        observe_preparation(Path(sys.argv[2]))
+    else:
+        try:
+            apple.require(len(sys.argv) == 2 and bool(sys.argv[1]), "Expected simulator UDID")
+            main(sys.argv[1])
+        except Exception as error:
+            print(f"[ios-personal-node] FAILED: {error}", file=sys.stderr)
+            sys.exit(1)

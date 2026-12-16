@@ -213,6 +213,7 @@ proof.apple.selected_run = lambda products: {}
 proof.apple.selected_target = lambda document: {
     "TestHostPath":"Fixture.app", "TestBundlePath":"__TESTHOST__/PlugIns/OpenClawTests.xctest"}
 proof.subprocess.Popen = Child
+proof.start_preparation_observer = lambda log: None
 proof.time.monotonic = lambda: clock
 with tempfile.TemporaryDirectory() as scratch:
     os.chdir(scratch)
@@ -400,4 +401,349 @@ except RuntimeError as error:
       expect(result.stdout.trim() === "").toBe(mode === "wrapped");
     },
   );
+});
+
+describe.skipIf(process.platform === "win32")("preparation diagnostic ownership", () => {
+  it.each([
+    "success",
+    "failure",
+    "timeout",
+    "kill",
+    "observer-unavailable",
+    "observer-exit",
+    "spawn-failed",
+  ])("preserves the preparation outcome and cleanup: %s", (mode) => {
+    const result = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        String.raw`
+import importlib.util, json, pathlib, signal, sys, tempfile
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+mode, events, configs = sys.argv[2], [], []
+observer = None
+class Pipe:
+    def write(self, value):
+        events.append(["pid", value.decode()])
+        if mode == "observer-exit": raise BrokenPipeError("PRIVATE_SENTINEL")
+    def close(self): events.append(["pipe-close"])
+class Child:
+    def __init__(self, args, **kwargs):
+        global observer
+        self.observer = args[0] == sys.executable
+        self.returncode = None
+        self.pid = 100 if self.observer else 200
+        self.stdin = Pipe() if self.observer else None
+        configs.append({"observer": self.observer, "args": args, "env": kwargs.get("env"),
+                        "session": kwargs.get("start_new_session"), "bufsize": kwargs.get("bufsize"),
+                        "stdout": kwargs.get("stdout") == proof.subprocess.DEVNULL,
+                        "stderr": kwargs.get("stderr") == proof.subprocess.DEVNULL})
+        if self.observer:
+            if mode == "observer-unavailable": raise OSError("PRIVATE_SENTINEL")
+            if mode == "observer-exit": self.returncode = 1
+            observer = self
+            pathlib.Path(args[-1], "worker-preparation.json").write_text('[{"event":"retained-observation"}]')
+        elif mode == "spawn-failed": raise OSError("primary-spawn-failed")
+    def wait(self, timeout=None):
+        events.append(["observer-wait" if self.observer else "primary-wait", timeout])
+        if self.observer:
+            if self.returncode is None: raise proof.subprocess.TimeoutExpired("observer", timeout)
+        elif self.returncode is None:
+            if mode in ("timeout", "kill"):
+                raise proof.subprocess.TimeoutExpired("primary", timeout)
+            self.returncode = 7 if mode == "failure" else 0
+        return self.returncode
+    def poll(self): return self.returncode
+    def terminate(self):
+        events.append(["primary-terminate"])
+        if mode != "kill": self.returncode = -15
+    def kill(self):
+        events.append(["primary-kill"])
+        self.returncode = -9
+def killpg(pid, sig):
+    assert pid == 100
+    events.append(["observer-signal", int(sig)])
+    if mode != "kill" or sig == signal.SIGKILL: observer.returncode = -int(sig)
+proof.subprocess.Popen = Child
+proof.os.killpg = killpg
+environment = {"PRIVATE_SENTINEL": "credential-value", "NODE_OPTIONS": "--max-old-space-size=4096",
+               "OPENCLAW_VITEST_WORKER_CACHE": "1"}
+original = dict(environment)
+with tempfile.TemporaryDirectory() as scratch:
+    filename = pathlib.Path(scratch) / "gateway.log"
+    error, error_type = None, None
+    with filename.open("w") as log:
+        try: proof.prepare_gateway_workers(environment, log)
+        except Exception as failure: error, error_type = str(failure), type(failure).__name__
+    print(json.dumps({"error":error,"errorType":error_type,"events":events,"configs":configs,
+                      "environmentUnchanged":environment == original,"log":filename.read_text(),
+                      "logPath":str(filename)}))
+`,
+        path.resolve("scripts/ios-personal-node-proof.py"),
+        mode,
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const observed = JSON.parse(result.stdout) as {
+      error: string | null;
+      errorType: string | null;
+      events: (string | number | null)[][];
+      configs: {
+        observer: boolean;
+        args: string[];
+        env: Record<string, string>;
+        session?: boolean;
+        bufsize?: number;
+        stdout: boolean;
+        stderr: boolean;
+      }[];
+      environmentUnchanged: boolean;
+      log: string;
+      logPath: string;
+    };
+    expect(observed.environmentUnchanged).toBe(true);
+    expect(observed.log).not.toContain("PRIVATE_SENTINEL");
+    expect(observed.log).not.toContain("credential-value");
+    const observer = observed.configs.find((entry) => entry.observer)!;
+    const primary = observed.configs.find((entry) => !entry.observer)!;
+    expect(observer.args[2]).toBe("--observe-preparation");
+    expect(Object.keys(observer.env).toSorted()).toEqual([
+      "LC_ALL",
+      "PATH",
+      "PYTHONDONTWRITEBYTECODE",
+    ]);
+    expect(observer.session).toBe(true);
+    expect(observer.bufsize).toBe(0);
+    expect(observer.stdout && observer.stderr).toBe(true);
+    expect(primary.env.OPENCLAW_VITEST_PRINT_IMPORT_BREAKDOWN).toBe("1");
+    expect(primary.env.NODE_OPTIONS).toBe("--max-old-space-size=4096");
+    const waits = observed.events
+      .filter((entry) => entry[0] === "primary-wait")
+      .map((entry) => entry[1]);
+    if (mode === "spawn-failed") {
+      expect(waits).toEqual([]);
+      expect(observed.error).toBe("primary-spawn-failed");
+    } else {
+      expect(waits).toEqual(
+        mode === "kill" ? [300, 30, null] : mode === "timeout" ? [300, 30] : [300],
+      );
+      if (mode === "timeout" || mode === "kill") {
+        expect(observed.error).toBe(
+          "Gateway worker preparation deadline expired; inspect " + observed.logPath,
+        );
+        expect(observed.errorType).toBe("RuntimeError");
+      } else if (mode === "failure") {
+        expect(observed.error).toContain("Gateway worker preparation exited 7");
+      } else {
+        expect(observed.error).toBeNull();
+      }
+    }
+    if (mode === "observer-unavailable") {
+      expect(observed.events.some((entry) => entry[0] === "observer-signal")).toBe(false);
+    } else {
+      expect(observed.events).toContainEqual(["pipe-close"]);
+      expect(observed.log).toContain("retained-observation");
+      const observedWaits = observed.events
+        .filter((entry) => entry[0] === "observer-wait")
+        .map((entry) => entry[1]);
+      expect(observedWaits).toEqual(mode === "kill" ? [2, null] : [2]);
+    }
+    if (mode === "timeout" || mode === "kill") {
+      expect(observed.events.findIndex((entry) => entry[0] === "primary-terminate")).toBeLessThan(
+        observed.events.findIndex((entry) => entry[0] === "pipe-close"),
+      );
+    }
+    if (mode === "kill") {
+      expect(observed.events).toContainEqual(["primary-kill"]);
+      expect(observed.events.filter((entry) => entry[0] === "observer-signal")).toEqual([
+        ["observer-signal", 15],
+        ["observer-signal", 9],
+      ]);
+    }
+  });
+
+  it.each([
+    "capture",
+    "eof",
+    "ended",
+    "ps-unavailable",
+    "bad-version",
+    "oversize",
+    "sample-timeout",
+    "identity-transient",
+  ])("bounds and sanitizes owned-process observations: %s", (mode) => {
+    const result = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        String.raw`
+import importlib.util, io, json, pathlib, subprocess, sys, tempfile, types
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+mode, clock, samples, requested = sys.argv[2], 0, [], []
+proof.sys.platform = "darwin"
+proof.sys.stdin = io.StringIO("101\n")
+proof.time.monotonic = lambda: clock
+def select(readers, writers, errors, timeout):
+    global clock
+    clock += timeout
+    return ([proof.sys.stdin] if mode == "eof" and clock >= 30 else [], [], [])
+proof.select.select = select
+with tempfile.TemporaryDirectory() as scratch:
+    directory = pathlib.Path(scratch)
+    node = directory / "node"
+    node.write_bytes(b"observed fixture node")
+    identity_calls = {}
+    def pidpath(pid, buffer, length):
+        assert pid in (101, 202)
+        identity_calls[pid] = identity_calls.get(pid, 0) + 1
+        if mode == "identity-transient" and pid == 202 and identity_calls[pid] == 1: return 0
+        buffer.value = str(node).encode()
+        return len(buffer.value)
+    proof.ctypes.CDLL = lambda name: types.SimpleNamespace(proc_pidpath=pidpath)
+    def run(args, **kwargs):
+        requested.append(args)
+        assert kwargs["timeout"] <= 3
+        output = ""
+        if args[:2] == ["/bin/ps", "-axo"]:
+            if mode == "ps-unavailable":
+                raise subprocess.CalledProcessError(1, args, output="PRIVATE_SENTINEL", stderr="PRIVATE_SENTINEL")
+            output = "303 999\n" if mode == "ended" and clock >= 230 else "101 9000\n202 101\n303 999\n"
+        elif args[0] == "/bin/ps" and args[-1] == "pid=,ppid=,lstart=,stat=,pcpu=,rss=,comm=":
+            output = "101 9000 Tue Dec 15 23:00:00 2026 S 1.0 1200 /tool/node\n202 101 Tue Dec 15 23:00:01 2026 R 45.0 1800 /tool/node\n303 999 Tue Dec 15 23:00:02 2026 S 1.0 10 PRIVATE_SENTINEL\n"
+        elif args[0] == "/bin/ps" and args[-1] == "args=":
+            assert args[2] in ("101", "202")
+            output = str(pathlib.Path(sys.argv[1]).resolve().parent / "lib/vitest-worker-compiler.mts") + " --PRIVATE_SENTINEL"
+        elif args == [str(node), "--version"]:
+            output = "PRIVATE_SENTINEL" if mode == "bad-version" else "v24.22.1\n"
+        elif args[0] == "/usr/bin/sample":
+            assert args[1:4] == ["202", "1", "-file"]
+            samples.append(clock)
+            if mode == "sample-timeout": raise subprocess.TimeoutExpired(args, 3, output="PRIVATE_SENTINEL")
+            pathlib.Path(args[4]).write_text("x" * (1024 * 1024 + 10) if mode == "oversize" else "owned compiler stack")
+        else: raise AssertionError(args)
+        return types.SimpleNamespace(stdout=output, returncode=0)
+    proof.subprocess.run = run
+    proof.observe_preparation(directory)
+    text = (directory / "worker-preparation.json").read_text()
+    records = json.loads(text)
+    rows = [row for record in records for row in record.get("processes", [])]
+    stacks = [record for record in records if record["event"] == "stack"]
+    print(json.dumps({"elapsed":clock,"sampleTimes":samples,"events":[record["event"] for record in records],
+                      "pids":sorted({row["pid"] for row in rows}),
+                      "roles":sorted({row["role"] for row in rows if "role" in row}),
+                      "resources":sorted({(row["pid"],row["state"],row["cpuPercent"],row["rssKiB"]) for row in rows}),
+                      "nodeHashes":sorted({row["sha256"] for row in rows if "sha256" in row}),
+                      "expectedHash":proof.hashlib.sha256(node.read_bytes()).hexdigest(),
+                      "secretsAbsent":"PRIVATE_SENTINEL" not in text,
+                      "stacks":[{key:value for key,value in record.items() if key != "stack"} | {"bytes":len(record.get("stack",""))} for record in stacks],
+                      "unrelatedArgsQueried":any(args[0] == "/bin/ps" and args[1:3] == ["-p","303"] for args in requested)}))
+`,
+        path.resolve("scripts/ios-personal-node-proof.py"),
+        mode,
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const observed = JSON.parse(result.stdout) as {
+      elapsed: number;
+      sampleTimes: number[];
+      pids: number[];
+      roles: string[];
+      resources: (string | number)[][];
+      nodeHashes: string[];
+      expectedHash: string;
+      secretsAbsent: boolean;
+      unrelatedArgsQueried: boolean;
+      events: string[];
+      stacks: { status: string; errorType?: string; truncated?: boolean; bytes: number }[];
+    };
+    expect(observed.secretsAbsent).toBe(true);
+    expect(observed.unrelatedArgsQueried).toBe(false);
+    expect(observed.elapsed).toBeLessThanOrEqual(300);
+    if (mode === "ps-unavailable") {
+      expect(observed.events).toContain("unavailable");
+      expect(observed.sampleTimes).toEqual([]);
+    } else {
+      expect(observed.pids).toEqual([101, 202]);
+      expect(observed.resources).toEqual([
+        [101, "S", 1, 1200],
+        [202, "R", 45, 1800],
+      ]);
+      if (mode !== "bad-version") {
+        expect(observed.roles).toEqual(["compiler", "preparation"]);
+        expect(observed.nodeHashes).toEqual([observed.expectedHash]);
+      }
+      expect(observed.sampleTimes).toEqual(
+        ["eof", "ended", "bad-version"].includes(mode) ? [] : [240, 280],
+      );
+      if (mode === "oversize") {
+        expect(observed.stacks.map((sample) => [sample.truncated, sample.bytes])).toEqual([
+          [true, 1024 * 1024],
+          [true, 1024 * 1024],
+        ]);
+      }
+      if (mode === "sample-timeout") {
+        expect(observed.stacks.map((sample) => sample.errorType)).toEqual([
+          "TimeoutExpired",
+          "TimeoutExpired",
+        ]);
+      }
+    }
+  });
+
+  it("joins the diagnostic process group, including an active observation command", () => {
+    const result = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        String.raw`
+import importlib.util, json, pathlib, subprocess, sys, tempfile, time
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+with tempfile.TemporaryDirectory() as scratch:
+    directory = pathlib.Path(scratch)
+    fixture = """
+import pathlib, signal, subprocess, sys
+child = None
+def stop(*_):
+    code = child.wait(timeout=1)
+    pathlib.Path(sys.argv[2]).write_text(str(code))
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+child = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"])
+pathlib.Path(sys.argv[1]).write_text("ready")
+while True: signal.pause()
+"""
+    observer = subprocess.Popen([sys.executable, "-c", fixture, str(directory/"ready"), str(directory/"joined")],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, bufsize=0)
+    try:
+        deadline = time.monotonic() + 2
+        while not (directory/"ready").exists():
+            assert observer.poll() is None and time.monotonic() < deadline
+            time.sleep(.01)
+        with (directory/"gateway.log").open("w") as log:
+            proof.stop_preparation_observer(observer, log)
+        print(json.dumps({"exit":observer.returncode,"childExit":int((directory/"joined").read_text()),
+                          "pipeClosed":observer.stdin.closed}))
+    finally:
+        if observer.poll() is None:
+            with (directory/"gateway.log").open("a") as log: proof.stop_preparation_observer(observer, log)
+`,
+        path.resolve("scripts/ios-personal-node-proof.py"),
+      ],
+      { encoding: "utf8", timeout: 8_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ exit: 0, childExit: -15, pipeClosed: true });
+  });
 });
