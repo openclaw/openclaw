@@ -19,14 +19,7 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-/**
- * Resolves the original global package install (npm first, then Bun) that forwards to
- * the serving managed release selected by `root`.
- *
- * Reads the serving release slot once and checks both global layouts against the
- * same forwarding launcher, so status and dry-run preview share one read-only
- * ownership lookup.
- */
+// The npm or Bun global package that forwards to the serving managed release.
 export async function resolveServingPackageFrontend(
   root: string,
   timeoutMs: number,
