@@ -281,6 +281,13 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   if (typeof entry.sendAttempts === "number" && Number.isFinite(entry.sendAttempts)) {
     item.sendAttempts = entry.sendAttempts;
   }
+  if (
+    item.sendState === "failed" &&
+    typeof entry.sendSubmittedAtMs === "number" &&
+    Number.isFinite(entry.sendSubmittedAtMs)
+  ) {
+    item.sendSubmittedAtMs = entry.sendSubmittedAtMs;
+  }
   for (const key of ["localCommandArgs", "localCommandName", "sessionKey"] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {

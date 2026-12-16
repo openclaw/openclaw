@@ -354,7 +354,7 @@ it.each([
     const { dir, sessionTarget } = fixture.session;
     const managedNativeTools = { default: ["Agent"] };
     const config: OpenClawConfig = {
-      agents: { defaults: { workspace: dir } },
+      agents: { defaults: { workspace: dir, modelProfile: "openclaw/gpt-5" } },
       session: { store: sessionTarget.storePath },
       plugins: workspaceOnly
         ? { enabled: false, entries: { anthropic: { config: { managedNativeTools } } } }
@@ -384,6 +384,7 @@ it.each([
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
+    expect(turn?.systemPrompt).toContain("<persona_latch>");
     expect(compaction?.systemPrompt).toBe(turn?.systemPrompt);
     expect(compaction?.argv).not.toContain("--append-system-prompt-file");
     expect(compaction?.argv.at(-1)).toBe("/compact");

@@ -724,6 +724,16 @@ Mutable file operands and commands that require explicit review (heredocs,
 strict inline eval, audit suppression) keep prompting per occurrence.
 Non-automation approvals are unchanged.
 
+When a login or interactive shell runs one plain command that names a local
+script, such as `bash -lc ./report.sh`, new prompts pin that script's bytes.
+Payloads with shell syntax (pipes, `&&`, redirects, substitutions) are not
+pinned and behave as before. Pinned prompts offer
+allow-once and deny only, so they cannot mint a new grant, and a script changed
+while the prompt is open is refused. Standing grants and exact-command Always
+allow rules saved for that form before it was pinned keep running without a
+prompt and without the file check. To require a fresh review, revoke the grant
+(see below) or remove the rule from the allowlist.
+
 ### Grant lifetime
 
 By default a grant lives **until revoked** — the same meaning Always allow
