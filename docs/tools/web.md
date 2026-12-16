@@ -252,7 +252,7 @@ send `/login <id>` from a private chat or Control UI session, or run
 ## Auto-detection
 
 If no `provider` is set, OpenClaw checks providers in this fixed order and uses
-the first one with a configured credential:
+the first one that is ready (its credential or endpoint is configured):
 
 API-backed providers first:
 
@@ -580,8 +580,9 @@ everywhere. If the model provider is unresolved, the tool stays hidden.
 ```
 
 `x_search` posts to `<baseUrl>/responses`, using `xSearch.baseUrl`, then
-`webSearch.baseUrl`, then `https://api.x.ai/v1`. `xSearch.cacheTtlMinutes: 0`
-bypasses the local result cache.
+`webSearch.baseUrl`, then `https://api.x.ai/v1`.
+`plugins.entries.xai.config.xSearch.cacheTtlMinutes` sets the local result
+cache; `0` bypasses it.
 
 ### x_search parameters
 

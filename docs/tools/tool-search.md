@@ -146,8 +146,8 @@ Use the **registered tool name**, which can differ from the MCP server's name.
 Tools from `mcp.servers` register as `<safe-server>__<safe-tool>`, so this
 server's `read_file` is `github__read_file`. Unsupported characters become `-`,
 names that do not start with a letter get an `mcp-` or `tool-` prefix, and long
-or colliding names are shortened or get a numeric suffix. `openclaw mcp probe
---json` previews names, but collision suffixes can differ at run time.
+or colliding names are shortened or get a numeric suffix. `openclaw mcp probe --json`
+previews names, but collision suffixes can differ at run time.
 
 Each selector must contain `source`, `name`, or both. Empty selectors, blank
 names, unsupported sources, and unknown fields are rejected.

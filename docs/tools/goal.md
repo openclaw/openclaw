@@ -20,8 +20,9 @@ another tool. A goal is not a reminder, cron job, or standing order.
 A scheduled automation in the same conversation can work on an active goal, but
 finishing the automation does not start a Goal turn. One-shot jobs can
 [rearm themselves](/automation/cron-jobs/payloads); to continue in chat, send a
-message or resume the Goal. After a Gateway restart, stored background command
-completions from an automation can start a Goal turn.
+message or resume the Goal. Background command completions from an automation
+do not start a Goal turn either, except stored completions replayed after a
+Gateway restart, which can.
 
 Goals are session state: they move with the session key, survive process
 restarts, and appear in `/goal`, the model-facing goal tools, and the TUI
@@ -227,7 +228,8 @@ spawned work sessions, but not hidden subagents.
 
 Codex worker Goals use the same Goal ID, history, budget, and continuation
 queue. Codex's own autonomous Goal engine stays disabled; `get_goal`,
-`create_goal`, and `update_goal` remain available under normal tool policy.
+`create_goal`, and `update_goal` remain available when native shell tools are
+enabled, under normal tool policy.
 
 The Control UI shows the goal as a pill above the composer: a status icon,
 status label (for example `Pursuing goal`), truncated objective, and elapsed

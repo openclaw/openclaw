@@ -288,12 +288,12 @@ the parent/requester agent.
 
 The child inherits the requester's effective tool-policy ceiling, except for an operator-configured [target delegation grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent). Session listing and addressing follow `tools.sessions.visibility`:
 
-| Value   | Scope                                                                        |
-| ------- | ---------------------------------------------------------------------------- |
-| `all`   | Default. Sessions across agents on the Gateway, for unsandboxed callers.     |
-| `agent` | Same agent only.                                                             |
-| `tree`  | Current session plus spawned children, including cross-agent owned children. |
-| `self`  | Current session only.                                                        |
+| Value   | Scope                                                                                                             |
+| ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `all`   | Default. Sessions across agents on the Gateway, for unsandboxed callers.                                          |
+| `agent` | Same agent only.                                                                                                  |
+| `tree`  | Current session plus spawned children, including cross-agent owned children. Main keeps its same-agent exception. |
+| `self`  | Current session only.                                                                                             |
 
 Cross-agent access is on by default and governed by `tools.agentToAgent`: use `allow` to restrict agent pairs or `enabled: false` to block it (requester-owned children stay reachable under `tree` or `all`). Sandbox spawned-only limits still apply. See [Session tools](/concepts/session-tool#visibility) and [Managed worktrees](/concepts/managed-worktrees).
 

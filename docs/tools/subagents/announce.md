@@ -28,7 +28,9 @@ Children spawned with `cleanup: "delete"` wait for the whole child session to go
 idle. A completion for a busy requester waits until the requester can accept it,
 without another user message; an idle requester gets a fresh turn. A completion
 steered into the requester's active run counts as delivered once the steer
-commits.
+commits. While a completion waits, its delivery record shows
+`requesterDelivery.state: "waiting"` (with `blockingRunId` when another requester
+turn holds the mailbox), then `"consumed"` once the requester commits it.
 
 A requester completion turn writes the child results to the requester transcript
 before calling the model, so a result is never delivered twice, even if the turn
