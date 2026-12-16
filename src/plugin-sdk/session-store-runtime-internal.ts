@@ -10,6 +10,7 @@ import {
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -40,6 +41,10 @@ export async function getSessionEntryAsync(
     if (!route || route !== sessionThreadTitleRoute(result)) {
       if (result.displayName === result.topicName) {
         delete result.displayName;
+      }
+      const origin = sessionDeliveryOrigin(result);
+      if (origin?.label === result.topicName) {
+        delete origin.label;
       }
       delete result.topicName;
       delete result.topicNameSource;
