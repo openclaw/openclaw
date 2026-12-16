@@ -22,8 +22,6 @@ function resolveTopicControl(msg: Message) {
   return undefined;
 }
 
-export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
-
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
@@ -35,13 +33,14 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const recordCreation = (
     creation: NonNullable<Message["forum_topic_created"]>,
     creatorUserId?: number,
+    quoted = false,
   ) =>
     recordTopicCreation(
       chatId,
       threadId,
       {
         name: creation.name,
-        implicitName: creation.is_name_implicit === true,
+        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "explicit",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
@@ -62,7 +61,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.message_id === threadId ? reply.from?.id : undefined;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
-      await recordCreation(replyCreated, creator);
+      await recordCreation(replyCreated, creator, msg.chat.type === "private");
       topic = undefined;
     }
   }
@@ -79,17 +78,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
 
   topic ??= await getTopicMetadata(chatId, threadId, scope, params.observedBy);
-  const nameSource: TelegramTopicNameSource | undefined =
-    topic?.implicitName === undefined
-      ? historicalImplicit
-        ? "quoted"
-        : undefined
-      : topic.implicitName
-        ? "automatic"
-        : "explicit";
   return {
     topicName: topic?.name,
-    nameSource,
+    nameSource: topic?.nameSource ?? (historicalImplicit ? ("quoted" as const) : undefined),
     creatorUserId: topic?.creatorUserId,
   };
 }

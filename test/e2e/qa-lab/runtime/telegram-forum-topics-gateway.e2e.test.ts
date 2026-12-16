@@ -78,7 +78,10 @@ test("a Telegram topic keeps its address through operator actions and a General 
         expect(await list()).toMatchObject({ conversations: [{ thread: { closed: false } }] });
         await expect(act("thread-hide", topic)).rejects.toThrow(/General/);
         await act("thread-hide", { to: `${to}:topic:1` });
-        await act("thread-unhide", { to: `${to}:topic:1` });
+        expect(await act("thread-unhide", { to: `${to}:topic:1` })).toMatchObject({
+          closed: true,
+          hidden: false,
+        });
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")

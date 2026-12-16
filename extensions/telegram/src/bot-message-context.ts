@@ -42,10 +42,7 @@ import {
 import { enforceTelegramDmAccess } from "./dm-access.js";
 import { getTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
-import {
-  resolveTelegramForumTopicMetadata,
-  type TelegramTopicNameSource,
-} from "./forum-topic-metadata.js";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
 import {
@@ -56,7 +53,10 @@ import {
   resolveTelegramReactionVariant,
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
-import { resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  resolveTelegramTopicNameCacheScope,
+  type TelegramTopicNameSource,
+} from "./topic-name-cache.js";
 
 export type {
   BuildTelegramMessageContextParams,
@@ -446,7 +446,7 @@ export const buildTelegramMessageContext = async ({
     groupRequireMention,
     dmAllowFrom: dmAllow.allowFrom,
     topicName,
-    topicNameSource: topicNameSource === "quoted" ? undefined : topicNameSource,
+    topicNameSource,
     sessionRuntime,
   });
   if (options?.cancelledQueuedCount) {

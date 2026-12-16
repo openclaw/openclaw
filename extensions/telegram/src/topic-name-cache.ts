@@ -15,9 +15,11 @@ const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
 const TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheState");
 const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
+export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
+
 type TopicEntry = {
   name?: string;
-  implicitName?: boolean;
+  nameSource?: TelegramTopicNameSource;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -169,10 +171,13 @@ export async function updateTopicMetadata(
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
+  // A historical creation can fill a gap. Only a live event can supersede that hint.
+  const applyTitle =
+    patch.name !== undefined &&
+    (source !== "creation" ||
+      existing?.name === undefined ||
+      (existing.nameSource === "quoted" && patch.nameSource !== "quoted"));
   const changes = {
-    ...(patch.name !== undefined && (source !== "creation" || existing?.name === undefined)
-      ? { name: patch.name, implicitName: patch.implicitName ?? false }
-      : {}),
     ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
     ...(patch.iconCustomEmojiId !== undefined
       ? { iconCustomEmojiId: patch.iconCustomEmojiId }
@@ -184,6 +189,7 @@ export async function updateTopicMetadata(
   const merged: TopicEntry = {
     ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
     ...(observedBy ? { observedBy: { ...existing?.observedBy, [observedBy]: Date.now() } } : {}),
+    ...(applyTitle ? { name: patch.name, nameSource: patch.nameSource ?? "explicit" } : {}),
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {
@@ -253,7 +259,7 @@ export const topicControlMetadata = {
   "thread-close": { closed: true },
   "thread-reopen": { closed: false, hidden: false },
   "thread-hide": { closed: true, hidden: true },
-  "thread-unhide": { hidden: false },
+  "thread-unhide": { closed: true, hidden: false },
 } as const satisfies Record<TelegramThreadControl, Partial<Pick<TopicEntry, "closed" | "hidden">>>;
 
 export async function recordTopicCreation(
