@@ -241,6 +241,7 @@ describe("Doctor worker placement execution mode migration", () => {
       warnings: [
         "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
       ],
+      warningDisposition: "recoverable",
     });
     expect(modes()).toEqual({ unrelated: "remote-exec" });
     expect(
@@ -281,6 +282,7 @@ describe("Doctor worker placement execution mode migration", () => {
       warnings: [
         "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
       ],
+      warningDisposition: "recoverable",
     });
   });
 

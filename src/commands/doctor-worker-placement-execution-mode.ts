@@ -99,7 +99,11 @@ export async function migrateWorkerPlacementExecutionMode(
 ): Promise<MigrationMessages> {
   const inspected = await inspectRows(env);
   if (inspected.work === 0) {
-    return { changes: [], warnings: malformedWarnings(inspected.malformed) };
+    return {
+      changes: [],
+      warnings: malformedWarnings(inspected.malformed),
+      warningDisposition: "recoverable",
+    };
   }
   const rewritten = runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -162,5 +166,6 @@ export async function migrateWorkerPlacementExecutionMode(
         : []),
     ],
     warnings: malformedWarnings(inspected.malformed),
+    warningDisposition: "recoverable",
   };
 }
