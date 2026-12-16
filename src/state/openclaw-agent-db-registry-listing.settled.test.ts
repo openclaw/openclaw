@@ -122,11 +122,11 @@ it("reuses registry admission across writes and unrelated pending migrations", (
   expect(() => read()).toThrow("unsupported agent database registry schema");
 });
 
-it("refuses a pending migration that changes agent database registry paths", () => {
+it.each([2, 8])("refuses a pending migration that changes the v%i registry", (version) => {
   const options = createRegistry();
   const { db } = openOpenClawStateDatabase(options);
-  db.exec(`PRAGMA user_version = 8;
-    UPDATE schema_meta SET schema_version = 8;
+  db.exec(`PRAGMA user_version = ${version};
+    UPDATE schema_meta SET schema_version = ${version};
     DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion';`);
   expect(() => runRead(db, () => readRegistryRows(db, options.path, false))).toThrow(
     "legacy agent database registry schema",
