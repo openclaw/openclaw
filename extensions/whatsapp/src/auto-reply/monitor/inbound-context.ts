@@ -83,6 +83,7 @@ export function groupHistoryScope(
         ? target
         : undefined;
   const originalCaption = replyTarget?.body;
+  const initialHistoryCaption = readCaption()?.body;
   return {
     owner: id,
     key: scope,
@@ -93,7 +94,11 @@ export function groupHistoryScope(
             entry: entries[targetIndex],
             readNewerCaption() {
               const caption = readCaption();
-              if (caption?.omission) {
+              if (
+                caption?.omission ||
+                (caption?.body === initialHistoryCaption &&
+                  originalCaption !== "[quoted message unavailable]")
+              ) {
                 return undefined;
               }
               const body = caption ? formatReplyCaption(caption.body, replyTarget?.media) : "";
