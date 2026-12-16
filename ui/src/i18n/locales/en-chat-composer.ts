@@ -206,7 +206,7 @@ const catalog = {
       memoryOnlyChanged:
         "This message changed or is being edited. It hasn’t been discarded. Review it again before refreshing.",
       memoryOnlyUnavailable:
-        "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
+        "Couldn’t open the pending input. It’s saved in this tab. Choose Reload to try again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
@@ -401,7 +401,7 @@ const catalog = {
       discard: "Discard this draft and refresh",
       keep: "Keep in this tab",
       unavailable:
-        "The private draft could not be opened. It remains in this tab; try Review private draft again.",
+        "The private draft could not be opened. It remains in this tab; choose Reload to try again.",
     },
     progressLabels: {
       shelling: "Shelling",

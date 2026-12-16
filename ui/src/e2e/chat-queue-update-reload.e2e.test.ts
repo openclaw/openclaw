@@ -20,7 +20,7 @@ const suite = createControlUiE2eSuite({
 const activePane = "openclaw-chat-pane.chat-pane-cache__pane--active";
 const composerSelector = ".agent-chat__composer-combobox textarea";
 const retiredRecoveryAssets =
-  /\/assets\/(?:toast-view|toast-notice|private-composer-recovery-content|modal-dialog)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
+  /\/assets\/(?:toast-view|toast-notice|private-composer-recovery-content|modal-dialog|route-controls-runtime)-[^/]+\.(?:js|css)(?:\?.*)?$/u;
 
 async function installQueueGateway(page: Page, names = ["original", "second"]) {
   await page.clock.install();
