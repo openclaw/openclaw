@@ -187,19 +187,14 @@ export async function writeRuntimePostBuildScaffold(tmp: string): Promise<void> 
   };
   await writeProjectFiles(tmp, files);
   writeUpdateCompatibilityBuildFixture(tmp);
-  writeUpdateCompatibilityChunks({
+  const compatibilityPaths = writeUpdateCompatibilityChunks({
     distDir: path.join(tmp, "dist"),
     sourceDir: tmp,
     inventory: previousReleaseInventory,
   });
   await touchProjectFiles(
     tmp,
-    [
-      ...Object.keys(files),
-      ...previousReleaseInventory.releases.flatMap((release) =>
-        release.chunks.map((chunk) => `dist/${chunk.path}`),
-      ),
-    ],
+    [...Object.keys(files), ...compatibilityPaths.map((relativePath) => `dist/${relativePath}`)],
     BUILD_TIME,
   );
 }

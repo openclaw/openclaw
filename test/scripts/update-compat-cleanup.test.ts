@@ -111,7 +111,7 @@ it("omits status-only facades while preserving shared update exports and native 
   };
   const { update } = await load("entry.mjs");
   fs.unlinkSync(file(sharedPath));
-  write(statusPath, UPDATE_COMPATIBILITY_CHUNK_HEADER + "\n" + "export {};" + "\n");
+  write(statusPath, UPDATE_COMPATIBILITY_CHUNK_HEADER + "\nexport {};\n");
   write("current.mjs", statusCode + "\n" + sharedCode + "\n");
   expect(listUpdateCompatibilityChunkPaths(inventory)).toEqual([sharedPath]);
   writeUpdateCompatibilityChunks({ distDir: files.file("dist"), sourceDir: root, inventory });
