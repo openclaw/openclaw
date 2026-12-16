@@ -69,6 +69,8 @@ export type QueuedGroupHistory = Pick<
   ownBlock?: string;
   replyTarget?: {
     entry: HistoryEntry;
+    retainedEntry?: HistoryEntry;
+    snapshot?: () => GroupHistorySnapshot["replyTarget"];
     original: string;
     renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
   };

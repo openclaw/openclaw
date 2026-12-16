@@ -527,12 +527,15 @@ export function buildInboundUserContext(
       replyToSender &&
       replyToId &&
       target &&
-      (target.entry.messageId === replyToId ||
+      (target.retainedEntry?.messageId === replyToId ||
+        target.entry.messageId === replyToId ||
         pending?.parts?.(target.entry)?.some((part) => part.id === replyToId)) &&
       !metadata.is_quote
     ) {
       replyTarget = {
         entry: target.entry,
+        retainedEntry: target.retainedEntry,
+        snapshot: target.snapshot,
         original,
         renderEdit() {
           const edited = target.readNewerCaption();
@@ -728,6 +731,10 @@ export function buildInboundUserContext(
       }
       hasHistory = true;
     }
+  }
+
+  if (pendingGroupHistory?.retainQueuedRows && replyTarget?.retainedEntry) {
+    pendingGroupHistory.replyTarget = replyTarget;
   }
 
   const activeGoalContext = formatActiveGoalContext(sessionEntry);

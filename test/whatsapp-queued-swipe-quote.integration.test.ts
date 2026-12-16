@@ -44,12 +44,14 @@ import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js"
 
 it.each([
   "standalone",
+  "late-mentioned-edit",
   "first-part",
   "last-part",
   "contact-without-preview",
   "contact-last-without-preview",
   "newer-native-preview",
 ] as const)("keeps queued WhatsApp quote context current (%s)", async (kind) => {
+  const multipleQuestions = kind === "standalone" || kind === "late-mentioned-edit";
   const isLastContact = kind === "contact-last-without-preview";
   const isContact = kind === "contact-without-preview" || isLastContact;
   const nativePreviewIsNewer = kind === "newer-native-preview";
@@ -164,10 +166,15 @@ it.each([
         },
       };
       await handler(question);
+      if (multipleQuestions) {
+        const secondQuestion = inbound("ask-again", "@123 Confirm the delivery day?", "222");
+        secondQuestion.quote = question.quote;
+        await handler(secondQuestion);
+      }
       if (!isContact && !nativePreviewIsNewer) {
         await handler(edit);
       }
-      expect(queued).toHaveLength(1);
+      expect(queued).toHaveLength(multipleQuestions ? 2 : 1);
       const run = queued[0]!;
       const prompt = buildCurrentInboundPrompt({
         context: consumePendingGroupHistory(run),
@@ -184,6 +191,26 @@ it.each([
       } else {
         expect(prompt).not.toContain("Thursday");
         expect(prompt.match(/Friday/g)).toHaveLength(1);
+      }
+      if (multipleQuestions) {
+        if (kind === "late-mentioned-edit") {
+          const lateEdit = inbound("note", "@123 Delivery is Saturday", "111");
+          lateEdit.event.revision = "edit";
+          lateEdit.wasMentioned = true;
+          await handler(lateEdit);
+          expect(queued).toHaveLength(2);
+        }
+        const second = queued[1]!;
+        const secondPrompt = buildCurrentInboundPrompt({
+          context: consumePendingGroupHistory(second),
+          prompt: second.prompt,
+        });
+        expect(secondPrompt).toContain("Confirm the delivery day?");
+        expect(secondPrompt).toContain('"message_id":"note","sender_label":"Alice"');
+        expect(secondPrompt).not.toContain("Thursday");
+        expect(
+          secondPrompt.match(kind === "late-mentioned-edit" ? /Saturday/g : /Friday/g),
+        ).toHaveLength(1);
       }
       if (isLastContact) {
         expect(prompt).toMatch(/#note[^\n]*Dock 7[^\n]*Dispatch Desk/);
