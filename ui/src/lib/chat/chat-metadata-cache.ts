@@ -12,7 +12,7 @@ import {
 } from "../model-catalog-cache.ts";
 import { readSessionChangedEvent } from "../sessions/reconcile.ts";
 import type { UiSessionDefaultsHost } from "../sessions/session-key.ts";
-import { invalidateSessionSlashCommands } from "./slash-command-catalog.ts";
+import { clearSlashCommandCache, invalidateSessionSlashCommands } from "./slash-command-catalog.ts";
 
 export type ChatMetadataResult = CommandsListResult & {
   revision?: string;
@@ -106,6 +106,9 @@ export function invalidateChatMetadataStore(
     refreshSessionFacts,
   }: Pick<ChatMetadataInvalidation, "commandsChanged" | "refreshSessionFacts"> = {},
 ): void {
+  if (commandsChanged) {
+    clearSlashCommandCache(client, scope, sessionDefaults);
+  }
   let matchesCatalog: ChatMetadataInvalidation["matchesCatalog"];
   if (catalogInvalidation === "clear") {
     clearModelCatalogCache(client, { requireSnapshot: true });

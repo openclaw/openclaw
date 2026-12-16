@@ -134,9 +134,33 @@ function resetSlashCommands(): void {
   replaceSlashCommands(buildFallbackSlashCommands());
 }
 
-export function clearSlashCommandCache(client: GatewayBrowserClient): void {
-  remoteSlashCommandCache.delete(client);
-  if (activeOwner?.client === client) {
+export function clearSlashCommandCache(
+  client: GatewayBrowserClient,
+  scope?: Pick<RemoteSlashCommandScope, "agentId" | "sessionKey">,
+  defaults: UiSessionDefaultsHost = { hello: client.hello },
+): void {
+  const [agentId, sessionKey] = JSON.parse(sessionCacheKey(scope ?? {}, defaults)) as [
+    string | null,
+    string | null,
+  ];
+  const matchesScope = (key: string) => {
+    const [cachedAgentId, cachedSessionKey] = JSON.parse(key) as [string | null, string | null];
+    return (
+      (agentId === null || cachedAgentId === agentId) &&
+      (sessionKey === null || cachedSessionKey === sessionKey)
+    );
+  };
+  if (agentId === null && sessionKey === null) {
+    remoteSlashCommandCache.delete(client);
+  } else {
+    const cache = remoteSlashCommandCache.get(client);
+    for (const key of cache?.keys() ?? []) {
+      if (matchesScope(key)) {
+        cache?.delete(key);
+      }
+    }
+  }
+  if (activeOwner?.client === client && matchesScope(activeOwner.scope)) {
     resetSlashCommands();
   }
 }
