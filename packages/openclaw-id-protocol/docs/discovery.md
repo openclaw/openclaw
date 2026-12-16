@@ -160,7 +160,7 @@ publications, mailbox reads and sends, registration, a repeated unlink) is refus
 `unlinked` (410) carrying `unlink`, the stored ClawUnlink. The claw leaves every `listClaws`
 result. A Gateway that sent the unlink before (a pending unlink) treats `unlinked` as done.
 
-The v1 route accepts only the machine signature above. The [v2 lost-host proposal](v2-proposal.md#unlink-a-lost-host)
+The v1 route accepts only the machine signature above. The [v2 account Unlink proposal](v2-proposal.md#account-unlink)
 requires separate account verification, explicit confirmation and proof from the external
 owner. It does not add another signer to this route.
 
@@ -314,7 +314,7 @@ A descriptor publish refused with `stale_binding`, or with `conflict` for a diff
 the same binding_seq, carries `binding`: the ServerBinding Discovery publishes. Only a caller
 whose binding verified under the claw's root and who signs with its K_gw gets this far. The
 Gateway verifies it under the root: naming other keys, this machine is `binding_superseded`
-(restored from an older backup, or someone with the kit moved the claw); not verifying, it is
+(restored from an older backup, or superseded by a v1 re-bind); not verifying, it is
 an integrity error.
 
 ## Open questions
