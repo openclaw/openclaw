@@ -4,10 +4,7 @@ import type { OpenClawStateDatabaseSchemaMigration } from "openclaw/plugin-sdk/d
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import {
-  asOptionalRecord,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveVoiceCallStorePath } from "./src/store-path.js";
 import { stateMigrations as retiredStateMigrations } from "./state-retention-api.js";
 
@@ -29,10 +26,9 @@ function speakerRepair(provider: string, record: Record<string, unknown>) {
     return undefined;
   }
   const field = byId ? "speakerVoiceId" : "speakerVoice";
-  const current = record[field];
-  const value = normalizeOptionalString(current)
-    ? current
-    : normalizeOptionalString(byId ? record.voiceId : record.voice);
+  // Doctor restores environment references by comparing the exact resolved value.
+  const value =
+    readNonBlankString(record[field]) ?? readNonBlankString(byId ? record.voiceId : record.voice);
   return value ? { [field]: value } : undefined;
 }
 
@@ -41,11 +37,14 @@ function legacySpeakerSettings(value: unknown, root: unknown) {
   if (!config) {
     return [];
   }
-  const seen = new Set<string>();
+  // All numbers inherit the global and default speakers, but never another number's.
+  const shared = new Set<string>();
   const layered = new Set<string>();
   const candidates = [];
   const numbers = asOptionalRecord(config.numbers);
   for (const scope of [root, config, ...Object.values(numbers ?? {})]) {
+    const seen = new Set<string>();
+    const collisions = new Set<string>();
     const tts = asOptionalRecord(asOptionalRecord(scope)?.tts);
     for (const [id, settings] of Object.entries(asOptionalRecord(tts?.providers) ?? {})) {
       const record = asOptionalRecord(settings);
@@ -54,18 +53,26 @@ function legacySpeakerSettings(value: unknown, root: unknown) {
       }
       const name = id.trim().toLowerCase();
       const provider = name === "edge" ? "microsoft" : name;
-      if (seen.has(provider)) {
+      if (shared.has(provider)) {
         layered.add(provider);
+      }
+      if (scope === root || scope === config) {
+        shared.add(provider);
+      } else if (seen.has(provider)) {
+        collisions.add(provider);
       }
       seen.add(provider);
       if (scope !== root && SPEAKER_ALIASES.some((key) => typeof record[key] === "string")) {
-        candidates.push({ provider, record });
+        candidates.push({ provider, record, collisions });
       }
     }
   }
-  return candidates.map(({ provider, record }) => ({
+  return candidates.map(({ provider, record, collisions }) => ({
     record,
-    repair: layered.has(provider) ? undefined : speakerRepair(provider, record),
+    repair:
+      layered.has(provider) || collisions.has(provider)
+        ? undefined
+        : speakerRepair(provider, record),
   }));
 }
 

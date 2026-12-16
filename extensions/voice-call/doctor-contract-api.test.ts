@@ -39,7 +39,7 @@ function pluginConfig(config: Record<string, unknown>, id = "voice-call") {
 
 describe("Voice Call speaker migration", () => {
   it.each([
-    ["openai", { voice: "coral" }, { speakerVoice: "coral" }],
+    ["openai", { voice: " coral " }, { speakerVoice: " coral " }],
     ["microsoft", { voice: "new", rate: "+4%" }, { speakerVoice: "new", rate: "+4%" }],
     ["edge", { voice: "other" }, { speakerVoice: "other" }],
     ["elevenlabs", { voiceId: "id" }, { speakerVoiceId: "id" }],
@@ -94,6 +94,39 @@ describe("Voice Call speaker migration", () => {
       ]);
       expect(normalizeCompatibilityConfig({ cfg })).toEqual({ config: original, changes: [] });
     }
+  });
+
+  it("repairs sibling speakers independently and keeps provider collisions local", () => {
+    const route = (openai: Record<string, string>, extra = {}) => ({
+      tts: { provider: "openai", providers: { openai, ...extra } },
+    });
+    const conflict = { edge: { voice: "a" }, microsoft: { voice: "b" } };
+    const input = {
+      numbers: {
+        "+12": route({ voice: "coral" }, conflict),
+        "+13": route({ voice: "marin" }, { microsoft: { voice: "other" } }),
+      },
+    };
+    const { config } = normalizeCompatibilityConfig({ cfg: pluginConfig(input) });
+    expect(config).toEqual(
+      pluginConfig({
+        numbers: {
+          "+12": route({ speakerVoice: "coral" }, conflict),
+          "+13": route({ speakerVoice: "marin" }, { microsoft: { speakerVoice: "other" } }),
+        },
+      }),
+    );
+    const saved = config.plugins?.entries?.["voice-call"]?.config;
+    const defaults = normalizeVoiceCallConfig(saved);
+    for (const [number, voice] of Object.entries({ "+12": "coral", "+13": "marin" })) {
+      expect(
+        resolvePreferredTtsVoice(resolveVoiceCallEffectiveConfig(defaults, number).config),
+      ).toBe(voice);
+    }
+    const matches = legacyConfigRules.filter((rule) => rule.match(saved, config));
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches.every((rule) => rule.reviewOnly)).toBe(true);
+    expect(normalizeCompatibilityConfig({ cfg: config })).toEqual({ config, changes: [] });
   });
 
   it("keeps a number's inherited voice when only the route uses an alias", () => {

@@ -209,57 +209,70 @@ it.each([
   { repair: true, enabled: false },
   { repair: undefined, enabled: true },
 ])("preserves Voice Call speakers on upgrade (repair=$repair)", ({ repair, enabled }) =>
-  withMigrationHome(async (home) => {
-    const apiKey = { source: "env", provider: "default", id: "VOICE_CALL_MIGRATION_TEST_KEY" };
-    const config = {
-      provider: "mock",
-      tts: {
-        provider: "openai",
-        providers: {
-          openai: { apiKey, voice: "coral" },
-          elevenlabs: { voice: "first", voiceId: "second" },
-        },
-      },
-      numbers: {
-        "+12": {
-          tts: { provider: "microsoft", providers: { microsoft: { voice: "en-US-AvaNeural" } } },
-        },
-      },
-    };
-    const { configPath, original } = await writeFixture(home, {
-      gateway: { mode: "local" },
-      plugins: { allow: ["voice-call"], entries: { "voice-call": { enabled, config } } },
-    });
-    expect((await readConfigFileSnapshot()).valid).toBe(true);
-    await runDoctor(configPath, repair);
-    const saved = await readConfigFileSnapshot();
-    expect(saved.valid).toBe(true);
-    expect(saved.sourceConfig.plugins?.entries?.["voice-call"]).toEqual({
-      enabled,
-      config: {
+  withMigrationHome(
+    async (home) => {
+      const voice = "${VOICE_CALL_TEST_VOICE}";
+      const apiKey = { source: "env", provider: "default", id: "VOICE_CALL_MIGRATION_TEST_KEY" };
+      const config = {
         provider: "mock",
         tts: {
           provider: "openai",
           providers: {
-            openai: { apiKey, speakerVoice: "coral" },
+            openai: { apiKey, voice },
             elevenlabs: { voice: "first", voiceId: "second" },
           },
         },
         numbers: {
           "+12": {
-            tts: {
-              provider: "microsoft",
-              providers: { microsoft: { speakerVoice: "en-US-AvaNeural" } },
+            tts: { provider: "microsoft", providers: { microsoft: { voice: "en-US-AvaNeural" } } },
+          },
+        },
+      };
+      const { configPath, original } = await writeFixture(home, {
+        gateway: { mode: "local" },
+        plugins: { allow: ["voice-call"], entries: { "voice-call": { enabled, config } } },
+      });
+      expect((await readConfigFileSnapshot()).valid).toBe(true);
+      await runDoctor(configPath, repair);
+      const saved = await readConfigFileSnapshot();
+      expect(saved.valid).toBe(true);
+      expect(saved.parsed).toMatchObject({
+        plugins: {
+          entries: {
+            "voice-call": { config: { tts: { providers: { openai: { speakerVoice: voice } } } } },
+          },
+        },
+      });
+      expect(saved.raw).toContain(voice);
+      expect(saved.raw).not.toContain("coral");
+      expect(saved.sourceConfig.plugins?.entries?.["voice-call"]).toEqual({
+        enabled,
+        config: {
+          provider: "mock",
+          tts: {
+            provider: "openai",
+            providers: {
+              openai: { apiKey, speakerVoice: " coral " },
+              elevenlabs: { voice: "first", voiceId: "second" },
+            },
+          },
+          numbers: {
+            "+12": {
+              tts: {
+                provider: "microsoft",
+                providers: { microsoft: { speakerVoice: "en-US-AvaNeural" } },
+              },
             },
           },
         },
-      },
-    });
-    expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
-    await runDoctor(configPath, repair);
-    expect((await readConfigFileSnapshot()).raw).toBe(saved.raw);
-    expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
-  }, voiceCallMigrationEnv()),
+      });
+      expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+      await runDoctor(configPath, repair);
+      expect((await readConfigFileSnapshot()).raw).toBe(saved.raw);
+      expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+    },
+    { ...voiceCallMigrationEnv(), VOICE_CALL_TEST_VOICE: " coral " },
+  ),
 );
 
 it("backs up and persists inherited Talk SecretRefs for an unmarked published updater", () =>
