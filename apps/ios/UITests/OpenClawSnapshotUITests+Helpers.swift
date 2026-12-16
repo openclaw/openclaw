@@ -301,7 +301,9 @@ extension OpenClawSnapshotUITests {
 
         let destination = app.buttons.matching(NSPredicate(
             format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
-            name, name, "\(name),")).firstMatch
+            name,
+            name,
+            "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()
