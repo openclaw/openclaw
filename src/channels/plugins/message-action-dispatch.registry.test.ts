@@ -94,6 +94,23 @@ describe("agent-authored controls", () => {
       buttons("::::pick:a"),
     ]);
   });
+
+  it("sanitizes thread-reply captions on direct plugin dispatch without mutating caller params", async () => {
+    const { dispatch, handleRootAction } = scopedReader(false);
+    const citation = {
+      to: "recipient",
+      caption: "v2026.5.20 note \ue200cite\ue202turn2view0\ue201",
+    };
+    const toolOnly = { to: "recipient", caption: '[tool:read] {"path":"sample.txt"}' };
+    await dispatch({ action: "thread-reply", params: citation });
+    await dispatch({ action: "thread-reply", params: toolOnly });
+    expect(handleRootAction.mock.calls.map(([ctx]) => ctx.params.caption)).toEqual([
+      "v2026.5.20 note",
+      "",
+    ]);
+    expect(citation.caption).toContain("turn2view0");
+    expect(toolOnly.caption).toContain("[tool:read]");
+  });
 });
 
 describe("message action registration ownership", () => {
