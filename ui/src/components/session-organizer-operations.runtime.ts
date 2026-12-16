@@ -479,7 +479,11 @@ export async function createChildSession(
       ? {
           fork: true,
           ...(options.backgroundRunId
-            ? { forkFrom: "last-completed" as const, backgroundRunId: options.backgroundRunId }
+            ? {
+                forkFrom: "last-completed" as const,
+                backgroundRunId: options.backgroundRunId,
+                ...(session.label.trim() ? { displayName: session.label.trim() } : {}),
+              }
             : (session.gatewayHasActiveRun ?? session.hasActiveRun)
               ? { forkFrom: "last-completed" as const }
               : {}),

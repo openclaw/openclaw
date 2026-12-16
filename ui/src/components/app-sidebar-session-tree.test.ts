@@ -47,6 +47,34 @@ function project(
   });
 }
 
+it("keeps a workflow continuation in the same place without changing ordinary forks", () => {
+  const source = makeRow("agent:main:dashboard:running", {
+    sessionId: "source",
+    parentSessionKey: homeKey,
+    hasActiveRun: true,
+    label: "Inventory",
+  });
+  const copy = makeRow(conversationKey, {
+    label: "Inventory",
+    parentSessionKey: source.key,
+    forkSource: { sessionKey: source.key, sessionId: "source" },
+    workflowContinuation: true,
+  });
+  const home = makeRow(homeKey);
+  const tree = project([home, source, copy]);
+  expect(tree[0]?.children).toMatchObject([
+    {
+      key: conversationKey,
+      active: true,
+      label: "Inventory",
+      children: [{ key: source.key, hasActiveRun: true }],
+    },
+  ]);
+  expect(
+    project([home, source, { ...copy, workflowContinuation: undefined }])[0]?.children,
+  ).toMatchObject([{ key: source.key, children: [{ key: conversationKey }] }]);
+});
+
 it("reattaches a persistent session through hidden runs and reveals its visible ancestor", () => {
   const parent = makeRow(homeKey, { childSessions: [workerKey] });
   const run = makeRow(workerKey, {

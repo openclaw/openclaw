@@ -711,7 +711,6 @@ export function prepareProjectedSessionPresentation(
     const destination =
       parent &&
       route &&
-      (route.endedAt === undefined || hasOutstandingWorkflowResult(route)) &&
       isSameSessionOccurrence(
         { sessionId: route.sourceId },
         { sessionId: parent.entry.sessionId },
@@ -720,19 +719,20 @@ export function prepareProjectedSessionPresentation(
       isSameSessionOccurrence(route, record.entry)
         ? route
         : undefined;
-    const movedRunId =
+    const workflowContinuation = Boolean(
       destination &&
-      destination.endedAt === undefined &&
       parent &&
-      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
-        ? destination.runId
-        : undefined;
+      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath),
+    );
+    const movedRunId =
+      workflowContinuation && destination?.endedAt === undefined ? destination?.runId : undefined;
     const unavailable =
       Boolean(record.entry.$workflowResultUnavailable) || hasOutstandingWorkflowResult(destination);
     recipientFacts[12] = movedRunId;
     recipientFacts[13] = backgroundRunId;
     recipientFacts[14] = unavailable;
-    recipientFacts.length = 15;
+    recipientFacts[15] = workflowContinuation;
+    recipientFacts.length = 16;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -758,6 +758,9 @@ export function prepareProjectedSessionPresentation(
     });
     if (backgroundRunId) {
       row.backgroundRunId = backgroundRunId;
+    }
+    if (workflowContinuation) {
+      row.workflowContinuation = true;
     }
     if (movedRunId) {
       row.movedRunId = movedRunId;

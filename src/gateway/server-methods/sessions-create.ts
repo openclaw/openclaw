@@ -766,7 +766,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ? {
           ...created.entry,
           forkedFromParent: true as const,
-          ...(attachedRunId ? { movedRunId: attachedRunId } : {}),
+          ...(attachedRunId
+            ? { movedRunId: attachedRunId, workflowContinuation: true as const }
+            : {}),
         }
       : created.entry;
     const freshSession = !created.resetExisting;

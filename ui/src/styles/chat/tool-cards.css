@@ -926,6 +926,28 @@
   }
 }
 
+[data-workflow-run] > summary {
+  list-style: none;
+  cursor: var(--cursor-action);
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  & svg:first-child {
+    color: var(--accent);
+  }
+}
+
+[data-workflow-run][open] > summary svg:last-child {
+  transform: rotate(90deg);
+}
+
 .chat-activity-group--movable {
   grid-template-columns: minmax(0, max-content) auto;
   justify-content: start;

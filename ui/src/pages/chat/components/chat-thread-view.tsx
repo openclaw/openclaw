@@ -15,6 +15,7 @@ import {
   markdownSessionLinkFromKeyboardEvent,
 } from "../../../components/markdown-session-links.ts";
 import { handleMarkdownTableInteraction } from "../../../components/markdown-tables.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { LoadingState } from "../../../components/solid/loading-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { TemplateReference } from "../../../components/template-reference-surface.tsx";
@@ -587,7 +588,12 @@ function ChatThreadContent(
           {contents()}
           <Show when={input.props.backgroundWorkflow}>
             {(workflow) => (
-              <div class="chat-thread-inner" data-workflow-run={workflow().runId}>
+              <details class="chat-thread-inner" data-workflow-run={workflow().runId}>
+                <summary class="chat-inline-disclosure chat-turn-recap">
+                  <Icon name="workingClaw" />
+                  {t("chat.workflowRunning")}
+                  <Icon name="chevronRight" />
+                </summary>
                 <Show when={input.props.showToolCalls}>
                   <ActivityGroup
                     presentation="standalone"
@@ -615,13 +621,25 @@ function ChatThreadContent(
                         }}
                         options={{ outputTokens: workflow().outputTokens }}
                       />
+                      <button
+                        type="button"
+                        class="chat-inline-disclosure"
+                        onClick={() =>
+                          input.props.onOpenSessionLink?.({
+                            sessionKey: workflow().sessionKey,
+                            agentId: workflow().agentId,
+                          })
+                        }
+                      >
+                        {t("chat.openWorkflow")}
+                      </button>
                       <Show when={workflow().stop}>
                         {(stop) => <PaneSubagentStop onAbort={() => stop()()} />}
                       </Show>
                     </div>
                   </div>
                 </div>
-              </div>
+              </details>
             )}
           </Show>
           {input.children}

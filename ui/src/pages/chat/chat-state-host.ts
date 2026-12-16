@@ -118,6 +118,8 @@ export type ChatPageHost = ChatHost &
     fallbackStatus: FallbackStatus | null;
     observerDigest: SessionObserverDigest | null;
     backgroundWorkflow?: {
+      sessionKey: string;
+      agentId: string;
       runId: string;
       startedAt: number;
       tools: Record<string, unknown>[];

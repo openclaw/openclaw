@@ -104,6 +104,8 @@ export function observeMovedTurn(
       const session = active();
       if (session && !controller.signal.aborted) {
         state.backgroundWorkflow = {
+          sessionKey,
+          agentId,
           runId,
           startedAt: host.chatStreamStartedAt ?? session.startedAt ?? Date.now(),
           tools: host.chatToolMessages,

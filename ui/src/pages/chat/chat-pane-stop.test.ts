@@ -175,6 +175,10 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
     transcript.dispose();
     resetTranscriptTestDom();
   });
+  const details = view.container.querySelector<HTMLDetailsElement>("details[data-workflow-run]");
+  expect(details?.open).toBe(false);
+  details?.querySelector("summary")?.click();
+  expect(details?.open).toBe(true);
   const activity = "[data-workflow-run] .chat-group--activity";
   await vi.waitFor(() => expect(view.container.querySelector(activity)).not.toBeNull());
   view.update({ ...props, showToolCalls: false });

@@ -419,7 +419,10 @@ export async function runHeaderSessionMutation(
           );
           scope.context.navigation.update({ sidebarEntries });
         },
-        selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
+        selectSession: (key) =>
+          action.kind === "fork" && action.backgroundRunId
+            ? owner.onPaneSessionChange?.(owner.paneId, key, { replace: true })
+            : owner.onPaneSessionChange?.(owner.paneId, key),
         sidebarSessionStatusFilter: () => "active",
         knownSessionGroups: () =>
           collectKnownSessionGroups(
