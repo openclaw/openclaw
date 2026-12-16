@@ -25,7 +25,10 @@ const memberInfo = (userId: string, to = "team-1/channel-1", currentRequesterId?
 describe("getMemberInfoMSTeams", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockState.resolveGraphToken.mockResolvedValue("test-graph-token");
+    mockState.resolveGraphToken.mockResolvedValue({
+      accessToken: "test-graph-token",
+      origin: "https://graph.microsoft.com",
+    });
     mockState.fetchWithSsrFGuard.mockImplementation(createGraphPageGuard(mockState.fetchGraphJson));
   });
 

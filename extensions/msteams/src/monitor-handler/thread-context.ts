@@ -2,6 +2,7 @@ import { resolveAllowlistMatchSimple } from "openclaw/plugin-sdk/allow-from";
 import { resolveInboundSupplementalSenderAllowed } from "openclaw/plugin-sdk/channel-inbound";
 import { filterSupplementalContextItems } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
+import { resolveGraphOrigin } from "../attachments/shared.js";
 import { formatUnknownError } from "../errors.js";
 import {
   buildThreadContext,
@@ -52,11 +53,14 @@ export async function resolveMSTeamsThreadContext(params: {
   const quoteMessageId = params.quoteInfo?.id;
   if (quoteMessageId && params.isDirectMessage && params.conversationId.startsWith("19:")) {
     try {
-      const graphToken = await withMSTeamsRequestDeadline({
-        deadline,
-        label: "MS Teams quote token",
-        work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
-      });
+      const graphToken = {
+        accessToken: await withMSTeamsRequestDeadline({
+          deadline,
+          label: "MS Teams quote token",
+          work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
+        }),
+        origin: resolveGraphOrigin(params.tokenProvider),
+      };
       quoteBodyFull = await withMSTeamsRequestDeadline({
         deadline,
         label: "MS Teams quote lookup",
@@ -74,11 +78,14 @@ export async function resolveMSTeamsThreadContext(params: {
   const threadParentId = params.threadRootId;
   if (threadParentId && threadParentId !== activity.id && params.isChannel && teamAadGroupId) {
     try {
-      const graphToken = await withMSTeamsRequestDeadline({
-        deadline,
-        label: "MS Teams thread token",
-        work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
-      });
+      const graphToken = {
+        accessToken: await withMSTeamsRequestDeadline({
+          deadline,
+          label: "MS Teams thread token",
+          work: () => params.tokenProvider.getAccessToken("https://graph.microsoft.com"),
+        }),
+        origin: resolveGraphOrigin(params.tokenProvider),
+      };
       const [parentResult, repliesResult] = await withMSTeamsRequestDeadline({
         deadline,
         label: "MS Teams thread history",
