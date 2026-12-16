@@ -3688,7 +3688,11 @@ process.stdout.write(JSON.stringify({buildId: build.trim(), version: version.tri
         ui_info "Run: $(openclaw_command_for_user "$claw") update status"
         return 1
     fi
-    if [[ "$preparation" != current ]] && ! "$claw" gateway install --stage-only --update-executor check </dev/null | node -e '
+    if [[ "$preparation" == current ]]; then
+        verify_mode=current
+        return 0
+    fi
+    if ! "$claw" gateway install --stage-only --update-executor check </dev/null | node -e '
 try { process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).residentPackageStaging === true ? 0 : 1); }
 catch { process.exit(1); }
 '; then
@@ -3706,9 +3710,7 @@ catch { process.exit(1); }
     fi
     NPM_GATEWAY_RELEASE="$expected"
     VERIFY_INSTALL=1
-    if [[ "$preparation" == current ]]; then
-        verify_mode="$mode"
-    elif [[ "$mode" == stage ]]; then
+    if [[ "$mode" == stage ]]; then
         verify_mode=stopped
         ui_info "The Gateway will use the installed release the next time it starts."
     else
@@ -3738,8 +3740,9 @@ const service = JSON.parse(require("node:fs").readFileSync(0, "utf8")).service;
 process.exit(service?.targetRole !== "diagnostic-only" &&
   service?.command?.programArguments?.some(arg => arg.endsWith("/git-install/openclaw-launcher.mjs")) ? 0 : 1);
 '; then
-        refresh_npm_gateway_release "$claw" "$mode" "$port"
-        return $?
+        refresh_npm_gateway_release "$claw" "$mode" "$port" || return $?
+        [[ "$verify_mode" == current ]] || return 0
+        verify_mode=""
     fi
     case "$mode" in
         stage)
@@ -5009,12 +5012,6 @@ main() {
         ui_info "Config already present; skipping onboarding"
     fi
 
-    if [[ "$verify_mode" == restart ]]; then
-        run_quiet_step "Waiting for gateway service" "$OPENCLAW_BIN" gateway start || return 1
-        verify_mode=verify
-    elif [[ "$verify_mode" == stage ]]; then
-        verify_mode=stopped
-    fi
     if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]]; then
         local claw="${OPENCLAW_BIN:-}"
         if [[ -z "$claw" ]]; then
