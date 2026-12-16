@@ -520,25 +520,40 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
   );
   const preferredProviderId = () =>
     preferredProvider()?.id ?? splitModelRef(selection().preferredModel ?? "")?.provider;
-  const keyInModels = () => {
-    const provider = preferredProvider();
-    return (
-      provider !== undefined &&
-      (!props.modelCapabilities ||
-        providerCapability(props.modelCapabilities, provider.id)?.apiKeySupported)
-    );
-  };
-  const voiceNotesDescription = () => {
+  const voiceSetup = createMemo(() => {
     const provider = preferredProvider();
     if (!provider || provider.configured) {
       return undefined;
     }
-    return t(
-      keyInModels()
-        ? "talkPage.transcription.providerNotReadyDescription"
-        : "talkPage.transcription.providerKeyOutsideModels",
-      { provider: providerDisplayLabel(provider.id) },
-    );
+    if (!props.modelCapabilities) {
+      return props.retrySetup ? "retry" : "loading";
+    }
+    const capability = providerCapability(props.modelCapabilities, provider.id);
+    if (capability?.quickApiKeySetup) {
+      return "key";
+    }
+    if (
+      capability?.loginOptions?.length &&
+      provider.authRoute !== "api-key" &&
+      !provider.apiKeyRequired
+    ) {
+      return "login";
+    }
+    return "external";
+  });
+  const voiceNotesDescription = () => {
+    const setup = voiceSetup();
+    if (!setup) {
+      return undefined;
+    }
+    const keys = {
+      loading: "talkPage.transcription.checkingSetup",
+      retry: "talkPage.transcription.setupFailed",
+      key: "talkPage.transcription.providerNotReadyDescription",
+      login: "talkPage.transcription.providerSignIn",
+      external: "talkPage.transcription.providerKeyOutsideModels",
+    } as const;
+    return t(keys[setup], { provider: providerDisplayLabel(preferredProvider()!.id) });
   };
   const options = createMemo(() => {
     const { entries, preferredModel } = selection();
@@ -615,17 +630,27 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
                   )
                 }
               />
+              <Show when={voiceSetup() === "retry"}>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={props.configBusy}
+                  onClick={() => props.retrySetup?.()}
+                >
+                  {t("talkPage.transcription.retrySetup")}
+                </button>
+              </Show>
               <Show
-                when={
-                  preferredProvider()?.configured === false && keyInModels() && preferredProvider()
-                }
+                when={(voiceSetup() === "key" || voiceSetup() === "login") && preferredProvider()}
               >
                 {(provider) => (
                   <button
                     type="button"
                     class="btn"
                     onClick={() =>
-                      navigateToModelProvider(context, selection().talkAgentId, provider().id)
+                      navigateToModelProvider(context, selection().talkAgentId, provider().id, {
+                        connect: true,
+                      })
                     }
                   >
                     {t("talkPage.transcription.openModels")}

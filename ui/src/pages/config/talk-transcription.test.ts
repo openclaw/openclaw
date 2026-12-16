@@ -19,9 +19,18 @@ function useSplitMode(page: { configObject: Record<string, unknown> }) {
   page.configObject = { ...page.configObject, talk: { realtime: { mode: "stt-tts" } } };
 }
 
+function keyEditor(provider: string) {
+  return {
+    ts: 1,
+    providers: [],
+    providerCapabilities: [{ provider, apiKeySupported: true, quickApiKeySetup: true }],
+  };
+}
+
 function mountTalkWithTranscriptionFallback() {
   const navigate = vi.fn();
   const { page } = createTalkMutationHarness({
+    modelAuthStatus: keyEditor("openrouter"),
     navigate,
     catalogRequest: (_index, catalog) => ({
       ...catalog,
@@ -67,7 +76,9 @@ it("reports the chosen speech-to-text provider as not ready and links to Models"
     (button) => button.textContent === t("talkPage.transcription.openModels"),
   );
   open!.click();
-  expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?provider=openrouter" });
+  expect(navigate).toHaveBeenCalledWith("model-providers", {
+    search: "?provider=openrouter&connect=1",
+  });
 });
 
 it("names the provider Talk falls back to when the preferred model is not ready", async () => {
@@ -148,6 +159,7 @@ it.each([
   "checks the picked model against voice-note readiness when Talk streams (media ready: $mediaReady)",
   async ({ mediaReady, warns }) => {
     const { page } = createTalkMutationHarness({
+      modelAuthStatus: keyEditor("deepgram"),
       navigate: vi.fn(),
       catalogRequest: (_index, catalog) => ({
         ...catalog,
@@ -228,6 +240,7 @@ it("does not check the picked model against providers of an unreported path", as
 
 it("does not call an unavailable speech-to-text provider a missing key", async () => {
   const { page } = createTalkMutationHarness({
+    modelAuthStatus: keyEditor("anthropic"),
     navigate: vi.fn(),
     catalogRequest: (_index, catalog) => ({
       ...catalog,
@@ -414,6 +427,7 @@ it("sends the Talk row to AI Agents settings when the voice model chose its prov
 
 it.each([
   { provider: "deepgram", model: "nova-3", label: "Deepgram", inModels: false },
+  { provider: "xai", model: "grok", label: "xAI", inModels: true },
   {
     provider: "openrouter",
     model: "openai/whisper-large-v3-turbo",
@@ -421,7 +435,7 @@ it.each([
     inModels: true,
   },
 ])(
-  "links a voice-notes key to Models only when Models can add it ($provider)",
+  "links voice notes to Models only for interactive setup ($provider)",
   async ({ provider, model, label, inModels }) => {
     const { page } = createTalkMutationHarness({
       navigate: vi.fn(),
@@ -429,7 +443,8 @@ it.each([
         ts: 1,
         providers: [],
         providerCapabilities: [
-          { provider: "openai", apiKeySupported: true, quickApiKeySetup: true },
+          { provider: "deepgram", apiKeySupported: true, quickApiKeySetup: false },
+          { provider: "xai", apiKeySupported: false, loginOptions: [{ id: "oauth" }] },
           { provider: "openrouter", apiKeySupported: true, quickApiKeySetup: true },
         ],
       },
@@ -458,9 +473,12 @@ it.each([
       [...page.querySelectorAll<HTMLElement>(".settings-row")].find((row) =>
         row.textContent?.startsWith(t("talkPage.transcription.voiceNotesTitle")),
       );
-    const hint = inModels
-      ? "talkPage.transcription.providerNotReadyDescription"
-      : "talkPage.transcription.providerKeyOutsideModels";
+    const hint =
+      provider === "xai"
+        ? "talkPage.transcription.providerSignIn"
+        : inModels
+          ? "talkPage.transcription.providerNotReadyDescription"
+          : "talkPage.transcription.providerKeyOutsideModels";
     await waitForSolid(() =>
       expect(voiceNotesRow()?.textContent).toContain(t(hint, { provider: label })),
     );

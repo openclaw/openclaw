@@ -568,6 +568,7 @@ const enSettings = {
       providerNotReady: "Not ready",
       providerNotReadyDescription:
         "{provider} can’t transcribe yet. It may need a key, which is added on Settings → Models, or it may not support speech to text.",
+      providerSignIn: "Check your {provider} sign-in in Models.",
       providerKeyOutsideModels:
         "{provider} isn’t ready for voice notes. Choose another model, or set its API key in the Gateway’s environment if it needs one.",
       openModels: "Open Models",
