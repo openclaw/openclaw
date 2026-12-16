@@ -21,6 +21,7 @@ import {
   resolveSessionLifecycleTimestampsAsync,
 } from "../../config/sessions/lifecycle-read.js";
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
+import { projectSessionDeliveryChange } from "../../config/sessions/metadata-projection.js";
 import {
   resolveChannelResetConfig,
   resolveSessionResetPolicy,
@@ -653,7 +654,7 @@ async function initSessionStateAttemptLocked(
     abortedLastRun: recoveredTerminalEntry ? recoveredTerminalEntry.abortedLastRun : abortedLastRun,
     usageFamilyKey,
     usageFamilySessionIds,
-    delivery,
+    ...projectSessionDeliveryChange(entry, delivery),
     groupActivation: entry?.groupActivation,
     groupActivationNeedsSystemIntro: entry?.groupActivationNeedsSystemIntro,
   };

@@ -7,6 +7,7 @@ import {
   recordInboundSessionMeta,
 } from "../../config/sessions/session-accessor.js";
 import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
+import { getSessionEntryAsync } from "../../plugin-sdk/session-store-runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -80,8 +81,13 @@ it.each([
     expect(state.resetTriggered).toBe(body === "/new");
     expect(state.sessionEntry.lastAccountId).toBe("work");
     const expected = owner === "work" ? "Budget" : undefined;
-    const saved = loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" });
-    expect(saved).toBeDefined();
+    const saved = await getSessionEntryAsync({
+      storePath,
+      sessionKey,
+      readConsistency: "latest",
+      threadTitleFor: { channel: "telegram", accountId: "work", peerId: "42001", threadId: "77" },
+    });
+    expect(saved?.sessionId).toBe(state.sessionId);
     for (const entry of [state.sessionEntry, saved]) {
       expect(entry?.topicName).toBe(expected);
       expect(entry?.displayName).toBe(expected);
