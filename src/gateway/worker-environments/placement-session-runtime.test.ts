@@ -384,6 +384,7 @@ it("sessions.patch allows auto fallback and rechecks execution mode", async () =
 
 it("sessions.patch lets an inherited child on a device select an explicit model", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
     const placement = activePlacement("s9", { executionMode: "remote-exec" });
     const parentKey = "agent:main:s9-parent";
     const key = `agent:main:${placement.sessionId}`;

@@ -85,7 +85,7 @@ it.each(["idle", "rejected"] as const)(
     const key = "agent:main:required";
     const error = "Required worker is offline";
     expect(f.place).toMatchObject({ cloudProfileId: profile.id, freshWorkspace: true });
-    expect(f.flow.canSubmit()).toBe(true);
+    expect(f.flow.submitBlock()).toBeUndefined();
     f.context.placementStartup.start = vi.fn();
     vi.mocked(f.context.sessions.createResult).mockResolvedValue({
       key,
@@ -126,7 +126,7 @@ it.each([
       ),
     );
     expect(f.place.cloudProfileId).toBe(profile.id);
-    expect(f.flow.canSubmit()).toBe(allowed);
+    expect(f.flow.submitBlock()?.gate).toBe(allowed ? undefined : "cloud");
   },
 );
 
@@ -181,7 +181,7 @@ it("applies a newly required profile over an open hosted draft without advertisi
   const f = await ready(fixture(async () => current));
   f.place.selectHostedEnvironment("agentsapi");
   expect(f.place.hostedEnvironment).toEqual(hostedRuntime.workspaceEnvironment);
-  expect(f.flow.canSubmit()).toBe(true);
+  expect(f.flow.submitBlock()).toBeUndefined();
 
   current = catalog;
   await f.gateway.retryRequiredPlacement();
@@ -203,7 +203,7 @@ it("applies a newly required profile over an open hosted draft without advertisi
   await f.gateway.retryRequiredPlacement();
   f.place.restorePreferenceSelections();
   expect(f.place.hostedEnvironment).toEqual(hostedRuntime.workspaceEnvironment);
-  expect(f.flow.canSubmit()).toBe(true);
+  expect(f.flow.submitBlock()).toBeUndefined();
 });
 
 it("uses worker configured defaults instead of a cached external runtime without deleting preferences", async () => {
@@ -225,7 +225,7 @@ it("uses worker configured defaults instead of a cached external runtime without
   expect(f.place.modelControl.modelForSubmission()).toBe("");
   expect(f.place.modelControl.agentRuntime).toBeUndefined();
   expect(f.place.devicePlacementRuntime()?.id).toBe("openclaw");
-  expect(f.flow.canSubmit()).toBe(true);
+  expect(f.flow.submitBlock()).toBeUndefined();
   expect(f.gateway.readPreference("main")).toEqual(preference);
   f.place.modelControl.selected = "openai/default";
   expect(f.flow.submitBlock()?.gate).toBe("model-unavailable");
@@ -263,7 +263,7 @@ it("keeps an initial failed catalog closed and allows its existing refresh owner
     expect(f.flow.requiresModelSetup()).toBe(false);
     fails = false;
     await ready(f);
-    expect(f.flow.canSubmit()).toBe(true);
+    expect(f.flow.submitBlock()).toBeUndefined();
   } finally {
     f.gateway.disconnect();
     vi.useRealTimers();
@@ -285,7 +285,7 @@ it("keeps a cold required-worker draft on configured defaults across asynchronou
   f.place.restorePreferenceSelections();
   expect(f.place.modelControl.modelForSubmission()).toBe("");
   expect(f.place.modelControl.agentRuntime).toBeUndefined();
-  expect(f.flow.canSubmit()).toBe(true);
+  expect(f.flow.submitBlock()).toBeUndefined();
 });
 
 it.each([false, true])(
@@ -310,7 +310,7 @@ it.each([false, true])(
       expect(f.gateway.placementPolicyReady).toBe(true);
       expect(f.place.requiredPlacement).toBe(required);
       expect(f.flow.submitBlock()).toBeUndefined();
-      expect(f.flow.canSubmit()).toBe(true);
+      expect(f.flow.submitBlock()).toBeUndefined();
       expect(f.request.mock.calls.some(([method]) => method === "environments.list")).toBe(false);
     } finally {
       f.gateway.disconnect();
@@ -339,7 +339,7 @@ it("does not hold an ordinary local start behind unrelated pending inventory", a
     await entered.promise;
     f.flow.setMessage("Run locally now");
     expect(f.gateway.placementPolicyReady).toBe(true);
-    expect(f.flow.canSubmit()).toBe(true);
+    expect(f.flow.submitBlock()).toBeUndefined();
   } finally {
     inventory.resolve({ profiles: [], environments: [] });
     await refresh;

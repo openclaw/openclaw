@@ -21,13 +21,6 @@ session hosting with the same node-local setting:
 }
 ```
 
-An OpenClaw session placed on the node runs its turn on the Gateway: the model
-loop, prompt, transcript, and tool policy stay there. Commands and file tools run
-on the node through the `node` sandbox backend. The node must advertise sandbox
-exec support; an older node shows that it needs an update (run `openclaw update`,
-then reconnect it). Windows nodes can't host OpenClaw sessions because sandbox
-exec is POSIX-only.
-
 <Warning>
 Only enable session hosting on a machine you trust as shared Gateway infrastructure. Hosting consent applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
 </Warning>
@@ -146,21 +139,14 @@ execution and other approved node commands retain their existing requirements.
 Updating a node first remains compatible with an older Gateway; the node
 advertises this support only when the Gateway understands it.
 
-OpenClaw sessions on a device run every turn on the Gateway, through the same
-agent loop as a Gateway session: compaction, retries, steering, Stop, images and
-background processes behave the same. Only the tools move. The session's `exec`,
-`process` and file tools (`read`, `write`, `edit`, `apply_patch`) run in the
-placement's managed workspace on the device through the `node` sandbox backend,
-the same way the SSH sandbox backend works; SSH environments use the SSH sandbox
-backend. The device needs node sandbox-exec support from a current OpenClaw
-version, `/bin/sh`, and `python3` for file tools. Windows devices can't host
-OpenClaw sessions. Commands start inside the placement workspace for the current
-owner epoch; the device refuses other directories and stale owners. The
-Gateway's exec approvals apply as for any sandbox. In addition,
-`tools.exec.security: "deny"` in the node's own configuration refuses these
-commands, and the device re-checks it before each spawn. A node without
-sandbox-exec support updates itself when it reconnects; if that update fails,
-its tool calls report that the node needs an update.
+OpenClaw sessions on a device run each turn on the Gateway, like a Gateway
+session; only `exec`, `process`, and file tools run on the device, in the
+placement's managed workspace, through the `node` sandbox backend (SSH
+environments use the SSH backend). The device needs a current OpenClaw,
+`/bin/sh`, and `python3`; Windows devices can't host OpenClaw sessions. Gateway
+exec approvals apply, and the node's own `tools.exec.security: "deny"` still
+refuses commands. An older node updates when it reconnects; if that fails, its
+tool calls say it needs an update.
 
 Repository checkpoint and transfer checks require the node's negotiated Git
 inspection capability. A managed workspace result needs this inspection only when
@@ -355,10 +341,9 @@ starting a turn, and cleanup continues to hold its worker slot until the
 process tree is gone.
 
 The picker derives every device row from `environments.list`. Every selected
-runtime requires an available, connected paired session host. OpenClaw
-additionally requires sandbox exec support and does not consume or require a
-worker slot. Codex paired-device execution launches its exec-server directly, so
-it does not consume or require a worker slot either. Its required command must appear in the node's effective `invocableCommands`,
+runtime requires an available, connected paired session host; neither OpenClaw
+(which also requires sandbox exec support) nor Codex uses a worker slot. Codex's
+required command must appear in the node's effective `invocableCommands`,
 not merely its declared capabilities. A declared command is usable only when
 the approved pairing and Gateway command allowlist both authorize it.
 Connected non-hosts, ineligible or saturated hosts, update-required devices,
@@ -376,12 +361,10 @@ arrives. Local remains selectable; cached worker slots never authorize a new
 remote session.
 
 Choose **Auto** to let the Gateway select an eligible paired,
-connected session host. OpenClaw and Codex do not consume worker slots, so Auto
-chooses the eligible host with the lowest device ID. For a runtime that consumes
-worker slots, Auto first prefers hosts with less admitted work relative to their
-worker capacity. It then compares free and reclaimable idle worker slots after
-accounting for dispatches still starting, and breaks remaining ties by device ID.
-A session's placement alone does not reserve a worker slot.
+connected session host. OpenClaw and Codex don't consume worker slots, so Auto
+chooses the eligible host with the lowest device ID. A runtime that consumes
+worker slots first prefers hosts with the most free capacity, then the lowest
+device ID.
 
 If a selected host becomes ineligible before workspace preparation begins, the
 Gateway tries the next ranked host, up to three hosts total, after confirming
