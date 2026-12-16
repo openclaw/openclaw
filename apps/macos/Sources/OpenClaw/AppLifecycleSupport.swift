@@ -118,13 +118,17 @@ final class SparkleUpdaterController: NSObject, UpdaterProviding {
     private var gatewayUpdateChannel: String?
     private var resolvingGatewayUpdateChannel = false
     private let gatewayUpdateChannelResolver: @MainActor @Sendable () async throws -> String?
+    private let installedSchemaVersions: OpenClawSchemaVersions?
     private let onStart: (() -> Void)?
 
     init(
         savedAutoUpdate: Bool,
         gatewayUpdateChannelResolver: (@MainActor @Sendable () async throws -> String?)? = nil,
+        installedSchemaVersions: OpenClawSchemaVersions? = OpenClawSchemaVersions
+            .bundledRuntime(appBundleURL: Bundle.main.bundleURL),
         onStart: (() -> Void)? = nil)
     {
+        self.installedSchemaVersions = installedSchemaVersions
         self.gatewayUpdateChannelResolver = gatewayUpdateChannelResolver ?? {
             struct UpdateStatusResponse: Decodable {
                 let effectiveChannel: String?
@@ -251,6 +255,25 @@ extension SparkleUpdaterController: SPUUpdaterDelegate {
         return eligibleItems.max { left, right in
             comparator.compareVersion(left.versionString, toVersion: right.versionString) == .orderedAscending
         }
+    }
+
+    func updater(
+        _: SPUUpdater,
+        shouldProceedWithUpdate item: SUAppcastItem,
+        updateCheck _: SPUUpdateCheck) throws
+    {
+        try self.admitUpdate(version: item.displayVersionString, properties: item.propertiesDictionary)
+    }
+
+    func admitUpdate(version: String, properties: [AnyHashable: Any]) throws {
+        guard let refusal = SparkleSchemaCompatibility.refusal(
+            candidateVersion: version,
+            candidateProperties: properties,
+            installed: self.installedSchemaVersions)
+        else { return }
+        Logger(subsystem: "ai.openclaw", category: "app").warning(
+            "Sparkle update \(version, privacy: .public) refused: \(refusal.errorDescription ?? "", privacy: .public)")
+        throw refusal
     }
 
     func updater(_: SPUUpdater, willInstallUpdate item: SUAppcastItem) {

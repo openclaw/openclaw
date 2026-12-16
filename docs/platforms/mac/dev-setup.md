@@ -193,7 +193,8 @@ The output must include `identifier "ai.openclaw.mac"`. Keychain and TCC access
 follow the whole requirement, not just the identifier: sign with a Developer ID
 Application identity from the same team as the installed app, or macOS still
 treats the build as a different app. Sparkle stays enabled in this build, so a
-newer published release can replace it.
+newer published release can replace it once that release supports this build's
+database schemas.
 
 Keep the default debug identity for development builds that run beside an
 installed release.
