@@ -326,8 +326,9 @@ Control UI shows channel notices as plain text. Saying "undo" works either way.
 Skill descriptions are capped at 1024 bytes; keep them near 160 bytes.
 
 `openclaw doctor --fix` (also run by `openclaw update`) moves legacy
-`skills.workshop` settings here. It maps `skills.workshop.autonomous.enabled:
-true` to `mode: "propose"` (`false` to `"off"`) and deletes
+`skills.workshop` settings here. It maps
+`skills.workshop.autonomous.enabled: true` to `mode: "propose"` (`false` to
+`"off"`) and deletes
 `skills.workshop.approvalPolicy` and `skills.workshop.maxPending`.
 
 See [Skill Workshop](/tools/skill-workshop) for the skill lifecycle, CLI, and

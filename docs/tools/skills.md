@@ -52,7 +52,9 @@ catalog. Within the execution workspace, `skills/` wins over `.agents/skills/`.
 Sandboxed runs read materialized copies, not the original host paths.
 
 Managed worktree sessions keep their recorded source workspace as the skill
-source. The configured agent workspace stays the primary skill source unless
+source. Model-facing workspace-hosted entries use `workspace-skill://` read
+locations, so an identical Gateway path cannot redirect the read to a node. The
+configured agent workspace stays the primary skill source unless
 you select the worktree as the agent's workspace. A selected nested workspace
 does not walk up to its parent repository. Installing OpenClaw from a
 repository does not make that repository's `.agents/skills/` a bundled source.
@@ -258,8 +260,8 @@ allowlist-hidden references return a visible error. Turning off a skill for one
 chat removes it from that chat's picker and from `$skill-name` there.
 
 On channel messages, `/release_notes ...` is the standalone command form. It
-can dispatch directly to a tool when the skill declares `command-dispatch:
-tool`. Generic agent turns expand a leading skill command as model
+can dispatch directly to a tool when the skill declares
+`command-dispatch: tool`. Generic agent turns expand a leading skill command as model
 instructions. Uppercase shell variables such as `$HOME`, `$PATH`, and `$EDITOR`
 stay ordinary text; use `$home`, `$path`, or `$editor` to reference skills with
 those names. Escape a reference as `\$name` to keep it literal.
