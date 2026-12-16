@@ -101,7 +101,8 @@ must be verified as public through an app-only lookup; protected, withheld,
 edited, unavailable, or unverifiable posts block publication, as does an
 exhausted X API budget. Guest mentions, forks, private, draft, incognito, and
 existing sessions are never published automatically. Changing the account
-configuration or allowlist cancels pending publication. Links to unpublished
+configuration or allowlist cancels pending publication. Automatic publication
+needs the live in-process Gateway. Links to unpublished
 sessions are labeled as requiring sign-in.
 
 Manual publication uses the normal sharing controls. No X identity becomes a
@@ -134,7 +135,8 @@ removed before posting. Only `[[x_success]]` replies are posted. Failure-tagged
 replies, untagged replies, and host error replies are withheld; `NO_REPLY` and
 empty replies are dropped. The same rule applies to replies from queued
 mentions and helpers, which are also withheld if the author's access tier
-changed. Queue acknowledgments and steering refusal notices are posted without
+changed; those are logged with `delivery=routed` and never send a failure-route
+notice. Queue acknowledgments and steering refusal notices are posted without
 a tag.
 
 Without a failure route, withheld replies are logged as
@@ -371,6 +373,8 @@ streams miss implicit reply mentions, replies to replies, and protected-account
 posts, so the plugin also backfills mentions every `events.pollSeconds × 4`
 (minimum 60 seconds, default 240 seconds). Every delivered `post.*` event counts
 toward the budget. Dropped streams reconnect with backoff up to 60 seconds.
+Connection timing logs report elapsed milliseconds for `backoff`,
+`budget-preflight`, `budget-check`, `response-headers`, and `first-byte`.
 
 After three consecutive unparseable events, channel status shows a warning with
 the event type and keys, cleared by the next valid event.

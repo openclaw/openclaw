@@ -375,7 +375,11 @@ Self-chat safeguards skip read receipts, suppress native self-mention triggers, 
   </Accordion>
 
   <Accordion title="Pending group history injection">
-    Unprocessed group messages are included as context when the bot is mentioned. Each message is included once; edits made before the bot reads a message use the corrected text. Unread history stays available when a mention is refused or dropped.
+    Unprocessed group messages are included as context when the bot is mentioned. Each message is included once; edits made before the bot reads a message use the corrected text. Unread history stays available when a mention is refused or dropped. To get a reply to an edit after the bot has used the original, send a new message mentioning the bot.
+
+    With `followup` queueing, a mention still waiting to start keeps its group context across a graceful Gateway restart.
+
+    Shared contact cards appear in pending history as untrusted JSON (name and phone numbers) beside the contact placeholder. To ask about one, mention the assistant or quote the card.
 
     - default limit: `50`
     - config: `channels.whatsapp.historyLimit`, fallback `messages.groupChat.historyLimit`
