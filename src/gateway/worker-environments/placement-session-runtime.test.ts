@@ -441,7 +441,7 @@ it("sessions.patch checks only the attached device when switching runtimes", asy
       ...active,
       state: "reclaimed",
       turnClaim: null,
-      terminalReason: "stopped",
+      terminalReason: null,
       terminalAtMs: 1,
     };
     const key = `agent:main:${active.sessionId}`;

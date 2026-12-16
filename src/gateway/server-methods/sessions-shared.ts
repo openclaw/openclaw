@@ -159,7 +159,7 @@ function resolveSessionWorkerPlacementPatchError(
     runtime,
     `Session ${params.key}`,
     params.entry?.deviceFolder !== undefined,
-    placement.environmentId
+    placement.state === "active" && placement.environmentId
       ? params.context.workerEnvironmentService?.get(placement.environmentId)
       : undefined,
   );

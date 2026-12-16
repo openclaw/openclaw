@@ -63,5 +63,5 @@ export function workerInferenceProfileError(
   } catch {
     return undefined;
   }
-  return `Profile "${profileId}" uses worker-local inference, which OpenClaw sessions no longer support. Set cloudWorkers.profiles.${profileId}.settings.inference to "gateway" or remove it, then dispatch again.`;
+  return `Profile "${profileId}" uses worker-local inference, which OpenClaw sessions no longer support. Choose another cloud device or run the session on the Gateway; an operator can switch this profile to Gateway inference.`;
 }

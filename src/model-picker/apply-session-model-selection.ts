@@ -343,7 +343,7 @@ export async function applySessionModelSelectionInternal(
             resolveWorkerPlacementCapabilities(placementRuntime(params.cfg, nextEntry)),
             undefined,
             nextEntry.deviceFolder !== undefined,
-            placement.environmentId
+            placement.state === "active" && placement.environmentId
               ? resolveSessionWorkerPlacementContext().workerEnvironmentService?.get(
                   placement.environmentId,
                 )
