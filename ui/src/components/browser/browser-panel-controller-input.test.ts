@@ -118,7 +118,7 @@ describe("BrowserPanel capture and input ownership", () => {
       controller.urlDraft = destinationUrl;
       controller.commitUrlDraft();
       if (reselectParent) {
-        await controller.selectTab("active-tab");
+        await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
       }
       opening.resolve(blank);
       await vi.waitFor(() =>

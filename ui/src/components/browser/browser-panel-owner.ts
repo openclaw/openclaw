@@ -530,7 +530,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         operations.resetRoute(route);
         panel.resetBrowserState();
-      } else if (targetId === panel.activeTargetId && !route && !pendingTab?.isCurrent()) {
+      } else if (
+        targetId === panel.activeTargetId &&
+        !route &&
+        options?.focusBrowserTab !== true
+      ) {
         return;
       } else if (
         options?.focusBrowserTab === false &&

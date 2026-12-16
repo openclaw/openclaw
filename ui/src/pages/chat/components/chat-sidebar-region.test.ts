@@ -539,9 +539,13 @@ describe("chat sidebar region", () => {
 
   it("keeps Browser available in the plus menu to create another hosted tab", async () => {
     const slot = "browser";
-    const handleToggleRequest = vi.fn();
-    const region = await createRegion(openSlot({ columns: [] }, slot));
-    const panel = Object.assign(element("<div>Panel content</div>"), { handleToggleRequest });
+    const region = await createRegion(slots(slot, "workspace"));
+    const panel = element("<div>Panel content</div>");
+    const handleToggleRequest = vi.fn(() => expect(panel.closest("[hidden]")).toBeNull());
+    Object.assign(panel, { handleToggleRequest });
+    region.callbacks!.openSlot = vi.fn((selected) => {
+      region.layout = openSlot(region.layout, selected);
+    });
     await update(region, {
       panelDefinitions: region.panelDefinitions.map((definition) => ({
         ...definition,
@@ -550,6 +554,7 @@ describe("chat sidebar region", () => {
       })),
     });
     await mountPanel(region, slot, panel, true);
+    expect(panel.closest("[hidden]")).not.toBeNull();
     expect(query(region, ".side-panel-type-menu__trigger")?.getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -562,7 +567,8 @@ describe("chat sidebar region", () => {
     expect(menuItem?.textContent).toContain("Updated browser");
     menuItem!.click();
 
-    await waitForSolid(() => expect(region.callbacks?.openSlot).toHaveBeenCalledWith(slot));
+    await waitForSolid(() => expect(handleToggleRequest).toHaveBeenCalled());
+    expect(region.callbacks?.openSlot).toHaveBeenCalledWith(slot);
     expect(region.callbacks?.openSlot).toHaveBeenCalledBefore(handleToggleRequest);
     expect(handleToggleRequest).toHaveBeenCalledWith(
       expect.objectContaining({

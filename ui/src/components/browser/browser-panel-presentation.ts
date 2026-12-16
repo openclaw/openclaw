@@ -322,7 +322,10 @@ export function createBrowserPanelPresentation(
     selectHostedTab: (id: string) => void browser.selectTab(id),
     closeHostedTab: (id: string) => browser.closeTab(id),
     get hostedTabs() {
-      return browserPanelHostedTabs(browser.tabs, element.ownerDocument);
+      return browserPanelHostedTabs(browser.tabs, element.ownerDocument).map((tab) => ({
+        ...tab,
+        onActivate: () => void browser.selectTab(tab.id, undefined, { focusBrowserTab: true }),
+      }));
     },
     get activeHostedTabId() {
       return browser.activeTargetId;

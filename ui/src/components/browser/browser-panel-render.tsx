@@ -448,6 +448,8 @@ export function BrowserPanelChrome(
           tab.icon
         ),
         closeLabel: `${t("browser.closeTab")}: ${tab.label}`,
+        onActivate: () =>
+          void props.controller.selectTab(tab.id, undefined, { focusBrowserTab: true }),
       })),
     );
     return (

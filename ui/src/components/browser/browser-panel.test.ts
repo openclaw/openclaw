@@ -407,6 +407,40 @@ describe("Browser panel", () => {
     );
   });
 
+  it("keeps an explicitly reselected parent in front while a new tab opens", async () => {
+    stubScreenshotMedia();
+    const parent = createBrowserPanelTestTab("parent", "https://example.test/parent", "Parent");
+    const blank = createBrowserPanelTestTab("blank", "about:blank", "");
+    const opening = createDeferred<typeof blank>();
+    const tabs = [parent];
+    const { client } = createBrowserClient(async ({ path, body }) => {
+      if (path === "/tabs/open") {
+        const tab = await opening.promise;
+        tabs.push(tab);
+        return tab;
+      }
+      if (path === "/tabs") {
+        return { running: true, tabs: [...tabs] };
+      }
+      const tab = tabs.find((entry) => entry.tabId === body?.targetId) ?? parent;
+      if (path === "/screenshot") {
+        return { path: "/fresh.png", targetId: tab.targetId, url: tab.url };
+      }
+      if (path === "/act") {
+        return createBrowserPanelTestMetrics(tab.url, tab.title);
+      }
+      return { ok: true };
+    });
+    const { panel } = mountPanel({ client, tabsInHeader: false });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    toggle(panel, { open: true, newTab: true });
+    panel.querySelector<HTMLButtonElement>('[data-tab-value="parent"]')!.click();
+    opening.resolve(blank);
+    await waitForSolid(() => expect(panel.hostedTabs).toHaveLength(2));
+    expect(panel.activeHostedTabId).toBe("parent");
+    expect(panel.querySelector<HTMLInputElement>(".bp-url")!.value).toBe(parent.url);
+  });
+
   it("starts a fresh browser tab draft when an embedded panel receives a new-tab request", async () => {
     const { panel } = mountPanel();
     await panel.updateComplete;
