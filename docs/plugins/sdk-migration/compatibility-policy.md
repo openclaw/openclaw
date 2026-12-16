@@ -123,9 +123,9 @@ descendant work.
 
 ### Harness deletion companions
 
-| Deprecated                                              | Replacement                                                                                                                    | Removal |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| Unbound `AgentHarnessSessionDeletionMutation` callbacks | `createNativeSessionCommitFinalizer` from `openclaw/plugin-sdk/agent-harness-session-runtime` for best-effort external cleanup | Later   |
+| Deprecated                                              | Replacement                                                                                                                    | Removal  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| Unbound `AgentHarnessSessionDeletionMutation` callbacks | `createNativeSessionCommitFinalizer` from `openclaw/plugin-sdk/agent-harness-session-runtime` for best-effort external cleanup | Jan 2027 |
 
 OpenClaw commits session deletion before it calls the opaque `commit` callback.
 It does not call `rollback` when that transaction fails. Legacy use warns once
@@ -205,10 +205,10 @@ helper, or keep a plugin-local copy.
 
 ### Harness tool construction
 
-| Deprecated (shipped 2026.9.8)                                        | Replacement                                                                                  | Removal |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------- |
-| `createToolSurface`                                                  | `await params.hostCapabilities.createToolSurfaceAsync(options, bindingOptions?)` (harnesses) | Later   |
-| `createOpenClawCodingTools` from `openclaw/plugin-sdk/agent-harness` | `await createOpenClawCodingToolsAsync(options?)` (non-harness callers)                       | Later   |
+| Deprecated (shipped 2026.9.8)                                        | Replacement                                                                                  | Removal  |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------- |
+| `createToolSurface`                                                  | `await params.hostCapabilities.createToolSurfaceAsync(options, bindingOptions?)` (harnesses) | Jan 2027 |
+| `createOpenClawCodingTools` from `openclaw/plugin-sdk/agent-harness` | `await createOpenClawCodingToolsAsync(options?)` (non-harness callers)                       | Jan 2027 |
 
 The synchronous contracts keep their arguments, array results, and completion
 timing. Each awaited construction reads fresh exec policy and binds tools to the
@@ -281,9 +281,9 @@ instead. Legacy use shares the `native-approval-callback` warning budget.
 
 ### Channel pairing allowlists
 
-| Deprecated (Oct 3, 2026)                                                   | Replacement                                                                        | Warning                          | Removal |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------- | ------- |
-| `readChannelAllowFromStoreSync` from `openclaw/plugin-sdk/channel-pairing` | `await readChannelAllowFromStore` (same channel, environment, optional account ID) | `channel-pairing-sync-allowlist` | Later   |
+| Deprecated (Oct 3, 2026)                                                   | Replacement                                                                        | Warning                          | Removal  |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------- | -------- |
+| `readChannelAllowFromStoreSync` from `openclaw/plugin-sdk/channel-pairing` | `await readChannelAllowFromStore` (same channel, environment, optional account ID) | `channel-pairing-sync-allowlist` | Jan 2027 |
 
 Both APIs shipped in OpenClaw 2026.9.8. The synchronous API keeps its signature
 and behavior. Account normalization, entry ordering, and ingress policy gates
@@ -293,11 +293,11 @@ failure. Prepared entries do not replace current message or channel authority.
 
 ### Inbound envelope timestamps
 
-| Deprecated (shipped 2026.9.8)                                           | Replacement                                                                                                                                | Removal |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `readSessionUpdatedAt` (SDK subpath or `runtime.channel.session`)       | `await readSessionUpdatedAtAsync` from `openclaw/plugin-sdk/session-store-runtime` or `runtime.channel.session`                            | Later   |
-| Synchronous envelope APIs and callback-based `inbound-envelope` helpers | `await createChannelInboundEnvelopeBuilderAsync` or `resolveInboundSessionEnvelopeContextAsync` from `openclaw/plugin-sdk/channel-inbound` | Later   |
-| `dispatchInboundDirectDmWithRuntime`                                    | `dispatchInboundDirectDm`                                                                                                                  | Later   |
+| Deprecated (shipped 2026.9.8)                                           | Replacement                                                                                                                                | Removal  |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| `readSessionUpdatedAt` (SDK subpath or `runtime.channel.session`)       | `await readSessionUpdatedAtAsync` from `openclaw/plugin-sdk/session-store-runtime` or `runtime.channel.session`                            | Jan 2027 |
+| Synchronous envelope APIs and callback-based `inbound-envelope` helpers | `await createChannelInboundEnvelopeBuilderAsync` or `resolveInboundSessionEnvelopeContextAsync` from `openclaw/plugin-sdk/channel-inbound` | Jan 2027 |
+| `dispatchInboundDirectDmWithRuntime`                                    | `dispatchInboundDirectDm`                                                                                                                  | Jan 2027 |
 
 Both `readSessionUpdatedAt` paths emit the same warning. `readSessionUpdatedAtAsync`
 returns `undefined` for a missing store without creating or migrating a
@@ -313,9 +313,9 @@ timing are unchanged.
 
 ### Combined session-store reads
 
-| Deprecated                           | Replacement                                                                                       | Removal |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- | ------- |
-| `loadCombinedSessionStoreForGateway` | `await loadCombinedSessionStoreForGatewayAsync` from `openclaw/plugin-sdk/session-transcript-hit` | Later   |
+| Deprecated                           | Replacement                                                                                       | Removal  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------- | -------- |
+| `loadCombinedSessionStoreForGateway` | `await loadCombinedSessionStoreForGatewayAsync` from `openclaw/plugin-sdk/session-transcript-hit` | Jan 2027 |
 
 The async method keeps the full-entry result and excludes incognito sessions.
 Each call sees committed in-process writes; its returned view keeps the facts
@@ -339,9 +339,9 @@ handoff.
 
 ### Watched-session harness context
 
-| Deprecated (Oct 3, 2026)                                                              | Replacement                                                 | Removal |
-| ------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------- |
-| `buildWatchedSessionsHarnessContext` from `openclaw/plugin-sdk/agent-harness-runtime` | `await prepareWatchedSessionsHarnessContext` (same subpath) | Later   |
+| Deprecated (Oct 3, 2026)                                                              | Replacement                                                 | Removal  |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------- | -------- |
+| `buildWatchedSessionsHarnessContext` from `openclaw/plugin-sdk/agent-harness-runtime` | `await prepareWatchedSessionsHarnessContext` (same subpath) | Jan 2027 |
 
 Pass the same prompt inputs and a required `assertCurrent` callback bound to the
 current host capability and attempt cancellation. The callback must throw when
@@ -356,7 +356,7 @@ The October 4, 2026 `reply-tool-authority-sync-preparation` record keeps the
 synchronous fingerprint, projection, and binding methods reachable through
 `EmbeddedRunAttemptParams.replyOperation` and
 `AgentHarnessAttemptParams.replyOperation`, including their V2 types and the
-original V2 queue method. These shipped in OpenClaw 2026.9.8. Removal: Later.
+original V2 queue method. These shipped in OpenClaw 2026.9.8. Removal: Jan 2027.
 
 | Contract                                                       | Retained behavior                                                                                                                                   |
 | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -389,7 +389,7 @@ result, and the host normalizes legacy results. New producers construct
 ### Session observer and progress visibility
 
 The October 4, 2026 `session-observer-progress-sync-reads` record keeps the
-synchronous contracts shipped in 2026.9.8. Removal: Later. Core and bundled
+synchronous contracts shipped in 2026.9.8. Removal: Jan 2027. Core and bundled
 callers use the [awaited replacements](/plugins/sdk-migration/how-to-migrate#await-session-observer-and-progress-visibility).
 
 | Contract                                                                 | Retained behavior                                  |
@@ -427,7 +427,7 @@ seven synchronous `modelAccountConnectService` methods shipped in 2026.9.8:
 `listLinks`, `link`, `unlink`, `list`, `select`, `status`, and `cancel`. They keep
 their arguments, return envelopes, and immediate completion. The action shape
 `{ owner: string; assertCurrent: () => void }` stays source-compatible. Removal:
-Later.
+Jan 2027.
 
 Use the matching `Async` methods; see
 [awaited personal model-account operations](/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations).
@@ -449,9 +449,9 @@ for the method mapping, extension calls, and versioned provider replay types.
 
 ### Reply run-start transcript facts
 
-| Deprecated (shipped 2026.9.8)                                                                                          | Replacement                                                                        | Removal |
-| ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------- |
-| `onAgentRunStart(runId, executionIdentityToken?, options?) => unknown`, with optional fourth transcript-facts argument | `GetReplyOptions.onPreparedAgentRunStart` from `openclaw/plugin-sdk/reply-runtime` | Later   |
+| Deprecated (shipped 2026.9.8)                                                                                          | Replacement                                                                        | Removal  |
+| ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------- |
+| `onAgentRunStart(runId, executionIdentityToken?, options?) => unknown`, with optional fourth transcript-facts argument | `GetReplyOptions.onPreparedAgentRunStart` from `openclaw/plugin-sdk/reply-runtime` | Jan 2027 |
 
 `onPreparedAgentRunStart` is also provided to `reply_dispatch` hooks. It receives
 one `PreparedAgentRunStart` object with `runId`, optional
@@ -483,11 +483,11 @@ not need internal native-adoption capabilities.
 
 ### ACP metadata binding compatibility
 
-| Surface in `openclaw/plugin-sdk/acp-runtime`                                                            | Status                                                                                                                              |
-| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| One-argument `readAcpSessionEntryAsync` (`v2026.9.8`)                                                   | Active (`acp-session-metadata-released-signatures`)                                                                                 |
-| ACP manager `loadSessionEntryAsync` and `upsertSessionMeta` one-argument callbacks with Promise results | Active (`acp-session-metadata-released-signatures`)                                                                                 |
-| Synchronous `readAcpSessionEntry` (`v2026.9.4`)                                                         | Deprecated (Later). Await `readAcpSessionEntryAsync`. Warns once per plugin and ACP-session family per process as `DEP_PLUGIN_SDK`. |
+| Surface in `openclaw/plugin-sdk/acp-runtime`                                                            | Status                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| One-argument `readAcpSessionEntryAsync` (`v2026.9.8`)                                                   | Active (`acp-session-metadata-released-signatures`)                                                                                    |
+| ACP manager `loadSessionEntryAsync` and `upsertSessionMeta` one-argument callbacks with Promise results | Active (`acp-session-metadata-released-signatures`)                                                                                    |
+| Synchronous `readAcpSessionEntry` (`v2026.9.4`)                                                         | Deprecated (Jan 2027). Await `readAcpSessionEntryAsync`. Warns once per plugin and ACP-session family per process as `DEP_PLUGIN_SDK`. |
 
 Plugins do not supply internal incognito actor bindings.
 
@@ -508,11 +508,11 @@ omit it use the prepared host runtime config.
 
 ### Session upstream-link writes
 
-| Deprecated (released `v2026.9.8`)                                                             | Replacement                            | Removal |
-| --------------------------------------------------------------------------------------------- | -------------------------------------- | ------- |
-| `upsertSessionUpstreamLink` from `openclaw/plugin-sdk/session-catalog`                        | `await upsertSessionUpstreamLinkAsync` | Later   |
-| `deleteSessionUpstreamLink` from `openclaw/plugin-sdk/session-catalog`                        | `await deleteSessionUpstreamLinkAsync` | Later   |
-| `prepare().link(input)` on the production-private `agent-harness-session-runtime` initializer | `await linkAsync`                      | Later   |
+| Deprecated (released `v2026.9.8`)                                                             | Replacement                            | Removal  |
+| --------------------------------------------------------------------------------------------- | -------------------------------------- | -------- |
+| `upsertSessionUpstreamLink` from `openclaw/plugin-sdk/session-catalog`                        | `await upsertSessionUpstreamLinkAsync` | Jan 2027 |
+| `deleteSessionUpstreamLink` from `openclaw/plugin-sdk/session-catalog`                        | `await deleteSessionUpstreamLinkAsync` | Jan 2027 |
+| `prepare().link(input)` on the production-private `agent-harness-session-runtime` initializer | `await linkAsync`                      | Jan 2027 |
 
 The record is `session-upstream-links-sync-persistence`. The synchronous methods
 keep their immediate return values and completion timing, and emit migration
@@ -591,14 +591,14 @@ unless noted. The archive and selector readers warn once per plugin and reader
 family. The metadata and statistics helpers warn on main-thread use, with one
 shared Memory session warning per plugin for `loadMemorySessionMetadata`.
 
-| Deprecated                                   | Replacement                                                                         | Removal |
-| -------------------------------------------- | ----------------------------------------------------------------------------------- | ------- |
-| `loadArchivedSessions` (Oct 1, 2026)         | `await loadArchivedSessionsAsync`                                                   | Later   |
-| `resolveMemorySessionTargets` (Oct 1, 2026)  | `await resolveMemorySessionTargetsAsync`                                            | Later   |
-| `loadMemorySessionMetadata`                  | `await loadMemorySessionMetadataAsync`, `await loadMemorySessionMetadataBatchAsync` | Later   |
-| Synchronous batch transcript statistics      | `await readTranscriptStatsBatchReadOnlyAsync`                                       | Later   |
-| Synchronous individual transcript statistics | `await readTranscriptStatsAsync` from `session-store-runtime`                       | Later   |
-| `statSessionEntrySync`                       | `await statSessionEntry`                                                            | Later   |
+| Deprecated                                   | Replacement                                                                         | Removal  |
+| -------------------------------------------- | ----------------------------------------------------------------------------------- | -------- |
+| `loadArchivedSessions` (Oct 1, 2026)         | `await loadArchivedSessionsAsync`                                                   | Jan 2027 |
+| `resolveMemorySessionTargets` (Oct 1, 2026)  | `await resolveMemorySessionTargetsAsync`                                            | Jan 2027 |
+| `loadMemorySessionMetadata`                  | `await loadMemorySessionMetadataAsync`, `await loadMemorySessionMetadataBatchAsync` | Jan 2027 |
+| Synchronous batch transcript statistics      | `await readTranscriptStatsBatchReadOnlyAsync`                                       | Jan 2027 |
+| Synchronous individual transcript statistics | `await readTranscriptStatsAsync` from `session-store-runtime`                       | Jan 2027 |
+| `statSessionEntrySync`                       | `await statSessionEntry`                                                            | Jan 2027 |
 
 The replacements keep selection, ordering, missing-store behavior, and result
 shapes. The synchronous selector can still query participant rows on the
@@ -635,9 +635,9 @@ input normalization stays until an announced stable removal release.
 
 ### Runtime config snapshot reads
 
-| Deprecated                                                                                   | Replacement                                                                                                                | Removal |
-| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `runtime-config-snapshot.getRuntimeConfig`, `memory-core-host-runtime-core.getRuntimeConfig` | `readRuntimeConfig` for a prepared snapshot, or `await captureRuntimeConfigAsyncReader()()` at a cold preparation boundary | Later   |
+| Deprecated                                                                                   | Replacement                                                                                                                | Removal  |
+| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `runtime-config-snapshot.getRuntimeConfig`, `memory-core-host-runtime-core.getRuntimeConfig` | `readRuntimeConfig` for a prepared snapshot, or `await captureRuntimeConfigAsyncReader()()` at a cold preparation boundary | Jan 2027 |
 
 The deprecated methods keep their synchronous cold-load contract. Legacy use
 emits one `DEP_SESSION_PERSISTENCE` warning per plugin and runtime-config family
@@ -796,11 +796,11 @@ can keep an older or linked plugin package.
 host. These removals do not change stored config, credentials, cache entries, or
 session data.
 
-| Removed                                                                                                                                 | Use instead                                                                                                                                                                                 |
-| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`, `resolveCopilotApiToken`, `CachedCopilotToken` from `provider-auth` | Registered auth hooks. The GitHub Copilot plugin owns authentication and account endpoint resolution, not the retired `/v2/token` exchange. `normalizeGithubCopilotDomain` stays available. |
-| Private memory-host `loadConfig` re-exports                                                                                             | `readRuntimeConfig` or caller-provided config; cold entrypoints await `captureRuntimeConfigAsyncReader()()`.                                                                                |
-| Eight stream and replay hook constants (below)                                                                                          | `buildProviderStreamFamilyHooks` from `provider-stream-family` or `buildProviderReplayFamilyHooks` from `provider-model-shared`                                                             |
+| Removed                                                                                                                                 | Use instead                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`, `resolveCopilotApiToken`, `CachedCopilotToken` from `provider-auth` | Registered auth hooks. The GitHub Copilot plugin owns authentication and account endpoint resolution, not the retired `/v2/token` exchange. `normalizeGithubCopilotDomain` stays available. The plugin's authentication flow is unchanged. |
+| Private memory-host `loadConfig` re-exports                                                                                             | `readRuntimeConfig` or caller-provided config; cold entrypoints await `captureRuntimeConfigAsyncReader()()`.                                                                                                                               |
+| Eight stream and replay hook constants (below)                                                                                          | `buildProviderStreamFamilyHooks` from `provider-stream-family` or `buildProviderReplayFamilyHooks` from `provider-model-shared`                                                                                                            |
 
 | Removed constant                   | Constructor argument               |
 | ---------------------------------- | ---------------------------------- |
@@ -905,9 +905,9 @@ bridge. Reader references are triage signals, not published-artifact proof.
 
 ### TTS preference resolution
 
-| Deprecated                                       | Replacement                                                                                                            | Record                            | Removal |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------- |
-| `resolveTtsPrefsPath(config)` (returns `string`) | `await resolveTtsPrefsPathAsync(config)` from `openclaw/plugin-sdk/agent-runtime` or `openclaw/plugin-sdk/tts-runtime` | `tts-preferences-sync-resolution` | Later   |
+| Deprecated                                       | Replacement                                                                                                            | Record                            | Removal  |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------- | -------- |
+| `resolveTtsPrefsPath(config)` (returns `string`) | `await resolveTtsPrefsPathAsync(config)` from `openclaw/plugin-sdk/agent-runtime` or `openclaw/plugin-sdk/tts-runtime` | `tts-preferences-sync-resolution` | Jan 2027 |
 
 Explicit config and environment paths keep their precedence. The synchronous
 call warns when it needs legacy resolution. It uses only a machine path the
@@ -951,9 +951,9 @@ identifies that state.
 
 ### Cron store path resolution
 
-| Deprecated                                       | Replacement                                                                                 | Record                 | Removal |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------- | ---------------------- | ------- |
-| `resolveCronStorePath(storePath?)` (synchronous) | `await resolveCronStorePathAsync(storePath?)` from `openclaw/plugin-sdk/cron-store-runtime` | `cron-store-sync-path` | Later   |
+| Deprecated                                       | Replacement                                                                                 | Record                 | Removal  |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------- | ---------------------- | -------- |
+| `resolveCronStorePath(storePath?)` (synchronous) | `await resolveCronStorePathAsync(storePath?)` from `openclaw/plugin-sdk/cron-store-runtime` | `cron-store-sync-path` | Jan 2027 |
 
 Resolve the path before you call `loadCronStore` or `saveCronStore`. An explicit
 path still takes precedence. Legacy calls emit one `DEP_PLUGIN_SDK` warning per
@@ -962,9 +962,9 @@ unchanged.
 
 ### Session transcript search views
 
-| Deprecated                                            | Replacement                                                                                                        | Removal |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------- |
-| `loadCombinedSessionStoreForGateway(config, options)` | `await loadCombinedSessionStoreForGatewayAsync(config, options)` from `openclaw/plugin-sdk/session-transcript-hit` | Later   |
+| Deprecated                                            | Replacement                                                                                                        | Removal  |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------- |
+| `loadCombinedSessionStoreForGateway(config, options)` | `await loadCombinedSessionStoreForGatewayAsync(config, options)` from `openclaw/plugin-sdk/session-transcript-hit` | Jan 2027 |
 
 The async method reads the same complete session entries and excludes incognito
 sessions. The synchronous method keeps its return shape and warns. See also
@@ -972,9 +972,9 @@ sessions. The synchronous method keeps its return shape and warns. See also
 
 ### Web search provider lists
 
-| Deprecated                                    | Replacement                                              | Removal |
-| --------------------------------------------- | -------------------------------------------------------- | ------- |
-| `runtime.webSearch.listProviders({ config })` | `await runtime.webSearch.listProvidersAsync({ config })` | Later   |
+| Deprecated                                    | Replacement                                              | Removal  |
+| --------------------------------------------- | -------------------------------------------------------- | -------- |
+| `runtime.webSearch.listProviders({ config })` | `await runtime.webSearch.listProvidersAsync({ config })` | Jan 2027 |
 
 The async method applies the existing provider selection rules. The synchronous
 method keeps its return shape and emits one `DEP_PLUGIN_SDK` warning per plugin
