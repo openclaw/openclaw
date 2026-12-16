@@ -25,6 +25,7 @@ import {
 import { applyProviderConnectionConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { applyProviderDefaultModel } from "openclaw/plugin-sdk/provider-setup";
 import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { buildLlamaCppAuthProfileRemovalPatch } from "../auth-config.js";
 import { hasLlamaServerAuthorizationHeader } from "./auth-policy.js";
 import { resolveLlamaServerProviderHeaders, resolveLlamaServerRuntimeApiKey } from "./auth.js";
@@ -52,22 +53,26 @@ function describeDiscoveryFailure(
   server: LlamaServerIdentity,
 ): string {
   const label = server.id === LLAMA_CPP_SERVER.id ? "llama-server" : server.label;
-  const nextStep =
-    server.id === LLAMA_CPP_SERVER.id
-      ? ""
-      : " Open the Llama app (https://llama.app/), then retry.";
+  const app = server.id === LLAMA_APP_SERVER.id;
+  const checkAddress = app ? " Check the Llama server address and try again." : "";
   switch (result.kind) {
     case "unreachable": {
-      const hint =
-        server.id === LLAMA_CPP_SERVER.id
-          ? " Start llama-server or check the URL, then retry setup."
-          : nextStep;
+      const hint = app
+        ? " Make sure Llama is open and the server address is correct."
+        : " Start llama-server or check the URL, then retry setup.";
       return `${label} could not be reached at ${result.endpoint.origin}.${hint}`;
     }
-    case "http-error":
-      return `${label} returned HTTP ${result.status} for ${result.path} at ${result.endpoint.origin}.${nextStep}`;
+    case "http-error": {
+      let hint = checkAddress;
+      if (app && (result.status === 401 || result.status === 403)) {
+        hint = " Check your API key and access to this server, then retry setup.";
+      } else if (app && result.status === 503) {
+        hint = " Wait for Llama to be ready, then try again.";
+      }
+      return `${label} returned HTTP ${result.status} for ${result.path} at ${result.endpoint.origin}.${hint}`;
+    }
     case "invalid-response":
-      return `${label} returned an invalid response from ${result.path} at ${result.endpoint.origin}.${nextStep}`;
+      return `${label} returned an invalid response from ${result.path} at ${result.endpoint.origin}.${checkAddress}`;
     default:
       throw new Error("Unexpected llama-server discovery result");
   }
@@ -370,6 +375,98 @@ export async function prepareLlamaServerSetup(
   );
 }
 
+function llamaModelGuidance(app: LlamaServerDiscoveryResult) {
+  if (app.kind === "unreachable") {
+    return "OpenClaw lost its connection to Llama. Reopen Llama on the Gateway computer, then check for models.";
+  }
+  if (app.kind !== "success") {
+    if (app.kind === "http-error" && app.status === 503) {
+      return "Llama is temporarily unavailable. Wait for it to be ready, then check for models.";
+    }
+    throw new Error(describeDiscoveryFailure(app, LLAMA_APP_SERVER));
+  }
+  if (app.appLoading) {
+    return "Llama is starting. Wait for it to finish, then check for models.";
+  }
+  if (!app.readyApp) {
+    throw new Error("Llama is not ready. Check its server address, then retry setup.");
+  }
+  if (app.download === "downloading") {
+    return "Llama is downloading a model. Wait for the download to finish on the Gateway computer, then check for models.";
+  }
+  if (app.download === "incomplete") {
+    return "A model download is incomplete. Finish it in Llama on the Gateway computer, then check for models.";
+  }
+  if (setupChatModels(app).some((model) => model.failed)) {
+    return "Llama couldn't load a chat model. Check the error in Llama on the Gateway computer or choose another model, then check for models.";
+  }
+  return [
+    app.models.length
+      ? "None of the available models can be used for chat."
+      : "Llama needs a chat model.",
+    process.platform === "win32"
+      ? "Open Llama on the Gateway computer. Check the size before you choose a chat model to download."
+      : "On the Gateway computer, open Llama from the menu bar. Check the size under Recommended for your Mac or Browse models. Choosing a recommendation starts the download.",
+    "When the download finishes, check for models.",
+  ].join(" ");
+}
+
+async function confirmLlamaModel(ctx: ProviderAuthContext, modelId: string, name?: string) {
+  const id = sanitizeTerminalText(modelId);
+  const displayName = sanitizeTerminalText(name ?? "").trim();
+  // Router IDs often include a repository and quantization. Keep the full ID in the prompt.
+  const repoModel = /^[^/]+\/([^/]+)-GGUF(?::[^/]+)?$/iu.exec(id)?.[1];
+  const label =
+    displayName && displayName !== id ? displayName : (repoModel?.replaceAll("-", " ") ?? id);
+  const choice = await ctx.prompter.select({
+    message: `Use ${id} for chat in OpenClaw?`,
+    options: [
+      { value: "use", label: `Use ${label}` },
+      { value: "cancel", label: "Cancel" },
+    ],
+    initialValue: "cancel",
+  });
+  if (choice !== "use") {
+    throw new WizardCancelledError();
+  }
+  ctx.signal?.throwIfAborted();
+}
+
+async function guideLlamaAppSetup(
+  ctx: ProviderAuthContext,
+  discoverApp: () => Promise<LlamaServerDiscoveryResult>,
+) {
+  let app = await discoverApp();
+  if (app.kind === "unreachable" || (app.kind === "success" && !app.readyApp && !app.appLoading)) {
+    // An empty compatible server alone does not establish a local Llama installation.
+    return undefined;
+  }
+  while (true) {
+    ctx.signal?.throwIfAborted();
+    if (app.kind === "success" && app.readyApp) {
+      const modelId = selectSetupModelId(app);
+      if (modelId) {
+        const model = app.models.find(({ config }) => config.id === modelId);
+        await confirmLlamaModel(ctx, modelId, model?.config.name);
+        return { discovery: app, modelId };
+      }
+    }
+    const choice = await ctx.prompter.select({
+      message: llamaModelGuidance(app),
+      options: [
+        { value: "retry", label: "Check for models" },
+        { value: "cancel", label: "Cancel" },
+      ],
+      initialValue: "retry",
+    });
+    if (choice !== "retry") {
+      throw new WizardCancelledError();
+    }
+    ctx.signal?.throwIfAborted();
+    app = await discoverApp();
+  }
+}
+
 export async function runLlamaServerSetup(
   ctx: ProviderAuthContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -472,46 +569,9 @@ export async function runLlamaServerSetup(
   }
   let modelId = selectSetupModelId(discovery);
   if (!modelId && server.id === LLAMA_APP_SERVER.id) {
-    const app = await discover(true);
-    if (app.kind === "success" && app.readyApp) {
-      discovery = app;
-      modelId = selectSetupModelId(discovery);
-      while (!modelId) {
-        const choice = await ctx.prompter.select({
-          message: [
-            "No chat model is ready yet. Open Llama on the Gateway computer.",
-            process.platform === "win32"
-              ? "Choose a chat model in Llama."
-              : "In the menu bar, open Llama and look under Recommended for your Mac or Browse models.",
-            "Check the size first. Selecting a recommendation starts the download. Wait for it to finish, then check again.",
-          ].join(" "),
-          options: [
-            { value: "retry", label: "Check again" },
-            { value: "cancel", label: "Cancel setup" },
-          ],
-        });
-        if (choice !== "retry") {
-          throw new WizardCancelledError();
-        }
-        ctx.signal?.throwIfAborted();
-        discovery = await discover(true);
-        if (discovery.kind !== "success") {
-          throw new Error(describeDiscoveryFailure(discovery, server));
-        }
-        if (!discovery.readyApp) {
-          throw new Error("Llama is not ready. Wait for it to start, then retry setup.");
-        }
-        modelId = selectSetupModelId(discovery);
-      }
-      if (
-        !(await ctx.prompter.confirm({
-          message: `Use ${modelId} for chat with OpenClaw?`,
-          initialValue: false,
-        }))
-      ) {
-        throw new WizardCancelledError();
-      }
-      ctx.signal?.throwIfAborted();
+    const guided = await guideLlamaAppSetup(ctx, () => discover(true));
+    if (guided) {
+      ({ discovery, modelId } = guided);
     }
   }
   if (!modelId) {
@@ -618,7 +678,7 @@ async function validateNonInteractiveDiscovery(
         : `No ${server.id === LLAMA_CPP_SERVER.id ? "llama-server" : server.label} text models were found at ${discovery.endpoint.origin}.` +
             (server.id === LLAMA_CPP_SERVER.id
               ? ""
-              : " Choose and download a model in Llama, then retry."),
+              : " Check the server address and available chat models, then retry."),
     );
   }
   return {

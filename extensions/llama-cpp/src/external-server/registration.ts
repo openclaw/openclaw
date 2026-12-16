@@ -28,7 +28,7 @@ export function createLlamaServerAuthMethod(server: LlamaServerIdentity): Provid
     run: async (ctx) => {
       if (app) {
         await ctx.prompter.note(
-          "Keep Llama open on the computer running the model. Enter its address as seen from the Gateway. For Llama on the Gateway computer, use the default URL.",
+          "Keep Llama open. Use the default address if Llama runs on the Gateway computer. Otherwise, enter the address the Gateway uses to reach Llama.",
           "Connect Llama",
         );
       }

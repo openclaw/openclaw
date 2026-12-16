@@ -487,21 +487,21 @@ it.each([
     LLAMA_APP_SERVER,
     { kind: "unreachable", error: new Error("connect ECONNREFUSED") },
     "Llama could not be reached at http://localhost:8080. " +
-      "Open the Llama app (https://llama.app/), then retry.",
+      "Make sure Llama is open and the server address is correct.",
   ],
   [
     "Llama app http-error",
     LLAMA_APP_SERVER,
     { kind: "http-error", status: 503, path: "/health" },
     "Llama returned HTTP 503 for /health at http://localhost:8080. " +
-      "Open the Llama app (https://llama.app/), then retry.",
+      "Wait for Llama to be ready, then try again.",
   ],
   [
     "Llama app invalid-response",
     LLAMA_APP_SERVER,
     { kind: "invalid-response", path: "/v1/models" },
     "Llama returned an invalid response from /v1/models at http://localhost:8080. " +
-      "Open the Llama app (https://llama.app/), then retry.",
+      "Check the Llama server address and try again.",
   ],
 ] as const)("reports %s without changing auth", async (_name, server, failure, expected) => {
   discoverMock.mockResolvedValue({ ...failure, endpoint: successfulDiscovery().endpoint });
@@ -632,29 +632,40 @@ const idleApp = {
 it("keeps Llama setup open until a chat model is installed and confirmed", async () => {
   const { ctx, prompter } = appSetupContext();
   const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
-  const installed = successfulDiscovery(LLAMA_APP_SERVER.defaultOrigin);
+  const installed = successfulDiscovery(LLAMA_APP_SERVER.defaultOrigin, { name: "Qwen 3" });
   installed.models[0]!.status = "unloaded";
   discoverMock
     .mockResolvedValueOnce({ ...idleApp, readyApp: false })
     .mockResolvedValueOnce(idleApp)
     .mockResolvedValueOnce(idleApp)
     .mockResolvedValueOnce({ ...installed, readyApp: true });
-  prompter.select.mockResolvedValueOnce("retry").mockResolvedValueOnce("retry");
-  prompter.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  prompter.select
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("use");
   const result = await method.run(ctx);
   expect(prompter.text).toHaveBeenCalledTimes(1);
   expect(prompter.note).not.toHaveBeenCalledWith(
     expect.stringContaining("Get Llama"),
     expect.anything(),
   );
-  expect(prompter.select).toHaveBeenCalledTimes(2);
+  expect(prompter.select).toHaveBeenCalledTimes(3);
   expect(prompter.select.mock.calls[0]?.[0]).toMatchObject({
     message: expect.stringContaining("Gateway"),
-    options: [{ label: "Check again" }, { label: "Cancel setup" }],
+    options: [
+      { value: "retry", label: "Check for models" },
+      { value: "cancel", label: "Cancel" },
+    ],
+    initialValue: "retry",
   });
-  expect(prompter.confirm).toHaveBeenLastCalledWith({
+  expect(prompter.confirm).toHaveBeenCalledTimes(1);
+  expect(prompter.select).toHaveBeenLastCalledWith({
     message: expect.stringContaining(MODEL_ID),
-    initialValue: false,
+    options: [
+      { value: "use", label: "Use Qwen 3" },
+      { value: "cancel", label: "Cancel" },
+    ],
+    initialValue: "cancel",
   });
   expect(discoverMock.mock.calls.slice(1).map(([input]) => input.requireAppListener)).toEqual([
     true,
@@ -666,21 +677,74 @@ it("keeps Llama setup open until a chat model is installed and confirmed", async
   expect(ctx.config).toEqual({});
 });
 
-it.each(["cancel", "retry"])(
-  "leaves Llama credentials alone on %s without model consent",
-  async (answer) => {
+it.each([
+  ["cancel", undefined],
+  ["use", undefined],
+  ["retry", "cancel"],
+  ["retry", undefined],
+  ["retry", true],
+  ["retry", "retry"],
+] as const)(
+  "leaves Llama credentials alone on %s / %s without model consent",
+  async (answer, consent) => {
     const { ctx, prompter } = appSetupContext();
     discoverMock
       .mockResolvedValueOnce(idleApp)
       .mockResolvedValueOnce(idleApp)
       .mockResolvedValueOnce({ ...successfulDiscovery(), readyApp: true });
-    prompter.select.mockResolvedValueOnce(answer);
+    prompter.select.mockResolvedValueOnce(answer).mockResolvedValueOnce(consent);
     await expect(createLlamaServerAuthMethod(LLAMA_APP_SERVER).run(ctx)).rejects.toMatchObject({
       name: "WizardCancelledError",
     });
-    expect(discoverMock).toHaveBeenCalledTimes(answer === "cancel" ? 2 : 3);
+    expect(discoverMock).toHaveBeenCalledTimes(answer === "retry" ? 3 : 2);
     expectAuthUnchanged();
     expect(ctx.config).toEqual({});
+  },
+);
+
+it.each([
+  [{ ...idleApp, download: "incomplete" }, "incomplete"],
+  [
+    { ...successfulDiscovery(undefined, { inference: { chat: false } }), readyApp: true },
+    "None of the available models",
+  ],
+  [{ ...idleApp, readyApp: false, appLoading: true }, "starting"],
+  [{ ...idleApp, models: [{ ...successfulDiscovery().models[0], failed: true }] }, "couldn't load"],
+  [{ kind: "unreachable", endpoint: idleApp.endpoint }, "lost its connection"],
+] as const)("allows a fresh check after %j without restarting setup", async (interrupted, hint) => {
+  const { ctx, prompter } = appSetupContext();
+  discoverMock
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce(interrupted)
+    .mockResolvedValueOnce({ ...successfulDiscovery(), readyApp: true });
+  prompter.select
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("use");
+  const result = await run(ctx, LLAMA_APP_SERVER);
+  expect(prompter.select.mock.calls[1]?.[0].message).toContain(hint);
+  expect(prompter.select.mock.calls[2]?.[0].options[0].label).toBe(`Use ${MODEL_ID}`);
+  expect(result.defaultModel).toBe(`llama-app/${MODEL_ID}`);
+  expect(prompter.text).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [{ kind: "http-error", status: 401, path: "/models" }, "API key"],
+  [{ kind: "http-error", status: 403, path: "/health" }, "API key"],
+  [{ kind: "invalid-response", path: "/models" }, "server address"],
+] as const)(
+  "reports %j instead of offering a download on a failed check",
+  async (failure, hint) => {
+    const { ctx, prompter } = appSetupContext();
+    discoverMock
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce({ ...failure, endpoint: idleApp.endpoint });
+    prompter.select.mockResolvedValueOnce("retry");
+    await expect(run(ctx, LLAMA_APP_SERVER)).rejects.toThrow(hint);
+    expect(prompter.select).toHaveBeenCalledTimes(1);
+    expectAuthUnchanged();
   },
 );
 

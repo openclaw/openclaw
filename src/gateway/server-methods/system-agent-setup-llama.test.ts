@@ -49,7 +49,12 @@ it("guides the Llama prepare wizard through a user-owned download before model c
       step: {
         type: "select",
         message: expect.stringContaining("download"),
-        options: [{ label: "Check again" }, { label: "Cancel setup" }],
+        executor: "client",
+        initialValue: "retry",
+        options: [
+          { value: "retry", label: "Check for models" },
+          { value: "cancel", label: "Cancel" },
+        ],
       },
     });
     expect(setup).toHaveBeenCalled();
@@ -58,16 +63,32 @@ it("guides the Llama prepare wizard through a user-owned download before model c
       expect.objectContaining({ flag: "--models-preset" }),
       expect.anything(),
     );
-    data.push({
-      id: "cold-chat",
-      status: { value: "unloaded" },
-      architecture: { output_modalities: ["text"] },
-    });
+    const id = "Qwen/Qwen3-4B-GGUF:Q8_0";
+    const status = { value: "downloading" };
+    data.push({ id, status, architecture: { output_modalities: ["text"] } });
     frame = await answerWizard(context, sessionId, frame, "retry");
     expect(frame).toMatchObject({
-      step: { type: "confirm", message: expect.stringContaining("cold-chat"), initialValue: false },
+      step: {
+        type: "select",
+        message: expect.stringContaining("downloading"),
+        initialValue: "retry",
+      },
     });
-    expect(await answerWizard(context, sessionId, frame, false)).toMatchObject({
+    status.value = "unloaded";
+    frame = await answerWizard(context, sessionId, frame, "retry");
+    expect(frame).toMatchObject({
+      step: {
+        type: "select",
+        executor: "client",
+        message: expect.stringContaining(id),
+        initialValue: "cancel",
+        options: [
+          { value: "use", label: "Use Qwen3 4B" },
+          { value: "cancel", label: "Cancel" },
+        ],
+      },
+    });
+    expect(await answerWizard(context, sessionId, frame, "cancel")).toMatchObject({
       done: true,
       status: "cancelled",
     });
