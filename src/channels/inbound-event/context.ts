@@ -460,6 +460,7 @@ function buildChannelInboundEventContextValue(
     GroupSpace: params.conversation.spaceId,
     SenderName: params.sender.name ?? params.sender.displayLabel,
     SenderId: params.sender.id,
+    SenderAliases: params.sender.aliases,
     SenderUsername: params.sender.username,
     SenderTag: params.sender.tag,
     SenderIsBot: params.sender.isBot,

@@ -1,14 +1,19 @@
 /* @vitest-environment jsdom */
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { PresenceEntry, SessionsListResult } from "../../../api/types.ts";
+import type { GatewaySessionRow, PresenceEntry, SessionsListResult } from "../../../api/types.ts";
+import { makeBootRoster } from "../../../app/bootstrap.test-support.ts";
 import { NAV_DRAWER_TOGGLE_REGISTRATION } from "../../../app/navigation-surface.ts";
 import { RouteElements, type RouteElementEvent } from "../../../app/route-elements.ts";
+import { loadSettings } from "../../../app/settings.ts";
 import { SHELL_NAV_DRAWER_TOGGLE_EVENT } from "../../../components/command-palette-contract.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { allMutationObserverOptions } from "../../../test-helpers/dom-probe.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../../test-helpers/storage.ts";
 import { createChatMobileHostFixture } from "../chat-mobile-host.test-support.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import {
@@ -123,6 +128,105 @@ describe("chat pane header", () => {
     );
     window.removeEventListener(SHELL_NAV_DRAWER_TOGGLE_EVENT, onDrawer);
   });
+
+  it.each([
+    { mainKey: "main", sessionKey: "agent:main:current", enabled: false, globalScope: false },
+    { mainKey: "home", sessionKey: "agent:writer:home", enabled: true, globalScope: false },
+    { mainKey: "main", sessionKey: "agent:writer:main", enabled: true, globalScope: true },
+  ])(
+    "keeps Speech bubbles scoped and reachable before session metadata arrives ($mainKey, global=$globalScope)",
+    async ({ mainKey, sessionKey, enabled, globalScope }) => {
+      vi.stubGlobal("localStorage", createStorageMock());
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { pane, state } = createTestChatPane();
+      state.sessionKey = sessionKey;
+      pane.context.agents.state.agentsList = makeBootRoster({
+        mainKey,
+        scope: globalScope ? "global" : "per-sender",
+        agents: [{ id: "main" }, { id: "writer" }],
+      });
+      if (globalScope) {
+        pane.context.agentSelection.set("writer");
+        state.hello = {
+          ...state.hello!,
+          snapshot: {
+            sessionDefaults: { defaultAgentId: "main", mainKey: "main", mainSessionKey: "global" },
+          },
+        };
+        pane.context.gateway.snapshot.hello = state.hello;
+      }
+      let session: GatewaySessionRow | undefined;
+      const workspace = createPaneHeaderWorkspaceFixture(state);
+      const mobileHost = createChatMobileHostFixture("empty-chat");
+      pane.context.config.current.chatBubblesEnabled = true;
+      state.settings = { ...state.settings, chatBubbleSessionKeys: ["agent:main:other"] };
+      const header = () => ({
+        ...pane.renderPaneHeader(workspace, session, false, undefined, false, null).header,
+        mergedChrome: true,
+        detailsControl: {
+          mobile: true,
+          mobileHost,
+          presentation: true,
+          setRef: vi.fn(),
+          elements: {},
+          chat: undefined,
+        },
+      });
+      const mounted = mountHeader(header());
+      const menu = mounted.container.querySelector("openclaw-chat-header-session-menu")!;
+      await selectNativeMenu(menu, "mobile-advanced");
+      const destination = vi.mocked(mobileHost.navigate).mock.calls.at(-1)![0];
+      mobileHost.open = true;
+      mobileHost.destination = destination;
+      const advanced = mountSolid(() => destination.page!.content);
+      const conversation = advanced.container.querySelector("section")!;
+      const buttons = () => [...conversation.querySelectorAll<HTMLButtonElement>("button")];
+      expect(buttons().map((button) => button.textContent?.trim())).toEqual(["Speech bubbles"]);
+      expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(enabled));
+      buttons()[0]!.click();
+      flush();
+      expect(
+        loadSettings()[enabled ? "chatBubbleDisabledSessionKeys" : "chatBubbleSessionKeys"],
+      ).toContain(state.sessionKey);
+      expect(loadSettings().chatBubbleSessionKeys).toContain("agent:main:other");
+      mounted.update(header());
+      await waitForSolid(() =>
+        expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(!enabled)),
+      );
+      const metadataLabels = ["Reasoning", "Tool calls", "Keep commentary"];
+      if (globalScope) {
+        session = row({ key: "global", agentId: "writer" });
+        mounted.update(header());
+        await waitForSolid(() =>
+          expect(buttons().map((button) => button.textContent?.trim())).toEqual([
+            ...metadataLabels,
+            "Speech bubbles",
+          ]),
+        );
+        const bubbles = () =>
+          buttons().find((button) => button.textContent?.trim() === "Speech bubbles")!;
+        expect(state.sessionKey).toBe(sessionKey);
+        expect(bubbles().getAttribute("aria-pressed")).toBe("false");
+        bubbles().click();
+        flush();
+        expect(loadSettings().chatBubbleSessionKeys).toContain(sessionKey);
+        expect(loadSettings().chatBubbleSessionKeys).not.toContain("global");
+        expect(loadSettings().chatBubbleDisabledSessionKeys ?? []).not.toContain(sessionKey);
+        expect(loadSettings().chatBubbleDisabledSessionKeys ?? []).not.toContain("global");
+        mounted.update(header());
+        await waitForSolid(() => expect(bubbles().getAttribute("aria-pressed")).toBe("true"));
+      }
+      pane.context.config.current.chatBubblesEnabled = false;
+      mounted.update(header());
+      await waitForSolid(() =>
+        expect(buttons().map((button) => button.textContent?.trim())).toEqual(
+          globalScope ? metadataLabels : [],
+        ),
+      );
+    },
+  );
 
   it("omits shell chrome actions when the header is not merged", () => {
     const { container } = mountHeader();
