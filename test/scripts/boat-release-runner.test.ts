@@ -39,6 +39,10 @@ if (path.basename(process.argv[1]) === "gh") {
     if (process.env.GH_TOKEN !== (organization ? "app-token" : "workflow-token")) process.exit(91);
     if (endpoint.endsWith("/zip")) process.stdout.write(fs.readFileSync(path.join(root, "artifact-" + endpoint.match(/artifacts\\/(\\d+)\\/zip/)[1] + ".zip")));
     else if (endpoint.includes("/artifacts")) console.log(JSON.stringify([{artifacts: []}, ...history.artifacts.map(artifact => ({artifacts: [artifact]}))]));
+    else if (endpoint.endsWith("/logs")) {
+      if (process.env.FIXTURE_MODE === "logs-unavailable") { console.error("fixture-secret"); process.exit(7); }
+      process.stdout.write(history.logs?.[endpoint.match(/jobs\\/(\\d+)\\/logs/)[1]] || "");
+    }
     else if (endpoint.includes("/jobs")) console.log(JSON.stringify([{jobs: []}, {jobs: history.jobs[endpoint.match(/attempts\\/(\\d+)\\//)[1]] || []}]));
     else if (organization) console.log(JSON.stringify([{runners: []}, {runners: history.runners || []}]));
     else process.exit(92);
@@ -135,6 +139,7 @@ if (args.includes("deletion")) {
     artifacts: { id: number; file: string; receipt: unknown; size_in_bytes?: number }[];
     jobs: Record<string, unknown[]>;
     runners?: { name: string }[];
+    logs?: Record<string, string>;
   }) => {
     const artifacts = data.artifacts.map((artifact) => {
       const archive = makeStoredZip({ [artifact.file]: JSON.stringify(artifact.receipt) });
@@ -161,6 +166,7 @@ function authenticatedFixtureReceipt<T>(receipt: T) {
 
 function priorAllocationJob() {
   return {
+    id: 812,
     name: "Release decision / Provision Boat decision watcher",
     head_sha: "f".repeat(40),
     status: "completed",
@@ -194,12 +200,22 @@ function recoveryFixture() {
     artifacts,
     jobs: { "1": [job] } as Record<string, (typeof job)[]>,
     runners: [] as { name: string }[],
+    logs: {} as Record<string, string>,
   };
   const recover = (attempt = "2", extra: Record<string, string> = {}) => {
     f.history(history);
     return f.run("recover", { GITHUB_RUN_ATTEMPT: attempt, ...extra });
   };
   return { ...f, history, job, recover };
+}
+
+function loggedFixtureReceipts(f: ReturnType<typeof recoveryFixture>) {
+  return (["vm", "runner"] as const)
+    .map((kind) => {
+      const sealed = JSON.stringify(authenticatedFixtureReceipt(JSON.parse(f.value(kind))));
+      return `2026-01-01T00:00:00Z OPENCLAW_BOAT_RECEIPT_V1 ${kind} ${Buffer.from(sealed).toString("base64")}`;
+    })
+    .join("\n");
 }
 
 linuxRunnerTest("does not query earlier allocations on a first attempt", () => {
@@ -249,9 +265,80 @@ linuxRunnerTest("seals each validated receipt without exposing the hosted key", 
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(
       authenticatedFixtureReceipt(JSON.parse(receipt)),
     );
+    expect(result.stdout.trim()).toBe(
+      `OPENCLAW_BOAT_RECEIPT_V1 ${kind} ${Buffer.from(readFileSync(file, "utf8")).toString("base64")}`,
+    );
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(`${result.stdout}${result.stderr}`).not.toContain("fixture-secret");
   }
+});
+
+linuxRunnerTest("recovers signed job-log receipts after a full rerun deletes artifacts", () => {
+  const f = recoveryFixture();
+  f.history.logs[String(f.job.id)] = loggedFixtureReceipts(f);
+  f.history.artifacts = [];
+  const result = f.recover();
+  expect(result.status, result.stderr).toBe(0);
+  expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
+  expect(f.calls().filter((args) => args[1] === "unregister")).toHaveLength(1);
+  expect(f.calls().filter((args) => args.at(-1)?.endsWith("/logs"))).toHaveLength(1);
+});
+
+linuxRunnerTest.each(["forged", "duplicate", "oversized", "malformed"])(
+  "rejects a %s job-log receipt before cleanup",
+  (mode) => {
+    const f = recoveryFixture();
+    const log = loggedFixtureReceipts(f);
+    f.history.artifacts = [];
+    f.history.logs[String(f.job.id)] =
+      mode === "duplicate"
+        ? `${log}\n${log}`
+        : mode === "oversized"
+          ? `OPENCLAW_BOAT_RECEIPT_V1 vm ${"A".repeat(5500)}`
+          : mode === "malformed"
+            ? `OPENCLAW_BOAT_RECEIPT_V1 vm ${Buffer.from("leakmark private malformed JSON").toString("base64")}`
+            : `OPENCLAW_BOAT_RECEIPT_V1 vm ${Buffer.from(JSON.stringify({ receipt: {}, signature: "0".repeat(64) })).toString("base64")}`;
+    const result = f.recover();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).not.toContain("leakmark");
+    expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(
+      false,
+    );
+  },
+);
+
+linuxRunnerTest.each([false, true])(
+  "checks runner absence when its log is unavailable: registered=%s",
+  (registered) => {
+    const f = recoveryFixture();
+    const name = JSON.parse(f.value("runner")).name;
+    f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
+    f.history.runners = registered ? [{ name }] : [];
+    const result = f.recover("2", { FIXTURE_MODE: "logs-unavailable" });
+    expect(result.status === 0, result.stderr).toBe(!registered);
+    expect(f.calls().some((args) => args.includes("delete"))).toBe(!registered);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("fixture-secret");
+  },
+);
+
+linuxRunnerTest("does not accept missing VM proof when its log is unavailable", () => {
+  const f = recoveryFixture();
+  f.history.artifacts = [];
+  const result = f.recover("2", { FIXTURE_MODE: "logs-unavailable" });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Original Boat VM receipt is missing");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
+});
+
+linuxRunnerTest("does not ignore an invalid runner log when its VM artifact exists", () => {
+  const f = recoveryFixture();
+  f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
+  f.history.logs[String(f.job.id)] =
+    `OPENCLAW_BOAT_RECEIPT_V1 runner ${Buffer.from(JSON.stringify({ receipt: {}, signature: "0".repeat(64) })).toString("base64")}`;
+  const result = f.recover();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("not authenticated");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
 });
 
 linuxRunnerTest("refuses unsigned workflow artifacts before resource cleanup", () => {

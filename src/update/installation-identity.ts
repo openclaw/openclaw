@@ -18,8 +18,13 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import {
+  readPackageReleaseSlotSync,
+  resolvePackageReleaseSlotForRootSync,
+} from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
+import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
@@ -370,13 +375,21 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
-export async function resolveInstalledPackageFrontend(root: string) {
+export async function resolveInstalledPackageFrontend(
+  root: string,
+  opts: { serviceRoot?: string; tag?: string; channel?: string; sha?: string } = {},
+  action?: "start" | "restart",
+) {
   const prefix = resolvePrefix();
   const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(ignoreMissingPath);
-  if (!selected) {
+  if (!selected || !(await fs.stat(root)).isDirectory()) {
     return undefined;
   }
-  if (!(await fs.stat(root)).isDirectory()) {
+  if (
+    opts.serviceRoot &&
+    (selected !== (await realpathOrResolve(opts.serviceRoot)) ||
+      !resolvePackageReleaseSlotForRootSync(selected))
+  ) {
     return undefined;
   }
   const [frontend, resident] = await Promise.all([
@@ -396,13 +409,19 @@ export async function resolveInstalledPackageFrontend(root: string) {
   if (manager !== "npm" && manager !== "bun") {
     return undefined;
   }
-  const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([
-    readPackageVersion(root),
+  const [target, selectedVersion, buildId, selectedBuildId] = await Promise.all([
+    readInstalledPackageTarget(root),
     readPackageVersion(selected),
     readBuiltGatewayBuildId(root),
     readBuiltGatewayBuildId(selected),
   ]);
-  return version && selectedVersion
-    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
-    : undefined;
+  if (!target || !selectedVersion) {
+    return undefined;
+  }
+  const order = compareSemverStrings(target.version, selectedVersion);
+  const sameBuild = order === 0 && Boolean(buildId) && buildId === selectedBuildId;
+  const explicit = opts.tag || opts.channel || opts.sha;
+  const useInstalled = order === 1 || (order === 0 && !sameBuild && !action);
+  const installedTarget = !explicit && useInstalled ? `file:${path.resolve(root)}` : undefined;
+  return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

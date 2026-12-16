@@ -2170,7 +2170,7 @@ docker() {
   if [[ "$*" = "info --format {{.NCPU}}" ]]; then
     if [[ "\${CPU_PROBE_FAIL:-0}" = 1 ]]; then
       echo "CPU probe unavailable" >&2
-      return 1
+      return "\${CPU_PROBE_EXIT:-1}"
     fi
     echo "\${CPU_PROBE_RESULT:-2}"
     return
@@ -2201,6 +2201,9 @@ CPU_PROBE_FAIL=1 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
 [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
 [[ "$(cat "$TMPDIR/probe-error")" = *"CPU probe unavailable"* ]]
 [[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+DOCKER_E2E_TRACE_CPU_PROBE=1 CPU_PROBE_FAIL=1 CPU_PROBE_EXIT=124 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"phase=setup probe=cpu container=unstarted timeout=5s"*"exit=124 elapsed="* ]]
 for result in 0 invalid; do
   CPU_PROBE_RESULT="$result" docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
   [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]

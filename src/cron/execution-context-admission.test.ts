@@ -459,7 +459,7 @@ describe("admitScheduledOccurrence", () => {
         scheduledExecution: minted,
       }),
     ).toThrow(
-      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+      "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
     );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });

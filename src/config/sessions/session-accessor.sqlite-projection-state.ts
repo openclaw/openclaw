@@ -7,10 +7,7 @@ import {
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
-import {
-  sqliteSessionEntriesEqual,
-  type SqliteLifecycleTargetSnapshot,
-} from "./session-accessor.sqlite-entry-equality.js";
+import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
 import {
   deleteLegacySessionEntryRows,
@@ -53,7 +50,6 @@ type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "main
     postimages?: SessionEntryWritePostimages,
   ) => SessionEntryMaintenancePlan;
   postimages?: SessionEntryWritePostimages;
-  currentEntrySnapshot?: SqliteLifecycleTargetSnapshot[number];
   onArchived?: (sessionKey: string, previous: SessionEntry, current: SessionEntry) => void;
   onResetBoundary?: (facts: {
     sessionKey: string;
@@ -138,16 +134,15 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     resetBoundary,
   } of projected.upsertedEntries) {
     const sameKeyRemoval = validatedRemovals.find((removal) => removal.sessionKey === sessionKey);
-    const retained = options.currentEntrySnapshot;
+    // A retained actor can supply the plan, never the commit check. A stale actor
+    // would accept its own old plan and reject fresh plans that read related rows.
     const currentRow = sameKeyRemoval
       ? validatedRemovalRows.get(sessionKey)
-      : retained?.sessionKey === sessionKey && retained.row
-        ? { entry: retained.entry, row: retained.row }
-        : options.allowCanonicalRepair
-          ? readExactSessionEntryRowForCanonicalRepair(database, sessionKey, {
-              allowMalformedRowRepair: true,
-            })
-          : readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
+      : options.allowCanonicalRepair
+        ? readExactSessionEntryRowForCanonicalRepair(database, sessionKey, {
+            allowMalformedRowRepair: true,
+          })
+        : readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
     const currentEntry = sameKeyRemoval
       ? validatedRemovalEntries.get(sessionKey)
       : currentRow?.entry;
@@ -312,7 +307,7 @@ export function commitPreparedSessionEntryLifecycleMutationInDatabase(
   removalPlans: MaterializedSessionStateDeletePlan[],
   options?: Pick<
     ProjectedLifecycleCommitOptions,
-    "resetScope" | "onResetBoundary" | "onArchived" | "postimages" | "currentEntrySnapshot"
+    "resetScope" | "onResetBoundary" | "onArchived" | "postimages"
   >,
 ): ProjectedLifecycleCommitResult {
   return commitProjectedSessionEntryLifecycleMutationInDatabase(database, {
@@ -321,7 +316,6 @@ export function commitPreparedSessionEntryLifecycleMutationInDatabase(
     resetScope: options?.resetScope ?? { agentId: database.agentId },
     onResetBoundary: options?.onResetBoundary,
     postimages: options?.postimages,
-    currentEntrySnapshot: options?.currentEntrySnapshot,
     onArchived: options?.onArchived,
     applyMaintenance: (current, postimages) => {
       const maintenance = input.maintenance;
