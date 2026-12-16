@@ -26,6 +26,7 @@ import { watchCronProviderPushback } from "./provider-backoff.js";
 import { registerCronSchedulerRefresh } from "./run-queue-wake.js";
 import {
   adoptCronRunRequests,
+  cancelStoppedCronSchedulerResult,
   drainCronRunQueue,
   getCronRunQueueRequests,
   launchCronRunQueueResult,
@@ -258,7 +259,7 @@ export async function startCronScheduler(
   try {
     await connection.lease?.ready;
     const observedRevision = getCronJobsStoreRevision(storeKey);
-    const result = await executeScheduler(state, connection, {
+    const handoff = executeScheduler(state, connection, {
       type: resumeDormant ? "cron.schedulerRefresh" : "cron.schedulerStart",
       input: {
         storeKey,
@@ -272,20 +273,32 @@ export async function startCronScheduler(
         paused: state.schedulingPaused,
         requests: getCronRunQueueRequests(state),
       },
+    }).then(async (result) => {
+      if (connections.get(state) !== connection || !schedulerGenerationIsLive(state, generation)) {
+        await cancelStoppedCronSchedulerResult(state, result, context);
+        return;
+      }
+      const requests = adoptCronRunRequests(
+        state,
+        result.accepted,
+        { source: "startup" },
+        context,
+        generation,
+      );
+      started = true;
+      state.schedulerStarted = true;
+      return { result, requests, publication: publish(state, result, observedRevision) };
     });
-    if (connections.get(state) !== connection || !schedulerGenerationIsLive(state, generation)) {
+    connection.pending = handoff.then(
+      () => {},
+      () => {},
+    );
+    const received = await handoff;
+    if (!received) {
       return false;
     }
-    const requests = adoptCronRunRequests(
-      state,
-      result.accepted,
-      { source: "startup" },
-      context,
-      generation,
-    );
-    started = true;
-    state.schedulerStarted = true;
-    const publishedRevision = await publish(state, result, observedRevision);
+    const { result, requests, publication } = received;
+    const publishedRevision = await publication;
     await locked(state, () => launchCronRunQueueResult(state, result, context, publishedRevision));
     if (!waitForStartupRuns) {
       return true;
