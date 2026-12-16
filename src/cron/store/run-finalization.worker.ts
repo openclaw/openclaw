@@ -151,7 +151,8 @@ export function finalizeCronRunsInWorker(
                       completed.summary ??
                       completed.admissionDeferredReason ??
                       "Admission unavailable",
-                    sinceMs: previous?.sinceMs ?? completed.endedAt,
+                    sinceMs:
+                      previous && previous.attempts > 0 ? previous.sinceMs : completed.endedAt,
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
                     activeHoursEligibleAtMs: previous?.activeHoursEligibleAtMs,

@@ -106,9 +106,10 @@ On desktop, opening Home or a rail shortcut for a session, page, plugin, or pers
 the list while leaving the rail available. The mobile drawer keeps its normal
 navigation behavior.
 
-The rail starts without personal shortcuts, including after an upgrade from the
-older sidebar. Older sidebar order and pins are not carried over. Drag a page, dashboard, session, or
-person into its empty space to add one; a drop target appears while you drag.
+The default rail shortcuts are **Automations**, **Customize**, and **Usage**.
+Your saved list replaces these defaults, even if you unpin every shortcut.
+Upgrading from the older sidebar doesn’t carry over its pins or their order.
+Drag a page, dashboard, session, or person onto the rail to see the drop target.
 Drag shortcuts directly to reorder them. Right-click or touch and hold a shortcut, or focus it and
 press the Context Menu key or Shift+F10, to move or unpin it without dragging. Unpinning removes the shortcut, not the session, dashboard,
 or person. Pinning a session does not change its owner, sharing, archive state,

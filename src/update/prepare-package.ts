@@ -2,22 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
+import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
+import { retryAsync } from "../infra/retry.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
-
-const PROJECT_ONLY_INSTALL_SCRIPTS = [
-  "prepublish",
-  "preprepare",
-  "prepare",
-  "postprepare",
-] as const;
 
 export async function preparePackage(params: {
   spec: string;
@@ -27,6 +23,7 @@ export async function preparePackage(params: {
   node: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  inheritIgnoreScripts?: boolean;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
@@ -40,6 +37,7 @@ export async function preparePackage(params: {
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
+  applyNpmFreshnessBypassEnv(env, new Date(), { npmConfigCwd: params.staging });
   const remaining = () => {
     const ms = deadline - Date.now();
     if (ms <= 0) {
@@ -59,20 +57,29 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
+  const runNpm = (args: string[], cwd: string, commandEnv = env) =>
+    retryAsync(() => run([...params.npm, ...args, "--heading=npm"], cwd, commandEnv), {
+      attempts: 2,
+      minDelayMs: 0,
+      shouldRetry: (err) => {
+        const output = stripAnsi(String(err));
+        const [, code, syscall] =
+          /\bnpm (?:ERR!|error) code (\S+)(?:\s+npm \S+ syscall (\S+))?/u.exec(output) ?? [];
+        return /^(?:ECONNRESET|EIDLETIMEOUT|ETIMEDOUT read)\b/u.test(`${code} ${syscall}`);
+      },
+      onRetry: () =>
+        fs.rm(path.join(cwd, "node_modules"), { recursive: true, force: true, maxRetries: 10 }),
+    });
   let reason = "package-install-failed";
   try {
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
-      await run(
-        [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
-        params.staging,
-      );
-      const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
+      await runNpm(["pack", params.spec, "--ignore-scripts", "--quiet"], params.staging);
+      const [archive, extra] = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
-      const archive = packages[0];
-      if (packages.length !== 1 || !archive) {
+      if (!archive || extra) {
         throw new Error("npm pack did not produce one package archive.");
       }
       archivePath = path.join(params.staging, archive.name);
@@ -134,17 +141,13 @@ export async function preparePackage(params: {
     }
     await params.onStep?.("install", "in_progress");
     if (bun) {
-      let changed =
-        Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
+      const published = JSON.stringify(manifest);
       delete manifest.devDependencies;
       delete manifest.workspaces;
-      for (const name of PROJECT_ONLY_INSTALL_SCRIPTS) {
-        if (manifest.scripts && Object.hasOwn(manifest.scripts, name)) {
-          delete manifest.scripts[name];
-          changed = true;
-        }
+      for (const name of ["prepublish", "preprepare", "prepare", "postprepare"]) {
+        delete manifest.scripts?.[name];
       }
-      if (changed) {
+      if (JSON.stringify(manifest) !== published) {
         await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       }
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
@@ -187,9 +190,8 @@ export async function preparePackage(params: {
           },
         }),
       );
-      await run(
+      await runNpm(
         [
-          ...params.npm,
           "install",
           "--global=false",
           "--location=project",
@@ -199,7 +201,7 @@ export async function preparePackage(params: {
           "--omit=dev",
           "--no-fund",
           "--no-audit",
-          "--ignore-scripts=false",
+          ...(params.inheritIgnoreScripts ? [] : ["--ignore-scripts=false"]),
         ],
         prefix,
         Object.fromEntries(
@@ -219,10 +221,6 @@ export async function preparePackage(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return {
-      ok: false,
-      reason,
-      stderrTail: formatErrorMessage(error).slice(-8192),
-    };
+    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   }
 }

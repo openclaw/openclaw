@@ -5,6 +5,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
+import { createPermitPool } from "../shared/permit-pool.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -47,7 +48,9 @@ import type {
   UsageCacheStatus,
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
+import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
 
+const backgroundRefreshes = createPermitPool(resolveSqliteBrokerWorkerCount());
 const USAGE_COST_REFRESH_RETRY_MIN_MS = 50;
 const USAGE_COST_PUBLICATION_QUIET_MS = 30_000;
 const USAGE_COST_PUBLICATION_MAX_WAIT_MS = 5 * 60_000;
@@ -804,6 +807,7 @@ async function runQueuedUsageCostRefresh(
     state.fullRefreshRequested ||
     state.pendingSessionFiles.size > 0 ||
     state.readingSessionFiles.size > 0;
+  const hasReader = () => state.readingSessionFiles.size > 0 && state.lossReaders.size > 0;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -824,9 +828,25 @@ async function runQueuedUsageCostRefresh(
       if (monotonicNow() < retryAt || usageCostRefreshDelay(state, monotonicNow()) > 0) {
         continue;
       }
+      let release: (() => void) | null = null;
+      if (!hasReader() && !state.sessionActor) {
+        const wake = new AbortController();
+        state.resume = () => {
+          if (hasReader()) {
+            wake.abort();
+          }
+        };
+        release = await backgroundRefreshes.acquire({
+          signal: signal ? AbortSignal.any([signal, wake.signal]) : wake.signal,
+        });
+        state.resume = undefined;
+      }
       let partialBatch = false;
       const sessionFiles: string[] = [];
       try {
+        if (signal?.aborted) {
+          return;
+        }
         if (
           (await readAgentDeletionJournalStatusInWorker(
             state.agentId,
@@ -836,7 +856,10 @@ async function runQueuedUsageCostRefresh(
         ) {
           return;
         }
-        if (hasWork()) {
+        if (!release && !state.sessionActor && !hasReader()) {
+          continue;
+        }
+        if (usageCostRefreshDelay(state, monotonicNow()) === 0) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
@@ -1005,6 +1028,8 @@ async function runQueuedUsageCostRefresh(
         for (const file of state.readingSessionFiles.keys()) {
           state.pendingSessionFiles.set(file, null);
         }
+      } finally {
+        release?.();
       }
     } while (hasWork());
   } finally {
