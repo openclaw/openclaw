@@ -30,10 +30,14 @@ the camera off, configures the microphone, and clicks **Join**. It grants the
 navigation. In-call state uses Zoom's Leave control.
 
 Zoom can disable browser join or require authentication, email verification, a
-passcode, CAPTCHA completion, host admission, or browser device permissions.
-The plugin reports these as `manualAction`. Complete the requested step in the
-same OpenClaw Chrome profile, then retry status or speech. It does not bypass
-Zoom policy.
+passcode, Cloudflare browser verification, CAPTCHA completion, host admission,
+or browser device permissions. The plugin reports these as `manualAction`.
+During `join`, Zoom retries transient Cloudflare checks for the join wait window
+so headed Chrome can continue automatically; if Cloudflare stays blocked (common
+in headless Chrome), `join` and `status` report
+`zoom-cloudflare-challenge-required`. Complete the requested step in the same
+OpenClaw Chrome profile (or use headed Chrome when headless verification stalls),
+then retry status or speech. It does not bypass Zoom or Cloudflare policy.
 
 The Zoom Web App was live-validated in 2026.8.1 with an official test meeting
 through the interstitial, iframe guest-name entry, microphone/camera controls,

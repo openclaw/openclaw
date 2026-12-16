@@ -15,6 +15,7 @@ export type ZoomMeetingsManualActionReason =
   | "zoom-microphone-required"
   | "zoom-passcode-required"
   | "zoom-captcha-required"
+  | "zoom-cloudflare-challenge-required"
   | "zoom-session-conflict"
   | "browser-control-unavailable";
 

@@ -15,20 +15,31 @@ const urlWithPasscode = (passcode: string) => URL.replace("runtime", passcode);
 
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
+const pendingManualActions = {
+  admission: { reason: "zoom-admission-required", message: "Waiting for host admission." },
+  captcha: { reason: "zoom-captcha-required", message: "Complete Zoom's security check." },
+  cloudflare: {
+    reason: "zoom-cloudflare-challenge-required",
+    message: "Complete the Cloudflare check in the OpenClaw browser profile, then retry joining.",
+  },
+  passcode: { reason: "zoom-passcode-required", message: "Enter the meeting passcode." },
+} as const;
+type PendingReason = keyof typeof pendingManualActions;
+
 type RuntimeHarnessOptions = {
   inCall?: boolean;
   meetingEnded?: boolean;
-  pendingReason?: "admission" | "passcode";
+  pendingReason?: PendingReason;
+  resolveAfterEvaluations?: number;
+  resolvedReason?: "captcha" | "in-call";
   tabOpen?: boolean;
 };
 
-const pendingManualAction = (reason: "admission" | "passcode") => ({
-  reason: `zoom-${reason}-required`,
-  message: reason === "admission" ? "Waiting for host admission." : "Enter the meeting passcode.",
-});
+const pendingManualAction = (reason: PendingReason) => ({ ...pendingManualActions[reason] });
 
 function runtimeHarness(options?: RuntimeHarnessOptions) {
   const pendingReason = options?.pendingReason ?? "passcode";
+  let statusEvaluations = 0;
   const harness = createMeetingBrowserFixture({
     url: URL,
     tabId: "zoom-tab",
@@ -37,20 +48,27 @@ function runtimeHarness(options?: RuntimeHarnessOptions) {
     followOpenedUrl: true,
     tabOpen: options?.tabOpen,
     status: (state, script) => {
+      statusEvaluations += 1;
       const reportedMeetingEnded = state.meetingEnded;
       if (state.meetingEndedOnce) {
         state.meetingEnded = false;
         state.meetingEndedOnce = false;
       }
+      const cleared =
+        options?.resolveAfterEvaluations !== undefined &&
+        statusEvaluations > options.resolveAfterEvaluations;
+      const inCall = cleared && options?.resolvedReason === "in-call" ? true : state.inCall;
+      const activeReason =
+        cleared && options?.resolvedReason === "captcha" ? "captcha" : pendingReason;
       return {
-        inCall: state.inCall,
+        inCall,
         meetingEnded: reportedMeetingEnded,
         micMuted: true,
         cameraOff: true,
-        ...(!state.inCall
+        ...(!inCall
           ? {
-              ...(pendingReason === "admission" ? { lobbyWaiting: true } : {}),
-              manualAction: pendingManualAction(pendingReason),
+              ...(activeReason === "admission" ? { lobbyWaiting: true } : {}),
+              manualAction: pendingManualAction(activeReason),
             }
           : {}),
         ...(state.sessionConflict && script.includes("const allowSessionAdoption = false")
@@ -243,6 +261,72 @@ describe("Zoom meeting session flow", () => {
     expect(third.session.state).toBe("active");
     expect(new Set([first.session.id, second.session.id, third.session.id]).size).toBe(3);
     expect(browserRequests(harness, "/tabs/open")).toHaveLength(3);
+  });
+
+  it.each(["in-call", "captcha"] as const)(
+    "retries a transient Cloudflare challenge during join until Zoom resolves to %s",
+    async (resolvedReason) => {
+      vi.useFakeTimers();
+      try {
+        const { harness, runtime } = runtimeFixture({
+          config: { defaultMode: "transcribe", chrome: { waitForInCallMs: 2_000 } },
+          harness: {
+            inCall: false,
+            pendingReason: "cloudflare",
+            resolveAfterEvaluations: 1,
+            resolvedReason,
+          },
+        });
+
+        const joining = joinMeeting(runtime);
+        await vi.advanceTimersByTimeAsync(750);
+        const joined = await joining;
+
+        const joinStatusCalls = browserRequests(harness, "/act").filter(([, params]) => {
+          const fn = (params.body as { fn?: unknown } | undefined)?.fn;
+          return typeof fn === "string" && fn.includes("const autoJoin = true");
+        });
+        expect(joinStatusCalls).toHaveLength(2);
+        expect(joined.session.chrome?.health).toMatchObject(
+          resolvedReason === "in-call"
+            ? { inCall: true, manualAction: undefined }
+            : { inCall: false, manualAction: { reason: "zoom-captcha-required" } },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("surfaces a persistent Cloudflare challenge after join timeout and immediately on status", async () => {
+    vi.useFakeTimers();
+    try {
+      const { harness, runtime } = runtimeFixture({
+        config: { defaultMode: "transcribe", chrome: { waitForInCallMs: 1_000 } },
+        harness: { inCall: false, pendingReason: "cloudflare" },
+      });
+
+      const joining = joinMeeting(runtime);
+      await vi.advanceTimersByTimeAsync(1_500);
+      const joined = await joining;
+
+      expect(joined.session.state).toBe("active");
+      expect(joined.session.chrome?.health).toMatchObject({
+        inCall: false,
+        manualAction: { reason: "zoom-cloudflare-challenge-required" },
+      });
+
+      harness.gatewayRequest.mockClear();
+      const status = await runtime.status(joined.session.id);
+
+      expect(browserRequests(harness, "/act")).toHaveLength(1);
+      expect(status.session?.chrome?.health).toMatchObject({
+        inCall: false,
+        manualAction: { reason: "zoom-cloudflare-challenge-required" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("serializes cross-agent reassignment through the core join owner", async () => {
