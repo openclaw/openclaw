@@ -90,6 +90,26 @@ describe("runDaemonInstall", () => {
   setupInstallTests();
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it("does not retire an aliased npm owner before checking its disabled launcher", async () => {
+    const root = tempDirs.make("openclaw-stage-alias-");
+    const physical = path.join(root, "physical");
+    const alias = path.join(root, "alias");
+    fs.mkdirSync(path.join(physical, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(physical, "package.json"), JSON.stringify({ name: "openclaw" }));
+    const entry = path.join(physical, "dist", "entry.js");
+    fs.writeFileSync(entry, "");
+    fs.symlinkSync(physical, alias, process.platform === "win32" ? "junction" : "dir");
+    loadedService({ programArguments: [process.execPath, entry, "gateway"] });
+    vi.stubGlobal("process", { ...process, platform: "win32" });
+    try {
+      await runDaemonInstall({ force: true, stageOnly: alias, json: true });
+      expectFailure("custom launcher");
+      expect(actionState.emitted).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("returns without a readiness wait and names gateway start as the readiness step", async () => {
     installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
       await (params as { onVerified: () => Promise<void> }).onVerified();

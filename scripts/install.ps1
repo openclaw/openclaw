@@ -2411,8 +2411,12 @@ function Remove-PreviousNpmOwner {
     $status = (& $GitWrapper daemon status --json --no-probe) | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $null -eq $status.service.loaded) { throw "Could not check the Gateway. Keeping the npm install. Check the task in Task Scheduler and retry." }
     if ($status.service.loaded -and !$status.service.command.startupEntryPaths -and !(Test-GatewayTaskEnabled)) {
-        & $GitWrapper gateway install --force --stage-only $packageRoot | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Could not update the disabled Gateway. Keeping the npm install. Check its launcher or retry with an updated Git checkout." }
+        $previousRoot = (Resolve-PhysicalDirectoryPath -Path $packageRoot).TrimEnd([char[]]"\/")
+        $serviceRoot = [string]$status.service.layout.packageRootReal
+        if (!$serviceRoot -or [string]::Equals($serviceRoot, $previousRoot, [System.StringComparison]::OrdinalIgnoreCase) -or $serviceRoot.StartsWith($previousRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            & $GitWrapper gateway install --force --stage-only $packageRoot | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Could not update the disabled Gateway. Keeping the npm install. Check its launcher or retry with an updated Git checkout." }
+        }
     }
     $prefixOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("config", "get", "prefix") 2>$null)
     $npmShim = if ($prefixOutput.Count -gt 0) { Join-Path $prefixOutput[-1].ToString().Trim() "openclaw.cmd" } else { $null }

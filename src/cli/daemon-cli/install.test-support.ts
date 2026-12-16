@@ -44,6 +44,7 @@ const actionState = vi.hoisted(() => ({
 const service = vi.hoisted(() => ({
   loadedText: "loaded",
   isLoaded: vi.fn(async () => false),
+  isEnabled: vi.fn(async () => false),
   install: vi.fn(async () => {}),
   readDefinitionMutationCapability: vi.fn(async () => ({ kind: "writable" as const })),
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(async () => null),

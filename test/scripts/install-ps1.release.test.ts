@@ -210,8 +210,11 @@ function Invoke-NpmCommand {
 }
 function Test-GatewayTaskEnabled { return $script:Enabled }
 function Invoke-GitCli {
-    if ($args[0] -eq 'daemon') { return '{"service":{"loaded":true,"runtime":{"state":"Running"}}}' }
+    if ($args[0] -eq 'daemon') {
+        return (@{ service = @{ loaded = $true; layout = @{ packageRootReal = $script:ServiceRoot } } } | ConvertTo-Json -Depth 4 -Compress)
+    }
     if ($script:Enabled) { throw 'Enabled task should use normal refresh' }
+    if ($script:Legacy) { throw 'Older CLI rejects the staging argument' }
     if ($script:Removed -or ($args -join ' ') -ne "gateway install --force --stage-only $fixtureRoot") { throw 'Unexpected Gateway activation or late refresh' }
     $global:LASTEXITCODE = $script:StageExit
 }
@@ -222,9 +225,16 @@ try {
     Remove-PreviousNpmOwner 'Invoke-GitCli'
     if (!$script:Removed) { throw 'Enabled task blocked the switch' }
     $script:Enabled = $script:Removed = $false
+    $script:Legacy = $true
+    $script:ServiceRoot = "$fixtureRoot-other"
+    Remove-PreviousNpmOwner 'Invoke-GitCli'
+    if (!$script:Removed) { throw 'Independent older Gateway blocked the switch' }
+    $script:Legacy = $script:Removed = $false
+    $script:ServiceRoot = Join-Path $fixtureRoot 'nested'
     $script:StageExit = 1
     try { Remove-PreviousNpmOwner 'Invoke-GitCli' } catch { if ($_.Exception.Message -notlike '*Keeping the npm install*') { throw } }
     if ($script:Removed) { throw 'Removed npm despite a failed disabled Gateway refresh' }
+    $script:ServiceRoot = $null
     $script:StageExit = 0
     Remove-PreviousNpmOwner 'Invoke-GitCli'
     if (!$script:Removed) { throw 'Did not retire npm after staging' }

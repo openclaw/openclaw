@@ -41,6 +41,7 @@ import {
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import {
+  gatewayServiceCommandOverlapsPhysicalInstallation,
   resolveServiceEntrypoint,
   resolveServiceEntrypointIndex,
 } from "../../daemon/service-layout.js";
@@ -182,9 +183,14 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         fail("Check the disabled Gateway launcher before removing npm.");
         return;
       }
+      const overlaps = await gatewayServiceCommandOverlapsPhysicalInstallation(previousRoot, saved);
+      if (overlaps === null) {
+        fail("Check the disabled Gateway launcher before removing npm.");
+        return;
+      }
       if (
         command.startupEntryPaths ||
-        !isPathInside(previousRoot, entry) ||
+        !overlaps ||
         (await service.isEnabled?.({ env })) !== false
       ) {
         emitMessage({ ok: true, result: "already-installed", message: "Gateway unchanged." });
