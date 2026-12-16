@@ -414,7 +414,7 @@ function customHeadline(
     <path d="M64 120H1136" stroke="${color}" stroke-opacity=".32" stroke-width="2"/>
     ${rows.map((line, index) => textLine(line, 62, firstBaseline + index * size * 1.1, bold, size, strong)).join(" ")}
     ${textBlock(quote, 65, 395, serif, 31, width, 3, 36, { color })}
-    ${textBlock(footer, 65, 546, regular, 24, width, 1, 28, { color })}
+    ${textLine(regular.measure(footer, 24) > width ? ellipsize(footer, regular, 24, width) : footer, 65, 546, regular, 24, { color })}
     ${textBlock(cappedText(card.host, 120), 65, 581, regular, 21, width, 1, 24, { color })}`;
 }
 
