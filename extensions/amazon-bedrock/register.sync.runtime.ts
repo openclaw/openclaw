@@ -497,6 +497,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       return undefined;
     },
     resolveModelProfileClasses,
-    resolveThinkingProfile: ({ modelId, params }) => resolveBedrockThinkingProfile(modelId, params),
+    resolveThinkingProfile: resolveBedrockThinkingProfile,
   });
 }
