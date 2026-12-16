@@ -1,6 +1,9 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { handleShellMetadataEvent } from "../../app/app-shell-metadata.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { t } from "../../i18n/index.ts";
 import {
   invalidateChatMetadataForSessionEvent,
@@ -14,6 +17,10 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
@@ -126,6 +133,91 @@ it("warms background commands without evicting valid catalogs on metadata replie
   await refreshChatCommands(host, { publish: false });
   expect(commandByName(otherSkill)).toBeDefined();
   expect(commandByName("other_skill")).toBeUndefined();
+});
+
+it("refreshes scoped slash catalogs on explicit shell command changes", async () => {
+  const request = makeRequestMock({});
+  const client = createTestGatewayClient(request);
+  const hello = gatewayHelloForMethods(["commands.list"]);
+  vi.spyOn(client, "hello", "get").mockReturnValue(hello);
+  const { gateway, publishEvent } = createApplicationGateway(
+    createApplicationGatewaySnapshot({ client, hello, phase: "connected" }),
+  );
+  const context = { gateway } as ApplicationContext;
+  const emit = (event: string, payload: unknown) => publishEvent({ type: "event", event, payload });
+  const commandResult = (name: string | null) => ({
+    commands: name
+      ? [
+          {
+            name,
+            textAliases: [`/${name}`],
+            description: name,
+            acceptsArgs: false,
+            source: "skill" as const,
+            scope: "text" as const,
+          },
+        ]
+      : [],
+  });
+  const pendingReader = createDeferred<ReturnType<typeof commandResult>>();
+  let writerName: string | null = "writer_before";
+  let readerName = "reader_before";
+  request.mockImplementation(async (method, params) => {
+    expect(method).toBe("commands.list");
+    const scope = asNullableRecord(params);
+    if (scope?.sessionKey === "agent:reader:pending") {
+      return pendingReader.promise;
+    }
+    return commandResult(scope?.agentId === "writer" ? writerName : readerName);
+  });
+  onTestFinished(gateway.subscribeEvents((event) => handleShellMetadataEvent(context, event)));
+  onTestFinished(async () => refreshSlashCommands({ client: null }));
+  const writer = { client, agentId: "writer", sessionKey: "agent:writer:chat" };
+  const reader = { client, agentId: "reader", sessionKey: "agent:reader:chat" };
+  const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
+  await refreshSlashCommands(writer);
+  await refreshSlashCommands(reader);
+  emit("chat.metadata.changed", {
+    agentId: "writer",
+    modelCatalogChanged: true,
+    authChanged: false,
+    commandsChanged: false,
+  });
+  await refreshSlashCommands(writer);
+  expect(commandByName("writer_before")).toBeDefined();
+  await refreshSlashCommands(reader);
+  expect(commandByName("reader_before")).toBeDefined();
+  expect(requestCalls(request, "commands.list")).toHaveLength(2);
+
+  writerName = "writer_after";
+  const foreground = refreshSlashCommands({ ...reader, sessionKey: "agent:reader:pending" });
+  emit("chat.metadata.changed", {
+    agentId: "writer",
+    modelCatalogChanged: false,
+    authChanged: false,
+    commandsChanged: true,
+  });
+  pendingReader.resolve(commandResult("reader_pending"));
+  await foreground;
+  expect(commandByName("reader_pending")).toBeDefined();
+  await refreshSlashCommands(reader);
+  expect(commandByName("reader_before")).toBeDefined();
+  expect(requestCalls(request, "commands.list")).toHaveLength(3);
+  await refreshSlashCommands(writer);
+  expect(commandByName("writer_after")).toBeDefined();
+  expect(commandByName("writer_before")).toBeUndefined();
+  expect(requestCalls(request, "commands.list")).toHaveLength(4);
+
+  writerName = null;
+  readerName = "reader_after";
+  emit("chat.metadata.changed", { modelCatalogChanged: false, authChanged: false });
+  expect(commandByName("writer_after")).toBeUndefined();
+  await refreshSlashCommands(writer);
+  expect(commandByName("writer_after")).toBeUndefined();
+  await refreshSlashCommands(reader);
+  expect(commandByName("reader_after")).toBeDefined();
+  expect(commandByName("reader_before")).toBeUndefined();
+  expect(requestCalls(request, "commands.list")).toHaveLength(6);
 });
 
 it("keeps unrelated chat metadata when deletion also refreshes the roster", async () => {
