@@ -182,11 +182,9 @@ Talk control, background listening, and speakerphone settings. Enabling Voice
 Wake, camera access, Health summaries, or Always location first asks for native
 confirmation.
 
-The Gateway's Talk configuration owns provider, voice, and speech language.
-Saved iOS overrides no longer apply; the retired app speech-language preference
-is cleared at startup. The default share instruction is also retired and cleared
-at startup. Share messages include only an instruction explicitly supplied for
-that share. These changes do not remove the Gateway's `talk.speechLocale` option.
+The Gateway's Talk configuration owns provider, voice, and speech language
+(`talk.speechLocale`). Share messages include only an instruction explicitly
+supplied for that share.
 
 **Accessories** opens Apple Watch and ESP setup. **About** includes build
 information, **Diagnostics**, and third-party licenses. **Diagnostics** is
@@ -883,7 +881,7 @@ When chat messages are waiting in the offline outbox, a silent push or backgroun
 
 A wake that finds the node still connected skips the beacon while the last recorded beacon is less than 10 minutes old, so `lastSeenAtMs`/`lastSeenReason` keep their earlier values. A wake that finds the node disconnected reconnects and sends regardless of that window. Significant-location wakes run only while the node is disconnected, at most once every 3 minutes.
 
-The app treats a background wake as successfully recorded only when the Gateway response includes `handled: true`. Older Gateways may acknowledge `node.event` with `{ "ok": true }`; that response is compatible but does not count as a durable last-seen update.
+The app treats a background wake as successfully recorded only when the Gateway response includes `handled: true`.
 
 The app requests a background refresh when it moves to the background or cannot apply a silent push. A delivered refresh normally requests the next one. If you explicitly disconnect from the Gateway, a refresh delivered in that app session still finishes but does not request another until a new connection attempt begins. iOS decides when requests run. Turning off Background App Refresh for OpenClaw in iOS Settings stops these refreshes, but not push or significant-location wakes.
 
