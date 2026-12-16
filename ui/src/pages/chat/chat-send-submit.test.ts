@@ -1044,3 +1044,42 @@ describe("handleSendChat session ownership", () => {
     expect(listStoredChatOutboxes(host)[0]?.queue[0]?.text).toBe("Alice offline input");
   });
 });
+
+it("does not replay a dictated message as text after losing its acknowledgment", async () => {
+  const reply = createDeferred<unknown>();
+  const host = makeChatHost({
+    chatMessage: "Voice draft",
+    currentSessionId: "same",
+    reconnectResumeSessionId: "same",
+    requestHandlers: { "chat.send": () => reply.promise },
+  });
+  const sending = handleSendChat(host, undefined, { dictationAudio: "recording" });
+  expect(host.chatSending).toBe(true);
+  await vi.waitFor(() =>
+    expect(findChatSendPayload(host)).toMatchObject({ dictationAudio: "recording" }),
+  );
+  expect(findChatSendPayload(host)).not.toHaveProperty("__controlUiReconnectResume");
+  expect(host.reconnectResumeSessionId).toBe("same");
+  host.connected = false;
+  reply.reject(new Error("connection closed"));
+  expect(await sending).toBe(false);
+  expect(host.chatMessage).toBe("Voice draft");
+  expect(host.chatError).toContain("Check the conversation");
+  host.connected = true;
+  await resumeStoredChatOutboxes(host);
+  expectRequestCounts(host.request, { "chat.send": 1 });
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
+it("does not dispatch audio across a reconnect while loading delivery", async () => {
+  const host = makeChatHost({
+    chatMessage: "Voice draft",
+    connectionEpoch: 1,
+    requestHandlers: {},
+  });
+  const sending = handleSendChat(host, undefined, { dictationAudio: "recording" });
+  host.connectionEpoch = 2;
+  expect(await sending).toBe(false);
+  expectRequestCounts(host.request, { "chat.send": 0 });
+  expect(host.chatMessage).toBe("Voice draft");
+});

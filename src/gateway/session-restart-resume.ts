@@ -19,7 +19,10 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
+import {
+  readQueuedWriterInputForYieldedSession,
+  readSessionSubmittedInput,
+} from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -509,6 +512,7 @@ async function resumeRestartStore(
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
+              inputRunId?: string;
             }
           | undefined
         >({
@@ -592,7 +596,16 @@ async function resumeRestartStore(
                 : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker
+                ? {
+                    entry,
+                    marker,
+                    parked,
+                    skip,
+                    childResume,
+                    inputRunId: orphanedRun ?? marker.sourceRunId,
+                  }
+                : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -612,7 +625,7 @@ async function resumeRestartStore(
           }
           return;
         }
-        const { entry, marker, parked, skip, childResume } = resumed;
+        const { entry, marker, parked, skip, childResume, inputRunId } = resumed;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -657,6 +670,18 @@ async function resumeRestartStore(
             });
             if (captured.sessionId !== entry.sessionId) {
               throw new Error("Session changed before restart resume admission");
+            }
+            if (inputRunId) {
+              admissionStage = "submitted-input";
+              const input = await readSessionSubmittedInput(
+                { ...target, agentId, sessionKey, sessionId: entry.sessionId },
+                `${inputRunId}:user`,
+              );
+              if (input?.["__openclaw"]?.requiresDictationAudio === true) {
+                throw new Error(
+                  "The original recording is no longer available. Please resend the recording.",
+                );
+              }
             }
             if (entry.pendingWorktree || entry.pendingProjectGitUrl !== undefined) {
               admissionStage = "workspace";

@@ -922,6 +922,20 @@ describe("runPreparedReply media-only handling", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves the session model lock (%s) for recorded turns",
+    async (locked) => {
+      const takeDictationAudio = () => "YQ==";
+      await runPrepared({
+        sessionEntry: { sessionId: "recorded", updatedAt: 1, modelSelectionLocked: locked },
+        opts: { takeDictationAudio },
+      });
+      const { run } = requireRunReplyAgentCall().followupRun;
+      expect(run.dictationRecording?.take).toBe(takeDictationAudio);
+      expect(run.modelSelectionLocked).toBe(locked);
+    },
+  );
+
   it("does not clamp inherited thinking without a Talk override", async () => {
     await runPrepared({
       provider: "openai",

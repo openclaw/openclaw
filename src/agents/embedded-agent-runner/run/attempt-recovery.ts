@@ -478,6 +478,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (
     stoppedOutputCode &&
     params.retryTransientErrors !== false &&
+    !params.dictationRecording?.take &&
     attempt.providerRetryMaxRetries !== 0 &&
     canContinueTranscript &&
     !promptError &&
@@ -504,6 +505,19 @@ export async function recoverEmbeddedRunAttempt(input: {
     });
     recordRecoveryDecision("accepted", stoppedOutputCode);
     return retry();
+  }
+  if (
+    outputLimitFailure &&
+    params.dictationRecording?.take &&
+    !terminalInterrupted &&
+    !externalAbort &&
+    !signalOwnedInterruption
+  ) {
+    recordRecoveryDecision("rejected", "replay_unsafe");
+    return completeBlocked(
+      "incomplete_turn",
+      "The model reached its output limit before finishing. Please resend the recording or send the transcript as text.",
+    );
   }
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;

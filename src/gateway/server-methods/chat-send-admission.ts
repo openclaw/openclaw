@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   createAgentRunDirectAbortError,
@@ -163,7 +164,12 @@ export async function admitChatSend(
       }
       return undefined;
     }
-    const uploadAdmission = admitChatSendUploads({ params: p, client, context, respond });
+    const uploadAdmission = admitChatSendUploads({
+      params: request.takeDictationAudio ? { dictationAudio: true } : p,
+      client,
+      context,
+      respond,
+    });
     if (!uploadAdmission.ok) {
       return undefined;
     }
@@ -231,7 +237,9 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   const runInterruptCapture =
-    admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
+    admittedRunAbort.entry?.input.policy.mode === "interrupt" &&
+    !request.humanAddressed &&
+    !request.takeDictationAudio
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
       : undefined;
   const placementService = context.workerSessionPlacementService;
@@ -415,14 +423,32 @@ export async function admitChatSend(
           placement,
           acpMeta,
         );
+        if (
+          request.takeDictationAudio &&
+          (cfg.cloudWorkers?.requiredProfile ||
+            (placement && placement.state !== "local") ||
+            acpMeta ||
+            latestEntry?.pluginOwnerId ||
+            (latestEntry?.agentHarnessId !== undefined &&
+              latestEntry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID))
+        ) {
+          throw new Error("Dictation audio requires a local agent chat session.");
+        }
         const idleForInput =
-          (localInput || params.sessionCreate === true) &&
+          (localInput ||
+            params.sessionCreate === true ||
+            request.takeDictationAudio !== undefined) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined;
+        if (request.takeDictationAudio && !idleForInput) {
+          throw new Error(
+            "Dictation audio requires an idle session. Wait for the active run to finish, then retry.",
+          );
+        }
         localInputAdmission = localInput && idleForInput;
         commitInitialInput = params.sessionCreate === true && idleForInput;
         if (initialSessionEntry && !localInputAdmission) {

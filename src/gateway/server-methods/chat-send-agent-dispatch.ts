@@ -491,6 +491,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   runId: clientRunId,
                   operatorAuthority: admission.operatorAuthority,
                   deferWorkspaceBootstrap,
+                  takeDictationAudio: request.takeDictationAudio,
                   providerReviewAcknowledgment: request.providerReviewAcknowledgment,
                   dashboardReadAdmission,
                   skillLibraryAuthoring,

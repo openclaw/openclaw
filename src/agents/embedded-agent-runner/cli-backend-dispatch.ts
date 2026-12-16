@@ -19,6 +19,7 @@ import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./cli-backend-dispatch-eligibility.js";
 import { createCliDispatchTranscriptRecorder } from "./cli-backend-dispatch-transcript.js";
+import { assertDictationRoute } from "./dictation.js";
 import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
@@ -67,6 +68,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   if (!eligibility) {
     return undefined;
   }
+  assertDictationRoute(params.dictationRecording);
   const { runCliAgent } = await import("../cli-runner.runtime.js");
   const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
     await import("../cli-execution-auth.js");

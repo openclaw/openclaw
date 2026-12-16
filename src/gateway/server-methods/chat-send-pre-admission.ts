@@ -39,6 +39,7 @@ type ChatSendRetryParams = Pick<
 > & {
   request: Pick<
     ChatSendPreAdmissionParams["request"],
+    | "takeDictationAudio"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"

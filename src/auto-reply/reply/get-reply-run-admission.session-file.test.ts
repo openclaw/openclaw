@@ -350,6 +350,16 @@ describe("prepared reply transcript identity", () => {
       operation.setPhase("running");
       enqueueFollowupRun(sessionKey, older, { mode: "followup" }, "message-id", undefined, false);
       try {
+        await expect(
+          prepareReplyRunAdmission({
+            ...context,
+            params: {
+              ...context.params,
+              opts: { ...context.params.opts, takeDictationAudio: () => "clip" },
+            },
+            effectiveQueueMode: mode,
+          }),
+        ).rejects.toThrow("session became busy");
         const prepared = ready(
           await prepareReplyRunAdmission({ ...context, effectiveQueueMode: mode }),
         );

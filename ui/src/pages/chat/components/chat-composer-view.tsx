@@ -6,10 +6,7 @@ import { createBackgroundLayoutRef } from "../../../components/session-backgroun
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
-import {
-  composerInputHasFocus,
-  preserveComposerActionTarget,
-} from "../../../lib/composer-input.ts";
+import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { handleNavigationClick } from "../../../lib/navigation-click.ts";
@@ -58,6 +55,12 @@ import { ChatVoiceStatus, ComposerDictationStatus } from "./chat-voice-activity.
 
 type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 
+const DictationRecoveryNotice = lazy(() => import("./composer-dictation-status.tsx"), {
+  export: "DictationRecoveryNotice",
+});
+const DictationRecordingNotice = lazy(() => import("./composer-dictation-status.tsx"), {
+  export: "DictationRecordingNotice",
+});
 const McpAppCatalog = lazy(() => import("../../../components/mcp-app-catalog.tsx"), {
   export: "McpAppCatalog",
 });
@@ -348,35 +351,9 @@ export function renderChatComposerView(
           <div class="agent-chat__composer-notices">
             {props.notices} {composerStatus}
             <Show when={showComposerInput() && dictationRecoveryOffered()}>
-              <div
-                class="agent-chat__composer-status agent-chat__composer-status-band agent-chat__composer-status-band--wrap"
-                data-tone="info"
-                onMouseDown={(event) => {
-                  if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
-                    event.preventDefault();
-                  }
-                }}
-              >
-                <span class="agent-chat__composer-status-text" role="status">
-                  {t("chat.composer.dictationRecovered")}
-                </span>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  disabled={!context().dictation?.canInsertRecovered}
-                  onClick={() => context().dictation?.insertRecovered()}
-                >
-                  {t("chat.composer.dictationInsertRecovered")}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  disabled={!context().dictation?.canInsertRecovered}
-                  onClick={() => context().dictation?.dismissRecovered()}
-                >
-                  {t("common.dismiss")}
-                </button>
-              </div>
+              <ChatLazyBoundary>
+                <DictationRecoveryNotice context={context} state={state} />
+              </ChatLazyBoundary>
             </Show>
             {composerAlerts()} {fallbackStatus()}
             <Show when={context().cancellationCaveat}>
@@ -555,6 +532,11 @@ export function renderChatComposerView(
               {props.sessionAdmitted === false ? undefined : (
                 <McpAppContextStrip sessionKey={props.sessionKey} agentId={props.currentAgentId} />
               )}
+              <Show when={context().currentRecording}>
+                <ChatLazyBoundary>
+                  <DictationRecordingNotice context={context} state={state} />
+                </ChatLazyBoundary>
+              </Show>
               <AttachmentPreview {...props} readRevision={context().attachmentReadRevision} />
               <AttachmentReadStatus
                 videoStatus={context().runControlsProps.videoPreparationStatus?.message}

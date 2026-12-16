@@ -155,10 +155,16 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   createEffect(
     () => ({
       context: context(),
+      hasRecording: Boolean(state.presentation.recording),
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),
-    ({ context: current, predictions, commands }, previous) => {
+    ({ context: current, hasRecording, predictions, commands }, previous) => {
+      if (hasRecording && !current.currentRecording) {
+        state.updatePresentation((presentation) => {
+          presentation.recording = undefined;
+        });
+      }
       state.mentionMenu.syncDirectory(current.mentionDirectory);
       const before = previous?.commands;
       if (
@@ -238,6 +244,9 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       }
       if (state.sendDraft === send) {
         state.sendDraft = null;
+        state.updatePresentation((presentation) => {
+          presentation.recording = undefined;
+        });
       }
     };
   });

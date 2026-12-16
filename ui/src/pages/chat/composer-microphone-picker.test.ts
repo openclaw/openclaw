@@ -169,7 +169,7 @@ it.each(["close", "dispose", "replace", "remain open"] as const)(
     const discovery = vi.spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs");
     picker = new ComposerMicrophoneOwner();
     picker.handleOpen();
-    expect(enumerateDevices).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(enumerateDevices).toHaveBeenCalledOnce());
     expect(getUserMedia).not.toHaveBeenCalled();
     if (transition === "dispose") {
       picker.dispose();
@@ -178,6 +178,7 @@ it.each(["close", "dispose", "replace", "remain open"] as const)(
     }
     if (transition === "replace") {
       picker.handleOpen();
+      await vi.waitFor(() => expect(enumerateDevices).toHaveBeenCalledTimes(2));
     }
     initial.resolve([]);
     await discovery.mock.results[0]!.value;

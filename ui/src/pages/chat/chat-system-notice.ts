@@ -214,6 +214,12 @@ export function projectChatSystemNotice(
   if (pending?.status === "cancelled") {
     const { endCause, canResend } = pending;
     if (
+      endCause === "restart-unrecoverable" &&
+      canResend &&
+      asRecord(raw?.["__openclaw"])?.requiresDictationAudio === true
+    ) {
+      pendingText = t("chat.pendingInputs.recordingLost");
+    } else if (
       endCause &&
       Object.hasOwn(registerChatSystemNoticeEnglish.catalog.chat.pendingInputs.reason, endCause)
     ) {

@@ -9,8 +9,10 @@ import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js"
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedGlobalHookRunner as hooks,
+  mockedResolveModelAsync,
   mockedRunEmbeddedAttempt,
   createOverflowRunParams,
+  useOpenAIPlatformAuthFixture,
 } from "./run.overflow-compaction.harness.js";
 import {
   createFreshRunIntegrationState,
@@ -58,7 +60,69 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
     hooks.hasHooks.mockImplementation((hookName: string) => hookName === "before_agent_reply");
   });
 
-  afterEach(() => state?.cleanup());
+  afterEach(() => {
+    hooks.runBeforeModelResolve.mockReset();
+    return state?.cleanup();
+  });
+
+  it.each([
+    ["text-only", "openclaw"],
+    ["audio-target", "codex"],
+    ["audio-target", "openclaw"],
+  ] as const)(
+    "checks recorded input against the hook-selected %s route on %s",
+    async (model, harness) => {
+      useOpenAIPlatformAuthFixture();
+      const { createHookRunnerWithRegistry } = await import("../../plugins/hooks.test-fixtures.js");
+      const redirect = vi.fn(() => ({ modelOverride: model }));
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName: "before_model_resolve", handler: redirect },
+      ]);
+      hooks.hasHooks.mockImplementation((name) => name === "before_model_resolve");
+      hooks.runBeforeModelResolve.mockImplementation(runner.runBeforeModelResolve);
+      const resolve = expectDefined(
+        mockedResolveModelAsync.getMockImplementation(),
+        "model resolver",
+      );
+      mockedResolveModelAsync.mockImplementation(async (...args) => {
+        const resolved = await resolve(...args);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            params: { dictationAudio: resolved.model.id !== "text-only" },
+          },
+        };
+      });
+      const params = {
+        ...createOverflowRunParams(state),
+        provider: "openai",
+        model: "original",
+        agentHarnessId: harness,
+        prompt: "Synthetic transcript",
+      };
+      const take = vi.fn(() => "YQ==");
+      mockedRunEmbeddedAttempt.mockResolvedValue(makeAttemptResult());
+      const recorded = runEmbeddedAgent({ ...params, dictationRecording: { take } });
+      if (model === "audio-target" && harness === "openclaw") {
+        await recorded;
+        expect(mockedRunEmbeddedAttempt.mock.calls[0]?.[0]).toMatchObject({
+          dictationRecording: { take },
+        });
+      } else {
+        await expect(recorded).rejects.toThrow("cannot receive dictation audio");
+        expect(redirect).toHaveBeenCalledOnce();
+        expect(take).not.toHaveBeenCalled();
+        expect(mockedRunEmbeddedAttempt).not.toHaveBeenCalled();
+        await runEmbeddedAgent({ ...params, runId: "text-control" });
+      }
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
+      expect(mockedRunEmbeddedAttempt.mock.calls[0]?.[0]).toMatchObject({
+        modelId: model,
+        agentHarnessId: harness,
+      });
+    },
+  );
 
   it("re-arms setup progress when a scheduled hook does not claim", async () => {
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult());

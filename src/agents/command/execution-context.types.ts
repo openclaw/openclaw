@@ -127,7 +127,11 @@ export type AgentRunTranscriptContext = Pick<
 
 type AgentRunLifecycle = Pick<
   QueuedAgentRunParams,
-  "providerReviewAcknowledgment" | "timeoutMs" | "runTimeoutOverrideMs" | "scheduledToolPolicy"
+  | "dictationRecording"
+  | "providerReviewAcknowledgment"
+  | "timeoutMs"
+  | "runTimeoutOverrideMs"
+  | "scheduledToolPolicy"
 > & {
   admittedRunContext?: AdmittedRunContext;
   preparedRunAdmission?: PreparedAgentRunAdmission;

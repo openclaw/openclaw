@@ -19,6 +19,7 @@ const uploads: Array<[string, Record<string, unknown>]> = [
     "sessions.steer",
     "sessions.companion.ask",
   ].map((method): [string, Record<string, unknown>] => [method, { attachments: [attachment] }]),
+  ["chat.send", { dictationAudio: "UklGRg==" }],
   ["terminal.upload", { name: "report.txt", contentBase64: "aGVsbG8=" }],
   ["users.setAvatar", { avatarBase64: "cGljdHVyZQ==" }],
   ["agents.create", { avatar: "data:image/png;base64,cGljdHVyZQ==" }],

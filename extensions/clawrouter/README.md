@@ -10,7 +10,10 @@ not cached in cooldown. Empty or unclassified 403 responses and key-wide failure
 Chat discovery uses the selected endpoint's versioned native capability facts
 for text/image input, context size, prompt threshold, and output ceiling. Facts
 from another endpoint do not transfer to the selected transport. Audio, video,
-and JSON input declarations do not enable those transports in chat. The router's
+and JSON input declarations do not enable those transports in chat. Control UI
+dictation can send a WAV alongside text on the verified GPT-6.3 Astra route
+when native model identity matches an eligible unified Responses offer. This
+does not enable general audio attachments. The router's
 pricing output cap still bounds the requested output; older catalogs without
 endpoint facts retain the existing fallback behavior.
 

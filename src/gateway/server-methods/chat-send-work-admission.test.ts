@@ -270,6 +270,16 @@ it.each(["active", "queued"] as const)(
         occupy(`${session.storePath}.foreign`);
         expect(() => assertChatSendExclusiveAdmission(request, session)).not.toThrow();
         occupy(session.storePath);
+        expect(() =>
+          assertChatSendExclusiveAdmission(
+            {
+              ...request,
+              providerReviewAcknowledgment: undefined,
+              takeDictationAudio: () => undefined,
+            },
+            session,
+          ),
+        ).toThrow("idle session");
         const respond = vi.fn();
         await expect(admitChatSend({ ...prepared, respond })).resolves.toEqual({ ok: false });
         expect(respond).toHaveBeenCalledWith(

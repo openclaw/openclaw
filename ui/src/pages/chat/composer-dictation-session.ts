@@ -1,5 +1,11 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  DICTATION_SAMPLE_RATE_HZ,
+  MAX_DICTATION_PCM_BYTES,
+  WAV_HEADER_BYTES,
+  pcm16WavHeader,
+} from "../../../../src/shared/pcm16-wav.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
@@ -10,19 +16,20 @@ import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import {
+  floatToPcm16,
   floatToG711Ulaw,
   measureRealtimeTalkAudioFrame,
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
 } from "./talk/audio.ts";
-import { describeRealtimeTalkInputError, RealtimeTalkInputOwner } from "./talk/input.ts";
+import { RealtimeTalkInputOwner } from "./talk/input-capture.ts";
+import { describeRealtimeTalkInputError } from "./talk/input.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 registerEnglishCatalog(registerChatDictationEnglish);
 
 const FINAL_TRANSCRIPT_MAX_WAIT_MS = 10_000;
 const DICTATION_ENCODING = "g711_ulaw";
-const DICTATION_SAMPLE_RATE_HZ = 8000;
 const DICTATION_FIRST_FRAME_SAMPLES = 256;
 const DICTATION_RELAY_PACKET_SAMPLES = 4096;
 
@@ -39,6 +46,7 @@ type DictationSessionResult = {
 type ComposerDictationSessionCallbacks = {
   onError: (message: string, preservesText: boolean) => void;
   onLevel?: (level: number) => void;
+  captureAudio?: boolean;
   onTranscriptChange: () => void;
   onReady: () => void;
   onSilence?: () => void;
@@ -407,6 +415,7 @@ export class ComposerDictationSession {
   }
 
   async cancel(preserveRecovery = false): Promise<void> {
+    this.clip = undefined;
     this.discarded = true;
     this.preserveRecovery = preserveRecovery;
     if (this.recoveryRecordingId && !preserveRecovery) {
@@ -456,11 +465,39 @@ export class ComposerDictationSession {
     }
   }
 
+  private clip: Uint8Array | undefined;
+  private clipLength = 0;
+
+  dictationAudio(): string | undefined {
+    if (
+      !this.clip ||
+      !this.clipLength ||
+      this.failed ||
+      this.gatewayDisconnected ||
+      !this.canDeliver
+    ) {
+      return undefined;
+    }
+    this.clip.set(pcm16WavHeader(this.clipLength, DICTATION_SAMPLE_RATE_HZ));
+    const clip = this.clip;
+    this.clip = undefined;
+    return bytesToBase64(clip.subarray(0, WAV_HEADER_BYTES + this.clipLength));
+  }
+
   private queueAudio(samples: Float32Array): void {
     if (!this.sessionId) {
       return;
     }
     const sessionId = this.sessionId;
+    if (this.callbacks.captureAudio) {
+      if (this.clipLength + samples.length * 2 <= MAX_DICTATION_PCM_BYTES) {
+        this.clip ??= new Uint8Array(WAV_HEADER_BYTES + MAX_DICTATION_PCM_BYTES);
+        this.clip.set(floatToPcm16(samples), WAV_HEADER_BYTES + this.clipLength);
+      } else {
+        this.clip = undefined;
+      }
+      this.clipLength += samples.length * 2;
+    }
     const audioBase64 = bytesToBase64(floatToG711Ulaw(samples));
     this.appendChain = this.appendChain
       .then(async () => {

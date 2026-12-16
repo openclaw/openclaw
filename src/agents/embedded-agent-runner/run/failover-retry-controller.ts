@@ -119,6 +119,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
     ? monotonicNow() - (Date.now() - runInput.startedAtMs)
     : 0;
   const { provider, modelId } = preparedRuntime;
+  const transientRetryDisabled = (reason: TransientRetryReason | null) =>
+    Boolean(params.dictationRecording?.take) ||
+    (params.retryTransientErrors === false && reason !== "output_limit");
   const advanceAttemptAuthProfile = preparedRuntime.advanceAttemptAuthProfile;
   let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
   let rateLimitProfileRotations = 0;
@@ -273,7 +276,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     },
     advanceAuthProfile: (reason: FailoverReason | null, context: RateLimitAuthProfileContext) => {
       if (
-        params.retryTransientErrors === false &&
+        transientRetryDisabled(reason) &&
         (reason === "rate_limit" ||
           reason === "overloaded" ||
           reason === "server_error" ||
@@ -359,7 +362,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
           },
           { config: params.config },
         );
-      if (params.retryTransientErrors === false && retry.reason !== "output_limit") {
+      if (transientRetryDisabled(retry.reason)) {
         recordDecision("rejected", "transient_retry_disabled");
         return false;
       }

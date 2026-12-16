@@ -16,6 +16,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
@@ -28,6 +29,7 @@ export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
+    dictationAudio?: string;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -70,8 +72,14 @@ export async function requestChatSend(
   }
   const sessionId = params.sessionId ?? (params.intent ? undefined : routingSessionId);
   const controlUiReconnectResume = Boolean(
-    !params.intent && sessionId && state.reconnectResumeSessionId === sessionId,
+    !params.dictationAudio &&
+    !params.intent &&
+    sessionId &&
+    state.reconnectResumeSessionId === sessionId,
   );
+  const audioConnectionIsCurrent = params.dictationAudio
+    ? captureChatConnectionOwner(state)
+    : undefined;
   const attachments = buildChatApiAttachments(params.attachments);
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),
@@ -97,6 +105,9 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
       }
     }
+    if (audioConnectionIsCurrent && !audioConnectionIsCurrent()) {
+      throw new Error(t("chat.composer.dictationAudioBlocked"));
+    }
     payload = await client.request(
       "chat.send",
       {
@@ -106,6 +117,7 @@ export async function requestChatSend(
           : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
+        ...(params.dictationAudio ? { dictationAudio: params.dictationAudio } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
@@ -130,6 +142,19 @@ export async function requestChatSend(
     );
   } finally {
     request.release();
+  }
+  if (
+    params.dictationAudio &&
+    (!payload ||
+      typeof payload !== "object" ||
+      !("status" in payload) ||
+      (payload.status !== "started" &&
+        payload.status !== "in_flight" &&
+        payload.status !== "ok" &&
+        payload.status !== "timeout" &&
+        payload.status !== "error"))
+  ) {
+    throw new Error(t("chat.composer.dictationAudioUnconfirmed"));
   }
   if (controlUiReconnectResume) {
     state.reconnectResumeSessionId = null;

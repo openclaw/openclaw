@@ -90,7 +90,7 @@ export function createChatPaneSendActions(
       options.canSend && !options.continueSession && !options.addSuggestion
         ? (message) => void state.handleSendChat(message)
         : undefined,
-    onSend: (followUpModeOverride, submissionAction) => {
+    onSend: (followUpModeOverride, submissionAction, dictationAudio) => {
       if (
         !options.canSend ||
         (options.modelRequiredReason &&
@@ -106,7 +106,11 @@ export function createChatPaneSendActions(
       }
       return state.handleSendChat(
         undefined,
-        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
+        dictationAudio
+          ? { dictationAudio, followUpMode: followUpModeOverride }
+          : followUpModeOverride
+            ? { followUpMode: followUpModeOverride }
+            : undefined,
         submissionAction,
       );
     },

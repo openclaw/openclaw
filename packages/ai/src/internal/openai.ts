@@ -25,6 +25,7 @@ export {
 } from "../provider-options.js";
 export {
   responsesPromptObserver,
+  responsesDictationRecording,
   responsesServiceTierObserver,
 } from "../transports/openai-responses-contracts.js";
 export type {

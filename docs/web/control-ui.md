@@ -761,6 +761,18 @@ Text files with unsaved editor changes attach the current edited text without
 saving the file. Existing upload permissions and attachment size limits apply.
 Switching the file or session cancels a pending read.
 
+## Include dictation audio in chat
+
+Dictation inserts editable text. In an idle chat, start with an empty draft and
+stop dictation before sending. On supported ClawRouter Responses routes, choose
+**Include original audio** to send up to 30 seconds of audio with the transcript.
+The full recording can include sounds or words missing from the transcript.
+
+Text only is the default. Choose **Remove audio** to detach the recording.
+Editing the transcript discards the clip. OpenClaw doesn't save it with the
+chat draft or replay it on later turns. Transcription and text recovery settings
+still apply. Keyboard and operating system dictation supply text only.
+
 ## Take a photo in chat
 
 Choose **Add attachment → Take photo** in chat or New Session to open a camera

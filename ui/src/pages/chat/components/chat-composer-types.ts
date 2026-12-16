@@ -217,7 +217,9 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onSlashCommand?: (command: string) => void;
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
+
     submissionAction?: Event,
+    dictationAudio?: string,
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;
@@ -245,6 +247,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   goalDraftMode?: ChatGoalDraftMode | null;
   onGoalDraftModeChange?: (mode: ChatGoalDraftMode | null) => void;
   currentSessionId?: string | null;
+  recordingOwnerIsCurrent?: () => boolean;
   onGatewayQuestionChange?: () => void;
   onGatewayQuestionSubmit?: (id: string, answers: Record<string, string[]>) => void | Promise<void>;
   onGatewayQuestionSkip?: (id: string) => void | Promise<void>;
@@ -270,6 +273,13 @@ export type ChatComposerState = {
   composerInputIntentKey: string | null;
   pendingClearedSubmittedDraft: ScopedComposerDraft | null;
   presentation: {
+    recording?: {
+      ownerIsCurrent?: () => boolean;
+      draftKey: string;
+      transcript: string;
+      audio?: string;
+      included: boolean;
+    };
     dictationError: string | null;
     goalExpandedId: string | null;
     queuedSubmit: string | null;

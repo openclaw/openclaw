@@ -2,13 +2,10 @@ import type { TalkCatalogResult, TalkConfigResult } from "@openclaw/gateway-prot
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import {
-  discoverRealtimeTalkInputs,
-  observeRealtimeTalkDevices,
-  type RealtimeTalkDeviceIssue,
-  type RealtimeTalkInputDevice,
-} from "./talk/input.ts";
+import { observeRealtimeTalkDevices } from "./talk/device-watch.ts";
+import type { RealtimeTalkDeviceIssue, RealtimeTalkInputDevice } from "./talk/input.ts";
 
 export type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
@@ -160,10 +157,17 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.dispatchEvent(new Event("change"));
-    const result = await discoverRealtimeTalkInputs(
-      () => requestPermission && this.open && request === this.discoveryRequest,
-    ).catch(() => ({ devices: [], issue: "failed" as const }));
-    if (request !== this.discoveryRequest) {
+    const result = await retryControlUiImport(() => import("./talk/input.ts"))
+      .then(({ discoverRealtimeTalkInputs }) => {
+        if (!this.open || request !== this.discoveryRequest) {
+          return undefined;
+        }
+        return discoverRealtimeTalkInputs(
+          () => requestPermission && this.open && request === this.discoveryRequest,
+        );
+      })
+      .catch(() => ({ devices: [], issue: "failed" as const }));
+    if (!result || request !== this.discoveryRequest) {
       return;
     }
     this.devices = result.devices;

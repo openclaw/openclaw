@@ -122,7 +122,10 @@ export async function continueSessionQueuedInputs(
         });
         return undefined;
       }
-      if (message["__openclaw"]?.activeSteer) {
+      if (
+        message["__openclaw"]?.activeSteer ||
+        message["__openclaw"]?.requiresDictationAudio === true
+      ) {
         await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }

@@ -13,6 +13,7 @@ import { extractCompanionCommandQuestion } from "../../lib/chat/companion-questi
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -60,6 +61,7 @@ import {
   acceptsChatAmbientContext,
   chatSendAdmissionHoldReason,
   chatSendHoldReason,
+  finishScopedChatSending,
   formatChatQueueAdmissionError,
   isChatResetCommand,
   chatOfflineQueueStorageError,
@@ -133,6 +135,21 @@ export async function handleSendChat(
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
+  const audio = opts.dictationAudio;
+  if (
+    audio !== undefined &&
+    (!audio ||
+      !fromComposer ||
+      intent ||
+      widgetPrompt ||
+      recoveryRunId ||
+      requestedEditId ||
+      host.chatAttachments.length ||
+      rawMessage.trimStart().startsWith("/"))
+  ) {
+    setChatError(host, t("chat.composer.dictationAudioBlocked"));
+    return false;
+  }
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
   const attachmentsToSend = snapshotChatAttachments(
     fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
@@ -173,7 +190,7 @@ export async function handleSendChat(
       : {};
   const hasAttachments = draft.attachments.length > 0;
   if (
-    draft.attachments.some((item) => !item.selectionAnnotation && !item.workContext) &&
+    (audio || draft.attachments.some((item) => !item.selectionAnnotation && !item.workContext)) &&
     !uploadsEnabled(host.uploadConfig)
   ) {
     setChatError(host, uploadsDisabledMessage());
@@ -571,6 +588,72 @@ export async function handleSendChat(
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
+    }
+    if (
+      audio &&
+      (pendingSettings ||
+        applyRunPolicy ||
+        isChatBusy(host) ||
+        reconnectSafeQueuedSendState(host) !== "waiting-idle" ||
+        host.chatLoading ||
+        host.chatQueue.length ||
+        deliveredAttachments.length ||
+        queuedText.text !== rawMessage.trim())
+    ) {
+      setChatError(host, t("chat.composer.dictationAudioBlocked"));
+      return false;
+    }
+    if (audio) {
+      let delivered = false;
+      const scopeKey = storedChatOutboxScopeKey(submitGuardOptions.scope);
+      host.chatSendingScopeKey = scopeKey;
+      host.chatSending = true;
+      try {
+        const { sendDictationAudio } = await import("./chat-send-dictation.ts");
+        if (
+          !submittedConnectionIsCurrent() ||
+          !submissionOwnerIsCurrent() ||
+          !host.connected ||
+          host.gatewayWorkPaused ||
+          !host.chatSending ||
+          host.chatSendingScopeKey !== scopeKey ||
+          host.currentSessionId !== submittedSessionId ||
+          host.chatRunId ||
+          host.chatLoading
+        ) {
+          return false;
+        }
+        delivered = await sendDictationAudio(
+          host,
+          {
+            message: queuedText.text,
+            dictationAudio: audio,
+            mentions: queuedText.mentions,
+            workContext,
+            appContext,
+            replyToId,
+            expectedLeafEntryId:
+              expectedLeafEntryId === undefined && submittedSessionId ? null : expectedLeafEntryId,
+            sessionId: submittedSessionId ?? undefined,
+            runId: generateUUID(),
+            ...submitGuardOptions.scope,
+          },
+          submissionOwnerIsCurrent,
+        );
+      } catch {
+        if (submissionOwnerIsCurrent() && submittedConnectionIsCurrent()) {
+          setChatError(host, t("chat.composer.dictationAudioBlocked"));
+        }
+      } finally {
+        if (submittedConnectionIsCurrent()) {
+          finishScopedChatSending(host, submitGuardOptions.scope);
+        }
+      }
+      if (delivered && submissionOwnerIsCurrent() && submittedConnectionIsCurrent()) {
+        clearComposer("none");
+        scheduleChatScroll(host, true, true, { source: "manual" });
+      }
+      return delivered;
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);

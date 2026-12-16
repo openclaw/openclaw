@@ -871,6 +871,74 @@ it("records a visible refusal for consumed and queued inputs when their owner ca
     }
   }));
 
+it("resumes committed text but requires resending only the interrupted recording", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:dictation", sessionId: "dictation" };
+    const requester = await createOperatorRecoveryFixture({
+      stateDir,
+      profileId: ensureProfileForEmail("dictation-restart@example.test").id,
+      context: createContext([], () => cfg),
+      config: cfg,
+      device: pairedOperator(),
+      ...target,
+    });
+    const admittedSource = captureQueuedOperatorRecoverySource(requester.sourceAuthority);
+    const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+      accepted: Promise.resolve({ ok: true }),
+      id: "restart-input",
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+      cancel: () => false,
+    });
+    try {
+      for (const runId of ["legacy-text", "recorded", "later-text"]) {
+        const recorded = runId === "recorded";
+        await appendTranscriptMessage(target, {
+          message: {
+            role: "user",
+            content: "Same transcript",
+            timestamp: 110,
+            idempotencyKey: `${runId}:user`,
+            ...(recorded ? { __openclaw: { requiresDictationAudio: true } } : {}),
+          },
+        });
+        replaceSessionEntrySync(target, {
+          ...requester.entry,
+          lifecycleRunId: runId,
+          activeWriterRunId: runId,
+          startedAt: 110,
+          resumeAfterRestart: { sourceRunId: runId, admittedSource },
+        });
+        const context = createContext([], () => cfg);
+        context.resolveGatewayContext = () => context;
+        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+        const warn = vi.fn();
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledTimes(recorded ? 0 : 1);
+        if (recorded) {
+          expect(await loadTranscriptEvents(target)).toContainEqual(
+            expect.objectContaining({
+              customType: "run-failed-before-reply",
+              display: true,
+              content: expect.stringMatching(/resend.*recording/i),
+            }),
+          );
+        } else {
+          expect(resume.mock.calls[0]?.[1].sourceRunId).toBe(runId);
+        }
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+        resume.mockClear();
+      }
+    } finally {
+      resume.mockRestore();
+    }
+  }));
+
 it("fails a captured browser-copilot send instead of running without its live binding", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});

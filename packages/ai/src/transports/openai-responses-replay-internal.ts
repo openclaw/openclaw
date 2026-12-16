@@ -10,6 +10,7 @@ import { prepareModelRequestBody } from "./model-request-body.js";
 import {
   DEFAULT_AZURE_OPENAI_API_VERSION,
   isPreviousResponseRejection,
+  responsesDictationRecording,
   type OpenAIResponsesRequestParams,
   type ResponsesPromptObservation,
 } from "./openai-responses-contracts.js";
@@ -29,6 +30,66 @@ import {
 import { log } from "./openai-transport-shared.js";
 import { decodeSseFrames } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
+
+export function prepareResponsesBody(model: Model, options?: object) {
+  const recording = responsesDictationRecording.get(options);
+  if (!recording) {
+    return prepareModelRequestBody(options, undefined, "service_tier");
+  }
+  let audio: string | undefined;
+  let initial = true;
+  const encodeBody = prepareModelRequestBody(
+    options,
+    (payload) => {
+      if (model.params?.dictationAudio !== true) {
+        throw new Error("Dictation audio is unavailable for this route. Send again as text.");
+      }
+      if (!isRecord(payload) || !Array.isArray(payload.input)) {
+        throw new Error("Missing dictation input.");
+      }
+      const matches: unknown[] = payload.input.filter(recording.matchesInput);
+      const source = matches[0];
+      if (
+        !audio ||
+        matches.length !== 1 ||
+        !isRecord(source) ||
+        source.role !== "user" ||
+        !Array.isArray(source.content) ||
+        !source.content.some((part) => isRecord(part) && part.type === "input_text")
+      ) {
+        throw new Error("Dictation audio cannot be replayed. Send again as text.");
+      }
+      const content = source.content;
+      return {
+        ...payload,
+        store: false,
+        input: payload.input.map((item: unknown) =>
+          item === source
+            ? {
+                ...source,
+                content: [
+                  ...content,
+                  { type: "input_audio", audio_url: `data:audio/wav;base64,${audio}` },
+                ],
+              }
+            : item,
+        ),
+      };
+    },
+    "service_tier",
+  );
+  return async (payload: unknown, tierRejected = false) => {
+    if (!tierRejected) {
+      audio = initial ? recording.take() : undefined;
+    }
+    initial = false;
+    const encoded = await encodeBody(payload);
+    if (encoded.body.byteLength > 32_000_000) {
+      throw new Error("Request with audio exceeds 32 MB. Send again as text.");
+    }
+    return encoded;
+  };
+}
 
 type ResponsesClientLike = ReturnType<typeof createOpenAIResponsesClient>;
 
@@ -192,7 +253,10 @@ export async function createResponsesStreamWithRecovery(params: {
   request: OpenAIResponsesRequestParams;
   requestOptions: { signal?: AbortSignal; headers?: Record<string, string> } | undefined;
   model: Model;
-  encodeBody?: ReturnType<typeof prepareModelRequestBody>;
+  encodeBody?: (
+    payload: unknown,
+    tierRejected?: boolean,
+  ) => ReturnType<ReturnType<typeof prepareModelRequestBody>>;
   observePrompt?: NonNullable<ReturnType<typeof createResponsesPromptEgressObserver>>;
   initialAttemptKind?: ResponsesEncryptedContentAttemptKind;
   canRetryStream?: () => boolean;
@@ -383,6 +447,7 @@ export async function createResponsesStreamWithRecovery(params: {
     initialAttempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>,
   ) => {
     let attempt = initialAttempt;
+    let tierRejected = false;
     for (;;) {
       const cappedRequest = limitTier(attempt.request);
       if (cappedRequest !== attempt.request) {
@@ -392,7 +457,7 @@ export async function createResponsesStreamWithRecovery(params: {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
       });
-      const encoded = await encodeBody(attempt.request);
+      const encoded = await encodeBody(attempt.request, tierRejected);
       const { serializedValue, ...bodyOptions } = encoded;
       const requestServiceTier =
         "serializedValue" in encoded
@@ -422,6 +487,7 @@ export async function createResponsesStreamWithRecovery(params: {
         let nextAttempt = responseAccepted
           ? undefined
           : recoverServiceTier(attempt, error, "request");
+        tierRejected = nextAttempt !== undefined;
         if (!nextAttempt && params.preserveReasoningChain) {
           throw error;
         }

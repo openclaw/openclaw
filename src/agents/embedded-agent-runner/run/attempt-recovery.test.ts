@@ -288,6 +288,25 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
   it.each([outputLimitScenario, emptyLengthScenario])(
+    "asks for a fresh recording instead of continuing a spent audio request at the output limit",
+    async (scenario) => {
+      const fixture = await recoverAfterTransportDrop({
+        ...scenario,
+        noTools: true,
+        dictationRecording: { take: () => undefined },
+      });
+      expect(fixture.recovery).toMatchObject({
+        action: "complete",
+        result: {
+          payloads: [{ isError: true, text: expect.stringMatching(/output limit.*recording/i) }],
+        },
+      });
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+      expectNoProfileFailure(fixture);
+    },
+  );
+
+  it.each([outputLimitScenario, emptyLengthScenario])(
     "does not bypass the output-limit budget through empty-error retries",
     async (scenario) => {
       const fixture = await recoverAfterTransportDrop({

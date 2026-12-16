@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createComposerContainer,
@@ -12,13 +13,15 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { createComposerDictationOptions } from "./components/chat-composer-dictation-options.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
+import { RealtimeTalkInputOwner } from "./talk/input-capture.ts";
 import { audioFixture, MockDictationAudioContext } from "./talk/input.test-support.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
-const mockMicrophone = () => vi.spyOn(realtimeTalkInput.RealtimeTalkInputOwner.prototype, "open");
+const mockMicrophone = () => vi.spyOn(RealtimeTalkInputOwner.prototype, "open");
 
 function renderComposer(overrides: Parameters<typeof props>[0], attached = false) {
   const container = createComposerContainer();
@@ -508,6 +511,58 @@ it.each(["insert", "dismiss"])(
     expect(onTypingChange).not.toHaveBeenCalled();
   },
 );
+
+it("requires the selected provider's dictation capability and keeps opted-in audio removable", async () => {
+  const selectedSession = {
+    key: "main",
+    kind: "direct" as const,
+    updatedAt: 1,
+    modelProvider: "voice",
+    model: "example",
+  };
+  let connectedOwner = true;
+  const view = renderComposer({
+    recordingOwnerIsCurrent: () => connectedOwner,
+    draft: "Transcript",
+    selectedSession,
+    modelCatalog: [
+      { provider: "voice", id: "example", name: "Example", available: true, dictationAudio: true },
+    ],
+  });
+  const state = getChatComposerState(view.props.paneId);
+  createComposerDictationOptions(view.props, state, state.microphonePicker!, vi.fn()).onRecording(
+    view.props.draft,
+    "audio",
+  );
+  const toggle = () =>
+    view.query<HTMLButtonElement>(".agent-chat__composer-actions button.btn[aria-pressed]");
+  await vi.waitFor(() =>
+    expect(toggle()?.textContent).toBe(t("chat.composer.includeDictationAudio")),
+  );
+  toggle()!.click();
+  await vi.waitFor(() => expect(toggle()?.getAttribute("aria-pressed")).toBe("true"));
+  renderComposerInto(view.container, {
+    ...view.props,
+    selectedSession: { ...selectedSession, modelProvider: "other" },
+  });
+  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioBlocked"));
+  renderComposerInto(view.container, {
+    ...view.props,
+    selectedSession: {
+      ...selectedSession,
+      placement: createActiveSessionPlacement(),
+    },
+  });
+  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioBlocked"));
+  connectedOwner = false;
+  renderComposerInto(view.container, { ...view.props, selectedSession: { ...selectedSession } });
+  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioBlocked"));
+  expect(toggle()?.textContent).toBe(t("chat.composer.removeDictationAudio"));
+  toggle()!.click();
+  await vi.waitFor(() =>
+    expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable")),
+  );
+});
 
 it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
   const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");

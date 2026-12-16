@@ -71,6 +71,12 @@ export function projectPendingInputMessage(
   const metadata = { ...asOptionalRecord(message["__openclaw"]) };
   delete metadata.idempotencyKey;
   delete metadata.runId;
+  if (
+    input.endCause === "restart-unrecoverable" &&
+    input.message["__openclaw"]?.requiresDictationAudio === true
+  ) {
+    metadata.requiresDictationAudio = true;
+  }
   return {
     ...message,
     timestamp: input.acceptedAt,

@@ -20,6 +20,8 @@ const catalog = {
       limitResetsAt: "limit resets at {time}",
     },
     pendingInputs: {
+      recordingLost:
+        "The Gateway restarted before sending this message. The recording was discarded. Record it again to include audio.",
       steerRefused: {
         no_active_run: "No reply is running. Your message stays queued.",
         target_ended: "This reply already ended. Your message stays queued.",

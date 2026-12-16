@@ -127,6 +127,20 @@ it("honors disabled transient retries even when a provider supplies a schedule",
   expectNoRetry();
 });
 
+it("restores normal transient retries only after recorded input completes", async () => {
+  const dictationRecording: NonNullable<RetryRunParams["dictationRecording"]> = {
+    take: () => undefined,
+  };
+  controller = createRetryController({ runParams: { dictationRecording } });
+  const retry = { reason: "server_error", retryDelaysMs: [2000] } as const;
+  await checkRetry(retry, false);
+  await expect(controller.maybeRetryTransient({ reason: "output_limit" })).resolves.toBe(false);
+  expectNoRetry();
+  dictationRecording.take = undefined;
+  await checkRetry(retry);
+  expect(sleep).toHaveBeenCalledOnce();
+});
+
 it("shares the retry index between scheduled and ordinary transient failures", async () => {
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   await checkRetry({ reason: "timeout" });

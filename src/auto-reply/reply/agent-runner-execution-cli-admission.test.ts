@@ -578,6 +578,18 @@ it("carries the admitted session permission and placement into the CLI grant", a
   expect(result.kind).toBe("success");
 });
 
+it("refuses a recorded turn before a CLI fallback can send the transcript", async () => {
+  const { turn, followupRun } = await sessionFixture("agent:main:recorded-cli", {});
+  followupRun.run.dictationRecording = { take: () => "YQ==" };
+  useCliFallback();
+  expect(await executeAgentTurn(turn)).toMatchObject({
+    kind: "final",
+    payload: { text: expect.stringContaining("cannot receive dictation audio") },
+  });
+  expect(state.runCliAgentMock).not.toHaveBeenCalled();
+  expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
+});
+
 it("refuses a participating CLI fallback before launching its backend", async () => {
   const { turn, followupRun } = await sessionFixture("agent:main:participant-cli", {});
   followupRun.operatorAuthority = createTestOperatorAuthority({

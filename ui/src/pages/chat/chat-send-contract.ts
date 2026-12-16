@@ -17,6 +17,7 @@ export type ChatComposerRecoveryOwner = {
 };
 
 export type ChatSendSubmitOptions = {
+  dictationAudio?: string;
   recoveryRunId?: string;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;

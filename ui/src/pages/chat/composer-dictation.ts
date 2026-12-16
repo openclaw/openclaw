@@ -42,6 +42,7 @@ type ComposerDictationOwnerOptions = {
   recovery?: ComposerDictationRecoveryTarget;
   canRestore?: () => boolean;
   onRecovered?: () => void;
+  onRecording?: (transcript: string, audio?: string) => void;
   onCommit: (
     text: string,
     late?: true,
@@ -56,7 +57,7 @@ export class ComposerDictationOwner extends EventTarget {
   private readonly playback = new GatewaySpeechPlayback();
   private phase: DictationPhase = "idle";
   private cancellationListeners: AbortController | null = null;
-  private captureStart: object | undefined;
+  private captureStart: Pick<ComposerDictationOwnerOptions, "onRecording"> | undefined;
   private session: ComposerDictationSession | null = null;
   private commits: ComposerDictationCommits | undefined;
   private recovery?: RecoveryAttempt;
@@ -301,7 +302,7 @@ export class ComposerDictationOwner extends EventTarget {
       await this.stop({ commit: false });
       return;
     }
-    const captureStart = {};
+    const captureStart = { onRecording: this.options.onRecording };
     this.captureStart = captureStart;
     this.setPhase("connecting");
     if (this.captureStart !== captureStart) {
@@ -358,6 +359,7 @@ export class ComposerDictationOwner extends EventTarget {
               }
             }
           },
+          captureAudio: Boolean(this.options.onRecording),
           onTranscriptChange: () => this.dispatchEvent(new Event("change")),
           onReady: () => {
             if (this.session === session && this.phase === "connecting") {
@@ -387,6 +389,7 @@ export class ComposerDictationOwner extends EventTarget {
     commit: boolean;
     preserveRecovery?: boolean;
   }): Promise<boolean | "deferred"> {
+    const onRecording = this.captureStart?.onRecording;
     this.captureStart = undefined;
     if (this.phase === "idle" || this.phase === "stopping") {
       return Promise.resolve(false);
@@ -434,6 +437,9 @@ export class ComposerDictationOwner extends EventTarget {
         await (this.active
           ? this.options.onCommit(lateTranscript, true, true)
           : this.options.onCommit(lateTranscript, true));
+      }
+      if (!this.active && session.canDeliver && !this.disposed) {
+        onRecording?.(lateTranscript, session.dictationAudio());
       }
       return true;
     }).then((result) => {

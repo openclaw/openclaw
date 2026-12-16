@@ -89,6 +89,7 @@ export type TransportDropScenario = {
   pluginHarnessOwnsTransport?: boolean;
   retryAvailable?: boolean;
   retryTransientErrors?: boolean;
+  dictationRecording?: { take?: () => string | undefined };
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
@@ -210,6 +211,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runParams: {
         runId: "run:transport-drop",
         config: scenario.config,
+        dictationRecording: scenario.dictationRecording,
         retryConnectionErrors: scenario.retryConnectionErrors,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
       globalLane: "test",
@@ -244,6 +246,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           config: scenario.config ?? {},
           agentId: "main",
           trigger: scenario.trigger,
+          dictationRecording: scenario.dictationRecording,
           retryTransientErrors: scenario.retryTransientErrors,
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,

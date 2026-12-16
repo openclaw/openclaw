@@ -1,3 +1,7 @@
+import {
+  bindResponsesInputMessage,
+  responsesDictationRecording,
+} from "@openclaw/ai/internal/openai";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -21,6 +25,7 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
+import { assertDictationRoute } from "../dictation.js";
 import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,
@@ -83,6 +88,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "afterRepetition"
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
+    | "dictationRecording"
     | "inputAlreadyDelivered"
     | "abortSignal"
   >;
@@ -165,6 +171,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
+    const recording = attempt.dictationRecording;
     const persistThenStream: StreamFn = async (model, context, options) => {
       const assembledView =
         captureCurrentPromptForModel &&
@@ -185,6 +192,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
           await input.persistToolResultProjections();
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          if (foregroundRequest) {
+            assertDictationRoute(recording, model);
+          }
           const fixedTokenPressure = foregroundRequest
             ? input.prepareRequestTokenPressure?.(context)
             : undefined;
@@ -234,7 +244,36 @@ export async function submitEmbeddedAttemptPrompt(input: {
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
-          const stream = await baseStreamFn(model, context, options);
+          let requestContext = context;
+          let requestOptions = options;
+          if (foregroundRequest && recording?.take) {
+            const key = persistedUserTurnKey(userTurnRecorder);
+            const sources = requestContext.messages.filter(
+              (message) =>
+                message.role === "user" && key && Reflect.get(message, "idempotencyKey") === key,
+            );
+            const source = sources[0];
+            if (sources.length !== 1 || source?.role !== "user") {
+              throw new Error("Missing or ambiguous dictation input. Send again as text.");
+            }
+            const recorded = { ...source };
+            const streamOptions = { ...options };
+            responsesDictationRecording.set(streamOptions, {
+              take: recording.take,
+              matchesInput: bindResponsesInputMessage(recorded),
+              onCompleted: () => {
+                recording.take = undefined;
+              },
+            });
+            requestContext = {
+              ...context,
+              messages: context.messages.map((message) =>
+                message === source ? recorded : message,
+              ),
+            };
+            requestOptions = streamOptions;
+          }
+          const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.

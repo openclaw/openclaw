@@ -11,6 +11,7 @@ export function createComposerDictationOptions(
   devicePicker: ComposerMicrophoneOwner,
   setError: (error: string | null) => void,
 ) {
+  const ownerIsCurrent = props.recordingOwnerIsCurrent;
   return {
     client: props.gatewayClient ?? null,
     sessionKey: props.sessionKey,
@@ -27,6 +28,20 @@ export function createComposerDictationOptions(
         if (current.dictationError === interrupted) {
           current.dictationError = null;
         }
+      });
+    },
+    onRecording: (transcript: string, audio?: string) => {
+      if (state.composerTextarea?.value !== transcript) {
+        return;
+      }
+      state.updatePresentation((current) => {
+        current.recording = {
+          ownerIsCurrent,
+          draftKey: composerDraftKey(props),
+          transcript,
+          audio,
+          included: false,
+        };
       });
     },
     onCommit: async (

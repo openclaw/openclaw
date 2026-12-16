@@ -556,7 +556,11 @@ export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalContinuation && !request.providerReviewAcknowledgment) {
+  if (
+    !request.goalContinuation &&
+    !request.providerReviewAcknowledgment &&
+    !request.takeDictationAudio
+  ) {
     return;
   }
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
@@ -571,6 +575,11 @@ export function assertChatSendExclusiveAdmission(
       agentId: session.agentId,
     })
   ) {
+    if (request.takeDictationAudio) {
+      throw new Error(
+        "Dictation audio requires an idle session. Wait for active or queued work to finish, then retry.",
+      );
+    }
     throw new Error(
       request.providerReviewAcknowledgment
         ? "The session still has active work. Review its status before continuing."

@@ -533,6 +533,11 @@ export async function prepareModelsListResult({
             : undefined;
         const choice: ModelChoice = {
           ...preparedEntry,
+          ...(projectedAvailability === true &&
+          entry.params?.dictationAudio === true &&
+          (!route || (route.api === entry.api && route.baseUrl === entry.baseUrl))
+            ? { dictationAudio: true as const }
+            : {}),
           ...(supportsFastMode === undefined ? {} : { supportsFastMode }),
           ...(speedPolicy.supportsServiceTierRecovery === true
             ? { supportsServiceTierRecovery: true }

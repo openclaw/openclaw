@@ -129,6 +129,17 @@ export async function prepareAndAdmitChatSend(
         mentions: request.mentions,
       })
     ) {
+      if (request.takeDictationAudio) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "Dictation audio requires a message addressed to the agent.",
+          ),
+        );
+        return undefined;
+      }
       request = { ...request, humanAddressed: true };
     }
   }

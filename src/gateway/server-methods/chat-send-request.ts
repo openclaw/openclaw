@@ -5,6 +5,8 @@ import type { Static } from "typebox";
 import type { ChatAppContextAttachment } from "../../../packages/gateway-protocol/src/chat-app-context.js";
 import {
   GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_IDS,
+  GATEWAY_CLIENT_MODES,
   isControlUiClient,
   isNativeAppUiClient,
   hasGatewayClientCap,
@@ -40,6 +42,12 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import {
+  DICTATION_SAMPLE_RATE_HZ,
+  MAX_DICTATION_PCM_BYTES,
+  WAV_HEADER_BYTES,
+  pcm16WavHeader,
+} from "../../shared/pcm16-wav.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -83,6 +91,7 @@ export function isChatSendTextCommand(
 }
 
 export type NormalizedChatSendRequest = {
+  takeDictationAudio?: () => string | undefined;
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
@@ -134,6 +143,7 @@ export function applyChatSendParticipation(
 ): NormalizeChatSendRequestResult {
   const { p } = request;
   if (
+    request.takeDictationAudio ||
     request.goalContinuation ||
     p.intent ||
     request.providerReviewAcknowledgment ||
@@ -193,7 +203,47 @@ export function normalizeChatSendRequest(params: {
     );
   }
 
-  const p = controlUiReconnectResume.params as ChatSendRequestParams;
+  const { dictationAudio, ...p } = controlUiReconnectResume.params as ChatSendRequestParams;
+  let takeDictationAudio: (() => string | undefined) | undefined;
+  if (dictationAudio !== undefined) {
+    if (
+      clientInfo?.id !== GATEWAY_CLIENT_IDS.CONTROL_UI ||
+      clientInfo.mode !== GATEWAY_CLIENT_MODES.WEBCHAT ||
+      !p.message.trim() ||
+      p.intent ||
+      p.queueMode ||
+      p.attachments?.length ||
+      p.useTalkSettings ||
+      p.widgetPrompt ||
+      p.systemInputProvenance ||
+      p.deliver ||
+      p.originatingChannel ||
+      params.activeSteer ||
+      params.goalContinuation ||
+      params.providerReviewAcknowledgment ||
+      recoveredInput ||
+      controlUiReconnectResume.resumeRequested
+    ) {
+      return reject("Dictation audio requires a new Control UI chat message.");
+    }
+    const wav = Buffer.from(dictationAudio, "base64");
+    const length = wav.length - WAV_HEADER_BYTES;
+    if (
+      length <= 0 ||
+      length > MAX_DICTATION_PCM_BYTES ||
+      length % 2 !== 0 ||
+      wav.toString("base64") !== dictationAudio ||
+      !wav.subarray(0, WAV_HEADER_BYTES).equals(pcm16WavHeader(length, DICTATION_SAMPLE_RATE_HZ))
+    ) {
+      return reject("Expected up to 30 seconds of mono 8 kHz PCM16 WAV dictation.");
+    }
+    let clip: string | undefined = dictationAudio;
+    takeDictationAudio = () => {
+      const audio = clip;
+      clip = undefined;
+      return audio;
+    };
+  }
   const providerReview = params.providerReviewAcknowledgment
     ? readProviderReviewAcknowledgment(params.providerReviewAcknowledgment)
     : undefined;
@@ -303,6 +353,14 @@ export function normalizeChatSendRequest(params: {
     providerReview !== undefined ||
     params.activeSteer !== undefined;
   const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
+  if (
+    takeDictationAudio &&
+    (isAbortRequestText(inboundMessage) ||
+      isBtwRequestText(inboundMessage) ||
+      inboundMessage.trimStart().startsWith("/"))
+  ) {
+    return reject("Dictation audio cannot be used with a chat command.");
+  }
   const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
@@ -400,6 +458,7 @@ export function normalizeChatSendRequest(params: {
   const targetPrecondition = captureSessionWorkTarget(p);
   const requestInput = JSON.stringify([
     p.message,
+    ...(dictationAudio ? [dictationAudio] : []),
     ...(params.activeSteer
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
@@ -416,6 +475,7 @@ export function normalizeChatSendRequest(params: {
 
   const value: NormalizedChatSendRequest = {
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
+    ...(takeDictationAudio ? { takeDictationAudio } : {}),
     chatSendReceivedAtMs,
     clientInfo,
     supportsTaskSuggestions,

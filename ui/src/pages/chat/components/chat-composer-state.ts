@@ -113,7 +113,13 @@ export function commitComposerDraft(
   if (currentDraft === value && mentions === undefined && selected === currentMentions) {
     return;
   }
-  getChatComposerState(props.paneId).editRevision += 1;
+  const state = getChatComposerState(props.paneId);
+  state.editRevision += 1;
+  if (state.presentation.recording) {
+    state.updatePresentation((current) => {
+      current.recording = undefined;
+    });
+  }
   props.onDraftChange(value, selected);
 }
 

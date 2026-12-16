@@ -2,11 +2,20 @@ import OpenAI from "openai";
 import type { ResponseError, ResponseErrorEvent } from "openai/resources/responses/responses.js";
 import { expect, it } from "vitest";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
+import { buildBaseOptions } from "../providers/simple-options.js";
+import { responsesDictationRecording } from "./openai-responses-contracts.js";
 import {
   requestBody,
   sseResponse as sse,
 } from "./openai-responses-prompt-observer.test-support.js";
-import { createResponsesStreamWithRecovery } from "./openai-responses-replay-internal.js";
+import {
+  createResponsesStreamWithRecovery,
+  prepareResponsesBody,
+} from "./openai-responses-replay-internal.js";
+import {
+  bindResponsesInputMessage,
+  convertResponsesMessages,
+} from "./openai-responses-replay-messages-internal.js";
 import { nextResponsesServiceTier as nextTier } from "./openai-responses-service-tier.js";
 import { completedResponse } from "./openai-stream-cases.test-support.js";
 
@@ -212,4 +221,79 @@ it("does not resend a compatible request after HTTP acceptance", async () => {
 
 it("does not replay unrelated failures", () => {
   expect(nextTier("ultrafast", { status: 503, error: rejection })).toBeUndefined();
+});
+
+it("keeps the recording only for a definitively rejected ClawRouter tier", async () => {
+  const routed = makeProviderModel("openai-responses", "clawrouter", "openai/gpt-6.3-astra", {
+    params: { dictationAudio: true },
+    compat: { retryOnServiceTierNotAllowed: true },
+  });
+  const bodies: Record<string, unknown>[] = [];
+  const client = new OpenAI({
+    apiKey: "synthetic-key",
+    maxRetries: 0,
+    fetch: async (_url, init) => {
+      bodies.push(await requestBody(init));
+      return bodies.length === 1
+        ? Response.json(
+            { error: { code: "service_tier_not_allowed", message: "tier rejected" } },
+            { status: 400 },
+          )
+        : sse([complete]);
+    },
+  });
+  const source = { role: "user" as const, content: "Hello", timestamp: 1 };
+  const options = {};
+  responsesDictationRecording.set(options, {
+    matchesInput: bindResponsesInputMessage(source),
+    take: () => "YQ==",
+    onCompleted() {},
+  });
+  const input = convertResponsesMessages(
+    routed,
+    {
+      messages: [
+        source,
+        { role: "user", content: "Hello", timestamp: 2 },
+        { role: "user", content: "Background result", timestamp: 3 },
+      ],
+    },
+    new Set(),
+  );
+  const request = {
+    model: routed.id,
+    stream: true,
+    service_tier: "priority",
+    input,
+  } satisfies Parameters<typeof createResponsesStreamWithRecovery>[0]["request"];
+  for (const invalid of [input.slice(1), [...input, input[0]]]) {
+    await expect(
+      prepareResponsesBody(
+        routed,
+        buildBaseOptions(routed, { ...options }),
+      )({ ...request, input: invalid }),
+    ).rejects.toThrow("cannot be replayed");
+  }
+  const encodeBody = prepareResponsesBody(routed, buildBaseOptions(routed, { ...options }));
+  await createResponsesStreamWithRecovery({
+    client,
+    model: routed,
+    request,
+    requestOptions: undefined,
+    encodeBody,
+    buildFullHistoryRequest: () => request,
+  });
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toEqual({ ...bodies[0], service_tier: "default" });
+  expect(bodies[1]?.input).toMatchObject([
+    {
+      content: [
+        { type: "input_text" },
+        { type: "input_audio", audio_url: "data:audio/wav;base64,YQ==" },
+      ],
+    },
+    { content: [{ type: "input_text", text: "Hello" }] },
+    { content: [{ type: "input_text", text: "Background result" }] },
+  ]);
+  await expect(encodeBody(request)).rejects.toThrow("cannot be replayed");
 });

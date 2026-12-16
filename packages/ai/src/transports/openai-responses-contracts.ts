@@ -171,6 +171,29 @@ export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
   toolChoice?: ResponseCreateParamsStreaming["tool_choice"];
 };
 
+const DICTATION_RECORDING = Symbol("openaiResponsesDictationRecording");
+type DictationRecording = {
+  take: () => string | undefined;
+  matchesInput: (input: unknown) => boolean;
+  onCompleted: () => void;
+};
+
+export const responsesDictationRecording = {
+  set(options: object, recording: DictationRecording): void {
+    Reflect.set(options, DICTATION_RECORDING, recording);
+  },
+  get(options: object | undefined) {
+    // SAFETY: Only set() writes this private symbol, with a typed dictation recording.
+    return options && (Reflect.get(options, DICTATION_RECORDING) as DictationRecording | undefined);
+  },
+  copy(source: object | undefined, target: object): void {
+    const recording = responsesDictationRecording.get(source);
+    if (recording) {
+      responsesDictationRecording.set(target, recording);
+    }
+  },
+};
+
 const PROMPT_OBSERVER = Symbol("openaiResponsesPromptObserver");
 export type ResponsesPromptObservation = {
   egress: "responses-sdk" | "responses-websocket" | "native-codex-websocket" | "native-codex-sse";

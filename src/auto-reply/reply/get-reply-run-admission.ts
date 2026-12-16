@@ -512,6 +512,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
               entry !== sourceInput && entry.phase !== "consumed" && entry.phase !== "replying",
           ) || sourceInput.mailbox.droppedCount > 0
         : hasPendingFollowupQueueWork([queueKey], target);
+  if (opts?.takeDictationAudio && (isActive || hasQueuedFollowups)) {
+    throw new Error("The session became busy. Retry dictation audio when it is idle.");
+  }
   const activeRunAcceptsCurrentThread =
     !isActive ||
     !sessionKey ||

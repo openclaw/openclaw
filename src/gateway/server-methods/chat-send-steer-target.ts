@@ -15,7 +15,10 @@ export function captureChatSendReplyTargets(
     expectedActiveReplyOperation: entry?.input.mailbox.owner.active,
     target: request.activeSteer
       ? steer
-      : entry?.input.policy.mode === "steer" && !request.humanAddressed && !request.participating
+      : entry?.input.policy.mode === "steer" &&
+          !request.takeDictationAudio &&
+          !request.humanAddressed &&
+          !request.participating
         ? captureCurrentReplyMessageInjectionTarget(entry.input.mailbox.owner.id)
         : undefined,
   };

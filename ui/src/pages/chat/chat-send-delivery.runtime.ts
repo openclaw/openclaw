@@ -29,7 +29,6 @@ import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import {
-  finishScopedChatSending,
   prepareQueuedChatPayload,
   settleQueuedChatSendFailure,
 } from "./chat-send-queue-runtime.ts";
@@ -42,6 +41,7 @@ import {
 import { requestChatSend } from "./chat-send-request.ts";
 import {
   chatOfflineQueueStorageError,
+  finishScopedChatSending,
   retireDeliveredQueuedUserTurn,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";

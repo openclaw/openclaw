@@ -472,6 +472,9 @@ export async function buildEmbeddedRunExecutionParams(params: {
   automation?.assertCurrent();
   return {
     ...embeddedContext,
+    ...(params.run.dictationRecording?.take
+      ? { dictationRecording: params.run.dictationRecording }
+      : {}),
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
     permissionMode: params.run.permissionMode,
     sessionRoot: params.run.sessionRoot,

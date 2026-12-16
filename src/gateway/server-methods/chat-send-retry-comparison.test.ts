@@ -49,6 +49,20 @@ function comparison(activeSteer: unknown, withIdentity = true): ChatSendRetryCom
     source: "pending",
   };
 }
+it("does not use matching text to confirm a keyless recording retry", () => {
+  const keyless = { ...request, activeSteer: undefined, requestIdentity: undefined };
+  const retained = comparison(undefined, false);
+  retained.submitted = { ...retained.submitted!, content: request.rawMessage };
+  expect(
+    compareChatSendSubmittedInput(
+      { ...keyless, takeDictationAudio: () => "clip" },
+      session,
+      retained,
+    ),
+  ).toBe("unverifiable");
+  retained.submitted["__openclaw"] = { requiresDictationAudio: true };
+  expect(compareChatSendSubmittedInput(keyless, session, retained)).toBe("unverifiable");
+});
 it("fails closed on keyless transformed text but accepts unchanged retained text", () => {
   const keyless = { ...request, requestIdentity: undefined };
   const retained = comparison(marker, false);

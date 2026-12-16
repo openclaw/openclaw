@@ -8,12 +8,12 @@ import {
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
-import { prepareModelRequestBody } from "../transports/model-request-body.js";
 import {
   isNativeOpenAIEndpoint,
   usesNativeOpenAICodexResponsesBackend,
 } from "../transports/openai-completions-compat.js";
 import {
+  responsesDictationRecording,
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
@@ -21,6 +21,7 @@ import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js"
 import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-item-recovery.js";
 import { resolveOpenAIRequestTierForPricing } from "../transports/openai-responses-payload-policy.js";
 import {
+  prepareResponsesBody,
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
 } from "../transports/openai-responses-replay-internal.js";
@@ -250,7 +251,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
-    const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
+    const encodeBody = prepareResponsesBody(model, options);
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(
@@ -329,7 +330,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             signal: options?.signal,
           }
         : undefined;
-    await processResponsesStream(hookedOpenAIStream, output, stream, model, {
+    const terminal = await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
@@ -343,6 +344,9 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         sessionId: options?.sessionId,
       }),
     });
+    if (terminal) {
+      responsesDictationRecording.get(options)?.onCompleted();
+    }
     finalizeTransportStream({ stream, output, signal: options?.signal });
   } catch (error) {
     itemRecovery?.reject(error);

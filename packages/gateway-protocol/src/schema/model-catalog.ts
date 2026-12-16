@@ -58,6 +58,7 @@ const ModelServiceTierObservationSchema = closedObject({
 });
 
 const ModelRuntimeProperties = {
+  dictationAudio: Type.Optional(Type.Literal(true)),
   available: Type.Optional(Type.Boolean()),
   manualSelectionAllowed: Type.Optional(Type.Boolean()),
   unavailableReason: Type.Optional(ModelUnavailableReasonSchema),

@@ -1,11 +1,9 @@
 import { createMemo, lazy, onSettled, Show } from "solid-js";
 import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
-import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
-import { isRealtimeTalkMicrophoneIssueMessage } from "../talk/input.ts";
 import type { RealtimeTalkLevelSignal } from "../talk/level.ts";
 import type { createMicrophoneMeter, MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
 import type { RealtimeTalkStatus } from "../talk/session.ts";
@@ -123,6 +121,8 @@ export function MicrophoneActivity(props: {
   );
 }
 
+const ChatVoiceAlert = lazy(() => import("./chat-voice-alert.tsx"));
+
 export function ChatVoiceStatus(props: {
   status?: RealtimeTalkStatus;
   detail?: string | null;
@@ -135,30 +135,15 @@ export function ChatVoiceStatus(props: {
       when={props.status === "connecting"}
       fallback={
         <Show when={props.status === "error" && props.detail}>
-          <InlineAlert
-            tone={
-              props.tone ??
-              (props.detail && isRealtimeTalkMicrophoneIssueMessage(props.detail)
-                ? "warning"
-                : "danger")
-            }
-            class="agent-chat__composer-alert"
-            onDismiss={props.onDismissError}
-            dismissLabel={t("chat.composer.dismissVoiceInputError")}
-            action={
-              <Show when={props.onUseSystemDefaultMicrophone}>
-                <button
-                  class="btn btn--sm"
-                  type="button"
-                  onClick={() => void props.onUseSystemDefaultMicrophone?.()}
-                >
-                  {t("chat.composer.useSystemDefaultMicrophoneForCall")}
-                </button>
-              </Show>
+          <ChatLazyBoundary
+            fallback={
+              <div class="callout agent-chat__composer-alert" role="status">
+                {props.detail}
+              </div>
             }
           >
-            {props.detail}
-          </InlineAlert>
+            <ChatVoiceAlert {...props} />
+          </ChatLazyBoundary>
         </Show>
       }
     >

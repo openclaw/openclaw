@@ -34,7 +34,7 @@ export function chatSendRequestConflictError(unverifiable = false, activeSteer =
     unverifiable && activeSteer
       ? "The original steering delivery cannot be established. Keep the original message ID; do not submit the correction with a new message ID, which could deliver it twice."
       : unverifiable
-        ? "The previous mention selections cannot be verified. Check the conversation history and use a new message ID to send again."
+        ? "The previous message input cannot be verified. Check the conversation history and use a new message ID to send again."
         : "This message ID was already used for different input. Check the conversation history and use a new message ID to send again.",
     { details: { reason: "chat-request-conflict" } },
   );
@@ -96,6 +96,7 @@ export function respondRecordedChatSend(
 export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
+    | "takeDictationAudio"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
@@ -124,7 +125,8 @@ export function compareChatSendSubmittedInput(
   }
   const submitted = comparison?.submitted;
   if (!submitted) {
-    return request.activeSteer ||
+    return request.takeDictationAudio ||
+      request.activeSteer ||
       request.mentions?.length ||
       request.workContext ||
       request.appContext
@@ -145,6 +147,9 @@ export function compareChatSendSubmittedInput(
   const storedIdentity = submitted["__openclaw"]?.chatRequestIdentity;
   if (typeof storedIdentity === "string") {
     return storedIdentity !== request.requestIdentity;
+  }
+  if (request.takeDictationAudio || submitted["__openclaw"]?.requiresDictationAudio === true) {
+    return "unverifiable";
   }
   const storedMentions = submitted["__openclaw"]?.humanMentions;
   const storedContext = submitted["__openclaw"]?.workContext;

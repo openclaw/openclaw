@@ -22,6 +22,7 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { DICTATION_SAMPLE_RATE_HZ, pcm16WavHeader } from "../shared/pcm16-wav.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -40,6 +41,7 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
+import * as localInput from "./server-methods/chat-send-local-input.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
@@ -67,10 +69,11 @@ function expectStarted(response: Awaited<ReturnType<Fixture["send"]>>) {
   );
 }
 
-async function createFixture(sessionKey?: string) {
+async function createFixture(sessionKey?: string, active = true) {
   const profile = ensureProfileForEmail("queued-metadata-author@example.test");
   setDisplayName(profile.id, "Queued author");
   const fixture = await createBrowserFollowupFixture({
+    active,
     preserveContent: true,
     sessionKey,
     createdActor: { type: "human", source: "profile", id: profile.id },
@@ -126,6 +129,51 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it.each([true, false])(
+  "admits recorded dictation only when idle and never replays the transcript (active: %s)",
+  async (active) => {
+    const created = await createFixture("agent:main:dashboard:dictation", active);
+    await using fixture = created.fixture;
+    fixture.client.connect.client = {
+      ...fixture.client.connect.client,
+      id: "openclaw-control-ui",
+      mode: "webchat",
+    };
+    const audio = Buffer.from([...pcm16WavHeader(2, DICTATION_SAMPLE_RATE_HZ), 1, 2]).toString(
+      "base64",
+    );
+    fixture.params.dictationAudio = audio;
+    using _ = vi.spyOn(localInput, "isLocalChatInputAdmission").mockReturnValue(false);
+    const response = await fixture.send(undefined, {});
+    if (active) {
+      expect(response).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringContaining("idle session") }),
+      );
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect((await listSessionPendingInputs(fixture.scope)).items).toEqual([]);
+      return;
+    }
+    expectStarted(response);
+    const captured = await captureSessionQueuedInputsForRestart(fixture.scope, [fixture.scope]);
+    expect(captured.queuedInputIds).toHaveLength(1);
+    captured.preserve();
+    const retained = await retireOriginalInputs(fixture);
+    const rows = (await readSessionQueuedInputPage(retained.target)).rows;
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain(audio);
+    expect(JSON.parse(rows[0]!.message_json)["__openclaw"]).toMatchObject({
+      requiresDictationAudio: true,
+    });
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: "cancelled", endCause: "restart-unrecoverable" },
+    ]);
+  },
+);
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");
