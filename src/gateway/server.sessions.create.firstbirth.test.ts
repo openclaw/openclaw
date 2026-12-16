@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { WorkerOptions } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import {
@@ -8,7 +10,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { createWorkerSqliteIntegrityGate } from "../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js";
+import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -21,21 +23,89 @@ import { setupSessionCreateTestHarness } from "./server.sessions.create.test-sup
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { onceMessage, type rpcReq, testState } from "./test-helpers.js";
 
+function createSchemaInstallationGate() {
+  const control = new Int32Array(new SharedArrayBuffer(8));
+  const target = new SharedArrayBuffer(4100);
+  let entered = createDeferred();
+  const preload = `
+    import { DatabaseSync } from "node:sqlite";
+    import { parentPort, workerData } from "node:worker_threads";
+    const control = new Int32Array(workerData.schemaControl);
+    const target = workerData.schemaTarget;
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      const result = exec.call(this, sql);
+      if (/^PRAGMA user_version\\s*=\\s*\\d+;?$/i.test(sql.trim()) &&
+          this.location() === Buffer.from(target).toString("utf8", 4, 4 + Atomics.load(new Int32Array(target, 0, 1), 0)) &&
+          Atomics.compareExchange(control, 0, 0, 1) === 0) {
+        parentPort.postMessage({ type: "test-schema-installation" });
+        Atomics.wait(control, 1, 0);
+      }
+      return result;
+    };
+  `;
+  return {
+    get entered() {
+      return entered.promise;
+    },
+    arm(pathname: string) {
+      const bytes = Buffer.from(pathname);
+      if (bytes.length > target.byteLength - 4) {
+        throw new Error("Schema gate path exceeds the fixture buffer");
+      }
+      new Uint8Array(target, 4).set(bytes);
+      Atomics.store(new Int32Array(target, 0, 1), 0, bytes.length);
+      Atomics.store(control, 0, 0);
+      Atomics.store(control, 1, 0);
+      entered = createDeferred();
+    },
+    release() {
+      Atomics.store(control, 1, 1);
+      Atomics.notify(control, 1);
+    },
+    options(options?: WorkerOptions) {
+      return withWorkerPreload(options, preload, {
+        schemaControl: control.buffer,
+        schemaTarget: target,
+      });
+    },
+    message(message: unknown) {
+      if (!isRecord(message) || message.type !== "test-schema-installation") {
+        return false;
+      }
+      entered.resolve();
+      return true;
+    },
+  };
+}
+
 const worker = vi.hoisted(() => ({
-  gate: undefined as ReturnType<typeof createWorkerSqliteIntegrityGate> | undefined,
+  gate: undefined as ReturnType<typeof createSchemaInstallationGate> | undefined,
 }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  const { observeWorkerSqliteIntegrity } =
-    await import("../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js");
   return {
     ...actual,
-    Worker: observeWorkerSqliteIntegrity(actual.Worker, () => worker.gate),
+    Worker: class extends actual.Worker {
+      private readonly gate: typeof worker.gate;
+
+      constructor(filename: string | URL, options?: WorkerOptions) {
+        const gate = worker.gate;
+        super(filename, gate?.options(options) ?? options);
+        this.gate = gate;
+      }
+
+      override emit(event: string | symbol, ...args: unknown[]): boolean {
+        return event === "message" && this.gate?.message(args[0])
+          ? true
+          : super.emit(event, ...args);
+      }
+    },
   };
 });
 
-worker.gate = createWorkerSqliteIntegrityGate();
+worker.gate = createSchemaInstallationGate();
 const { openClient } = setupSessionCreateTestHarness();
 type CreateSessionReply = Awaited<ReturnType<typeof rpcReq<{ key: string; sessionId: string }>>>;
 
@@ -114,9 +184,8 @@ test.for(["new database", "interrupted empty database"])(
       await beforeSettlement(
         gate.entered,
         opening,
-        "Agent schema creation did not reach its integrity gate",
+        "Agent schema creation did not reach its installation gate",
       );
-      expect(hasSqliteDatabaseSchemaAdmissionForPath(databasePath)).toBe(true);
       const key = `agent:${agentId}:dashboard:first-birth`;
       observeDiscovery = true;
       const request = {
@@ -137,6 +206,7 @@ test.for(["new database", "interrupted empty database"])(
       );
       gate.release();
       await withinTest(opening, signal);
+      expect(hasSqliteDatabaseSchemaAdmissionForPath(databasePath)).toBe(true);
       const result = await withinTest(creating, signal);
       expect(observed.candidates).toEqual([
         {
