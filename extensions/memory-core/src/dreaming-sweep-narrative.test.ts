@@ -41,10 +41,6 @@ const DAY = "2026-04-05";
 const FRAGMENT = "Move archive backups to encrypted cold storage.";
 const LASTING = "Memories that crystallized into something lasting";
 type CompletionInput = Parameters<DreamingCompletion["complete"]>[0];
-type BeforeReply = (
-  event: { cleanedBody: string },
-  context: { trigger: string; agentId: string; workspaceDir: string; sessionKey: string },
-) => Promise<unknown>;
 
 const execution = (model: string) => ({ execution: { model }, limit: 10 });
 const logText = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls.flat().join("\n");
@@ -160,10 +156,9 @@ async function createSweep(
   const unexpectedSessionCall = vi.fn(async () => {
     throw new Error("Unexpected session-based subagent call");
   });
-  const on = vi.fn();
-  const registerService =
-    vi.fn<Parameters<typeof registerShortTermPromotionDreaming>[0]["registerService"]>();
   const baseApi = createTestPluginApi({ config, logger, pluginConfig: {} });
+  const on = vi.fn<typeof baseApi.on>();
+  const registerService = vi.fn<typeof baseApi.registerService>();
   if (options.managedBackground) {
     const owner = createPluginRegistry({
       logger,
@@ -202,7 +197,7 @@ async function createSweep(
   if (!registration) {
     throw new Error("dreaming trigger hook was not registered");
   }
-  const beforeReply = registration[1] as BeforeReply;
+  const beforeReply = registration[1] as Parameters<typeof baseApi.on<"before_agent_reply">>[1];
   const run = async (
     trigger: "heartbeat" | "cron" = "heartbeat",
     reportProgress?: (detail?: string) => void,
