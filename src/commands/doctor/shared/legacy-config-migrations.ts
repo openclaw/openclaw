@@ -1,6 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { coerceConfig } from "../../../config/io.read-helpers.js";
 import type { LegacyConfigMigrationSpec, LegacyConfigRule } from "../../../config/legacy.shared.js";
+import { resolvePluginDoctorManifestRecords } from "../../../plugins/doctor-contract-registry.js";
 import { selectLegacyHeartbeatVisibility } from "./channel-legacy-config-migrate.js";
 import { LEGACY_CONFIG_MIGRATIONS_AUDIO } from "./legacy-config-migrations.audio.js";
 import { LEGACY_CONFIG_MIGRATIONS_CHANNELS } from "./legacy-config-migrations.channels.js";
@@ -12,6 +14,15 @@ import { hasLegacyContextBudgetConfig } from "./legacy-context-budget.js";
 import { removeLegacyCopilotDiscovery } from "./legacy-copilot-discovery.js";
 import { LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER } from "./legacy-tools-by-sender.js";
 
+function ownsBundledDreamingSettings(raw: unknown, id: string, env?: NodeJS.ProcessEnv) {
+  const owner = resolvePluginDoctorManifestRecords({
+    config: coerceConfig(raw),
+    pluginIds: [id],
+    env,
+  }).find((plugin) => plugin.id === id);
+  return owner?.origin === "bundled";
+}
+
 export const LEGACY_CONFIG_MIGRATIONS: LegacyConfigMigrationSpec[] = [
   LEGACY_PLUGIN_PROMPT_PERMISSION,
   ...["memory-core", "memory-lancedb"].map((id): LegacyConfigMigrationSpec => ({
@@ -19,13 +30,19 @@ export const LEGACY_CONFIG_MIGRATIONS: LegacyConfigMigrationSpec[] = [
     legacyRules: [
       {
         path: ["plugins", "entries", id, "config", "dreaming"],
+        match: (_, root) => ownsBundledDreamingSettings(root, id),
         message: `Dreaming was retired. Run "openclaw doctor --fix" to remove the obsolete ${id} settings.`,
       },
     ],
-    apply(raw, changes) {
+    apply(raw, changes, context) {
       const entries = isRecord(raw.plugins) ? raw.plugins.entries : undefined;
       const entry = isRecord(entries) ? entries[id] : undefined;
-      if (isRecord(entry) && isRecord(entry.config) && Object.hasOwn(entry.config, "dreaming")) {
+      if (
+        isRecord(entry) &&
+        isRecord(entry.config) &&
+        Object.hasOwn(entry.config, "dreaming") &&
+        ownsBundledDreamingSettings(context?.resolvedRaw ?? raw, id, context?.env)
+      ) {
         const dreaming = entry.config.dreaming;
         const override = isRecord(dreaming)
           ? normalizeOptionalString(dreaming.timezone)

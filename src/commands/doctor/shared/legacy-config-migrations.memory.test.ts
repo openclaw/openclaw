@@ -1,5 +1,8 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { writeArtifacts } from "../../../plugins/public-surface.test-support.js";
+import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { LEGACY_CONFIG_MIGRATIONS } from "./legacy-config-migrations.js";
 
 it("retires only bundled Dreaming settings once", () => {
@@ -53,3 +56,42 @@ it.each(["UTC", "America/Los_Angeles"])(
     }
   },
 );
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("keeps a selected replacement's settings while retiring a disabled bundled sibling", () => {
+  const root = tempDirs.make("doctor-memory-replacement-");
+  writeArtifacts(root, {
+    "openclaw.plugin.json": {
+      id: "memory-core",
+      configSchema: { type: "object", properties: { dreaming: { type: "object" } } },
+    },
+    "index.js": "module.exports = {};",
+  });
+  const replacement = { enabled: true, config: { dreaming: { custom: true } } };
+  const raw = {
+    plugins: {
+      load: { paths: [root] },
+      entries: {
+        "memory-core": replacement,
+        "memory-lancedb": { enabled: false, config: { dreaming: {}, autoRecall: true } },
+      },
+    },
+  };
+  expect(findLegacyConfigIssues(raw).map((issue) => issue.path)).toEqual([
+    "plugins.entries.memory-lancedb.config.dreaming",
+  ]);
+  const result = applyLegacyDoctorMigrations(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginContracts: false,
+  });
+  expect(result.next).toEqual({
+    plugins: {
+      load: raw.plugins.load,
+      entries: {
+        "memory-core": replacement,
+        "memory-lancedb": { enabled: false, config: { autoRecall: true } },
+      },
+    },
+  });
+});
