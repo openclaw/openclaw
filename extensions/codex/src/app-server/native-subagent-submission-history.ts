@@ -1,5 +1,6 @@
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readThreadParentThreadId } from "./native-subagent-assignment.js";
+import { readNativeSubagentThread } from "./native-subagent-history-recovery.js";
 import type { ChildState, NativeSubagentMonitorClient } from "./native-subagent-monitor-types.js";
 import type { CodexNativeSubagentRecoveryCoordinator } from "./native-subagent-recovery-coordinator.js";
 import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
@@ -24,27 +25,14 @@ export async function readCodexNativeSubmissionTurn(
   }
   const revision = dependencies.recovery.retainThreadStatusRevision(receipt.childThreadId);
   try {
-    const response = await dependencies.client.request(
-      "thread/read",
-      { threadId: receipt.childThreadId, includeTurns: true },
-      { timeoutMs: 30_000 },
-    );
+    const thread = await readNativeSubagentThread(dependencies.client, receipt.childThreadId);
     if (!revision.isCurrent() || !dependencies.isCurrent()) {
       return undefined;
     }
-    const thread = isJsonObject(response.thread) ? response.thread : undefined;
-    if (
-      readString(thread, "id") !== receipt.childThreadId ||
-      readThreadParentThreadId(thread) !== dependencies.parentThreadId()
-    ) {
+    if (!thread || readThreadParentThreadId(thread) !== dependencies.parentThreadId()) {
       return undefined;
     }
-    const turns: JsonObject[] = [];
-    for (const turn of Array.isArray(thread?.turns) ? thread.turns : []) {
-      if (isJsonObject(turn)) {
-        turns.push(turn);
-      }
-    }
+    const turns = thread.turns;
     const predecessorIndex = turns.findIndex(
       (turn) => readString(turn, "id") === receipt.predecessorNativeTurnId,
     );
@@ -60,7 +48,8 @@ export async function readCodexNativeSubmissionTurn(
     if (previous && !previous.terminal && previous.nativeTurnId !== receipt.submissionId) {
       await dependencies.recovery.reconcileRegisteredChild(previous);
     }
-    return dependencies.isCurrent() ? turns[turnIndex] : undefined;
+    const turn = turns[turnIndex];
+    return dependencies.isCurrent() && isJsonObject(turn) ? turn : undefined;
   } finally {
     revision.release();
   }
