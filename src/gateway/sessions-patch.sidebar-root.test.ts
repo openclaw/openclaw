@@ -64,6 +64,13 @@ describe("persistent sidebar roots", () => {
     expect(moved.sidebarParentKey).toBeUndefined();
   });
 
+  test("removes an existing group from an archived child without restoring it", async () => {
+    const { patch } = child({ archivedAt: 42, category: "Research" });
+    const cleared = expectPatchOk(await patch({ category: null, sidebarRoot: true }));
+    expect(cleared).toMatchObject({ ...lineage, archivedAt: 42, sidebarRoot: true });
+    expect(cleared.category).toBeUndefined();
+  });
+
   test("does not turn a categorized conversation into a hidden worker when nesting it", async () => {
     const legacy = child({ category: "Research" }, "agent:main:visible");
     const sidebarParentKey = "agent:main:dashboard:destination";
@@ -94,6 +101,8 @@ describe("persistent sidebar roots", () => {
       {},
       "Restore the session before moving it",
     ],
+    [key, { archivedAt: 42, category: "Research" }, {}, "Restore the session before moving it"],
+    [key, { archivedAt: 42 }, { category: null }, "Restore the session before moving it"],
     ["agent:main:subagent:hidden", {}, {}, "cannot promote a hidden subagent run"],
     [key, { sessionId: "" }, {}, "session not found"],
     [key, {}, { expectedSessionId: undefined }, "expectedSessionId required"],
