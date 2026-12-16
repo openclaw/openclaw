@@ -22,6 +22,7 @@ import { META_MUSE_WONDER_1_0_MODEL_PROFILE } from "./meta-muse-wonder-1-0.gener
 import { MINIMAX_M3_MODEL_PROFILE } from "./minimax-m3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
+import { MISTRAL_SMALL_4_MODEL_PROFILE } from "./mistral-small-4.generated.js";
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
@@ -69,6 +70,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE, { classId: "openclaw:baseten-deepseek-v4-1-flash" }],
   [DEEPINFRA_ANTHROPIC_MODEL_PROFILE, { classId: "openclaw:deepinfra-anthropic" }],
   [MISTRAL_MEDIUM_3_5_MODEL_PROFILE, { canonicalModelId: "mistral-medium-3-5" }],
+  [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-latest" }],
+  [MISTRAL_SMALL_4_MODEL_PROFILE, { canonicalModelId: "mistral-small-2603" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [ZAI_GLM_54_MODEL_PROFILE, { canonicalModelId: "glm-5.4" }],
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
