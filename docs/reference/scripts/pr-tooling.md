@@ -468,14 +468,19 @@ file if it selects a root or nested `.gitignore`, the repository’s
 when set and otherwise reads `$XDG_CONFIG_HOME/git/ignore` or
 `$HOME/.config/git/ignore`. Recovery also refuses selected Git configuration
 files and declared include targets, including conditional includes. Restoring
-their contents could change which files Git ignores. Selected ignored,
+their contents could change which files Git ignores. If Git’s default global
+configuration paths cannot be distinguished, recovery stops before backup. Selected ignored,
 untracked files remain ineligible.
 
 Recovery installs only the selected target bytes. After an interruption,
 repeat the exact sealed command. It verifies the archive and remaining
-preimages before continuing. Once installation of a missing file starts, a
-retry can finish it only if the destination still exists as the same hard
-link. An absent destination at this point could be a later deletion.
+preimages before continuing. If the link syscall returns `ENOSPC`, recovery
+reports the error. It marks the file ready to retry only if it still owns the
+unchanged staged file and both the destination and ready name are absent.
+Free space before repeating the sealed command.
+After an ambiguous interruption, a retry can finish an attempted link only if
+the destination still exists as the same hard link. An absent destination
+could be a later deletion.
 If a guard refuses, preserve the checkout and
 backup and inspect the reported mismatch. After recovery succeeds, rerun
 the original bound preparation command with its original arguments to

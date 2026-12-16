@@ -145,6 +145,9 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     ["redirected include query", [".rule-config"]],
     ["conditional include", [".rule-config"]],
     ["global config", [".rule-config"]],
+    ["global config under a newline", [".rule-config"]],
+    ["two default global files", [".rule-config"]],
+    ["ambiguous default global files", []],
     ["XDG through symlink/..", ["settings/git/ignore"]],
     ["HOME through symlink/..", ["settings/.config/git/ignore"]],
     ["XDG default", ["settings/git/ignore"]],
@@ -186,6 +189,19 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
         }
       } else if (kind === "global config") {
         options.GIT_CONFIG_GLOBAL = join(f.worktree, ".rule-config");
+      } else if (kind === "global config under a newline") {
+        const alias = join(f.root, "config\nparent");
+        symlinkSync(f.worktree, alias);
+        options.GIT_CONFIG_GLOBAL = join(alias, ".rule-config");
+      } else if (kind.endsWith("default global files")) {
+        const home = join(f.root, kind.startsWith("ambiguous") ? "config\nhome" : "config-home");
+        options.HOME = home;
+        options.XDG_CONFIG_HOME = join(home, ".config");
+        options.GIT_CONFIG_GLOBAL = undefined;
+        const xdg = join(options.XDG_CONFIG_HOME, "git");
+        mkdirSync(xdg, { recursive: true });
+        writeFileSync(join(home, ".gitconfig"), "");
+        symlinkSync(join(f.worktree, ".rule-config"), join(xdg, "config"));
       } else if (kind.startsWith("XDG")) {
         options.XDG_CONFIG_HOME = configHome;
       } else if (kind.startsWith("HOME")) {
@@ -202,7 +218,9 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
       const result = run(options, select({ ...plan, entries }));
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain(
-        "Preparation recovery cannot select a Git ignore source: " + selectedRules[0],
+        kind === "ambiguous default global files"
+          ? "Cannot distinguish Git's default global configuration pathnames"
+          : "Preparation recovery cannot select a Git ignore source: " + selectedRules[0],
       );
       authority();
       expect(existsSync(missing)).toBe(false);
@@ -371,6 +389,42 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     expect(existsSync(missing)).toBe(false);
     expect(readFileSync(zero)).toHaveLength(0);
     expect(readFileSync(addition)).toHaveLength(0);
+    authority();
+  });
+
+  it("leaves a confirmed ENOSPC link retryable by the same sealed plan", () => {
+    const { f, missing, zero, addition, added, run, backup, authority } = fixture();
+    const fault = join(f.root, "link-full.cjs");
+    writeFileSync(
+      fault,
+      `const fs = require("node:fs");
+const link = fs.linkSync;
+fs.linkSync = function(path, dest) {
+  if (String(path).endsWith("/target/0")) {
+    throw Object.assign(new Error("fixture link full"), { code: "ENOSPC", syscall: "link", path, dest });
+  }
+  return link.call(this, path, dest);
+};
+`,
+    );
+    const stopped = run({ NODE_OPTIONS: "--require=" + JSON.stringify(fault) });
+    expect(stopped.status).not.toBe(0);
+    expect(stopped.stderr).toContain("fixture link full");
+    expect(existsSync(missing)).toBe(false);
+    expect(readFileSync(zero)).toHaveLength(0);
+    expect(readFileSync(addition)).toHaveLength(0);
+    expect(existsSync(join(backup, "target/0"))).toBe(false);
+    const ready = join(backup, "target/0.ready");
+    const inode = lstatSync(ready).ino;
+    authority();
+    const retry = run();
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain('"replaced":3');
+    expect(lstatSync(missing).ino).toBe(inode);
+    expect(readFileSync(addition)).toEqual(added);
+    const repeated = run();
+    expect(repeated.status, repeated.stderr).toBe(0);
+    expect(repeated.stdout).toContain('"replaced":0');
     authority();
   });
 

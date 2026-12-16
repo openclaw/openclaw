@@ -277,13 +277,27 @@ function includePath(raw) {
   }
 }
 
-function configSources(common, admin) {
+function configSources(cwd, common, admin) {
   const sources = [join(common, "config"), join(admin, "config.worktree")];
   for (const variable of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]) {
     const paths = optionalPathMetadata(["var", variable]);
-    if (paths) {
-      sources.push(...paths.slice(0, -1).split("\n"));
+    if (!paths) {
+      continue;
     }
+    const value = paths.slice(0, -1);
+    if (variable === "GIT_CONFIG_SYSTEM" || process.env.GIT_CONFIG_GLOBAL !== undefined) {
+      // Git prints a single pathname verbatim and appends a newline.
+      sources.push(value);
+      continue;
+    }
+    const listed = value.split("\n");
+    const roots = [cwd, process.env.HOME, process.env.XDG_CONFIG_HOME];
+    if (listed.length > 2 || (listed.length > 1 && roots.some((root) => root?.includes("\n")))) {
+      throw new Error(
+        "Cannot distinguish Git's default global configuration pathnames. Inspect the checkout and config home paths for newlines.",
+      );
+    }
+    sources.push(...listed);
   }
   // Query only include path metadata. Even an empty or missing include can
   // introduce core.excludesFile when restored. Conditional declarations count too.
@@ -326,7 +340,7 @@ function refuseIgnoreSources(selected, cwd, common, admin) {
   const excludes = pathDecoder.decode(value.subarray(0, -1));
   const rules = [
     text("rev-parse", "--path-format=absolute", "--git-path", "info/exclude"),
-    ...configSources(common, admin),
+    ...configSources(cwd, common, admin),
   ];
   if (excludes) {
     rules.push(excludes);
@@ -615,6 +629,38 @@ export function recoverPreparationFiles(
     targetDir,
     pending.map(({ row, state }) => (state === "linked" ? row.name : stagedName(row))),
   );
+  function linkMissing(row, next) {
+    const ready = join(targetDir, stagedName(row));
+    fs.renameSync(ready, next);
+    const checkAttempt = checkStamps([next]);
+    try {
+      fs.linkSync(next, row.path);
+    } catch (error) {
+      // Only this caller can attest that its link syscall returned ENOSPC.
+      if (
+        error?.code !== "ENOSPC" ||
+        error.syscall !== "link" ||
+        error.path !== next ||
+        error.dest !== row.path
+      ) {
+        throw error;
+      }
+      try {
+        backupDirs();
+        backupGuard();
+        checkCustody();
+        checkParents(row, manifest);
+        const sameTarget = readEntry(next) === row.target;
+        checkAttempt();
+        if (sameTarget && !stat(ready) && !stat(row.path)) {
+          fs.renameSync(next, ready);
+        }
+      } catch (cause) {
+        error.cause = cause;
+      }
+      throw error;
+    }
+  }
   let replaced = 0;
   for (const { row, state } of pending) {
     backupDirs();
@@ -633,10 +679,7 @@ export function recoverPreparationFiles(
       fs.renameSync(next, row.path);
     } else {
       if (state !== "linked") {
-        // After this rename an absent destination could be a later deletion.
-        // Only the matching live hard link authorizes finishing this attempt.
-        fs.renameSync(join(targetDir, stagedName(row)), next);
-        fs.linkSync(next, row.path);
+        linkMissing(row, next);
       }
       const installed = stat(row.path);
       const staged = stat(next);
