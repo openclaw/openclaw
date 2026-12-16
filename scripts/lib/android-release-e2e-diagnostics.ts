@@ -1,5 +1,7 @@
 import path from "node:path";
 
+const distributionUrl = /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu;
+
 function gradleResolutionStage(output: string, statusIndex: number | undefined) {
   let failure = output;
   if (statusIndex !== undefined) {
@@ -39,7 +41,7 @@ function gradleResolutionStage(output: string, statusIndex: number | undefined) 
   const resource = target.split(/[?#]/u, 1)[0] ?? "";
   return (
     [
-      ["distribution", /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu],
+      ["distribution", distributionUrl],
       ["metadata", /\.(?:pom|module|xml)$/iu],
       ["artifact", /\.(?:aar|jar)$/iu],
     ] as const
@@ -53,13 +55,23 @@ export function androidReleaseCommandFacts(
   stderr: string,
 ) {
   const gradle = args.includes("scripts/run-android-gradle.mts");
-  const combined = `${stdout}\n\n${stderr}`;
-  const output = gradle
-    ? combined.replace(
-        /\bFileNotFoundException: (?=https:\/\/(?:services|downloads)\.gradle\.org\/distributions\/)/giu,
-        "Could not download ",
-      )
-    : combined;
+  let output = `${stdout}\n\n${stderr}`;
+  if (gradle) {
+    const wrapper = args.includes("--version") || /org\.gradle\.wrapper\./u.test(output);
+    const download = wrapper && /Downloading (?:from )?(https?:\/\/\S+)/iu.exec(output)?.[1];
+    output = output.replace(
+      /(FileNotFoundException: |Server returned HTTP response code: \d{3} for URL: )(https?:\/\/\S+)/gu,
+      (failure, reason: string, url: string) => {
+        const target = download && distributionUrl.test(download) ? download : url;
+        if (!distributionUrl.test(target)) {
+          return failure;
+        }
+        return reason.startsWith("FileNotFound")
+          ? `Could not download ${target}`
+          : `${reason}${target}`;
+      },
+    );
+  }
   const httpStatus =
     /(?:status code|HTTP response code)[^\d\r\n]{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
       output,

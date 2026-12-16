@@ -95,14 +95,16 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|certificate|argument/u);
 });
 
-const gradle = (stderr: string, stdout = "") =>
-  commandFacts("node", ["scripts/run-android-gradle.mts"], stdout, stderr);
+const launcher = "scripts/run-android-gradle.mts";
 const metadata = "Could not HEAD 'https://private/example.pom'.";
 const artifact = "Could not GET 'https://private/example-1.jar'.";
 const download = "Could not download example.jar (group:example:1)";
 const resource = "Could not get resource 'https://private/example-1.jar'.";
 const status = "Received status code 408 from server: Request Timeout";
 const distribution = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
+const progress = `Downloading ${distribution}`;
+const missing = "java.io.FileNotFoundException: https://private/asset?token=private";
+const httpError = "Server returned HTTP response code: 408 for URL:";
 
 it.each([
   ["Could not HEAD 'https://private/example.module'", "metadata"],
@@ -110,27 +112,19 @@ it.each([
   [download, "artifact"],
   ["Could not resolve private:private:1", undefined],
   [`${download}\n${metadata}`, undefined],
-])("classifies only observed Gradle resolution stages: %s", (message, stage) => {
-  const facts = gradle(message);
+  [`${resource}\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
+  [`${resource}\n> ${metadata}\n> Read timed out`, undefined, "timeout"],
+  [`${download}\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
+  [`${download}\n> Read timed out\n> ${metadata}`, undefined, "timeout"],
+  [`Could not download example-1.jar\n> ${artifact}\n> Read timed out`, "artifact", "timeout"],
+  [`Downloading from ${distribution} failed: timeout (10000ms)`, "distribution", "timeout"],
+] as const)("classifies Gradle failures without guessing a target: %s", (message, stage, cause) => {
+  const facts = commandFacts("node", [launcher], "", message);
   expect(facts.buildFailure).toBe("dependency-resolution");
   expect(facts.buildResolutionStage).toBe(stage);
-  expect(JSON.stringify(facts)).not.toMatch(/private|secret|example|https/u);
-});
-
-it.each([
-  [`${resource}\n> ${artifact}\n> Read timed out`, "artifact"],
-  [`${resource}\n> ${metadata}\n> Read timed out`, undefined],
-  [`${download}\n> ${artifact}\n> Read timed out`, "artifact"],
-  [`${download}\n> Read timed out\n> ${metadata}`, undefined],
-  [`Could not download example-1.jar\n> ${artifact}\n> Read timed out`, "artifact"],
-  [`Downloading from ${distribution} failed: timeout (10000ms)`, "distribution"],
-])("attributes Gradle timeouts only to unambiguous requests: %s", (message, stage) => {
-  const facts = gradle(message);
-  expect(facts.buildResolutionStage).toBe(stage);
-  expect(facts.buildResolutionCause).toBe("timeout");
-  expect(facts.buildFailure).toBe("dependency-resolution");
+  expect(facts.buildResolutionCause).toBe(cause);
   expect(facts.buildHttpStatus).toBeUndefined();
-  expect(JSON.stringify(facts)).not.toMatch(/private|example|gradle-9|https/u);
+  expect(JSON.stringify(facts)).not.toMatch(/private|secret|example|gradle-9|https/u);
 });
 
 it.each([
@@ -142,28 +136,27 @@ it.each([
   [`${metadata}; ${artifact} ${status}`, undefined],
   [`${artifact} ${status}`, "artifact"],
   [status, undefined],
-  [
-    `Server returned HTTP response code: 408 for URL: ${distribution}?token=private`,
-    "distribution",
-  ],
+  [`${httpError} ${distribution}?token=private`, "distribution"],
 ])("binds Gradle HTTP status to the failed request: %s", (message, stage) => {
-  const facts = gradle(message, metadata);
+  const facts = commandFacts("node", [launcher], metadata, message);
   expect(facts.buildHttpStatus).toBe("408");
   expect(facts.buildResolutionStage).toBe(stage);
   expect(JSON.stringify(facts)).not.toMatch(/private|example|gradle-9|token|https/u);
 });
 
-it("recognizes only missing Gradle distributions without guessing HTTP status", () => {
-  const missing = (url: string) => gradle(`java.io.FileNotFoundException: ${url}`);
-  const facts = missing(distribution);
-  expect(facts.buildResolutionStage).toBe("distribution");
-  expect(facts.buildFailure).toBe("dependency-resolution");
-  expect(facts.buildHttpStatus).toBeUndefined();
-  expect(missing("https://private/example.jar").buildResolutionStage).toBeUndefined();
-});
-
-it.each(["Downloading", "Downloading from"])("ignores wrapper progress: %s", (prefix) => {
-  expect(gradle("", `${prefix} ${distribution}`).buildResolutionStage).toBeUndefined();
+it.each([
+  ["", `java.io.FileNotFoundException: ${distribution}`, "distribution", undefined],
+  [progress, missing, "distribution", undefined],
+  [progress, `${httpError} https://private/asset`, "distribution", "408"],
+  ["", missing, undefined, undefined],
+  [progress, "", undefined, undefined],
+  [`Downloading from ${distribution}`, "", undefined, undefined],
+])("classifies only failed wrapper downloads: %s %s", (stdout, stderr, stage, code) => {
+  const facts = commandFacts("node", [launcher, "--version"], stdout, stderr);
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(facts.buildFailure).toBe(stage ? "dependency-resolution" : "unknown");
+  expect(facts.buildHttpStatus).toBe(code);
+  expect(JSON.stringify(facts)).not.toMatch(/private|https|token/u);
 });
 
 it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {
