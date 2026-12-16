@@ -906,6 +906,111 @@ it("checks profiles for both callers without extending the V1 provider context",
   expect(health.reasons).toEqual({});
 });
 
+it.each([
+  ["parallel", "decisions-fast"],
+  ["openrouter", "parallel/decisions-fast"],
+  ["openrouter", "parallel/decisions-fast:free"],
+] as const)(
+  "distinguishes admitted auto reasoning from wire omission for %s/%s",
+  async (provider, modelId) => {
+    const native = provider === "parallel";
+    const root = roots.make("parallel-decision-profiles-");
+    fs.mkdirSync(path.join(root, "bundled"));
+    const cfg = harness.decisionConfig(root, `${provider}/${modelId}`, {
+      load: { paths: [fileURLToPath(new URL(`../../extensions/${provider}`, import.meta.url))] },
+      entries: { [provider]: { enabled: true } },
+    });
+    cfg.diagnostics = { enabled: true };
+    const batch: DecisionBatchV2 = {
+      state: { type: "text", text: "synthetic evidence" },
+      questions: { q: { type: "boolean", instructions: "Is this supported?" } },
+    };
+    const endpoint = native
+      ? "https://api.parallel.ai/v1/decisions"
+      : "https://openrouter.ai/api/v1/systemone";
+    const env = harness.decisionEnv(root, {
+      OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION,
+      [native ? "PARALLEL_API_KEY" : "OPENROUTER_API_KEY"]: "synthetic-decision-key",
+    });
+    await harness.withDecisionServer(
+      () => ({
+        status: 200,
+        body: {
+          ...(native
+            ? { mode: "fast", decision_id: "decisions_fixture", citations: [] }
+            : { model: modelId, provider: "Parallel", annotations: [] }),
+          answers: { q: { type: "noul", noul: 0.75 } },
+          usage: { input_tokens: 3, output_tokens: 0 },
+        },
+      }),
+      async ({ requests, mockFetch }) => {
+        mockFetch(endpoint);
+        await withEnvAsync(env, async () => {
+          const registry = await harness.activateDecisionRegistry(cfg, { env });
+          const usage = harness.trackDecisionUsage();
+          const run = (reasoning?: DecisionProviderContextV2["reasoning"]) =>
+            evaluateDecisionV2(batch, harness.decisionOptions({ agentId: "main", reasoning }));
+          const success = async (reasoning?: "auto") => {
+            const count = requests.length;
+            const dispatched = run(reasoning);
+            await expect(dispatched).resolves.toMatchObject({
+              status: "ok",
+              result: { answers: { q: { type: "boolean", probabilityTrue: 0.75 } } },
+            });
+            expect(requests).toHaveLength(count + 1);
+            expect(usage).toHaveLength(count + 1);
+            expect(requests[count]?.url).toBe(endpoint);
+            expect(requests[count]?.body).toStrictEqual({
+              ...(native ? { mode: "fast" } : { model: modelId }),
+              state: "synthetic evidence",
+              questions: { q: { type: "noul", instructions: "Is this supported?" } },
+            });
+          };
+          await success();
+          const target = { provider, modelId };
+          const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
+          const rejected = native ? (["auto", "on", "off"] as const) : (["on", "off"] as const);
+          for (const value of rejected) {
+            await expect(run(value)).resolves.toEqual(harness.unavailable("unsupported-input"));
+          }
+          expect(resolve).not.toHaveBeenCalled();
+          expect(requests).toHaveLength(1);
+          expect(usage).toHaveLength(1);
+          if (!native) {
+            await success("auto");
+            resolve.mockImplementation(decisionProfiles({ reasoning: "auto" }, target));
+            await success();
+            expect(resolve.mock.results.at(-1)?.value).toMatchObject({
+              origins: {
+                "/behavior/decision/reasoning": { profileId: "fixture/defaults", inherited: true },
+              },
+            });
+          }
+          for (const value of rejected) {
+            resolve.mockImplementation(decisionProfiles({ reasoning: value }, target));
+            const count = requests.length;
+            const pending = run();
+            await expect(pending).rejects.toThrow(
+              `does not support model profile fixture/decision reasoning "${value}"`,
+            );
+            await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
+            expect(requests).toHaveLength(count);
+            expect(usage).toHaveLength(count);
+            if (!native) {
+              await success("auto");
+            }
+          }
+          const host = registry.decisionProviders.find(
+            (entry) => entry.host.provider.id === provider,
+          );
+          expect(host?.host.inspect(cfg).activeRequests).toBe(0);
+        });
+      },
+      [],
+    );
+  },
+);
+
 it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID", async () => {
   const root = roots.make("decision-profiles-");
   fs.mkdirSync(path.join(root, "bundled"));
