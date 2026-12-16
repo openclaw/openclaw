@@ -28,8 +28,16 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
       const seedEvents: Record<string, unknown>[] = [
         { type: "session", version: 3, id: scope.sessionId },
+        {
+          type: "model_change",
+          id: "model-1",
+          parentId: null,
+          timestamp: new Date(1).toISOString(),
+          provider: "openai",
+          modelId: "gpt-5",
+        },
       ];
-      let parentId: string | null = null;
+      let parentId: string | null = "model-1";
       for (let i = 0; i < 40; i++) {
         const id = `msg-${i}`;
         seedEvents.push({
@@ -53,29 +61,29 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       const readSummaries = () => {
         let eventRows = 0;
         const result = withOpenClawAgentDatabaseReadOnly((database) => {
-          const counter = trackSqliteStatementExecutions(
-            requireNativeSqliteDatabase(database.db),
-            ["events"],
-            (sql) =>
-              sql.includes('from "transcript_events"') || sql.includes('join "transcript_events"')
-                ? "events"
-                : null,
-          );
-          try {
-            const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) =>
-              readArtifactSummariesFromProjection(projection, {
+          const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+            const counter = trackSqliteStatementExecutions(
+              requireNativeSqliteDatabase(database.db),
+              ["events"],
+              (sql) =>
+                sql.includes('from "transcript_events"') || sql.includes('join "transcript_events"')
+                  ? "events"
+                  : null,
+            );
+            try {
+              return readArtifactSummariesFromProjection(projection, {
                 kind: "list",
                 sessionKey: scope.sessionKey,
-              }),
-            );
-            if (snapshot.kind !== "value") {
-              throw new Error("Expected current transcript projection");
+              });
+            } finally {
+              eventRows = counter.rowCounts.events;
+              counter.restore();
             }
-            return snapshot.value;
-          } finally {
-            eventRows = counter.rowCounts.events;
-            counter.restore();
+          });
+          if (snapshot.kind !== "value") {
+            throw new Error("Expected current transcript projection");
           }
+          return snapshot.value;
         }, toDatabaseOptions(resolved));
         if (!result.found) {
           throw new Error("Expected agent database");

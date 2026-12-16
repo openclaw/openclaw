@@ -383,7 +383,6 @@ function createArtifactListCollector(
 
 type ArtifactSummaryCacheEntry = {
   revision: string;
-  generation: string | undefined;
   indexedSeq: number;
   boundaryActivePosition: number | undefined;
   postStart: number;
@@ -422,13 +421,13 @@ export function readArtifactSummariesFromProjection(
   }
   const key = JSON.stringify([
     projection.resolved.sessionId,
+    projection.generation,
     query.sessionKey,
     query.runId,
     query.messageRole,
     Boolean(query.includeAttachments),
   ]);
   const revision = JSON.stringify([
-    projection.generation,
     projection.state.indexedSeq,
     projection.state.leafEventId,
     projection.state.activeMessageCount,
@@ -440,7 +439,6 @@ export function readArtifactSummariesFromProjection(
   const visible = resolveVisibleMessagePositions(projection);
   const canExtend =
     cached !== undefined &&
-    cached.generation === projection.generation &&
     projection.state.indexedSeq >= cached.indexedSeq &&
     visible.boundaryActivePosition === cached.boundaryActivePosition &&
     visible.postStart === cached.postStart &&
@@ -468,7 +466,7 @@ export function readArtifactSummariesFromProjection(
   const start = canExtend ? cached.visibleTotal : 0;
   let lastVisibleSeq = canExtend ? cached.lastVisibleSeq : undefined;
   for (const entry of iterateVisibleMessageRange(projection, start, visible.total)) {
-    lastVisibleSeq = entry.seq;
+    lastVisibleSeq = entry.eventSeq;
     const message = asOptionalRecord(entry.event)?.message;
     if (message !== undefined) {
       visit(message, entry.seq, entry);
@@ -481,7 +479,6 @@ export function readArtifactSummariesFromProjection(
       const { artifactCount, metadataBytes } = getState();
       cache.set(key, {
         revision,
-        generation: projection.generation,
         indexedSeq: projection.state.indexedSeq,
         boundaryActivePosition: visible.boundaryActivePosition,
         postStart: visible.postStart,
