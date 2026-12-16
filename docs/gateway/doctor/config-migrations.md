@@ -487,12 +487,15 @@ their transcript retention references and historical token metrics. Replacing
 these supported readers with a durable migration would add more than 300 net
 production lines; retain the readers until the format leaves the support window.
 
-The last verified creating release is `v2026.9.3`. Preservation also counts as
-writing: `v2026.9.7` retains existing checkpoints during transcript rewind and
-branch operations. The scheduled retirement date is **January 1, 2027**, subject
-to verifying that no later shipped release writes or preserves the format.
-At that point, delete the readers directly instead of adding a temporary Doctor
-migration. Keep this record current if another preservation writer ships.
+`v2026.9.5` created checkpoints during compaction. `v2026.9.6` removed that
+writer. In `v2026.12.12`, rewinding a session in place writes its existing
+checkpoints back to the session entry. Forking leaves them on the original
+session and omits them from the new one.
+
+Preserving checkpoints counts as writing them under the [retention policy](#retention-policy).
+Keep the readers past **January 1, 2027** if any supported release still
+writes or preserves the format. Once the last such release leaves the support
+window, remove the readers without adding a temporary Doctor migration.
 
 Retained transcript nodes with empty entry metadata remain supported runtime
 state; this deferral does not require a Doctor rewrite of those nodes.
@@ -1424,7 +1427,7 @@ against the current SQLite owners before the import can rename profiles.
 
     Older Git updaters can keep an in-memory config snapshot and write it after Doctor exits. When that parent marks the update in progress without advertising support for Doctor config writes, Doctor preserves the config, including with `--fix`. A supported fresh update continuation runs Doctor before plugin convergence and rereads the repaired config. An older Git updater without that continuation requires `openclaw doctor --fix` after the update; Gateway startup does not finish its legacy repair.
 
-    Gateway and local CLI startup validate current config without rewriting legacy keys. Invalid legacy config remains unchanged and startup prints the `openclaw doctor --fix` hint. An interactive terminal can offer to run Doctor and retry once; headless services stop with the hint. Doctor preserves the original in the five-slot `openclaw.json.bak` / `.bak.1` through `.bak.4` backup ring before writing a validated repair. Includes, externally managed config, newer-written config, and unresolved validation errors retain their existing repair and recovery safeguards.
+    Gateway and local CLI startup validate current config without rewriting legacy keys. Exception: on a writable, unmanaged node config without `gateway.mode: "local"`, `openclaw node run` and the macOS node worker save this repair with a backup when it yields fully valid config. Other invalid legacy config remains unchanged and startup prints the `openclaw doctor --fix` hint. An interactive terminal can offer to run Doctor and retry once; headless services stop with the hint. Doctor preserves the original in the five-slot `openclaw.json.bak` / `.bak.1` through `.bak.4` backup ring before writing a validated repair. Includes, externally managed config, newer-written config, and unresolved validation errors retain their existing repair and recovery safeguards.
 
     Ordinary config recovery can restore an already valid backup without changing its authored bytes. A backup that needs legacy transformations must be recovered through Doctor, which applies the same shared migration transforms before validation and restoration.
 
@@ -1438,7 +1441,7 @@ against the current SQLite owners before the import can rename profiles.
 
     Utility-model separation preserves an older config's implicit primary before recording `meta.migrations.utilityModelSeparation: true`. Doctor and normal config writes use the previous config to save that primary explicitly; existing primary selections, fallbacks, and credential bindings stay authoritative. This keeps regular chat available when the old implicit primary also served utility tasks. Fresh utility setup records the separation without choosing a primary, and a provider added during utility setup is not mistaken for the previous primary. See [agent model configuration](/gateway/config-agents/models#agents.defaults.model).
 
-    Other commands that encounter legacy keys still ask you to run `openclaw doctor`. Doctor explains the issues, shows its migrations, and rewrites `~/.openclaw/openclaw.json` with the updated schema. Cron job store migrations are also handled by `openclaw doctor --fix`; automatic config-key migration does not import legacy session stores or repair services.
+    Other commands that encounter legacy keys ask you to run `openclaw doctor`, which explains and migrates them. `openclaw doctor --fix` also migrates cron job stores; automatic config-key migration does not import legacy session stores or repair services.
 
     When a readable active config can be fully migrated, Doctor preserves it before considering last-known-good recovery. This includes legacy multi-agent rosters with a `default: true` owner: unrelated settings and the original agent ownership survive the migration.
 
@@ -1482,9 +1485,11 @@ against the current SQLite owners before the import can rename profiles.
     | `plugins.entries.voice-call.config.streaming.openaiApiKey`/`sttModel`/`silenceDurationMs`/`vadThreshold` | `plugins.entries.voice-call.config.streaming.providers.openai.*`             |
     | `models.providers.*.api: "openai"`                                                               | `"openai-completions"` (gateway startup also skips providers whose `api` is a future/unknown enum value rather than refusing to start) |
     | `mcp.servers.*.type`, `nodeHost.mcp.servers.*.type` (CLI-native aliases)                           | corresponding `transport` field                                            |
-    | `mcp.servers.*.disabled`                                                                         | inverse `mcp.servers.*.enabled`                                              |
+    | `disabled` in `mcp.servers.*` and `nodeHost.mcp.servers.*` | Invert the boolean to set `enabled`. An existing `enabled` boolean wins. |
     | MCP timeout aliases `connectTimeout`/`connect_timeout`/`timeout`                                 | `connectionTimeoutMs`/`requestTimeoutMs`                                    |
-    | MCP snake-case server fields                                                                     | camelCase MCP server fields                                                   |
+    | `workingDirectory` in either MCP server map | `cwd` |
+    | `supports_parallel_tool_calls`, `ssl_verify`, `client_cert` and `client_key` in either MCP server map | `supportsParallelToolCalls`, `sslVerify`, `clientCert` and `clientKey` |
+    | `codex.default_tools_approval_mode` in either MCP server map | `codex.defaultToolsApprovalMode` |
     | `tools.media.image/audio/video.models`                                                           | capability-tagged `tools.media.models`                                        |
     | `tools.media.asyncCompletion`                                                                    | removed                                                                       |
     | `tools.message.allowCrossContextSend`                                                            | `tools.message.crossContext`                                                  |
@@ -1518,13 +1523,16 @@ against the current SQLite owners before the import can rename profiles.
     | `memorySearch.provider: "auto"`                                                                  | `"openai"`                                                                    |
     | `plugins.openai-codex` policy ids                                                                | `plugins.openai`                                                             |
     | `tools.web.x_search.apiKey`                                                                      | `plugins.entries.xai.config.webSearch.apiKey`                               |
-    | `session.maintenance.rotateBytes`                                 | removed (deprecated)                                                        |
+    | `tools.web.x_search` settings (`enabled`, `model`, `inlineCitations`, `maxTurns`, `timeoutSeconds`, `cacheTtlMinutes`) | `plugins.entries.xai.config.xSearch` (existing plugin settings win) |
+    | `session.maintenance.rotateBytes` | The current schema rejects this setting. `openclaw doctor --fix` removes it without replacement and keeps other valid [session maintenance settings](/gateway/config-agents/sessions#session), including `pruneAfter` and `maxEntries`. |
     | Runtime and channel tuning knobs retired in 2026.7                                               | removed (built-in production defaults apply)                               |
     | `diagnostics.memoryPressureSnapshot`, legacy `diagnostics.memoryPressureBundle`                  | removed (automatic critical-memory snapshots were retired; no replacement automatic capture) |
     | `skills.workshop.autonomous.enabled`, `skills.workshop.approvalPolicy`, `skills.workshop.maxPending` | `autonomous.mode` (`true` → `"propose"`, `false` → `"off"`); proposal queue settings removed |
     | `skills.workshop` (`autonomous.mode`, `autonomous.channelNotices`, `maxSkillBytes`)                 | `plugins.entries.skill-workshop.config`; existing plugin settings win |
 
     Doctor renames `gateway.controlUi.experimental.claws` to `templates`, preserving the boolean. If both keys exist, `templates` wins and `claws` is removed. Candidate update admission previews this repair without changing the config; the update-time Doctor pass persists it with the normal backup. External deployments that only run `openclaw config validate` must run the candidate's `openclaw doctor --fix` through their maintenance workflow before validation.
+
+    In `mcp.servers` and `nodeHost.mcp.servers`, Doctor keeps existing, correctly typed options when it removes their old spellings. For example, `cwd` wins over `workingDirectory` and `codex.defaultToolsApprovalMode` wins over `codex.default_tools_approval_mode`.
 
     Doctor migrates MCP `type: "http"` to `transport: "streamable-http"` and `type: "sse"` to `transport: "sse"` in both server maps. An existing `transport` wins. For command-based servers, Doctor removes `type: "stdio"`; the command still selects stdio. The update-time Doctor pass uses the same backed-up config repair. Plugin bundle files keep their external `type` format: bundle loading translates recognized types, and CLI exports use the destination's required format. An unknown bundle HTTP transport is rejected instead of being treated as SSE; its original `type` remains available to the destination CLI.
 

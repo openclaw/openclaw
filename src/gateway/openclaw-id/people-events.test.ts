@@ -78,7 +78,7 @@ describe("OpenClaw ID People invalidations", () => {
     const invite = await ownerInvite(h.claw, { email: "member@example.test" });
     const registered = h.next();
     await h.service.registerInvite("tunnel", { cap: invite.cap, proofKey: invite.proofKey });
-    await registered;
+    expect((await registered).payload).toEqual({});
     const mail = await redemptionMail({
       clawId: h.claw.clawId,
       inviteId: invite.inviteId,
@@ -110,7 +110,7 @@ describe("OpenClaw ID People invalidations", () => {
     h.clients.add(member);
     expect(await connected).toEqual({
       event: "openclawId.people.changed",
-      payload: {},
+      payload: { activityOnly: true },
       ids: ["local", "owner"],
     });
     const lan = client("lan");
@@ -123,7 +123,7 @@ describe("OpenClaw ID People invalidations", () => {
     await readerAdded;
     const run = h.next();
     notifyGatewayWorkMetricsChanged();
-    expect((await run).ids).toEqual(["local", "owner"]);
+    expect(await run).toMatchObject({ payload: { activityOnly: true }, ids: ["local", "owner"] });
     const disconnected = h.next();
     h.clients.delete(member);
     expect((await disconnected).ids).toEqual(["local", "owner"]);

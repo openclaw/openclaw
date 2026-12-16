@@ -18,6 +18,7 @@ import {
 import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { nativeReplyPrefix } from "./chat-native-reply.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
@@ -258,11 +259,15 @@ export function boundInFlightRunSnapshotForChatHistory(
     boundedJson = json;
     return true;
   };
-  const retried = params.preambleSource
-    ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
-    : undefined;
+  const native = nativeReplyPrefix(params.snapshot, params.messages);
+  const retried =
+    native ??
+    (params.preambleSource
+      ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
+      : undefined);
   const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
-  if (retainIfWithinBudget(full)) {
+  // A short native reply can cost fewer bytes than its row reference.
+  if (retainIfWithinBudget(full) || (native && retainIfWithinBudget(params.snapshot))) {
     return reply();
   }
   const minimum: InFlightRunSnapshot = {
@@ -307,7 +312,9 @@ export function boundInFlightRunSnapshotForChatHistory(
     } else {
       const { text, textFromMessage } = preamble.wire;
       const receipt = { ...minimum, textFromMessage };
-      completeTail = retainIfWithinBudget({ ...receipt, text });
+      completeTail =
+        retainIfWithinBudget({ ...receipt, text }) ||
+        (native !== undefined && retainIfWithinBudget({ ...minimum, text: params.snapshot.text }));
       if (!completeTail && !retainIfWithinBudget({ ...bounded, textFromMessage })) {
         retainIfWithinBudget(receipt, preamble.source);
       }

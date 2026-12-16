@@ -19,6 +19,7 @@ import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
+import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -300,6 +301,11 @@ describe("keep-warm eligibility", () => {
     batchYielded?: true;
     pings?: number;
     earlierCacheWrite5m?: number;
+    cacheRoute?: {
+      provider: string;
+      model: string;
+      api: "openai-responses" | "anthropic-messages";
+    };
     direct?: true;
     firstAnswer?: { provider: string; bytes: number };
     middleProvider?: string;
@@ -307,6 +313,11 @@ describe("keep-warm eligibility", () => {
     copiedFork?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
+    const target = params.cacheRoute ?? {
+      provider: "openai",
+      model: "gpt-5.6",
+      api: "openai-responses" as const,
+    };
     execYieldWake.armed = params.awaiting === "command";
     const scope = {
       agentId: "main",
@@ -332,8 +343,8 @@ describe("keep-warm eligibility", () => {
       updatedAt: params.replyTimestamp,
       lastInteractionAt,
       ...(params.runDone ? { status: "done" as const, endedAt: params.replyTimestamp + 10 } : {}),
-      modelProvider: "openai",
-      model: "gpt-5.6",
+      modelProvider: target.provider,
+      model: target.model,
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
@@ -348,8 +359,8 @@ describe("keep-warm eligibility", () => {
         ? {
             promptCacheKeepWarm: {
               anchorEntryId: "earlier-reply",
-              provider: "openai",
-              model: "gpt-5.6",
+              provider: target.provider,
+              model: target.model,
               lastPingAt: params.replyTimestamp - 500,
               pings: params.pings,
             },
@@ -361,14 +372,14 @@ describe("keep-warm eligibility", () => {
       const provider =
         (turn === 0 ? params.firstAnswer?.provider : undefined) ??
         (turn === 1 ? params.middleProvider : undefined) ??
-        "openai";
+        target.provider;
       if (params.signedReasoning) {
         // Each request records the model it ran on; a change is a model switch.
         await manager.appendCustomEntryAsync("model-snapshot", {
           timestamp: earlierAt + turn * 2,
           provider,
-          modelApi: "openai-responses",
-          modelId: "gpt-5.6",
+          modelApi: target.api,
+          modelId: target.model,
         });
       }
       await manager.appendMessageAsync({
@@ -397,9 +408,9 @@ describe("keep-warm eligibility", () => {
                 : `earlier answer ${turn}. `.repeat(200),
           },
         ],
-        api: "openai-responses",
+        api: target.api,
         provider,
-        model: "gpt-5.6",
+        model: target.model,
         usage: {
           input: 10,
           output: 2,
@@ -437,9 +448,9 @@ describe("keep-warm eligibility", () => {
           content: [
             { type: "toolCall" as const, id: `call-${index}`, name: toolName, arguments: {} },
           ],
-          api: "openai-responses" as const,
-          provider: "openai",
-          model: "gpt-5.6",
+          api: target.api,
+          provider: target.provider,
+          model: target.model,
           usage: {
             input: 10,
             output: 2,
@@ -567,9 +578,9 @@ describe("keep-warm eligibility", () => {
           { type: "toolCall", id: "call-spawn", name: "sessions_spawn", arguments: {} },
           { type: "toolCall", id: "call-yield", name: "sessions_yield", arguments: {} },
         ],
-        api: "openai-responses",
-        provider: "openai",
-        model: "gpt-5.6",
+        api: target.api,
+        provider: target.provider,
+        model: target.model,
         usage,
         stopReason: "toolUse",
         timestamp,
@@ -627,9 +638,9 @@ describe("keep-warm eligibility", () => {
       await manager.appendMessageAsync({
         role: "assistant",
         content: [{ type: "text", text: "ok" }],
-        api: "openai-responses",
-        provider: "openai",
-        model: "gpt-5.6",
+        api: target.api,
+        provider: target.provider,
+        model: target.model,
         usage,
         stopReason: "stop",
         timestamp: params.replyTimestamp,
@@ -1215,7 +1226,9 @@ describe("keep-warm eligibility", () => {
 
   const anthropic = {
     api: "anthropic-messages" as const,
-    provider: "anthropic",
+    provider: route.provider,
+    id: route.model,
+    compat: undefined,
     baseUrl: "https://api.anthropic.com",
   };
   const completions = {
@@ -1234,12 +1247,42 @@ describe("keep-warm eligibility", () => {
     ],
     ["disabled retention", {}, { cacheRetention: "none" }, 0, undefined],
     ["disabled retention after cache writes", anthropic, { cacheRetention: "none" }, 10, undefined],
+    [
+      "disabled retention after cache writes with other params",
+      anthropic,
+      { cacheRetention: "none", fastMode: false, promptCacheTtl: "12h" },
+      10,
+      undefined,
+    ],
     ["disabled retention on a declared lifetime", completions, { cacheRetention: "none" }, 0, 5],
     ["a lifetime longer than an hour", {}, { promptCacheTtl: "12h" }, 0, undefined],
     [
       "anthropic-messages after cache writes",
       anthropic,
       { cacheRetention: "short" },
+      10,
+      undefined,
+    ],
+    ["anthropic-messages with omitted params", anthropic, undefined, 10, undefined],
+    ["anthropic-messages with fast mode off", anthropic, { fastMode: false }, 10, undefined],
+    [
+      "anthropic-messages with invalid cache inputs",
+      anthropic,
+      { cacheRetention: "invalid", promptCacheTtl: "invalid" },
+      10,
+      undefined,
+    ],
+    [
+      "anthropic-messages with a longer preference than its observed write",
+      anthropic,
+      { cacheRetention: "long" },
+      10,
+      60,
+    ],
+    [
+      "OpenAI Responses with an observed five-minute write",
+      {},
+      { cacheRetention: "long" },
       10,
       undefined,
     ],
@@ -1255,6 +1298,9 @@ describe("keep-warm eligibility", () => {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
         const replyTs = 1_700_000_000_000;
+        const isAnthropic = "api" in modelOverride && modelOverride.api === "anthropic-messages";
+        const target = isAnthropic ? route : { provider: "openai", model: "gpt-5.6" };
+        const primary = `${target.provider}/${target.model}`;
         keepWarmInfo.mockClear();
         try {
           await seedKeepWarmCandidate({
@@ -1264,6 +1310,7 @@ describe("keep-warm eligibility", () => {
             promptTokens: 100_000,
             replyTimestamp: replyTs,
             earlierCacheWrite5m,
+            cacheRoute: isAnthropic ? { ...route, api: "anthropic-messages" } : undefined,
           });
           for (const candidate of promptCacheKeepWarmState.candidates.values()) {
             candidate.dueAtMs = replyTs;
@@ -1271,15 +1318,17 @@ describe("keep-warm eligibility", () => {
           vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
             agents: {
               defaults: {
-                model: { primary: "openai/gpt-5.6" },
-                ...(params ? { models: { "openai/gpt-5.6": { params } } } : {}),
+                model: { primary },
+                ...(params ? { models: { [primary]: { params } } } : {}),
               },
             },
           });
           vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-          vi.spyOn(Date, "now").mockReturnValue(
-            replyTs + (earlierCacheWrite5m || declaredMinutes ? 4 : 28) * 60_000 + 1_000,
-          );
+          const now = vi
+            .spyOn(Date, "now")
+            .mockReturnValue(
+              replyTs + (earlierCacheWrite5m || declaredMinutes ? 4 : 28) * 60_000 + 1_000,
+            );
           vi.spyOn(providerRuntime, "resolveProviderPromptCacheLifetimeMs").mockReturnValue(
             declaredMinutes === undefined ? undefined : declaredMinutes * 60_000,
           );
@@ -1287,6 +1336,7 @@ describe("keep-warm eligibility", () => {
           const resolved = resolvedTestModel(400_000);
           vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
             ...resolved,
+            logicalRef: target,
             model: { ...resolved.model, ...modelOverride },
           });
           vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
@@ -1298,11 +1348,25 @@ describe("keep-warm eligibility", () => {
             .mockImplementation(async (_params, settle) =>
               settle({ ok: false, error: new Error("not sent"), cancelled: true }),
             );
+          const longRetention =
+            params && "cacheRetention" in params && params.cacheRetention === "long";
           const renews =
-            label.startsWith("anthropic-messages") || label === "a provider-declared lifetime";
+            longRetention ||
+            label.startsWith("anthropic-messages") ||
+            label === "a provider-declared lifetime";
+          if (longRetention) {
+            const dueAt = replyTs + (isAnthropic ? 4 : 28) * 60_000;
+            now.mockReturnValue(dueAt - 1);
+            expect(await runPromptCacheKeepWarm(new AbortController().signal)).toBe(dueAt);
+            expect(forkSpy).not.toHaveBeenCalled();
+            now.mockReturnValue(dueAt);
+          }
 
           await runPromptCacheKeepWarm(new AbortController().signal);
           expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
+          if (longRetention) {
+            expect(forkSpy.mock.calls[0]?.[0].cachePrewarm).toBe(true);
+          }
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
           expect(
             keepWarmInfo.mock.calls
@@ -1684,7 +1748,13 @@ describe("keep-warm eligibility", () => {
       pings: 2,
       slot: "summary",
     },
-    { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    {
+      name: "a large session after two pings",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      persists: true,
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
@@ -2542,6 +2612,73 @@ describe("keep-warm eligibility", () => {
           if (row.slot === "summary") {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
+        }
+        if ("persists" in row) {
+          // The held summary is stored on the row, so a Gateway restart holds it again.
+          const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const stored = await readSessionEntryReadOnlyInWorker(target);
+          expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
+          expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
+          // A restart forgets what memory held; the row keeps it.
+          promptCacheKeepWarmState.held.clear();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
+          // Another value under the key (a plugin projection from before it was reserved) is
+          // never held.
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: { idleSummary: { count: 1 } },
+              row: sessionRow,
+              config: undefined,
+            }),
+          ).toBeUndefined();
+          const restored = expectDefined(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: undefined,
+            }),
+            "restored",
+          );
+          expect(restored.source.entryId).toBe(stillHeld.source.entryId);
+          expect(restored.result.summary).toBe(stillHeld.result.summary);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
+          // Compaction turned off while the Gateway runs: the next request drops the held
+          // summary and its row.
+          const disabled = { agents: { defaults: { compaction: { enabled: false } } } };
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
+          // With idle summaries turned off, a request retires a stored one instead of holding it.
+          await persistIdleSummary(stillHeld);
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
         }
       } finally {
         if (pending) {

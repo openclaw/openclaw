@@ -41,6 +41,7 @@ export type ThinkingCatalogEntry = {
   baseUrl?: string;
   contextWindow?: number;
   contextTokens?: number;
+  parameterCount?: number;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextWindowSource?: "synthetic";

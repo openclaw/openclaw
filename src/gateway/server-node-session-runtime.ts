@@ -1,10 +1,12 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { resolveStateDir } from "../config/paths.js";
 import {
   isPairedDeviceNodeBindingCurrent,
   resolveCurrentPairedDeviceNodeBinding,
 } from "../infra/device-pairing-node-state.js";
 import { recordPairedNodeHostStats } from "../infra/device-pairing-node.js";
 import type { VoiceWakeRoutingConfig } from "../infra/voicewake-routing.js";
+import { sampleNodeHostStatsDetails } from "../node-host/host-stats.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "./events.js";
 import { isLiveTextAppend } from "./live-text-continuity.js";
@@ -409,7 +411,11 @@ export function createGatewayNodeSessionRuntime(params: {
           }),
     );
   };
-  const { nodeRegistry, nodeWorkerSupervisorTransport, closeHostStats } = createNodeRegistryRuntime(
+  const {
+    nodeRegistry,
+    nodeWorkerSupervisorTransport,
+    closeHostStats: closeNodeHostStats,
+  } = createNodeRegistryRuntime(
     () =>
       new NodeRegistry({
         listRegisteredNodePluginToolCommands: params.listRegisteredNodePluginToolCommands,
@@ -435,6 +441,14 @@ export function createGatewayNodeSessionRuntime(params: {
         },
       }),
   );
+  // Same volume as system.info, so the Gateway's history and live disk figures agree.
+  const stopGatewayHostSampling = nodeRegistry.hostStatsHistory.startGatewaySampling(() =>
+    sampleNodeHostStatsDetails(resolveStateDir()),
+  );
+  const closeHostStats = async () => {
+    stopGatewayHostSampling();
+    await closeNodeHostStats();
+  };
   setNodeRunnerStateChangedListener(nodeRegistry, (nodeId, change) => {
     params.onRunnerStateChanged?.(nodeId, change);
     if (change.inventoryChanged || change.availabilityChanged) {

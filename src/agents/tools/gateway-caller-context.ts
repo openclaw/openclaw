@@ -54,6 +54,7 @@ import {
   type RequesterOrigin,
 } from "../requester-origin.js";
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
+import { createGatewayToolCallerStorage } from "./gateway-caller-context-state.js";
 import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
@@ -120,9 +121,7 @@ type GatewayToolCallerIdentity = {
   turnSourceThreadId?: string | number;
 };
 
-const gatewayToolCallerStorage = new AsyncContext<GatewayToolCallerIdentity>(
-  Symbol("gatewayToolCaller"),
-);
+const gatewayToolCallerStorage = createGatewayToolCallerStorage<GatewayToolCallerIdentity>();
 
 const receiptAdmissionStorage = new AsyncContext<
   ReadonlyMap<GatewayToolCallerReceiptAdmission, () => boolean>

@@ -24,6 +24,7 @@ import {
   type LocalWorkspaceSyncTarget as Direction,
 } from "./local-workspace-checkpoint.js";
 import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
+import { pendingWorkspaceFiles } from "./local-workspace-conflict-resolution.js";
 import {
   admitLocalWorkspaceSourcePaths,
   createLocalWorkspaceManifestReader,
@@ -394,12 +395,16 @@ export function projectionOperations(
               current: snapshot.current,
               assertCurrent,
               workerAuthority,
-              freezeTarget: target === "projection" ? quiescence?.pause : undefined,
+              freezeTarget:
+                target === "projection" || checkpoint?.fileResolutions?.length
+                  ? quiescence?.pause
+                  : undefined,
               onPhase: markPhase,
             },
             current,
             update,
             replaceBaseline,
+            baselineDocument,
             checkpoint,
             target,
             refreshBaseCommit: refresh ? snapshot.current.baseCommit! : undefined,
@@ -726,6 +731,50 @@ export function projectionOperations(
         workerAuthority,
       });
       await store.delete(current(), owner.workerAuthority);
+    },
+    pendingFileConflict: async () => {
+      const selected = current();
+      if (
+        !selected.pending_ref ||
+        selected.pending_target !== "canonical" ||
+        !selected.checkpoint_json ||
+        selected.journal_json ||
+        selected.rejectedResult
+      ) {
+        return undefined;
+      }
+      // SAFETY: Only the projection owner writes checkpoint metadata.
+      const checkpoint = JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
+      if (checkpoint.previousRoot !== selected.baseline_ref) {
+        throw new Error("Local workspace checkpoint no longer matches its baseline");
+      }
+      const pending = await pendingWorkspaceFiles(
+        owner.worktree.path,
+        selected.projection_path,
+        selected.pending_ref,
+        checkpoint,
+      );
+      if (!pending) {
+        return undefined;
+      }
+      return {
+        ...pending,
+        reserve: async (file: string, sha256: string, mode: number) => {
+          if (current().revision !== selected.revision || !pending.paths.includes(file)) {
+            throw new LocalWorkspaceConflictError();
+          }
+          const resolutions = (checkpoint.fileResolutions ?? []).filter(
+            (item) => item.path !== file,
+          );
+          resolutions.push({ path: file, sha256, mode });
+          await update({
+            checkpoint_json: JSON.stringify({
+              ...checkpoint,
+              fileResolutions: resolutions,
+            }),
+          });
+        },
+      };
     },
     rememberPaused: (value: string | null) => update({ paused_runtimes_json: value }),
   };

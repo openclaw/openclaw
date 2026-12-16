@@ -280,6 +280,9 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           "agent-kind",
           "approvals",
+          "approval-review-evidence",
+          "template-greeting-pending",
+          "template-scripts",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",

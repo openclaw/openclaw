@@ -202,6 +202,30 @@ describe("resolveMessageChannelSelection", () => {
     mocks.missingOfficialExternalChannels.clear();
   });
 
+  it("excludes a disabled channel without redirecting explicit or fallback sends", async () => {
+    const { NoConfiguredMessageChannelError } = await import("./channel-selection.js");
+    const cfg = { channels: { muted: { enabled: false } } };
+    mocks.listChannelPlugins.mockReturnValue([makePlugin({ id: "muted" })]);
+    await expect(listConfiguredMessageChannels(cfg)).resolves.toEqual([]);
+    await expect(
+      resolveMessageChannelSelection({
+        cfg,
+        accountResolution: "read_only",
+        allowBootstrap: false,
+      }),
+    ).rejects.toBeInstanceOf(NoConfiguredMessageChannelError);
+    await expect(
+      resolveMessageChannelSelection({ cfg, channel: "muted", fallbackChannel: "gamma" }),
+    ).rejects.toThrow("Channel muted is disabled");
+    await expect(resolveMessageChannelSelection({ cfg, fallbackChannel: "muted" })).rejects.toThrow(
+      "Channel muted is disabled",
+    );
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+    await expect(
+      resolveMessageChannelSelection({ cfg: {}, channel: "muted" }),
+    ).resolves.toMatchObject({ channel: "muted" });
+  });
+
   it("resolves the fallback channel", async () => {
     await expect(
       resolveMessageChannelSelection({ cfg: {} as never, fallbackChannel: "gamma" }),
