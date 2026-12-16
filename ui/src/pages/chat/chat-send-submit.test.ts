@@ -165,7 +165,7 @@ async function holdDictationPreflight(onHandoff?: (host: ChatHost) => void) {
 it.each(["supported", "unsupported", "quota"])(
   "holds the transcript through session updates during dictation preflight: %s",
   async (mode) => {
-    const { host, send, dictationAudio, release } = await holdDictationPreflight();
+    const { host, send, release } = await holdDictationPreflight();
     if (mode === "quota") {
       vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
         throw new DOMException("quota exceeded", "QuotaExceededError");
@@ -174,7 +174,7 @@ it.each(["supported", "unsupported", "quota"])(
     await release(mode === "supported");
     expect(send).toHaveBeenCalledTimes(1);
     expect(findChatSendPayload(host).dictationAudio).toEqual(
-      mode === "supported" ? { wavBase64: dictationAudio.wavBase64 } : undefined,
+      mode === "supported" ? { wavBase64: "clip" } : undefined,
     );
     await resumeStoredChatOutboxes(host);
     expect(send).toHaveBeenCalledTimes(1);
@@ -281,6 +281,21 @@ it.each(["changed", "identical", "untouched"])(
     );
   },
 );
+
+it("keeps an untouched queued recording while support finishes before edit cancellation", async () => {
+  const { host, item, send, release } = await holdDictationPreflight();
+  expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+  const settled = release(true);
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(cancelQueuedMessageEdit(host)).toBe(true);
+  await settled;
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(findChatSendPayload(host).dictationAudio).toEqual({ wavBase64: "clip" });
+});
 
 it("leaves a queued dictation edit alone and sends only the saved text", async () => {
   const { host, item, send, release } = await holdDictationPreflight();

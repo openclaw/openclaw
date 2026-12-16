@@ -3,10 +3,21 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import type { DictationAudio } from "./chat-dictation.ts";
 
 export class ChatOutboxAdmissions {
-  private readonly recordings = new Map<string, DictationAudio>();
+  private readonly recordings = new Map<
+    string,
+    {
+      host: Composer;
+      scopeKey: string;
+      runId: string;
+      clip: DictationAudio;
+      resume?: () => void;
+      stop: () => void;
+    }
+  >();
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
@@ -43,6 +54,14 @@ export class ChatOutboxAdmissions {
   }
   cancelRequests(host: Composer, scope?: StoredChatOutboxScope, runId?: string): void {
     const scopeKey = scope ? storedChatOutboxScopeKey(scope) : undefined;
+    for (const [id, recording] of this.recordings) {
+      const matches = scope
+        ? recording.host.client === host.client && recording.scopeKey === scopeKey
+        : recording.host === host;
+      if (matches && (!runId || recording.runId === runId)) {
+        this.discardRecording(id);
+      }
+    }
     for (const request of this.requests) {
       const matches = scope
         ? request.client === host.client && request.scopeKey === scopeKey
@@ -53,16 +72,46 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  holdRecording(scope: StoredChatOutboxScope, id: string, clip: DictationAudio) {
+  holdRecording(
+    host: Composer,
+    scope: StoredChatOutboxScope,
+    id: string,
+    runId: string,
+    clip: DictationAudio,
+  ) {
     this.hold(scope, [id]);
-    this.recordings.set(id, clip);
+    const stop = listen(clip.consent, "abort", () => this.discardRecording(id), { once: true });
+    this.recordings.set(id, { host, scopeKey: storedChatOutboxScopeKey(scope), runId, clip, stop });
+    if (clip.consent.aborted) {
+      this.discardRecording(id);
+    }
+  }
+
+  waitForRecordingEdit(id: string) {
+    const recording = this.recordings.get(id);
+    if (!recording) {
+      return undefined;
+    }
+    return new Promise<void>((resolve) => {
+      recording.resume = resolve;
+    });
+  }
+
+  resumeRecording(id: string) {
+    const recording = this.recordings.get(id);
+    recording?.resume?.();
+    if (recording) {
+      delete recording.resume;
+    }
   }
 
   discardRecording(id: string) {
-    const clip = this.recordings.get(id);
-    if (clip) {
-      clip.wavBase64 = "";
+    const recording = this.recordings.get(id);
+    if (recording) {
+      recording.clip.wavBase64 = "";
+      recording.stop();
       this.recordings.delete(id);
+      recording.resume?.();
     }
   }
 
@@ -88,7 +137,7 @@ export class ChatOutboxAdmissions {
   }
 
   release(id: string): void {
-    this.recordings.delete(id);
+    this.discardRecording(id);
     for (const [key, pending] of this.pending) {
       pending.delete(id);
       if (!pending.size) {

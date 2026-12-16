@@ -694,7 +694,13 @@ export async function handleSendChat(
       uploadsEnabled(host.uploadConfig);
     if (checkRecording && opts.dictationAudio) {
       queued.sessionId = submittedSessionId ?? undefined;
-      outbox.admissions.holdRecording(admission.scope, queued.id, opts.dictationAudio);
+      outbox.admissions.holdRecording(
+        host,
+        admission.scope,
+        queued.id,
+        sendRunId,
+        opts.dictationAudio,
+      );
     }
     try {
       queued = outbox.keep(host, admission.scope, queued);
@@ -707,6 +713,15 @@ export async function handleSendChat(
       let dictationAudio: QueuedChatSendOptions["dictationAudio"];
       if (checkRecording && canSendRecording()) {
         const supported = await supportsDictationAudio(host, submittedSessionKey, submittedAgentId);
+        if (supported) {
+          while (recordingOwnerIsCurrent() && isQueuedMessageBeingEdited(host, queued.id)) {
+            const editing = outbox.admissions.waitForRecordingEdit(queued.id);
+            if (!editing) {
+              break;
+            }
+            await editing;
+          }
+        }
         const current = pendingRecordingRow();
         if (!current) {
           return false;

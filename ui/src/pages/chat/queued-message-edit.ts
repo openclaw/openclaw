@@ -165,10 +165,12 @@ export function updateQueuedMessageEdit(
 }
 
 export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
-  if (!activeQueuedMessageEdit(host)) {
+  const edit = activeQueuedMessageEdit(host);
+  if (!edit) {
     return false;
   }
   host.chatQueuedEdit = null;
+  chatOutboxOwner(host).admissions.resumeRecording(edit.id);
   publishQueuedMessageEdit(host);
   return true;
 }

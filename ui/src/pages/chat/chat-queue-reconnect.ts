@@ -22,6 +22,7 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
     ) {
       continue;
     }
+    chatOutboxOwner(host).admissions.discardRecording(item.id);
     if (
       item.sendState === "waiting-idle" &&
       item.sendAttempts === 0 &&
