@@ -5260,7 +5260,6 @@
 ["src/plugins/update.test.ts","../state/claw-package-lifecycle-lease.js","53f78ca9ee6ae0e38e82e2d873b216f14d2d42e94d1b575aecd5272713f022cf",1]
 ["src/plugins/update.test.ts","./clawhub.js","025f0062b8e45b41a0dcec6e64df6e443da25f1f8b6ef3c8f298db24ce1ab554",1]
 ["src/plugins/update.test.ts","./git-install.js","016ea37e10594b7d46206b79144a24e99a1995699d8988e7a22b6f9ef6742bad",1]
-["src/plugins/update.test.ts","./install.js","f20a4cae5148a990d55d9f11d71952c42097e400bc08552a449b255ccb2db09b",1]
 ["src/plugins/update.test.ts","./marketplace.js","8bc43cca7df9399468a22ea6dd72889de7c43e66971e40d7424d7b94c8f389d5",1]
 ["src/plugins/update.work-deadline.test.ts","../daemon/gateway-entrypoint.js","dd020f8da3807f90a354e35848ae8de353b8b10bd4fb30ceb8632403cfa16120",1]
 ["src/plugins/wired-hooks-after-tool-call.e2e.test.ts","../infra/agent-events.js","5d64ca88850e72e5466c2c98ea13ba15d581dc72da0bcaa24c952fd3258806f5",1]

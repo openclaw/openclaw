@@ -815,9 +815,15 @@ Anthropic has a recommended model for that refusal category.
    model continues from, while the declined model's reasoning and tool calls
    are discarded per Anthropic's replay rules (they must not be echoed back or
    executed).
-4. If the recommended model declines as well, the turn surfaces the refusal
-   as an error. OpenClaw does not retry a final refusal or advance to another
-   configured model.
+4. If the recommended model declines as well, OpenClaw continues with the next
+   configured fallback model through
+   [safety refusal failover](/concepts/model-failover#safety-refusal-failover),
+   for `bio`, `cyber` and other classifier categories except
+   `reasoning_extraction`. This is the project owner's policy: a configured
+   fallback answers when the selected model will not. The fallback gets the
+   bounded history handoff, not the whole transcript. Without a configured
+   fallback, or when every fallback declines, the turn surfaces the refusal as
+   an error.
 
 The fallback happens at the Anthropic API level, so the serving model does not
 need to be in your configured OpenClaw fallback chain.
@@ -841,7 +847,8 @@ Applies to `anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`,
 `anthropic/claude-sonnet-5-5`, `anthropic/claude-fable-5-1`, and
 `anthropic/claude-fable-5` with API-key auth against `api.anthropic.com`.
 OAuth (including Claude CLI subscription reuse), proxy base URLs, Bedrock,
-Vertex, and Foundry requests are unchanged and still surface refusals as errors there.
+Vertex, and Foundry requests do not use the in-request fallback. Their refusals
+go straight to [safety refusal failover](/concepts/model-failover#safety-refusal-failover).
 
 See Anthropic's [refusals and fallback
 guide](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)

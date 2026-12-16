@@ -149,7 +149,7 @@ export async function prependNativeHistoryPage({
   return applied;
 }
 
-export async function applyOlderHistoryPage({
+async function applyOlderHistoryPage({
   state,
   paneId,
   result,
