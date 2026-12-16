@@ -816,6 +816,7 @@ describe("package preparation npm freshness", () => {
       throw new Error(result.stderrTail);
     }
     const bypass = {
+      // nosemgrep: security.opengrep.ghsa-j425-whc4-4jgc.openclaw-dangerous-host-env-override-pivots -- Test-only expectation of the env the fake npm received; no host env is overridden.
       [process.platform === "win32" ? "NPM_CONFIG_MIN_RELEASE_AGE" : "npm_config_min_release_age"]:
         "0",
     };
