@@ -48,3 +48,23 @@ function stableConfigText(config: OpenClawConfig): string {
   }
   return text;
 }
+
+export function isDisplayOnlyConfigChange(
+  sourceConfig: OpenClawConfig,
+  config: OpenClawConfig,
+): boolean {
+  if (
+    isDeepStrictEqual(sourceConfig.ui, config.ui) ||
+    !isDeepStrictEqual(
+      serializeConfigResolutionFacts(sourceConfig),
+      serializeConfigResolutionFacts(config),
+    )
+  ) {
+    return false;
+  }
+  const runtimeInputs = ({ ui: _ui, meta, ...rest }: OpenClawConfig) => {
+    const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
+    return { ...rest, meta: runtimeMeta };
+  };
+  return isDeepStrictEqual(runtimeInputs(sourceConfig), runtimeInputs(config));
+}

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
+import { isDisplayOnlyConfigChange } from "../config/runtime-config-snapshot-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef, type SecretRef } from "../config/types.secrets.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -101,20 +101,12 @@ export function isSecretsRuntimeDisplayChange(params: {
   if (
     !refreshContext.includeConfigRefs ||
     (params.includeAuthStoreRefs === true && !refreshContext.includeAuthStoreRefs) ||
-    isDeepStrictEqual(sourceConfig.ui, params.config.ui) ||
+    !isDisplayOnlyConfigChange(sourceConfig, params.config) ||
     (params.env && !isDeepStrictEqual(refreshContext.env, params.env)) ||
     (params.manifestRegistry &&
-      !isDeepStrictEqual(refreshContext.manifestRegistry, params.manifestRegistry)) ||
-    !isDeepStrictEqual(
-      serializeConfigResolutionFacts(sourceConfig),
-      serializeConfigResolutionFacts(params.config),
-    )
+      !isDeepStrictEqual(refreshContext.manifestRegistry, params.manifestRegistry))
   ) {
     return false;
   }
-  const runtimeInputs = ({ ui: _ui, meta, ...config }: OpenClawConfig) => {
-    const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
-    return { ...config, meta: runtimeMeta };
-  };
-  return isDeepStrictEqual(runtimeInputs(sourceConfig), runtimeInputs(params.config));
+  return true;
 }

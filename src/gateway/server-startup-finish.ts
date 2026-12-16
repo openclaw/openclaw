@@ -7,6 +7,8 @@ import {
 } from "../config/io.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { isNixMode } from "../config/paths.js";
+import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { isDisplayOnlyConfigChange } from "../config/runtime-config-snapshot-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
@@ -495,9 +497,21 @@ export async function finishGatewayStartup(params: {
     subscribeToWrites: (listener) =>
       registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
-        preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh) => {
+        preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
+          let runtimeConfig = sourceConfig;
+          if (
+            baseSnapshot?.valid &&
+            isDisplayOnlyConfigChange(baseSnapshot.sourceConfig, sourceConfig)
+          ) {
+            runtimeConfig = {
+              ...baseSnapshot.runtimeConfig,
+              ui: sourceConfig.ui,
+              meta: sourceConfig.meta,
+            };
+            copyConfigResolutionFacts(baseSnapshot.runtimeConfig, runtimeConfig);
+          }
           const candidate = await prepareReloadCandidate({
-            runtimeConfig: sourceConfig,
+            runtimeConfig,
             sourceConfig,
           });
           const prepared = await activateRuntimeSecrets(candidate.runtimeConfig, {
