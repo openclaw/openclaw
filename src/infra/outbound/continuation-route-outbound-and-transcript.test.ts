@@ -159,5 +159,26 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
     ).rejects.toThrow(ContinuationEffectBlockedError);
 
     expect(sm.getEntries().length).toBe(beforeCount);
+
+    // Sync path (`appendMessage` -> `appendMessageWithTranscriptAnchorSync` -> `appendEntry` -> `assertTranscriptWriteActive`)
+    // MUST ALSO refuse with 0 entries appended!
+    expect(() =>
+      runWithContinuationTurnContext(
+        {
+          db,
+          turnRunId: "T_FENCED",
+          entryIds: ["entry-fenced"],
+          rootEntryIds: ["root-fenced"],
+        },
+        () =>
+          sm.appendMessage({
+            role: "assistant",
+            content: [{ type: "text", text: "late fenced sync append" }],
+            timestamp: now + 1,
+          } as never),
+      ),
+    ).toThrow(ContinuationEffectBlockedError);
+
+    expect(sm.getEntries().length).toBe(beforeCount);
   });
 });

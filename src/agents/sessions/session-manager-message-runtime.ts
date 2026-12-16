@@ -33,6 +33,7 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { Message } from "../../llm/types.js";
+import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
@@ -149,6 +150,11 @@ async function appendOwnedActorTranscriptMessage(
   const databasePath = options.path;
   const assertCurrent = () => {
     input.assertCurrent();
+    assertActiveContinuationTurnNotFenced({
+      agentId: input.target.agentId,
+      sessionKey: input.target.sessionKey,
+      env: input.target.env,
+    });
     if (input.candidate) {
       assertSessionStoreReadCandidate(databasePath, [input.candidate]);
     }
@@ -208,6 +214,11 @@ async function appendUnboundSdkTranscriptMessage(
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();
+    assertActiveContinuationTurnNotFenced({
+      agentId: input.target.agentId,
+      sessionKey: input.target.sessionKey,
+      env: input.target.env,
+    });
     assertSessionStoreReadCandidate(databasePath, [input.candidate]);
   };
   assertCurrent();

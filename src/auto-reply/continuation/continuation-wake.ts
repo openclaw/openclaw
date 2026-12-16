@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import {
   resolveAgentIdFromSessionKey,
   resolveSessionStorePathCore,
@@ -29,6 +31,12 @@ import {
 } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  acquireAgentDeliveryLease,
+  commitDeliveryAdoptionInAgentDatabase,
+} from "../../state/continuation-lineage-adoption.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { ContinuationTrigger } from "../get-reply-options.types.js";
 import { enqueueSessionEventForHost } from "../reply/session-event-handoff.js";
 import { getSessionEventRuntimeConfig } from "../reply/session-event-target.js";
@@ -221,6 +229,14 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
                 traceparent: occurrences.find((event) => event.traceparent)?.traceparent,
                 log: (message) => log.warn(message),
               });
+              recordWakeAdoptionReceipts({
+                agentId: wake.agentId,
+                sessionKey: wake.sessionKey,
+                sessionId: entry?.sessionId,
+                lifecycleRevision: entry?.lifecycleRevision,
+                parentRunId: wake.parentRunId,
+                occurrences,
+              });
               await acknowledgeAdoptedReturns(occurrences);
             },
           });
@@ -252,6 +268,68 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
   }
   if (settlementFailure) {
     throw settlementFailure.error;
+  }
+}
+
+/** Record canonical single-agent-DB adoption receipts for wakes when an agent store exists. */
+function recordWakeAdoptionReceipts(params: {
+  agentId: string;
+  sessionKey: string;
+  sessionId?: string;
+  lifecycleRevision?: string;
+  parentRunId?: string;
+  occurrences: readonly SystemEvent[];
+}): void {
+  if (!params.sessionId) {
+    return;
+  }
+  const dbPath = resolveOpenClawAgentSqlitePath(params.agentId, process.env);
+  if (!fs.existsSync(dbPath)) {
+    return;
+  }
+  try {
+    const db = openOpenClawAgentDatabase({ agentId: params.agentId, env: process.env })
+      .db as DatabaseSync;
+    const now = Date.now();
+    const turnRunId = params.parentRunId ?? `wake:${params.sessionKey}:${now}`;
+    for (const event of params.occurrences) {
+      const ackId = event.sessionDeliveryAckId;
+      if (!ackId) {
+        continue;
+      }
+      const lease = acquireAgentDeliveryLease(db, {
+        entryId: ackId,
+        turnRunId,
+        leaseTtlMs: 30_000,
+        now,
+      });
+      if (!lease.acquired) {
+        continue;
+      }
+      commitDeliveryAdoptionInAgentDatabase(db, {
+        entryId: ackId,
+        rootEntryId: ackId,
+        sourceRecordId: null,
+        originSummaryJson: JSON.stringify({ sessionKey: params.sessionKey }),
+        turnRunId,
+        fencingGeneration: lease.fencingGeneration,
+        bootEpoch: 1,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        ownerLineageId: params.sessionId,
+        recoveryPrincipalId: null,
+        authorityEpoch: 1,
+        expectedSessionId: params.sessionId,
+        expectedLifecycleRevision: params.lifecycleRevision ?? "v0",
+        expectedRecipientEpoch: event.recipientAuthority?.epoch ?? null,
+        payloadJson: JSON.stringify({ text: event.text }),
+        now,
+      });
+    }
+  } catch (error) {
+    log.warn(
+      `[continuation:wake-adoption-receipt-skipped] session=${params.sessionKey} error=${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 

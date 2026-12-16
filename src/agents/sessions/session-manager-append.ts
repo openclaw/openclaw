@@ -220,6 +220,14 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     preserveParent = false,
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     this.assertTranscriptViewAvailable();
+    assertActiveContinuationTurnNotFenced(
+      this.persistenceTarget
+        ? {
+            agentId: this.persistenceTarget.agentId,
+            sessionKey: this.persistenceTarget.sessionKey,
+          }
+        : undefined,
+    );
     const canonicalEntry = canonicalizeSessionEntry(entry);
     const activeBranchAppend =
       !preserveParent &&

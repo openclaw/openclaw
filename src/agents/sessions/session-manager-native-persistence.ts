@@ -18,6 +18,7 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
+import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getSessionCompactionPersistence } from "./session-compaction-persistence.js";
 import { isIndexedSessionEntry, parseOpaqueLeafEntry } from "./session-manager-codec.js";
@@ -66,6 +67,14 @@ export class SessionManagerNativePersistence extends SessionManagerHydration {
 
   protected assertTranscriptWriteActive(): void {
     this.assertTranscriptViewAvailable();
+    assertActiveContinuationTurnNotFenced(
+      this.persistenceTarget
+        ? {
+            agentId: this.persistenceTarget.agentId,
+            sessionKey: this.persistenceTarget.sessionKey,
+          }
+        : undefined,
+    );
     if (!this.persistenceTarget) {
       return;
     }

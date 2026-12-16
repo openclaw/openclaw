@@ -19,6 +19,7 @@ import type { WorkerTurnExecutionIdentity } from "../../../gateway/worker-enviro
 import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
+import { claimActiveContinuationEffect } from "../../../state/continuation-turn-context.js";
 import { captureRequesterOrigin, requesterCreatorProfileId } from "../../requester-origin.js";
 import {
   getGatewayToolCallerIdentity,
@@ -132,6 +133,21 @@ async function dispatchSubagentGateway(
   );
   const allowModelOverride = authorization !== undefined;
   const gatewayCaller = getGatewayToolCallerIdentity();
+  if (params.method === "agent") {
+    claimActiveContinuationEffect({
+      effectKind: "child_spawn",
+      conflictScopeKey: `subagent:${String(params.params.sessionKey ?? "")}`,
+      payload: {
+        method: params.method,
+        sessionKey: params.params.sessionKey,
+        idempotencyKey: params.params.idempotencyKey,
+      },
+      routeHint: {
+        agentId: options?.requester?.agentId ?? gatewayCaller?.agentId,
+        sessionKey: options?.requester?.sessionKey ?? gatewayCaller?.sessionKey,
+      },
+    });
+  }
   const gatewayContextResolver =
     options?.gatewayContextResolver ??
     gatewayCaller?.gatewayContextResolver ??
