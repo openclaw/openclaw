@@ -56,6 +56,7 @@ export function isCredentialNeutralAgentPreference(key: string): boolean {
     key === "reasoningDefault" ||
     key === "thinkingDefault" ||
     key === "fastModeDefault" ||
+    key === "contextInjection" ||
     key === "bootstrapMaxChars" ||
     key === "bootstrapTotalMaxChars" ||
     key === "toolProgressDetail" ||
@@ -70,6 +71,8 @@ export function isCredentialNeutralAgentPreference(key: string): boolean {
 export function isCredentialNeutralAgentDefault(key: string): boolean {
   return (
     isCredentialNeutralAgentPreference(key) ||
+    key === "skipBootstrap" ||
+    key === "skipOptionalBootstrapFiles" ||
     key === "typingIntervalSeconds" ||
     key === "imageMaxDimensionPx" ||
     key === "imageQuality" ||

@@ -84,6 +84,9 @@ it(
       imageQuality: "balanced",
       pdfMaxMb: 8,
       pdfMaxPages: 30,
+      skipBootstrap: true,
+      skipOptionalBootstrapFiles: ["SOUL.md"],
+      contextInjection: "continuation-skip",
       bootstrapMaxChars: 5000,
       bootstrapTotalMaxChars: 18000,
       startupContext: {
@@ -109,6 +112,7 @@ it(
       reasoningDefault: "on",
       thinkingDefault: "high",
       fastModeDefault: false,
+      contextInjection: "never",
       bootstrapMaxChars: 2000,
       bootstrapTotalMaxChars: 9000,
       toolProgressDetail: "explain",
@@ -129,6 +133,7 @@ it(
       },
       entries: {
         main: {
+          contextInjection: null,
           bootstrapMaxChars: null,
           bootstrapTotalMaxChars: null,
           fastModeDefault: null,
@@ -155,6 +160,7 @@ it(
       minChars: 150,
       idleMs: 0,
     });
+    expect(getRuntimeConfig().agents?.entries?.main?.contextInjection).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.bootstrapMaxChars).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.bootstrapTotalMaxChars).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.fastModeDefault).toBeUndefined();

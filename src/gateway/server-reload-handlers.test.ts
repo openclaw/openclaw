@@ -1983,6 +1983,7 @@ describe("gateway hot reload model state", () => {
               reasoningDefault: "off",
               thinkingDefault: "low",
               toolProgressDetail: "raw",
+              contextInjection: "never",
               bootstrapMaxChars: 2000,
               bootstrapTotalMaxChars: 9000,
             },
