@@ -132,14 +132,16 @@ describe("runMessageAction context isolation", () => {
           toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
         });
 
-      const aliases =
-        action === "sticker" ? [{ messageThreadId: "T2" }, { message_thread_id: 2 }] : [];
+      const stickerAliases = [{ messageThreadId: "T2" }, { message_thread_id: 2 }];
+      for (const alias of action === "sticker" ? stickerAliases : []) {
+        const args = { target: "C1", threadId: "T1", ...alias };
+        await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
+      }
       for (const args of [
         { threadId: "T2" },
         { target: "T1", threadId: "T2" },
         { thread_id: "T2" },
         { channelId: "", threadId: "T2" },
-        ...aliases.map((alias) => ({ target: "C1", threadId: "T1", ...alias })),
       ]) {
         await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
       }
