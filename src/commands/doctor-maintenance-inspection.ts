@@ -20,6 +20,7 @@ import {
 } from "../infra/update-doctor-result.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   executeExistingOpenClawStateRead,
   withArtifactPreservingStateReads,
@@ -225,6 +226,21 @@ export async function assertDoctorMaintenanceReady(
       );
     } catch (error) {
       log(`Migration backups remain protected; completion registration failed: ${String(error)}`);
+    }
+    const maintenance = getOpenClawDatabaseMaintenanceScope();
+    if (maintenance?.ownsSchemaMaintenance) {
+      const { releaseSupersededDoctorMigrationBackups } =
+        await import("./doctor-migration-backup-release.js");
+      try {
+        await releaseSupersededDoctorMigrationBackups({
+          cfg,
+          env,
+          authority: { assertCurrent: () => maintenance.assertAdmission() },
+          log,
+        });
+      } catch (error) {
+        log(`Superseded migration backups were kept; release failed: ${formatErrorMessage(error)}`);
+      }
     }
   }
   return { schemaPublicationDeferred };
