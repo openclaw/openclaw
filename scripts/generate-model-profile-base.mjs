@@ -381,6 +381,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "CLAWROUTER_OPENAI_SPEECH",
+    "extensions/clawrouter/model-profiles/openai-speech.yml",
+    {
+      provider: "clawrouter",
+      task: "speech-synthesis",
+      classId: "openclaw:clawrouter-openai-speech",
+    },
+  ],
+  [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
     { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
