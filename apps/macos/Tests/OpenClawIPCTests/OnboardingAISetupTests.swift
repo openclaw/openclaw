@@ -959,8 +959,9 @@ private func inspectAISetupSheet(
 @MainActor
 private func inspectAISetupSurface(
     _ content: some View,
-    colorScheme: ColorScheme = .light
-) async -> (labels: [String], actions: [String: Bool]) {
+    colorScheme: ColorScheme = .light,
+    pressing button: String? = nil) async -> (labels: [String], actions: [String: Bool])
+{
     await TestIsolation.withIsolatedState {
         _ = AppKitTestSupport.application
         var appeared = false
@@ -984,6 +985,7 @@ private func inspectAISetupSurface(
         #expect(appeared)
         let snapshot: (labels: [String], actions: [String: Bool])
         do {
+            if let button { try await pressOnboardingEntryButton(button, in: hosting) }
             snapshot = try await inspectAISetupAccessibility(hosting)
         } catch {
             // Record the failure without skipping callers' gated wizard-task cleanup.
@@ -2348,9 +2350,13 @@ struct OnboardingAISetupTests {
         }.count == 1)
     }
 
-    @Test func `Llama requires an explicit current action and preserves API key confirmation`() async throws {
+    @Test(arguments: ["local", "remote", "custom", "legacy", "waiting"])
+    func `Llama requires an explicit current action and preserves API key confirmation`(
+        _ scenario: String) async throws
+    {
         let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaPrepareActions"))
-        let url = try #require(URL(string: "ws://example.invalid"))
+        let url = try #require(URL(string: scenario == "custom" ? "ws://example.invalid" : "ws://127.0.0.1:18789"))
+        let retry = scenario == "waiting" ? "retry" : "retry-empty"
         let frames = AISetupSocketGeneration()
         let harness = AISetupHarness(url: url) { _, request, _ in
             switch request.method {
@@ -2371,7 +2377,7 @@ struct OnboardingAISetupTests {
                     #expect(answer["value"] as? Bool == false)
                 case 1:
                     #expect(answer["stepId"] as? String == "empty")
-                    #expect(answer["value"] as? String == "retry")
+                    #expect(answer["value"] as? String == retry)
                 default:
                     #expect(index == 2)
                     #expect(answer["stepId"] as? String == "ready")
@@ -2382,7 +2388,7 @@ struct OnboardingAISetupTests {
                     """.utf8)
                 }
                 let id = index == 0 ? "empty" : "ready"
-                let value = index == 0 ? "retry" : "use"
+                let value = index == 0 ? retry : "use"
                 let title = index == 0 ? "Modèles disponibles" : "Utiliser Gemma"
                 return Data("""
                 {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
@@ -2394,7 +2400,9 @@ struct OnboardingAISetupTests {
                 return successfulEmptyResponse(id: request.id)
             }
         }
-        let model = harness.model(defaults: defaults)
+        let model = harness.model(
+            defaults: defaults,
+            connectionModeProvider: { scenario == "remote" ? .remote : .local })
         await model.detectConnections()
         let option = OnboardingAISetupModel.AuthOption(
             id: "llama-app", brandId: nil, label: "Llama", hint: nil, groupLabel: nil,
@@ -2405,7 +2413,25 @@ struct OnboardingAISetupTests {
         #expect(key.actions["Continue"] == true)
         await model.continueProviderAuth()?.value
         let check = try #require(model.llamaSetupActions)
-        let empty = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        let app = URL(fileURLWithPath: "/Applications/Llama.app")
+        let choose = "Choose a model in Llama"
+        var opened: [URL] = []
+        let steps = OnboardingProviderSetupSteps(
+            model: model,
+            llamaApplication: { _ in scenario == "legacy" ? nil : app },
+            openLlama: { url, target in
+                #expect(target == app)
+                opened.append(url)
+            })
+        let empty = await inspectAISetupSurface(steps)
+        #expect(opened.isEmpty)
+        #expect((empty.actions[choose] == true) == (scenario == "local"))
+        if scenario == "local" {
+            _ = await inspectAISetupSurface(steps, pressing: choose)
+            #expect(opened.map(\.absoluteString) == ["llama://discover"])
+            #expect(model.llamaSetupActions == check)
+            #expect(!model.authBusy)
+        }
         #expect(empty.actions["Modèles disponibles"] == true)
         #expect(empty.actions["Annuler"] == true)
         #expect(empty.actions["Cancel"] == nil)
@@ -2415,7 +2441,9 @@ struct OnboardingAISetupTests {
         #expect(model.answerLlamaSetup(check) == nil)
         await request.value
         let use = try #require(model.llamaSetupActions)
-        let ready = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(!model.canChooseLlamaModel(check))
+        let ready = await inspectAISetupSurface(steps)
+        #expect(ready.actions[choose] == nil)
         #expect(ready.actions["Utiliser Gemma"] == true)
         #expect(ready.actions["Annuler"] == true)
         #expect(ready.actions["Continue"] == nil)
