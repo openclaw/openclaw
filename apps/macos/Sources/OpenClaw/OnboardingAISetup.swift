@@ -1402,10 +1402,30 @@ extension OnboardingAISetupModel {
 
     @discardableResult
     func retryLlamaSetup(_ attempt: UUID) -> Task<Void, Never>? {
-        guard self.failedLlamaAttempt == attempt, let option = self.activeAuthOption else { return nil }
+        guard self.failedLlamaAttempt == attempt, let option = self.activeAuthOption,
+              let previous = self.serverLease, let context = self.captureAttemptContext()
+        else { return nil }
         let displayName = self.authDisplayName
-        self.clearProviderAuth()
-        return self.startProviderWizard(option, kind: .prepare, displayName: displayName)
+        let failure = self.authError
+        self.authBusy = true
+        self.authError = nil
+        return Task {
+            let lease = try? await self.gateway.acquireServerLease(ifSameRouteAs: previous, timeoutMs: 5000)
+            guard self.authAttemptID == attempt else { return }
+            self.authBusy = false
+            self.authError = failure
+            guard self.isCurrentAttempt(context), !Task.isCancelled, self.failedLlamaAttempt == attempt else { return }
+            guard let lease else {
+                self.retireProviderAuthSession()
+                self.authError = Failure(
+                    summary: String(localized: "Check the connection to your Gateway, then try again."),
+                    detail: nil)
+                return
+            }
+            self.serverLease = lease
+            self.clearProviderAuth()
+            await self.startProviderWizard(option, kind: .prepare, displayName: displayName)?.value
+        }
     }
 
     @discardableResult

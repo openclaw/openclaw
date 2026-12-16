@@ -2231,6 +2231,103 @@ struct OnboardingAISetupTests {
         await harness.gateway.shutdown()
     }
 
+    @Test(arguments: ["retry", "route-change", "superseded", "unavailable"])
+    func `Llama retry refreshes the retired socket only on the same route`(_ scenario: String) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaRetryLease"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let config = AISetupGatewayConfig(url: url, token: "route-a-token")
+        let refreshing = LockIsolated(false)
+        let gate = AISetupRequestGate()
+        let starts = LockIsolated<[String]>([])
+        let cancellations = LockIsolated<[String]>([])
+        let session = makeAISetupRequestSession(handler: { task, request in
+            switch request.method {
+            case "openclaw.setup.detect":
+                task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id)))
+            case "openclaw.setup.prepare.start":
+                let id = try #require(request.params["sessionId"] as? String)
+                starts.withValue { $0.append(id) }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(id)","done":false,
+                "status":"running","step":{"id":"input","type":"text","executor":"client"}}}
+                """.utf8)))
+            case "wizard.next":
+                task.emitReceiveFailure(URLError(.networkConnectionLost))
+            case "wizard.cancel":
+                let id = try #require(request.params["sessionId"] as? String)
+                cancellations.withValue { $0.append(id) }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"status":"cancelled"}}
+                """.utf8)))
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+            }
+        })
+        let gateway = GatewayConnection(
+            configProvider: {
+                if refreshing.value {
+                    if scenario == "superseded" { await gate.wait() }
+                    if scenario == "unavailable" { throw URLError(.cannotConnectToHost) }
+                }
+                return config.snapshot()
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app",
+            brandId: nil,
+            label: "Llama",
+            hint: nil,
+            groupLabel: nil,
+            icon: nil,
+            website: nil,
+            kind: "prepare",
+            featured: false,
+            modelTarget: nil)
+        await model.detectConnections()
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        let original = try #require(model._test_authSessionID)
+        model.authText = "answer"
+        await model.continueProviderAuth()?.value
+        let failed = try #require(model.failedLlamaAttempt)
+        #expect(cancellations.value == [original])
+        #expect(session.snapshotMakeCount() == 2)
+        #expect(model._test_authSessionID == nil)
+        if scenario == "route-change" { config.setToken("route-b-token") }
+        refreshing.setValue(true)
+        let retry = try #require(model.retryLlamaSetup(failed))
+        #expect(model.retryLlamaSetup(failed) == nil)
+        if scenario == "superseded" {
+            await gate.waitUntilStarted()
+            model.cancelProviderAuth()
+            await gate.release()
+        }
+        await retry.value
+        refreshing.setValue(false)
+        #expect(!model.authBusy)
+        #expect(model.retryLlamaSetup(failed) == nil)
+        #expect(cancellations.value == [original])
+        if scenario == "retry" {
+            let replacement = try #require(model._test_authSessionID)
+            #expect(replacement != original)
+            #expect(starts.value == [original, replacement])
+            #expect(session.snapshotMakeCount() == 2)
+            #expect(model.authStep?.id == "input")
+            #expect(model.authError == nil)
+        } else {
+            #expect(starts.value == [original])
+            #expect(model._test_authSessionID == nil)
+            if scenario == "superseded" {
+                #expect(model.activeAuthOption == nil)
+                #expect(model.authError == nil)
+            } else {
+                #expect(model.failedLlamaAttempt != nil)
+                #expect(model.authError != nil)
+            }
+        }
+        await gateway.shutdown()
+    }
+
     @Test(arguments: ["select", "confirm"])
     func `cancelled setup clears the wizard and preserves retry errors`(_ stepType: String) async throws {
         let defaults = try #require(isolatedAISetupDefaults(prefix: "PrepareCancellation"))
