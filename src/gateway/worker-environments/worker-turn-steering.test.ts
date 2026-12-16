@@ -165,6 +165,27 @@ describe("worker turn steering", () => {
     expect(options.onQueueSettled).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    "sends Queue timing only to a capable worker (supported=%s)",
+    async (timing) => {
+      const { steering, frames, options } = setup();
+      steering.attach((frame) => frames.push(frame) > 0, true, timing);
+      const result = steering.messageInjection.queueMessage(
+        "correction",
+        { ...options, steeringTiming: "after-tool" },
+        () => {},
+      );
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      await steering.settleCommitted("input-1", row, async () => anchor);
+      await result;
+      if (timing) {
+        expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
+      } else {
+        expect(frames[0]?.payload).not.toHaveProperty("steeringTiming");
+      }
+    },
+  );
+
   it("delivers a double click once and settles both from one receipt", async () => {
     const { steering, frames, options, send, sent } = setup();
     const { result: first } = await sent();
