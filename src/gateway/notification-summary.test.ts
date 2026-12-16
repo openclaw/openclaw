@@ -4,7 +4,18 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { NotificationSummarySource } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
 
+const prepared = {
+  provider: "fixture",
+  model: "first",
+  agentId: "research",
+  useUtilityModel: true,
+};
+
 const mocks = vi.hoisted(() => ({
+  read: vi.fn(async () => [{ role: "user", text: "Fix login." }]),
+  release: vi.fn<() => void>(),
+  prepare: vi.fn(async () => prepared),
+  auth: vi.fn(async () => true),
   run: vi.fn(async (_params: Record<string, unknown>) => ({ text: "Fixed it." })),
 }));
 
@@ -18,21 +29,16 @@ vi.mock("../config/sessions/session-accessor.entry.js", () => ({
 }));
 // mock-isolation: the transcript is a fixture, not a stored session file.
 vi.mock("../config/sessions/transcript.js", () => ({
-  readRecentUserAssistantTextForSession: async () => [{ role: "user", text: "Fix login." }],
+  readRecentUserAssistantTextForSession: mocks.read,
 }));
 // mock-isolation: model-policy authority is outside these summary tests.
 vi.mock("./session-activity-summary-authority.js", () => ({
-  createActivitySummaryAuthority: () => ({ prepare: async () => ({}), release: () => {} }),
+  createActivitySummaryAuthority: () => ({ prepare: async () => ({}), release: mocks.release }),
 }));
 vi.mock("../agents/utility-completion.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/utility-completion.js")>()),
-  prepareUtilityCompletionForAgent: async () => ({
-    provider: "fixture",
-    model: "first",
-    agentId: "research",
-    useUtilityModel: true,
-  }),
-  hasAvailableUtilityCompletionAuth: async () => true,
+  prepareUtilityCompletionForAgent: mocks.prepare,
+  hasAvailableUtilityCompletionAuth: mocks.auth,
 }));
 // mock-isolation: model I/O is a fixture so no provider is called.
 vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: mocks.run }));
@@ -48,6 +54,71 @@ const cfg = {} as OpenClawConfig;
 describe("notification summaries", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("deducts notification preparation from the isolated completion budget", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    mocks.read.mockImplementationOnce(async () => {
+      now = 3_750;
+      return [];
+    });
+    const summarize = createNotificationSummarizer({ getRuntimeConfig: () => cfg });
+
+    await expect(summarize(source)).resolves.toBe("Fixed it.");
+    expect(mocks.run).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 250 }));
+  });
+
+  it("does not dispatch a recap past the deadline while the timer is still queued", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    mocks.read.mockImplementationOnce(async () => {
+      now = 4_001;
+      return [];
+    });
+    const summarize = createNotificationSummarizer({ getRuntimeConfig: () => cfg });
+
+    await expect(summarize(source)).resolves.toBeUndefined();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("does not start auth checks when model preparation outlives cancellation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    mocks.release.mockImplementationOnce(released.resolve);
+    mocks.prepare.mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return prepared;
+    });
+    const summarize = createNotificationSummarizer({ getRuntimeConfig: () => cfg });
+
+    const result = summarize(source);
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(result).resolves.toBeUndefined();
+    resume.resolve();
+    await released.promise;
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("discards a late result even when its promise settles before the timer runs", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const summarize = createNotificationSummarizer({
+      getRuntimeConfig: () => cfg,
+      generate: async () => {
+        now = 4_000;
+        return "Too late.";
+      },
+    });
+
+    await expect(summarize(source)).resolves.toBeUndefined();
   });
 
   it("returns the sanitized generated text", async () => {
@@ -94,17 +165,14 @@ describe("notification summaries", () => {
   });
 
   it("runs the configured utility chain when its primary model is unusable", async () => {
-    mocks.run.mockImplementation(async (params) => {
-      if (params.model === "first") {
-        throw new FailoverError("This model doesn't support chat; pick another model.", {
-          reason: "format",
-          provider: "fixture",
-          model: "first",
-          code: "model_chat_unsupported",
-        });
-      }
-      return { text: "Fixed it." };
-    });
+    mocks.run.mockRejectedValueOnce(
+      new FailoverError("This model doesn't support chat; pick another model.", {
+        reason: "format",
+        provider: "fixture",
+        model: "first",
+        code: "model_chat_unsupported",
+      }),
+    );
     const chained = {
       agents: {
         defaults: { utilityModel: { primary: "fixture/first", fallbacks: ["fixture/second"] } },
