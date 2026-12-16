@@ -41,7 +41,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, direct });
   const progress = openTelegramTopicProgress();
-  const deleted = inbox ? new Set<number>() : await readDeletedTelegramTopics(accountId, chatId);
+  const deleted = inbox
+    ? new Set<number>()
+    : await readDeletedTelegramTopics(accountId, chatId, cfg);
   const scopeKey = `${accountId}\0${chatId}\0${kind}`;
   const backfillKey = sha256Hex(`backfill.v1\0${scopeKey}\0${agentId}`);
   const backfilled = await progress.lookup(backfillKey);

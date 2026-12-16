@@ -247,6 +247,22 @@ describeTelegramDispatch("DM topic label recovery", () => {
     },
   );
 
+  it("ignores a delayed automatic creation after a manual edit survives eviction", async () => {
+    replyWith("Done");
+    mockDefaultSessionEntry({
+      sessionId: "s1",
+      systemSent: true,
+      topicName: "Invoices",
+      topicNameSource: "explicit",
+    });
+    await dispatchWithContext({
+      context: topicContext("Check the new invoice", "New Thread"),
+      bot: createBot(),
+      streamMode: "off",
+    });
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+  });
+
   it("settles an implicit name when Telegram already has the generated title", async () => {
     replyWith("Done");
     generateTopicLabel.mockResolvedValue("New Thread");
