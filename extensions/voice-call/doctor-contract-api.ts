@@ -15,21 +15,17 @@ const SPEAKER_KEYS = [...SPEAKER_ALIASES, "speakerVoice", "speakerVoiceId"];
 function speakerRepair(provider: string, record: Record<string, unknown>) {
   const byId = "voiceId" in record;
   if (
+    "speakerVoice" in record ||
+    "speakerVoiceId" in record ||
     "voiceName" in record ||
-    (byId &&
-      ("voice" in record ||
-        "speakerVoice" in record ||
-        provider === "openai" ||
-        provider === "microsoft")) ||
-    (!byId && ("speakerVoiceId" in record || provider === "elevenlabs"))
+    (byId
+      ? "voice" in record || provider === "openai" || provider === "microsoft"
+      : provider === "elevenlabs")
   ) {
     return undefined;
   }
-  const field = byId ? "speakerVoiceId" : "speakerVoice";
-  // Doctor restores environment references by comparing the exact resolved value.
-  const value =
-    readNonBlankString(record[field]) ?? readNonBlankString(byId ? record.voiceId : record.voice);
-  return value ? { [field]: value } : undefined;
+  const value = readNonBlankString(byId ? record.voiceId : record.voice);
+  return value ? { [byId ? "speakerVoiceId" : "speakerVoice"]: value } : undefined;
 }
 
 function legacySpeakerSettings(value: unknown, root: unknown) {
@@ -37,7 +33,6 @@ function legacySpeakerSettings(value: unknown, root: unknown) {
   if (!config) {
     return [];
   }
-  // All numbers inherit the global and default speakers, but never another number's.
   const shared = new Set<string>();
   const layered = new Set<string>();
   const candidates = [];

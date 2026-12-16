@@ -43,9 +43,6 @@ describe("Voice Call speaker migration", () => {
     ["microsoft", { voice: "new", rate: "+4%" }, { speakerVoice: "new", rate: "+4%" }],
     ["edge", { voice: "other" }, { speakerVoice: "other" }],
     ["elevenlabs", { voiceId: "id" }, { speakerVoiceId: "id" }],
-    ["openai", { speakerVoice: "kept", voice: "old" }, { speakerVoice: "kept" }],
-    ["elevenlabs", { speakerVoiceId: "kept", voiceId: "old" }, { speakerVoiceId: "kept" }],
-    ["xai", { speakerVoiceId: "  ", voiceId: "sal" }, { speakerVoiceId: "sal" }],
   ] as const)(
     "maps %s aliases without changing the selected voice (%j)",
     (id, previous, expected) => {
@@ -70,6 +67,9 @@ describe("Voice Call speaker migration", () => {
   );
 
   it.each([
+    ["openai", { speakerVoice: "kept", voice: "old" }],
+    ["elevenlabs", { speakerVoiceId: "kept", voiceId: "old" }],
+    ["xai", { speakerVoiceId: "  ", voiceId: "sal" }],
     ["elevenlabs", { voice: "native", voiceId: "stream" }],
     ["elevenlabs", { voice: "native" }],
     ["openai", { voiceId: "native" }],

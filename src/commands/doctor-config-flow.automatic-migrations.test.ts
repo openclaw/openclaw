@@ -164,6 +164,58 @@ function voiceCallMigrationEnv() {
   };
 }
 
+it.each([true, undefined])(
+  "preserves Voice Call speakers with a blank destination template (repair=%s)",
+  (repair) =>
+    withMigrationHome(
+      async (home) => {
+        const primary = "${VOICE_CALL_TEST_PRIMARY:-}";
+        const fallback = "${VOICE_CALL_TEST_FALLBACK}";
+        const route = (name: string, settings: Record<string, string>) => ({
+          tts: { provider: name, providers: { [name]: settings } },
+        });
+        const numbers = (name: string, id: string) => ({
+          "+12": route("openai", { speakerVoice: name, voice: id }),
+          "+13": route("elevenlabs", { speakerVoiceId: name, voiceId: id }),
+        });
+        const speakers = (name: string, id: string) => ({
+          plugins: { entries: { "voice-call": { config: { numbers: numbers(name, id) } } } },
+        });
+        const { configPath, original } = await writeVoiceCallReviewFixture(home, {
+          provider: "mock",
+          numbers: { ...numbers(primary, fallback), "+14": route("openai", { voice: "marin" }) },
+        });
+        const before = await readConfigFileSnapshot();
+        expect(before.valid).toBe(true);
+        expect(before.sourceConfig).toMatchObject(speakers("", "coral"));
+        await runDoctor(configPath, repair);
+        const saved = await readConfigFileSnapshot();
+        expect(saved.valid).toBe(true);
+        expect(saved.parsed).toMatchObject(speakers(primary, fallback));
+        expect(saved.raw).not.toContain("coral");
+        expect(saved.sourceConfig).toMatchObject(speakers("", "coral"));
+        expect(saved.sourceConfig.plugins?.entries?.["voice-call"]?.config).toMatchObject({
+          numbers: { "+14": route("openai", { speakerVoice: "marin" }) },
+        });
+        await withEnvAsync(
+          { VOICE_CALL_TEST_PRIMARY: "alloy", VOICE_CALL_TEST_FALLBACK: " " },
+          async () => {
+            await runDoctor(configPath, repair);
+            const reread = await readConfigFileSnapshot();
+            expect(reread.sourceConfig).toMatchObject(speakers("alloy", " "));
+            expect(reread.raw).toBe(saved.raw);
+          },
+        );
+        expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+      },
+      {
+        ...voiceCallMigrationEnv(),
+        VOICE_CALL_TEST_PRIMARY: undefined,
+        VOICE_CALL_TEST_FALLBACK: "coral",
+      },
+    ),
+);
+
 it("preserves Voice Call speakers across global, default and number aliases", () =>
   withMigrationHome(async (home) => {
     const tts = { providers: { openai: { voice: "coral" }, elevenlabs: { voiceId: "global" } } };
