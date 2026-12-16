@@ -14,7 +14,7 @@ import {
   validatePluginRecommendedPrompts,
 } from "../../packages/plugin-package-contract/src/index.js";
 import { normalizeCommandDescriptorName } from "../cli/program/command-descriptor-utils.js";
-import { matchRootFileOpenFailure } from "../infra/boundary-file-read.js";
+import { isRootFileMissingFailure, matchRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isRecord } from "../utils.js";
 import { loadPluginControlUiDeclaration } from "./control-ui-build-manifest.js";
@@ -49,6 +49,10 @@ const VALID_PLUGIN_KINDS: ReadonlySet<string> = new Set<PluginKind>(["memory", "
 
 export function isCoreReservedPluginId(id: string): boolean {
   return CORE_RESERVED_PLUGIN_IDS.has(normalizePluginPolicyId(id));
+}
+
+function normalizeCatalogEntry(value: unknown) {
+  return value === undefined ? undefined : (normalizeOptionalString(value) ?? "");
 }
 
 function parsePluginKind(raw: unknown): PluginKind | PluginKind[] | undefined {
@@ -191,18 +195,20 @@ export function loadPluginManifest(
   });
   const manifestPath = file.ok ? file.path : path.join(rootDir, PLUGIN_MANIFEST_FILENAME);
   if (!file.ok) {
-    return matchRootFileOpenFailure(file.failure, {
-      path: () => ({
-        ok: false,
-        error: `plugin manifest not found: ${manifestPath}`,
-        manifestPath,
+    // Negative path-cache entries have no error; other read or safety failures
+    // leave resource ownership unknown even when discovery can continue.
+    const missing =
+      (file.failure.reason === "path" && !file.failure.error) ||
+      isRootFileMissingFailure(file.failure);
+    return {
+      ok: false,
+      error: matchRootFileOpenFailure(file.failure, {
+        path: () => `plugin manifest not found: ${manifestPath}`,
+        fallback: (failure) => `unsafe plugin manifest path: ${manifestPath} (${failure.reason})`,
       }),
-      fallback: (failure) => ({
-        ok: false,
-        error: `unsafe plugin manifest path: ${manifestPath} (${failure.reason})`,
-        manifestPath,
-      }),
-    });
+      manifestPath,
+      ...(missing ? {} : { diagnosticCode: "plugin-manifest-inspection-failed" }),
+    };
   }
   if (file.manifest) {
     return file.manifest;
@@ -455,11 +461,8 @@ export function loadPluginManifest(
     providers,
     providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
-    providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
-    capabilityCatalogEntry:
-      raw.capabilityCatalogEntry === undefined
-        ? undefined
-        : (normalizeOptionalString(raw.capabilityCatalogEntry) ?? ""),
+    providerCatalogEntry: normalizeCatalogEntry(raw.providerCatalogEntry),
+    capabilityCatalogEntry: normalizeCatalogEntry(raw.capabilityCatalogEntry),
     modelSupport: modelProviderNormalizers.normalizeManifestModelSupport(raw.modelSupport),
     modelCatalog,
     modelPricing: modelProviderNormalizers.normalizeManifestModelPricing(raw.modelPricing, {

@@ -71,6 +71,12 @@ let transcriptListCache:
     }
   | undefined;
 
+export function createTranscriptsStore(stateDir: string): TranscriptsStore {
+  return new TranscriptsStore(path.join(stateDir, "transcripts"), {
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+}
+
 export class TranscriptsStore {
   constructor(
     private readonly exportRootDir: string,

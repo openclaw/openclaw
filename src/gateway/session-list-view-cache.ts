@@ -48,29 +48,104 @@ function selectionRefs(value: SessionEntrySelection | SessionListFilteredEntries
   );
 }
 
-class SelectionPartitions extends Map<object, SessionListFilteredEntries> {
+export type SessionListPartitionStore = {
+  get(key: object): SessionListFilteredEntries | undefined;
+  set(key: object, value: SessionListFilteredEntries): unknown;
+  delete(key: object): boolean;
+  keys(): Iterable<object>;
+};
+
+type TrackedSelectionPartition = {
+  ref: WeakRef<object>;
+  refs: number;
+  entryRefs: number;
+};
+
+class SelectionPartitions implements SessionListPartitionStore {
+  private readonly entries = new WeakMap<object, SessionListFilteredEntries>();
+  private readonly accounting = new WeakMap<object, TrackedSelectionPartition>();
+  private readonly tracked = new Set<TrackedSelectionPartition>();
   refs = 0;
   entryRefs = 0;
 
-  override set(key: object, value: SessionListFilteredEntries) {
-    const previous = this.get(key);
-    this.refs += selectionRefs(value) - (previous ? selectionRefs(previous) : 0);
-    this.entryRefs += selectionEntryRefs(value) - (previous ? selectionEntryRefs(previous) : 0);
-    return super.set(key, value);
+  get size() {
+    return this.tracked.size;
   }
 
-  override delete(key: object) {
-    const previous = this.get(key);
-    if (previous) {
-      this.refs -= selectionRefs(previous);
-      this.entryRefs -= selectionEntryRefs(previous);
+  private untrack(entry: TrackedSelectionPartition) {
+    this.tracked.delete(entry);
+    this.refs -= entry.refs;
+    this.entryRefs -= entry.entryRefs;
+  }
+
+  prune() {
+    for (const entry of this.tracked) {
+      if (entry.ref.deref() === undefined) {
+        this.untrack(entry);
+      }
     }
-    return super.delete(key);
+  }
+
+  has(key: object) {
+    return this.entries.has(key);
+  }
+
+  get(key: object) {
+    return this.entries.get(key);
+  }
+
+  set(key: object, value: SessionListFilteredEntries) {
+    const refs = selectionRefs(value);
+    const entryRefs = selectionEntryRefs(value);
+    const previous = this.accounting.get(key);
+    if (previous) {
+      this.refs += refs - previous.refs;
+      this.entryRefs += entryRefs - previous.entryRefs;
+      previous.refs = refs;
+      previous.entryRefs = entryRefs;
+    } else {
+      const entry: TrackedSelectionPartition = { ref: new WeakRef(key), refs, entryRefs };
+      this.accounting.set(key, entry);
+      this.tracked.add(entry);
+      this.refs += refs;
+      this.entryRefs += entryRefs;
+    }
+    this.entries.set(key, value);
+    return this;
+  }
+
+  delete(key: object) {
+    const previous = this.accounting.get(key);
+    if (previous) {
+      this.accounting.delete(key);
+      this.untrack(previous);
+    }
+    return this.entries.delete(key);
+  }
+
+  *keys(): IterableIterator<object> {
+    for (const entry of this.tracked) {
+      const key = entry.ref.deref();
+      if (key) {
+        yield key;
+      } else {
+        this.untrack(entry);
+      }
+    }
+  }
+
+  *values(): IterableIterator<SessionListFilteredEntries> {
+    for (const key of this.keys()) {
+      const value = this.entries.get(key);
+      if (value) {
+        yield value;
+      }
+    }
   }
 }
 
 export function retainCurrentSessionListPartitions<T extends { entries: { size: number } }>(
-  retained: Map<object, SessionListFilteredEntries>,
+  retained: SessionListPartitionStore,
   partitions: Iterable<T>,
   revisionFor: (partition: T) => object,
 ) {
@@ -327,6 +402,7 @@ export class SessionListViewCache {
     } else {
       this.selections.delete(view);
     }
+    view.partitions?.prune();
     const rowRefs = (view.rows?.length ?? 0) + view.historyRefs;
     const entryRefs =
       (view.selection ? selectionRefs(view.selection) : 0) + (view.partitions?.refs ?? 0);

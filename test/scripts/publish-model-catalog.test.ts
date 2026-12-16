@@ -116,7 +116,6 @@ async function publishedPricingParams(bundle: RemoteModelCatalogBundle, provider
       checked_at: bundle.generatedAt,
     }),
   });
-  // These bundles are v1 output; clients read v1 only from a configured mirror.
   const config: OpenClawConfig = {
     models: { catalogRefresh: { url: "https://catalog.openclaw.ai/models/v1/catalog.json" } },
     plugins: { allow: [provider], entries: { [provider]: { enabled: true } } },
@@ -531,7 +530,6 @@ describe("publish model catalog", () => {
     const feed = encoder.encode(
       JSON.stringify(modelsDevCatalog({ anthropic: [modelsDevModel("new-model")] })),
     );
-    // JSON whitespace keeps the padded feed valid; no content-length forces the streamed bound.
     const padding = encoder.encode(" ".repeat(1024 * 1024));
     let sent = -1;
     const hydration = hydrateModelCatalogFromModelsDev({
@@ -622,9 +620,7 @@ describe("publish model catalog", () => {
     );
 
     await expect(retireUnservedModels({ bundle, fetchImpl })).resolves.toEqual({
-      // NVIDIA ids match exactly, so a case-only difference is not served.
       nvidia: ["z-ai/glm-5.2", "Z-AI/GLM-5.3-FLASH"],
-      // Novita's inventory mixes case, so only a case-insensitive miss retires a row.
       novita: ["qwen/qwen3-max"],
     });
     expect(bundle.providers.nvidia?.models).toEqual([
@@ -723,7 +719,6 @@ describe("publish model catalog", () => {
         "nvidia/nemotron-3-ultra-550b-a55b",
         "nemotron-3-super-120b-a12b",
         "z-ai/glm-5-3",
-        // An older family member is a provider pick, so the family rule keeps it.
         "z-ai/glm-5.2",
         "deepseek-ai/deepseek-v4.1-flash",
         "deepseek-ai/deepseek-v4-flash",
@@ -957,13 +952,11 @@ describe("publish model catalog", () => {
       modelsEnriched: 1,
       pricingEntries: 10,
     });
-    // OpenRouter's feed is OpenRouter's billing: its `anthropic/…` row never prices Anthropic.
     expect(bundle.providers.anthropic?.models[0]?.cost).toBeUndefined();
     const tieredPricing = [
       { input: 3, output: 4, cacheRead: 0.5, cacheWrite: 2.5, range: [0, 1001] },
       { input: 7, output: 4, cacheRead: 0.5, cacheWrite: 2.5, range: [1001] },
     ];
-    // OpenAI's own row takes OpenAI's listed rate from LiteLLM, not OpenRouter's schedule.
     expect(bundle.providers.openai?.models[0]?.cost).toEqual({
       input: 3,
       output: 4,

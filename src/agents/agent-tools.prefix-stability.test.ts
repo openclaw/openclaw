@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -25,14 +26,17 @@ import {
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
+import { selectSessionToolPolicyDigest } from "./embedded-agent-runner/run/participation-tool-series.js";
 import {
   clearEmbeddedSessionPromptStates,
+  hasSessionToolPin,
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { participationAllowsTool, type ParticipationCeiling } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
@@ -776,6 +780,85 @@ it("lists one MCP tool set for a per-sender deny, and refuses the denied sender'
   expect((await guestDocs.execute("search", {})).details).toMatchObject({ gated: true });
 });
 
+it("keeps the owner's write tools when a read-only participant starts the tool series", async () => {
+  const { sessionKey, sessionConfig, operator } = await webchatSession();
+  const sessionId = "read-only-participant-first";
+  const lease = retainEmbeddedSessionPromptState(sessionId);
+  onTestFinished(() => {
+    lease[Symbol.dispose]();
+    clearEmbeddedSessionPromptStates([sessionId]);
+  });
+  const entries: SessionEntry[] = [];
+  const append = (customType: string, data: unknown) => {
+    entries.push({
+      type: "custom",
+      customType,
+      data: structuredClone(data),
+      id: `checkpoint-${entries.length}`,
+      parentId: null,
+      timestamp: "2026-12-03T00:00:00Z",
+    });
+  };
+  const routeKey = "anthropic/claude-test/anthropic-messages";
+  const participant = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+    permission: "read-only",
+  });
+  const turn = async (participationCeiling?: ParticipationCeiling) => {
+    const built = participationCeiling
+      ? createOpenClawCodingToolsInternal({
+          ...operator,
+          unverifiedExecutionPolicy: true,
+          senderId: "guest",
+          senderIsOwner: false,
+          pluginExecutionAuthority: participant.pluginExecutionAuthority,
+        })
+      : createOpenClawCodingTools(operator);
+    const toolPolicy = selectSessionToolPolicyDigest(
+      {
+        config: sessionConfig,
+        provider: "anthropic",
+        modelId: "claude-test",
+        codeModeOverride: false,
+      },
+      "main",
+      participationCeiling,
+      (candidate) =>
+        hasSessionToolPin({
+          state: lease.state,
+          routeKey,
+          toolPolicy: candidate,
+          entries,
+          coveredToolNames: built.map((tool) => tool.name),
+        }),
+    );
+    const tools = prepareSessionToolSurface({
+      state: lease.state,
+      routeKey,
+      toolPolicy,
+      entries,
+      tools: built,
+      sessionId,
+    });
+    await persistSessionSystemPrompt(lease.state, append);
+    return { built, tools };
+  };
+  const ceiling = participant.pluginExecutionAuthority.participationCeiling!;
+  const guestFirst = await turn(ceiling);
+  expect(guestFirst.built.map((tool) => tool.name)).not.toContain("write");
+  const owner = await turn();
+  expect(owner.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["write", "edit"]));
+  expect(surface(owner.tools).toSorted()).toEqual(
+    surface(createOpenClawCodingTools(operator)).toSorted(),
+  );
+  const guestAgain = await turn(ceiling);
+  expect(surface(guestAgain.tools)).toEqual(surface(owner.tools));
+  const write = guestAgain.tools.find((tool) => tool.name === "write")!;
+  expect(isAgentToolExecutionAvailable(write)).toBe(false);
+});
+
 it("keeps one owner list across a participant turn in a shared session", async () => {
   const { sessionKey, operator } = await webchatSession();
   const participant = prepareParticipationTestRun({
@@ -793,7 +876,66 @@ it("keeps one owner list across a participant turn in a shared session", async (
   });
   const ownerAfter = createOpenClawCodingTools(operator);
   expect(surface(ownerAfter)).toEqual(surface(ownerBefore));
-  const ownerNames = new Set(ownerBefore.map((tool) => tool.name));
-  expect(guestTurn.length).toBeLessThan(ownerNames.size);
-  expect(guestTurn.filter((tool) => !ownerNames.has(tool.name))).toEqual([]);
+  expect(surface(guestTurn)).toEqual(surface(ownerBefore));
+  const gated = guestTurn.filter((tool) => !isAgentToolExecutionAvailable(tool));
+  const outside = gated.find(
+    (tool) =>
+      !participationAllowsTool(
+        participant.pluginExecutionAuthority.participationCeiling!,
+        tool.name,
+      ),
+  );
+  expect(outside).toBeDefined();
+  const refusal = await outside!.execute("participant-call", {});
+  expect(refusal.details).toMatchObject({
+    gated: true,
+    participation: { status: "requestable", tool: outside!.name, sessionKey },
+  });
+  expect(isAgentToolExecutionAvailable(guestTurn.find((tool) => tool.name === "read")!)).toBe(true);
+});
+
+it("lists the owner's file mutation tools to a guest but refuses those outside its invitation", async () => {
+  const { sessionKey, operator } = await webchatSession();
+  const workspaceDir = sessionDirs.make();
+  const seed = path.join(workspaceDir, "seed.txt");
+  await fs.writeFile(seed, "seed");
+  const owner = createOpenClawCodingTools({ ...operator, workspaceDir });
+  const participant = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+    tools: ["exec", "read", "sessions_spawn", "sessions_yield"],
+    source: {
+      agentId: "main",
+      sessionId: "webchat-session",
+      lifecycleRevision: null,
+      creatorProfileId: "creator",
+      root: workspaceDir,
+    },
+  });
+  const guestTurn = createOpenClawCodingToolsInternal({
+    ...operator,
+    workspaceDir,
+    unverifiedExecutionPolicy: true,
+    senderId: "guest",
+    senderIsOwner: false,
+    pluginExecutionAuthority: participant.pluginExecutionAuthority,
+  });
+  expect(surface(guestTurn)).toEqual(surface(owner));
+  const calls = {
+    write: { path: "guest.txt", content: "guest" },
+    edit: { path: "seed.txt", edits: [{ oldText: "seed", newText: "edited" }] },
+    apply_patch: { input: "*** Begin Patch\n*** Add File: guest.txt\n+guest\n*** End Patch" },
+  };
+  for (const [name, args] of Object.entries(calls)) {
+    const tool = guestTurn.find((candidate) => candidate.name === name);
+    expect(tool, name).toBeDefined();
+    expect(isAgentToolExecutionAvailable(tool!), name).toBe(false);
+    expect((await tool!.execute(`guest-${name}`, args)).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: name, sessionKey },
+    });
+  }
+  await expect(fs.access(path.join(workspaceDir, "guest.txt"))).rejects.toThrow();
+  await expect(fs.readFile(seed, "utf8")).resolves.toBe("seed");
 });

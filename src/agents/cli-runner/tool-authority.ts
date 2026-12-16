@@ -17,7 +17,7 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 function prepareCliReplyToolAuthority(
   params: RunCliAgentParams,
-  workspace: { agentId: string; workspaceDir: string; cwd: string },
+  workspace: { agentId: string; workspaceDir: string; cwd: string; agentDir: string },
 ) {
   return prepareReplyToolAuthority(
     {
@@ -76,10 +76,11 @@ function prepareCliReplyToolAuthority(
     captureReplyMessageJoinObservation({
       run: {
         ...workspace,
+        cwd: params.cwd,
         config: params.config,
-        agentDir: params.agentDir,
         sessionFile: params.sessionFile,
         authProfileId: params.authProfileId,
+        authProfileIdSource: params.authProfileIdSource,
       },
       sessionEntry: params.sessionEntry,
     }),

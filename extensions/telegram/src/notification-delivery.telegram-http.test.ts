@@ -134,7 +134,7 @@ describe("notification delivery through the Telegram adapter", () => {
     [
       400,
       "Bad Request: chat not found",
-      "Telegram won't let this bot message you until you open it in Telegram and press Start.",
+      "Telegram couldn’t find the chat. Try selecting Start in the bot’s chat, or check which Telegram account you linked.",
     ],
     [
       403,

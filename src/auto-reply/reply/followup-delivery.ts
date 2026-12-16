@@ -58,6 +58,7 @@ import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
+import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
@@ -158,11 +159,11 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   const postCompactionModelFailure = execution.outcome.postCompactionModelFailure;
   const renderFailurePayloads = (payloads: ReplyPayload[]) =>
-    payloads.map((payload) =>
-      renderPostCompactionModelFailurePayload(
-        markPostCompactionModelFailurePayload(postCompactionModelFailure, payload),
-      ),
-    );
+    payloads.map((payload) => {
+      const marked = markPostCompactionModelFailurePayload(postCompactionModelFailure, payload);
+      // A typed failure's text will be rendered when the follow-up chooses its sink.
+      return marked.failure ? marked : renderPostCompactionModelFailurePayload(marked);
+    });
   if (execution.outcome.kind === "rejected") {
     if (!isInteractive) {
       return { kind: "suppress" as const, reason: "silent" as const };
@@ -515,6 +516,12 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   const deliverQueuedBatch = sourceDisposition?.deliver;
+  const prepareFailureForChannel = (payload: ReplyPayload, channel: string | undefined) =>
+    payload.failure
+      ? renderPostCompactionModelFailurePayload(
+          prepareProviderFailurePayload(payload, { cfg: turn.config, channel }),
+        )
+      : payload;
   const progressCompletion =
     kind === "tool"
       ? { kind: "progress" as const, toolResult: true as const }
@@ -526,6 +533,7 @@ export async function deliverFollowupDecision(params: {
     if (!deliverQueuedBatch) {
       throw new Error("Internal event lost its originating delivery owner");
     }
+    payloads = payloads.map((payload) => prepareFailureForChannel(payload, originatingChannel));
     if (kind !== "final") {
       await deliverQueuedBatch({
         kind: "queued-followup",
@@ -606,6 +614,14 @@ export async function deliverFollowupDecision(params: {
           : originRoutable
             ? "origin"
             : "dispatcher";
+    payload = prepareFailureForChannel(
+      payload,
+      route === "origin"
+        ? originatingChannel
+        : deliverQueuedBatch
+          ? undefined
+          : defaults.opts?.providerNoticeDeliveryChannel,
+    );
     if (route === "origin") {
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
         correlation.shouldSuppressReply ? [correlation.shouldSuppressReply(payload)] : [],

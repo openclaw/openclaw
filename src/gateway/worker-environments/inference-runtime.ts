@@ -126,10 +126,15 @@ function toWorkerStreamEvent(
   return undefined;
 }
 
+export type WorkerResponsesReplay = {
+  input?: Record<string, unknown>;
+  thinking: Map<number, { signature: string; metadata: unknown }>;
+};
+
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
   persistent:
-    | { reasoning: PersistentResponsesTurn; replay: Map<string, Record<string, unknown>> }
+    | { reasoning: PersistentResponsesTurn; replay: Map<string, WorkerResponsesReplay> }
     | undefined,
   params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
@@ -156,11 +161,23 @@ export const executePreparedWorkerInference = async (
   }
   if (persistent?.replay.size) {
     context.messages = context.messages.map((message) => {
-      const replay =
-        message.role === "assistant" &&
-        message.responseId &&
-        persistent.replay.get(message.responseId);
-      return replay ? { ...message, openclawResponsesInputReplay: replay } : message;
+      if (message.role !== "assistant" || !message.responseId) {
+        return message;
+      }
+      const replay = persistent.replay.get(message.responseId);
+      if (!replay) {
+        return message;
+      }
+      return {
+        ...message,
+        ...(replay.input ? { openclawResponsesInputReplay: replay.input } : {}),
+        content: message.content.map((part, index) => {
+          const saved = replay.thinking.get(index);
+          return saved && part.type === "thinking" && part.thinkingSignature === saved.signature
+            ? { ...part, openclawReasoningReplay: saved.metadata }
+            : part;
+        }),
+      };
     });
   }
   if (
@@ -462,9 +479,24 @@ export const executePreparedWorkerInference = async (
             );
           }
           if (persistent && event.message.responseId) {
-            const replay = readResponsesInputReplayState(event.message);
-            if (replay) {
-              persistent.replay.set(event.message.responseId, replay);
+            const input = readResponsesInputReplayState(event.message);
+            const thinking: WorkerResponsesReplay["thinking"] = new Map();
+            for (const [index, part] of event.message.content.entries()) {
+              const projected = terminal.message.content[index];
+              if (
+                part.type === "thinking" &&
+                "openclawReasoningReplay" in part &&
+                projected?.type === "thinking" &&
+                projected.thinkingSignature
+              ) {
+                thinking.set(index, {
+                  signature: projected.thinkingSignature,
+                  metadata: part.openclawReasoningReplay,
+                });
+              }
+            }
+            if (input || thinking.size) {
+              persistent.replay.set(event.message.responseId, { input, thinking });
             }
           }
           return { type: "done", message: terminal.message };

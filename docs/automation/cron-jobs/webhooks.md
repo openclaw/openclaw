@@ -154,6 +154,8 @@ limits, routing policy, and error responses.
 
     HTTP `200` includes `eventOutcome: "queued"` when the queue accepts the wake or `eventOutcome: "coalesced"` when the same wake is already the queue's most recent pending event. With `mode: "now"`, the response confirms admission to ordinary session execution, not completed execution or delivery. The event waits behind existing work in that session and does not depend on heartbeat cadence or active hours. With the legacy `mode: "next-heartbeat"` value, OpenClaw queues the event for a scheduled turn in that session. When choosing that turn, OpenClaw skips scheduled plugin commands and automations with a condition. If no eligible turn exists, the request fails. Use `mode: "now"` or schedule a session turn without a condition.
 
+    If delivery depends on a running reminder scheduling another check, OpenClaw looks for another eligible reminder first. If none is available, it returns HTTP `503` without saving the notice. Try again after the reminder finishes.
+
     A full session queue returns HTTP `503` with an actionable error instead of evicting an accepted event. Let the session process its pending events before retrying. This applies to mapped wake actions too; duplicate wakes can still coalesce when the queue is full.
 
     A supplied `agentId` must name a configured agent. Supply it explicitly when the fleet has no implicit or retained legacy owner. A caller-selected `sessionKey` requires `mode: "now"`, `hooks.allowRequestSessionKey: true`, and the configured prefix policy; deferred wakes use the main session.

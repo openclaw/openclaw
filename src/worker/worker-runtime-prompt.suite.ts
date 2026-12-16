@@ -11,13 +11,20 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import type { WorkerTurnAdmissionParams } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+} from "../agents/reply-completion.js";
 import * as boundaryFileRead from "../infra/boundary-file-read.js";
 import { prepareSkillBundle } from "../skills/library/bundle.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import { runWorkerDescriptor } from "./worker.runtime.js";
 
 type WorkerPromptFixture = {
-  setup: (options?: { inferencePlans: Array<"safe-tool" | "empty-terminal" | "text"> }) => Promise<{
+  setup: (options?: {
+    inferencePlans: Array<"safe-tool" | "empty-terminal" | "silent-text" | "text">;
+    replyExpectation?: "optional" | "result-required";
+  }) => Promise<{
     gateway: {
       inferenceRequests: WorkerInferenceStartParams[];
       turnAdmissionRequests: WorkerTurnAdmissionParams[];
@@ -33,6 +40,62 @@ type WorkerPromptFixture = {
 };
 
 export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: WorkerPromptFixture) {
+  it.each([
+    [
+      undefined,
+      "Your turn ended without a final reply.",
+      "If already answered, answer exactly NO_REPLY.",
+    ],
+    ["result-required", "produce the required result now", "NO_REPLY is not allowed"],
+  ] as const)(
+    "finalizes worker tool outcomes for the admitted %s reply expectation",
+    async (replyExpectation, instruction, silence) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: ["safe-tool", "empty-terminal", "text"],
+        ...(replyExpectation ? { replyExpectation } : {}),
+      });
+      await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "completed" });
+      const finalizationPrompt = JSON.stringify(gateway.inferenceRequests[2]?.context.messages);
+      expect(finalizationPrompt).toContain(instruction);
+      expect(finalizationPrompt).toContain(silence);
+    },
+  );
+
+  it.each([
+    [undefined, ["safe-tool", "silent-text"], "completed", 2],
+    ["result-required", ["safe-tool", "silent-text", "text"], "completed", 3],
+    ["result-required", ["safe-tool", "silent-text", "silent-text"], "failed", 3],
+    ["result-required", ["safe-tool", "silent-text", "empty-terminal"], "failed", 3],
+    [undefined, ["silent-text", "text"], "completed", 1],
+    ["result-required", ["silent-text", "text"], "failed", 1],
+    ["optional", ["safe-tool", "empty-terminal", "text"], "completed", 2],
+  ] as const)(
+    "applies the admitted %s reply expectation to NO_REPLY after settled tools (%j)",
+    async (replyExpectation, plans, status, requests) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: [...plans],
+        ...(replyExpectation ? { replyExpectation } : {}),
+      });
+      const result = await runWorkerDescriptor(launch, { terminalEvidence: true });
+      expect(result.status).toBe(status);
+      expect(gateway.inferenceRequests).toHaveLength(requests);
+      if (status === "failed") {
+        const finishing = gateway.liveEventRequests.at(-1)?.event;
+        const error =
+          finishing?.kind === "lifecycle" && finishing.payload.phase === "finishing"
+            ? finishing.payload.error
+            : undefined;
+        expect([MISSING_REPLY_NOTICE_TEXT, MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT]).toContain(error);
+        expect(result).toHaveProperty(
+          "missingAnswer",
+          error === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+            ? "missing-after-side-effects"
+            : "missing",
+        );
+      }
+    },
+  );
+
   it("finalizes worker tool outcomes after an empty model response", async () => {
     const { gateway, launch } = await setup({
       inferencePlans: ["safe-tool", "empty-terminal", "text"],
@@ -48,9 +111,6 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
     });
     expect(gateway.inferenceRequests).toHaveLength(3);
     expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
-    const finalizationPrompt = JSON.stringify(gateway.inferenceRequests[2]?.context.messages);
-    expect(finalizationPrompt).toContain("produce the required result now");
-    expect(finalizationPrompt).toContain("NO_REPLY is not allowed");
     expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
     expect(
       gateway.liveEventRequests.findLast(({ event }) => event.kind === "assistant"),
@@ -63,6 +123,15 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
     });
     await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "failed" });
     expect(gateway.inferenceRequests).toHaveLength(3);
+    expect(gateway.liveEventRequests.at(-1)).toMatchObject({
+      event: { kind: "lifecycle", payload: { phase: "finishing", error: expect.any(String) } },
+    });
+  });
+
+  it("fails visibly when a worker turn ends empty without a follow-up", async () => {
+    const { gateway, launch } = await setup({ inferencePlans: ["empty-terminal"] });
+    await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "failed" });
+    expect(gateway.inferenceRequests).toHaveLength(1);
     expect(gateway.liveEventRequests.at(-1)).toMatchObject({
       event: { kind: "lifecycle", payload: { phase: "finishing", error: expect.any(String) } },
     });

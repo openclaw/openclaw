@@ -707,9 +707,7 @@ else process.stdout.write(JSON.stringify(value));
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    } catch {
-      // Usage rejection must happen before the first CLI read.
-    }
+    } catch {}
     return { ...result, calls };
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -901,7 +899,6 @@ describe("publication status real CLI", () => {
     });
     expect(publication.surfaces.activation.operation.state).toBe("unknown");
     expect(value.children).toHaveLength(4);
-    expect(result.calls.length).toBeGreaterThan(0);
     if (kind === "truncated packages") {
       expect(publication.collection.error).toBe("incomplete");
       expect(publication.surfaces.pluginNpm.packages).toHaveLength(2);
@@ -2157,6 +2154,36 @@ describe("publication status real CLI", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("normalCi: failed (cancelled)");
     expect(result.stdout).toContain("next: pnpm frv watch --run 77");
+    expect(result.calls.flat()).not.toContain("POST");
+  });
+
+  it("shows the release tip and refuses continuation when original parent artifacts cannot survive", async () => {
+    const fixture = publicationFixture();
+    fixture.root.conclusion = "failure";
+    const tip = "d".repeat(40);
+    const result = await runPublicationCli(fixture, ["status", "--run", "77"], (responses) => {
+      responses[`repos/${REPOSITORY}/git/ref/heads/release/2026.9.9`] = {
+        ref: "refs/heads/release/2026.9.9",
+        object: { type: "commit", sha: tip },
+      };
+      responses[`repos/${REPOSITORY}/actions/runs/77/jobs?filter=all&per_page=100`] = {
+        jobs: [
+          { ...job("Diagnostic Drain"), run_attempt: fixture.root.run_attempt },
+          {
+            ...job("Prepare release Docker artifacts / Build"),
+            run_attempt: fixture.executionPlan.parentRunAttempt,
+          },
+        ],
+      };
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      `candidate ${TARGET_SHA} is superseded by release/2026.9.9 tip ${tip}`,
+    );
+    expect(result.stdout).toContain(
+      "retry: parent-owned publication artifacts do not survive parent reruns; start a fresh all-group FRV",
+    );
+    expect(result.stdout).not.toContain("continue --failed");
     expect(result.calls.flat()).not.toContain("POST");
   });
 

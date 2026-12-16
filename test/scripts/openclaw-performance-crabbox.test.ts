@@ -153,7 +153,6 @@ process.exit(code);
   );
   expect(prepareStart).toBeGreaterThan(0);
   expect(systemdStart).toBeGreaterThan(prepareStart);
-  // Execute the real preparation gates; systemd startup is outside this fixture.
   const preparation = scriptSource.slice(prepareStart, systemdStart);
   const result = shell(
     `
@@ -504,7 +503,6 @@ finish
       const bin = join(root, "bin");
       mkdirSync(join(root, ".crabbox/scripts"), { recursive: true });
       mkdirSync(bin);
-      // The fixture supplies its own filesystem root; production requires the raw lease workspace.
       writeFileSync(
         script,
         readFileSync(SCRIPT, "utf8").replace(

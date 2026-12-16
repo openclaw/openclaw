@@ -1,20 +1,26 @@
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { bindTestChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
 import { getAcpSessionManager, testing } from "../../acp/control-plane/manager.js";
 import { disposeAcpSessionManagerInstance } from "../../acp/control-plane/manager.lifecycle.js";
 import {
   registerAcpRuntimeBackend,
   unregisterAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as embeddedAgent from "../../agents/embedded-agent.js";
 import { expectPendingQuestionAnswerClaimable } from "../../agents/harness/gateway-question-claim.test-support.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
+import { createChannelAdmissionAudit } from "../../channels/message-access/admission-evidence.js";
 import {
   listSessionPendingInputs,
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
@@ -38,16 +44,98 @@ import {
   setActivePluginRegistry,
 } from "../../plugin-sdk/plugin-test-runtime.js";
 import { createReplyDispatcher, dispatchInboundMessage } from "../../plugin-sdk/reply-runtime.js";
-import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { createLegacyPluginSdkReplyDispatch } from "../../plugins/legacy-sdk-reply-dispatch.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../../plugins/legacy-sdk-resource-host.js";
+import {
+  withPluginRuntimePluginScope,
+  withPluginRuntimeRegistryScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
+import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import { tryDispatchAcpReplyCore } from "./dispatch-acp.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { claimInboundDedupe, resetInboundDedupe } from "./inbound-dedupe.js";
 import { buildTestCtx } from "./test-ctx.js";
+
+const steerTargets = vi.hoisted(() => new Set<string>());
+const missingSteerTargets = vi.hoisted(() => new Set<string>());
+
+// mock-isolation: `/acp steer --session` resolves its target through a hosted Gateway.
+vi.mock("../../agents/tools/in-process-gateway.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/tools/in-process-gateway.js")>();
+  return {
+    ...actual,
+    bindAgentToolGatewayRequest: (
+      ...args: Parameters<typeof actual.bindAgentToolGatewayRequest>
+    ): ReturnType<typeof actual.bindAgentToolGatewayRequest> => {
+      const call = actual.bindAgentToolGatewayRequest(...args);
+      return (async (request: Parameters<typeof call>[0]) => {
+        const params = asOptionalRecord(request.params);
+        const key = params?.key ?? params?.sessionId ?? params?.label;
+        if (request.method !== "sessions.resolve" || typeof key !== "string") {
+          return await call(request);
+        }
+        if (steerTargets.has(key)) {
+          return { key, agentId: "work" };
+        }
+        return missingSteerTargets.has(key) ? {} : await call(request);
+      }) as typeof call;
+    },
+  };
+});
+
+async function installAcpDispatch(
+  state: OpenClawTestState,
+  backendId: string,
+  denyAutomations = false,
+) {
+  const cfg = withFullRuntimeReplyConfig({
+    agents: {
+      ownership: "explicit" as const,
+      entries: {
+        main: { workspace: state.path("main-workspace") },
+        work: { workspace: state.path("work-workspace") },
+      },
+      defaults: {
+        workspace: state.workspaceDir,
+        skipBootstrap: true,
+        model: { primary: "mock-openai/gpt-5.6-luna" },
+        models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
+      },
+    },
+    acp: { enabled: true, dispatch: { enabled: true }, backend: backendId },
+    plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
+    ...(denyAutomations ? { tools: { deny: ["automations"] } } : {}),
+  });
+  await state.writeConfig(cfg);
+  const registryBuilder = createPluginRegistry({
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    runtime: createPluginRuntimeMock(),
+    activateGlobalSideEffects: false,
+  });
+  const record = createPluginRecord({
+    id: "acpx",
+    origin: "bundled",
+    source: state.path("plugin", "acpx", "index.ts"),
+    status: "loaded",
+  });
+  const api = registryBuilder.createApi(record, { config: cfg });
+  registryBuilder.registry.plugins.push(record);
+  api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
+  setActivePluginRegistry(registryBuilder.registry);
+  initializeGlobalHookRunner(registryBuilder.registry);
+  return { cfg, registryBuilder };
+}
 
 type AcpOwnerScenario = {
   question: "none" | "confirmed";
@@ -324,40 +412,7 @@ it.each(["acp", "ordinary"] as const)("resets the explicit %s target", async (ta
       const acpSessionKey = ordinaryTarget ? "agent:work:acp:unrelated-reset" : sessionKey;
       const commandBody = ordinaryTarget ? "/reset" : "/reset continue";
       const backendId = "synthetic-reset-tail";
-      const cfg = withFullRuntimeReplyConfig({
-        agents: {
-          ownership: "explicit" as const,
-          entries: {
-            main: { workspace: state.path("main-workspace") },
-            work: { workspace: state.path("work-workspace") },
-          },
-          defaults: {
-            workspace: state.workspaceDir,
-            skipBootstrap: true,
-            model: { primary: "mock-openai/gpt-5.6-luna" },
-            models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
-          },
-        },
-        acp: { enabled: true, dispatch: { enabled: true }, backend: backendId },
-        plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
-      });
-      await state.writeConfig(cfg);
-      const registryBuilder = createPluginRegistry({
-        logger: { info() {}, warn() {}, error() {}, debug() {} },
-        runtime: createPluginRuntimeMock(),
-        activateGlobalSideEffects: false,
-      });
-      const record = createPluginRecord({
-        id: "acpx",
-        origin: "bundled",
-        source: state.path("plugin", "acpx", "index.ts"),
-        status: "loaded",
-      });
-      const api = registryBuilder.createApi(record, { config: cfg });
-      registryBuilder.registry.plugins.push(record);
-      api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
-      setActivePluginRegistry(registryBuilder.registry);
-      initializeGlobalHookRunner(registryBuilder.registry);
+      const { cfg, registryBuilder } = await installAcpDispatch(state, backendId);
       let recorder: UserTurnTranscriptRecorder | undefined;
       let initialSessionId: string | undefined;
       let initialLifecycleRevision: string | undefined;
@@ -660,3 +715,354 @@ it.each(["acp", "ordinary"] as const)("resets the explicit %s target", async (ta
     },
   );
 });
+
+type LoopbackOwnerScenario = {
+  owner: "admin" | "write" | "none";
+  effective: "same" | "write" | "admin" | "none";
+  route:
+    | "bound"
+    | "steer"
+    | "steer-other"
+    | "steer-unbound"
+    | "steer-rebound"
+    | "steer-unresolved-token";
+  denyAutomations?: true;
+  expected: "allowed" | "refused" | "not-offered" | "rejected";
+};
+
+const loopbackOwnerScenarios: Array<[string, LoopbackOwnerScenario]> = [
+  [
+    "a bound chat owner",
+    { owner: "admin", effective: "same", route: "bound", expected: "allowed" },
+  ],
+  [
+    "a bound chat owner whose effective authority comes from reply options defaults",
+    { owner: "admin", effective: "none", route: "bound", expected: "allowed" },
+  ],
+  [
+    "a bound chat non-owner",
+    { owner: "write", effective: "same", route: "bound", expected: "refused" },
+  ],
+  [
+    "an owner context beside a different effective authority",
+    { owner: "admin", effective: "write", route: "bound", expected: "refused" },
+  ],
+  [
+    "an owner context beside a distinct authority with equal scopes",
+    { owner: "admin", effective: "admin", route: "bound", expected: "refused" },
+  ],
+  [
+    "an effective owner without an owner context",
+    { owner: "none", effective: "admin", route: "bound", expected: "refused" },
+  ],
+  [
+    "a bound chat without any owner authority",
+    { owner: "none", effective: "none", route: "bound", expected: "refused" },
+  ],
+  [
+    "a same-chat steer owner",
+    { owner: "admin", effective: "same", route: "steer", expected: "allowed" },
+  ],
+  [
+    "a same-chat steer owner whose effective authority comes from reply options defaults",
+    { owner: "admin", effective: "none", route: "steer", expected: "allowed" },
+  ],
+  [
+    "a same-chat steer from a chat without owner status",
+    { owner: "write", effective: "same", route: "steer", expected: "refused" },
+  ],
+  [
+    "a cross-chat steer owner",
+    { owner: "admin", effective: "same", route: "steer-other", expected: "refused" },
+  ],
+  [
+    "a tokenless steer owner redirected from an unbound chat",
+    { owner: "admin", effective: "same", route: "steer-unbound", expected: "refused" },
+  ],
+  [
+    "a tokenless steer owner whose chat was rebound to another session",
+    { owner: "admin", effective: "same", route: "steer-rebound", expected: "rejected" },
+  ],
+  [
+    "a steer owner whose unresolved token falls back to the bound session",
+    { owner: "admin", effective: "same", route: "steer-unresolved-token", expected: "refused" },
+  ],
+  [
+    "a bound chat owner whose policy denies automations",
+    {
+      owner: "admin",
+      effective: "same",
+      route: "bound",
+      denyAutomations: true,
+      expected: "not-offered",
+    },
+  ],
+];
+
+it.each(loopbackOwnerScenarios)(
+  "runs owner-only loopback tools for %s only with verified same-chat authority",
+  async (_name, scenario) => {
+    await withOpenClawTestState(
+      { label: "acp-loopback-owner", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const agentId = "work";
+        const sessionKey = "agent:work:acp:loopback-owner";
+        const otherSessionKey = "agent:work:acp:loopback-other";
+        const backendId = "synthetic-loopback-owner";
+        const { cfg, registryBuilder } = await installAcpDispatch(
+          state,
+          backendId,
+          scenario.denyAutomations,
+        );
+        const schedulerCalls: string[] = [];
+        const audit = createChannelAdmissionAudit({ enabled: true });
+        const gateway = createContext(
+          [
+            [
+              "cron.status",
+              "operator.read",
+              "cron",
+              ({ respond }: GatewayRequestHandlerOptions) => {
+                schedulerCalls.push("cron.status");
+                respond(true, { enabled: true });
+              },
+            ],
+          ],
+          () => cfg,
+        );
+        gateway.resolveGatewayContext = () => gateway;
+        gateway.channelAdmissionAudit = audit;
+        const sdkHost = new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
+        bindLegacyPluginSdkResourceHost(gateway.resolveGatewayContext, sdkHost);
+        const outcomes: Array<{ sessionKey: string; prompt: string; outcome: string }> = [];
+        const details: string[] = [];
+        withPluginRuntimePluginScope({ pluginId: "acpx" }, () =>
+          registerAcpRuntimeBackend({
+            id: backendId,
+            runtime: {
+              ownerAwareSessions: 1,
+              async ensureSession(input) {
+                return {
+                  ...input,
+                  backend: backendId,
+                  runtimeSessionName: `${input.agentId}/${input.sessionKey}`,
+                };
+              },
+              async *runTurn({ handle, host, text: prompt }) {
+                let outcome = "not-offered";
+                const loopback = await host?.openToolLoopback?.({ tools: "openclaw" });
+                if (loopback) {
+                  const client = new Client({ name: "acp-loopback-owner", version: "1" });
+                  try {
+                    await client.connect(
+                      new StreamableHTTPClientTransport(new URL(loopback.url), {
+                        requestInit: { headers: { ...loopback.headers } },
+                      }),
+                    );
+                    const result = await client.callTool({
+                      name: "dispatch_action",
+                      arguments: { id: "automations", args: { action: "status" } },
+                    });
+                    const text = JSON.stringify(result.content);
+                    outcome = text.includes("OpenClaw did not run automations")
+                      ? "refused"
+                      : text.includes("Tool not available")
+                        ? "unavailable"
+                        : result.isError !== true &&
+                            schedulerCalls.length > 0 &&
+                            /enabled\W+(true|yes)/i.test(text)
+                          ? "allowed"
+                          : "failed";
+                    details.push(text.slice(0, 300));
+                  } finally {
+                    await client.close();
+                  }
+                }
+                outcomes.push({ sessionKey: handle.sessionKey, prompt, outcome });
+                yield { type: "text_delta", text: "loopback turn completed" };
+                yield { type: "done" };
+              },
+              async cancel() {},
+              async close() {},
+            },
+          }),
+        );
+        testing.resetAcpSessionManagerForTests();
+        const manager = getAcpSessionManager();
+        const model = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async () => {
+          throw new Error("A bound ACP turn must not enter the embedded model backend");
+        });
+        const conversation = {
+          channel: "webchat",
+          accountId: "default",
+          conversationId: "loopback-room",
+        };
+        const binding: SessionBindingRecord = {
+          bindingId: "loopback-owner-route",
+          targetSessionKey: sessionKey,
+          targetKind: "session",
+          status: "active",
+          boundAt: 1,
+          conversation,
+        };
+        let current: SessionBindingRecord | null =
+          scenario.route === "steer-unbound" ? null : binding;
+        const adapter: SessionBindingAdapter = {
+          channel: "webchat",
+          accountId: "default",
+          listBySession: (key) => (current?.targetSessionKey === key ? [current] : []),
+          inspectByConversation: () => current,
+          resolveByConversation: () => current,
+          resolveByConversationAsync: async () => current,
+          touchAsync: async () => {},
+        };
+        registerSessionBindingAdapter(adapter);
+        try {
+          steerTargets.add(otherSessionKey);
+          missingSteerTargets.add("loopback-missing");
+          for (const key of [sessionKey, otherSessionKey]) {
+            await manager.initializeSession({
+              cfg,
+              sessionKey: key,
+              agentId,
+              agent: "fixture",
+              mode: "persistent",
+            });
+          }
+          const { route } = inspectRuntimeConversationBindingRoute({
+            route: {
+              agentId: "main",
+              channel: "webchat",
+              accountId: "default",
+              sessionKey: "agent:main:source",
+              mainSessionKey: "agent:main:main",
+              lastRoutePolicy: "session",
+              matchedBy: "default",
+            },
+            inspection: await getSessionBindingService().inspectByConversationAsync(conversation),
+          });
+          if (scenario.route === "steer-rebound") {
+            current = {
+              ...binding,
+              bindingId: "loopback-rebound-route",
+              boundAt: 2,
+              targetSessionKey: otherSessionKey,
+            };
+          }
+          const steer =
+            scenario.route === "steer-other"
+              ? `/acp steer --session ${otherSessionKey} check automations`
+              : scenario.route === "steer-unresolved-token"
+                ? "/acp steer --session loopback-missing check automations"
+                : scenario.route === "bound"
+                  ? undefined
+                  : "/acp steer check automations";
+          const ctx = buildChannelInboundEventContext({
+            channel: "webchat",
+            accountId: "default",
+            messageId: `loopback-owner-${scenario.route}-${scenario.owner}-${scenario.effective}`,
+            from: "synthetic-user",
+            sender: { id: "synthetic-user" },
+            conversation: { kind: "direct", id: conversation.conversationId },
+            route: { ...route, routeSessionKey: route.sessionKey },
+            reply: { to: conversation.conversationId },
+            message: { rawBody: steer ?? "check automations" },
+            access: { commands: { authorized: true } },
+            command: steer
+              ? { kind: "text-slash", name: "acp", body: steer, authorized: true }
+              : undefined,
+          });
+          if (scenario.route === "steer-unbound") {
+            Object.assign(ctx, { CommandTargetSessionKey: sessionKey });
+          }
+          bindTestChannelParticipantAdmissionEvidence({
+            audit,
+            context: ctx,
+            channelId: "webchat",
+            accountId: "default",
+            participantId: "synthetic-user",
+            gateway,
+          });
+          const admin = createTestOperatorAuthority({
+            profileId: "operator",
+            scopes: ["operator.admin"],
+          });
+          const write = createTestOperatorAuthority({
+            profileId: "operator",
+            scopes: ["operator.write"],
+          });
+          const ownerAuthority =
+            scenario.owner === "admin" ? admin : scenario.owner === "write" ? write : undefined;
+          if (ownerAuthority) {
+            bindCommandOwnerAuthority(ctx, {
+              operatorAuthority: ownerAuthority,
+              isCurrent: () => true,
+            });
+          }
+          const effectiveAuthority =
+            scenario.effective === "same"
+              ? ownerAuthority
+              : scenario.effective === "write"
+                ? write
+                : scenario.effective === "admin"
+                  ? createTestOperatorAuthority({
+                      profileId: "operator",
+                      scopes: ["operator.admin"],
+                    })
+                  : undefined;
+          const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+          let rejection: unknown;
+          try {
+            await withPluginRuntimeRegistryScope(registryBuilder.registry, () =>
+              dispatchInboundMessage({
+                ctx,
+                cfg,
+                dispatcher,
+                replyOptions: effectiveAuthority
+                  ? { operatorAuthority: effectiveAuthority }
+                  : undefined,
+              }),
+            );
+          } catch (error) {
+            rejection = error;
+          } finally {
+            dispatcher.markComplete();
+            await dispatcher.waitForIdle();
+          }
+          if (scenario.expected === "rejected") {
+            expect(rejection).toMatchObject({ code: "SESSION_WORK_START_CHANGED" });
+            expect(outcomes).toEqual([]);
+            return;
+          }
+          expect(rejection).toBeUndefined();
+          expect({ outcomes, details }).toEqual({
+            outcomes: [
+              {
+                sessionKey: scenario.route === "steer-other" ? otherSessionKey : sessionKey,
+                prompt:
+                  scenario.route === "bound"
+                    ? expect.stringContaining("check automations")
+                    : "check automations",
+                outcome: scenario.expected,
+              },
+            ],
+            details: expect.any(Array),
+          });
+          expect(model).not.toHaveBeenCalled();
+        } finally {
+          steerTargets.clear();
+          missingSteerTargets.clear();
+          await disposeAcpSessionManagerInstance(manager, "test-complete");
+          testing.resetAcpSessionManagerForTests();
+          unregisterAcpRuntimeBackend(backendId);
+          unregisterSessionBindingAdapter({ channel: "webchat", accountId: "default", adapter });
+          await disposePluginRegistryInstances(registryBuilder.registry);
+          await sdkHost.close();
+          resetPluginRuntimeStateForTest();
+          resetInboundDedupe();
+          model.mockRestore();
+        }
+      },
+    );
+  },
+);
