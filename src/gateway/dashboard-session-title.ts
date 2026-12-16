@@ -56,7 +56,7 @@ const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT = [
   "Generate a concise session title that identifies the subject and intended outcome so the user can recognize this chat weeks later.",
   "Aim for 2–4 words (about 24 characters), preferably under 40. Use up to 60 characters when needed to preserve meaning. Never cut a word short.",
-  "Keep distinguishing details such as the affected platform, exact feature name, or both sides of a comparison. For reviews, identify what is being reviewed and why.",
+  "Name the affected platform or feature, not the working one. Only use “vs” when the goal is a comparison; then keep both names. For reviews, name the specific concern rather than the review process.",
   "Drop greetings, generic verbs, tool choices, formatting requests and workflow steps unless they are the topic. Do not imply the work is done.",
   "Use only supplied details. Do not open links or guess their contents. If the subject is unclear, use the known action and any relevant identifier.",
   "Use sentence case in the user's language, not the language of quoted material. Preserve proper names. No emoji, trailing punctuation or labels. Return only the title.",
