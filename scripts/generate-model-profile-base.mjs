@@ -18,6 +18,13 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {import("./generate-model-profile-base.mjs").ProfileSource} ProfileSource */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
+
+const museDefault = /** @type {const} */ ({
+  provider: "meta",
+  runtime: "muse",
+  defaultThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+});
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
 // default or expose a new built-in profile.
@@ -28,8 +35,16 @@ const profileSources = /** @type {const} */ ([
     "extensions/azure-speech/model-profiles/speech.yml",
     { provider: "azure-speech", task: "speech-synthesis" },
   ],
-  ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
-  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
+  [
+    "GOOGLE_GEMINI_3_5_FLASH",
+    "extensions/google/model-profiles/gemini-3-5-flash.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
+  [
+    "GOOGLE_GEMINI_4_ARGON",
+    "extensions/google/model-profiles/gemini-4-argon.yml",
+    { provider: "google", defaultThinkingLevels: ["medium"] },
+  ],
   [
     "GOOGLE_BATCH_TRANSCRIPTION",
     "extensions/google/model-profiles/batch-transcription.yml",
@@ -156,7 +171,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/microsoft/model-profiles/speech.yml",
     { provider: "microsoft", task: "speech-synthesis" },
   ],
-  ["MINIMAX_M3", "extensions/minimax/model-profiles/m3.yml"],
+  [
+    "MINIMAX_M3",
+    "extensions/minimax/model-profiles/m3.yml",
+    { provider: "minimax", defaultThinkingLevels: ["adaptive"] },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",
@@ -189,7 +208,11 @@ const profileSources = /** @type {const} */ ([
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
     "extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml",
   ],
-  ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
+  [
+    "VLLM_NEMOTRON_3_SUPER",
+    "extensions/vllm/model-profiles/nemotron-3-super.yml",
+    { provider: "vllm", defaultThinkingLevels: ["off", "low"] },
+  ],
   [
     "XAI_REALTIME_CONVERSATION",
     "extensions/xai/model-profiles/realtime-conversation.yml",
@@ -210,7 +233,15 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
-  ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
+  [
+    "QWEN_TOKEN_PLAN_THINKING_ONLY",
+    "extensions/qwen/model-profiles/token-plan-thinking-only.yml",
+    {
+      provider: "qwen-token-plan",
+      classId: "openclaw:qwen-token-plan-thinking-only",
+      defaultThinkingLevels: ["low"],
+    },
+  ],
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
@@ -219,8 +250,8 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_GLM_5", "extensions/qwen/model-profiles/token-plan-glm-5.yml"],
   ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
-  ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
-  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml"],
+  ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml", museDefault],
+  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
@@ -377,21 +408,22 @@ function projectAudioDefaults(association, behavior) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
- * @param {AudioDefaultsAssociation | ChatFallbackAssociation} association
+ * @param {AudioDefaultsAssociation | ChatFallbackAssociation | ChatDefaultAssociation} association
  */
 function resolvePluginLeaf(profile, prepared, association) {
   const { provider, classId } = association;
   const task = "task" in association ? association.task : "chat";
+  const runtime = ("runtime" in association && association.runtime) || "embedded";
   const kind = task === "chat" ? "profile fallback" : "audio profile";
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
   const validClass =
     classId === undefined
-      ? task === "speech-synthesis"
+      ? task === "speech-synthesis" || "defaultThinkingLevels" in association
       : classId.length > 0 && classId === classId.trim();
   const classScope = classId === undefined ? {} : { classes: [classId] };
   const applicability = {
     providers: [provider],
-    runtimes: ["embedded"],
+    runtimes: [runtime],
     tasks: [task],
     ...classScope,
   };
@@ -400,7 +432,7 @@ function resolvePluginLeaf(profile, prepared, association) {
   }
   const resolved = resolveAgentProfileV2(
     prepared,
-    { providerId: provider, runtime: "embedded", task, ...classScope },
+    { providerId: provider, runtime, task, ...classScope },
     { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
   );
   if (
@@ -577,28 +609,35 @@ export async function generateModelProfileModules(sources = profileSources) {
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
-      const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
-      if (outputs.has(target)) {
-        throw new Error(`Duplicate model profile output ${target} from ${source}`);
-      }
       const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
-      const { suffix, value } = audio
-        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
-        : chatFallback(resolved, manifestDefault.fallback);
-      outputs.set(
-        target,
-        await formatDefaultTable(
+      if ("defaultThinkingLevels" in manifestDefault) {
+        const { value } = chatFallback(resolved, "defaultThinkingLevel");
+        if (!manifestDefault.defaultThinkingLevels.some((level) => level === value)) {
+          throw new Error(`Unsupported default thinking level for ${resolved.profileId}: ${value}`);
+        }
+      } else {
+        const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
+        if (outputs.has(target)) {
+          throw new Error(`Duplicate model profile output ${target} from ${source}`);
+        }
+        const { suffix, value } = audio
+          ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
+          : chatFallback(resolved, manifestDefault.fallback);
+        outputs.set(
           target,
-          [
-            header,
-            `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
-            "",
-          ].join("\n"),
-        ),
-      );
-      // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
-      if (audio) {
-        continue;
+          await formatDefaultTable(
+            target,
+            [
+              header,
+              `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
+              "",
+            ].join("\n"),
+          ),
+        );
+        // Audio consumers use only the scalar table. Chat fallbacks also need the host profile.
+        if (audio) {
+          continue;
+        }
       }
     }
     if (outputs.has(hostTarget)) {
