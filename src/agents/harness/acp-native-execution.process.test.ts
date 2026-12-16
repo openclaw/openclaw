@@ -397,6 +397,8 @@ it.each(
           defaults: { modelProfile: "openclaw/gpt-5" },
           entries: { main: { modelProfile: automatic ? "auto" : undefined } },
         },
+        // Vibe is opt-in. Exercise the same Models setting as an enabled installation.
+        plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
         tools: { profile: "full" },
       },
       {},
