@@ -214,11 +214,6 @@
   color: color-mix(in oklab, var(--text) 80%, transparent);
 }
 
-.chat-tool-row__subagent-state {
-  flex: none;
-  color: var(--chat-tool-secondary-color);
-}
-
 .chat-tool-failure,
 .chat-activity-group__review-status[data-outcome="denied"] {
   color: var(--muted);
