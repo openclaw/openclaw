@@ -111,7 +111,7 @@ it(
                   shouldRetry: (error) =>
                     isGatewayProtocolResponseError(error) &&
                     error.code === "UNAVAILABLE" &&
-                    error.retryable === true &&
+                    error.retryable &&
                     error.retryAfterMs !== undefined &&
                     Number.isSafeInteger(error.retryAfterMs) &&
                     error.retryAfterMs > 0 &&
