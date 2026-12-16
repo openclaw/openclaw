@@ -607,6 +607,24 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledTimes(3);
   });
 
+  it("continues past a new chat only after it nests under a collapsed project", async () => {
+    const { sidebar, list, visible, children, describeWorker } = await mountPagedSidebar();
+    const pending = createDeferred<{ session: typeof worker }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    const older = { key: "agent:main:older", kind: "direct" as const };
+    list.mockResolvedValueOnce(page([child], 1)).mockResolvedValue(page([older]));
+    const loading = sidebar.loadMoreSidebarSessions();
+    try {
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve({ session: worker });
+    }
+    await loading;
+    expect(children()).toContain(child.key);
+    expect(visible()).toContain(older.key);
+  });
+
   it("keeps an older chat visible through pages of scheduled jobs", async () => {
     const { sidebar, list, visible } = await mountPagedSidebar();
     const older = { key: "agent:main:older", kind: "direct" as const, createdVia: "cron" as const };

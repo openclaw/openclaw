@@ -256,20 +256,19 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
 }
 
 export function renderSessionListFrame(host: () => SidebarSessionListHost, body: JSX.Element) {
+  const home = createMemo(() =>
+    host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
+  );
+  const loadKeys = createMemo(() => {
+    const homeValue = home();
+    return homeValue
+      ? host().projectHomeSession(homeValue, host().expandedAgentId()).childLoadParentKeys
+      : [];
+  });
   const homeLoadKeys = createMemo(() => {
-    const owner = host();
-    if (
-      owner.sidebarAgentsMode === "roster" ||
-      !owner.sessionData.childSessionErrorsByParent.size
-    ) {
-      return [];
-    }
-    const home = owner.mainSessionRow();
-    if (!home) {
-      return [];
-    }
-    const keys = owner.projectHomeSession(home, owner.expandedAgentId()).childLoadParentKeys;
-    return keys?.length ? keys : [home.key];
+    const loadKeysValue = loadKeys();
+    const homeValue = home();
+    return loadKeysValue?.length ? loadKeysValue : homeValue ? [homeValue.key] : [];
   });
   return (
     <section

@@ -43,7 +43,8 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   const showCron = host.sessionsShowCron;
   const initial = host.getSessionNavigationState();
   let rows = host.selectedAgentSessionRows(initial);
-  const previousKeys = new Set(rows.map((row) => row.key));
+  const visibleTree = () => host.sessionProjection.visibleTree(rows, host);
+  const previousKeys = new Set(visibleTree().map((row) => row.key));
   const previousGroups = new Map(
     host.zonedVisibleSections(rows).sections.map((group) => [group.id, group]),
   );
@@ -79,7 +80,7 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
         break;
       }
     }
-    if (!more || rows.some((row) => !previousKeys.has(row.key))) {
+    if (!more || visibleTree().some((row) => !previousKeys.has(row.key))) {
       break;
     }
   }
@@ -282,6 +283,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       } else {
         await sessions.refreshList({ ...scope, append: true });
       }
+      const canScan = () =>
+        (snapshot.pagination ?? snapshot.result)?.hasMore === true &&
+        [...deferred].every((key) => placed.has(key));
+      if (pendingLineage.size && canScan()) {
+        await queue;
+      }
       if (
         owner.sidebarContinuation !== entry ||
         observation !== active ||
@@ -291,10 +298,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       ) {
         return undefined;
       }
-      return (
-        (snapshot.pagination ?? snapshot.result)?.hasMore === true &&
-        [...deferred].every((key) => placed.has(key))
-      );
+      return canScan();
     },
     dispose() {
       if (owner.sidebarContinuation === entry) {
