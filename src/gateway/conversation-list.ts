@@ -1,5 +1,9 @@
-import type { ConversationListResult } from "../../packages/gateway-protocol/src/schema/agent.js";
+import type {
+  ConversationListParams,
+  ConversationListResult,
+} from "../../packages/gateway-protocol/src/schema/agent.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
+import type { ChannelDirectoryAdapter } from "../channels/plugins/types.adapters.js";
 import type { ChannelDirectoryEntry } from "../channels/plugins/types.core.js";
 import {
   buildConversationIdentity,
@@ -24,16 +28,98 @@ import {
 
 const log = createSubsystemLogger("gateway/conversations");
 
+type ThreadListing = Awaited<
+  ReturnType<NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>>
+>;
+
+function projectThreadPage(
+  rows: readonly ConversationRecord[],
+  listing: ThreadListing,
+  limit: number,
+  pageToken?: string,
+): ConversationListResult {
+  const byTarget = new Map<string, ConversationListResult["conversations"][number]>();
+  for (const row of rows) {
+    const entry = listing.resolve(row);
+    if (!entry) {
+      continue;
+    }
+    const previous = byTarget.get(entry.target);
+    if (previous && previous.lastSeenAt >= row.lastSeenAt) {
+      continue;
+    }
+    byTarget.set(entry.target, {
+      conversationRef: row.conversationRef,
+      channel: row.channel,
+      accountId: row.accountId,
+      kind: row.kind,
+      target: entry.target,
+      threadId: entry.threadId,
+      label: entry.name ?? row.label,
+      firstSeenAt: row.firstSeenAt,
+      lastSeenAt: row.lastSeenAt,
+      thread: {
+        source: entry.source ?? (row.observedFromSession ? "session" : "registry"),
+        observedAt: entry.observedAt ?? (row.observedFromSession ? row.lastSeenAt : undefined),
+        closed: entry.closed,
+        hidden: entry.hidden,
+      },
+    });
+  }
+  const sorted = [...byTarget.values()].toSorted((a, b) =>
+    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+  );
+  const start = pageToken ? sorted.findIndex((row) => row.conversationRef === pageToken) + 1 : 0;
+  if (pageToken && start === 0) {
+    throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
+  }
+  const conversations = sorted.slice(start, start + limit);
+  const hasMore = start + limit < sorted.length;
+  return {
+    conversations,
+    threads: {
+      parent: listing.parent,
+      partial: true,
+      hasMore,
+      ...(hasMore ? { nextPageToken: conversations.at(-1)?.conversationRef } : {}),
+    },
+  };
+}
+
 export async function runGatewayConversationList(params: {
   config: OpenClawConfig;
   readCurrentConfig?: () => OpenClawConfig;
   agentId: string;
   channel?: string;
   query?: string;
+  threads?: ConversationListParams["threads"];
+  operatorId?: string;
+  assertMutationCurrent?: () => void;
   limit: number;
 }): Promise<ConversationListResult> {
-  const scope = await prepareConversationRegistryScope(params);
   const query = params.query?.trim() || undefined;
+  const threads = params.threads;
+  if (
+    threads &&
+    (!params.channel || query || !threads.accountId.trim() || !threads.parent.trim())
+  ) {
+    throw new Error(
+      "Thread listings require a channel, account and parent. Omit the search query.",
+    );
+  }
+  const scope = await prepareConversationRegistryScope(params);
+  let listing: ThreadListing | undefined;
+  const assertScopeCurrent = () => {
+    if (params.readCurrentConfig && params.readCurrentConfig() !== params.config) {
+      throw new Error(
+        "The thread directory changed during discovery. Retry with the current account.",
+      );
+    }
+  };
+  const assertMutationCurrent = () => {
+    assertScopeCurrent();
+    params.assertMutationCurrent?.();
+  };
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
   const discoveredConversationRefs = new Set<string>();
@@ -48,6 +134,9 @@ export async function runGatewayConversationList(params: {
       for (const accountId of new Set(
         plugin.config.listAccountIds(params.config).filter(Boolean),
       )) {
+        if (threads && threads.accountId !== accountId) {
+          continue;
+        }
         const account = await resolveChannelAccount({ plugin, cfg: params.config, accountId });
         if (plugin.config.isEnabled?.(account, params.config) === false) {
           continue;
@@ -66,6 +155,18 @@ export async function runGatewayConversationList(params: {
           runtime: defaultRuntime,
         };
         const directory = plugin.directory;
+        if (threads) {
+          listing = await directory.prepareThreadListing?.({
+            cfg: params.config,
+            accountId,
+            agentId: params.agentId,
+            parent: threads.parent,
+          });
+          assertScopeCurrent();
+          if (!listing) {
+            throw new Error("This channel does not support listing known threads.");
+          }
+        }
         const listPeersLive = directory?.listPeersLive;
         const listGroupsLive = directory?.listGroupsLive;
         const listLiveDirectoryEntries = async (
@@ -84,24 +185,23 @@ export async function runGatewayConversationList(params: {
             return [];
           }
         };
-        const [configuredPeers, livePeers, configuredGroups, liveGroups] = await Promise.all([
-          directory?.listPeers?.(input) ?? [],
-          listPeersLive ? listLiveDirectoryEntries("peers", () => listPeersLive(input)) : [],
-          directory?.listGroups?.(input) ?? [],
-          listGroupsLive ? listLiveDirectoryEntries("groups", () => listGroupsLive(input)) : [],
-        ]);
+        const discovered =
+          listing?.entries ??
+          (
+            await Promise.all([
+              directory?.listPeers?.(input) ?? [],
+              listPeersLive ? listLiveDirectoryEntries("peers", () => listPeersLive(input)) : [],
+              directory?.listGroups?.(input) ?? [],
+              listGroupsLive ? listLiveDirectoryEntries("groups", () => listGroupsLive(input)) : [],
+            ])
+          ).flat();
         const entries = new Map<string, ChannelDirectoryEntry>();
-        for (const entry of [
-          ...configuredPeers,
-          ...livePeers,
-          ...configuredGroups,
-          ...liveGroups,
-        ]) {
+        for (const entry of discovered) {
           entries.set(`${entry.kind}\u0000${entry.id.trim()}`, entry);
         }
         for (const entry of entries.values()) {
           const target = entry.id.trim();
-          if (!target) {
+          if (!target || (listing && !listing.resolve({ target }))) {
             continue;
           }
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
@@ -135,12 +235,19 @@ export async function runGatewayConversationList(params: {
               : { nativeChannelId: route.peer.id }),
             ...(display ? { label: display } : {}),
           });
-          if (identity) {
+          if (
+            identity &&
+            (!listing ||
+              listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId }))
+          ) {
             identities.set(identity.conversationRef, identity);
           }
         }
       }
       const discoveredIdentities = [...identities.values()];
+      if (threads) {
+        assertScopeCurrent();
+      }
       const routeConfig = params.readCurrentConfig?.() ?? params.config;
       const prepared = await prepareConversationRouteEligibilitiesForAgent({
         config: routeConfig,
@@ -159,6 +266,7 @@ export async function runGatewayConversationList(params: {
           discoveredIdentities,
           Date.now(),
           (candidates) => {
+            params.assertMutationCurrent?.();
             if ((params.readCurrentConfig?.() ?? params.config) !== routeConfig) {
               return candidates.map(() => false);
             }
@@ -171,7 +279,7 @@ export async function runGatewayConversationList(params: {
             }
             return eligibility.map((value) => value === "eligible");
           },
-          { channel: discoveryChannel },
+          { query: { channel: discoveryChannel }, preserveExisting: Boolean(threads) },
         );
       } finally {
         prepared.dispose();
@@ -180,6 +288,9 @@ export async function runGatewayConversationList(params: {
         discoveredConversationRefs.add(identity.conversationRef);
       }
     }
+  }
+  if (threads && !listing) {
+    throw new Error("Select a configured and enabled account with a thread directory.");
   }
   const conversations =
     registeredConversations ??
@@ -193,14 +304,22 @@ export async function runGatewayConversationList(params: {
     normalizedQuery.startsWith("@") && normalizedQuery.length > 1
       ? normalizedQuery.slice(1).normalize("NFC")
       : normalizedQuery.normalize("NFC");
-  const candidates = conversations.filter(
-    (entry) =>
+  const candidates = conversations.filter((entry) => {
+    if (threads) {
+      return (
+        entry.channel === discoveryChannel &&
+        entry.accountId === threads.accountId &&
+        Boolean(listing?.resolve(entry))
+      );
+    }
+    return (
       !query ||
       discoveredConversationRefs.has(entry.conversationRef) ||
       [entry.conversationRef, entry.target, entry.label].some((value) =>
         value?.toLowerCase().normalize("NFC").includes(searchQuery),
-      ),
-  );
+      )
+    );
+  });
   const eligibility = await resolveConversationRouteEligibilitiesForAgent({
     config: currentConfig,
     agentId: params.agentId,
@@ -209,9 +328,27 @@ export async function runGatewayConversationList(params: {
   if (eligibility.includes("unavailable")) {
     throw new Error("Conversation route ownership is temporarily unavailable");
   }
-  const selected = candidates
-    .filter((_, index) => eligibility[index] === "eligible")
-    .slice(0, params.limit);
+  const eligible = candidates.filter((_, index) => eligibility[index] === "eligible");
+  if (threads && listing) {
+    assertScopeCurrent();
+    const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
+    const visible = new Set(eligible.map((row) => row.conversationRef));
+    if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
+      await listing.onRegistered?.(assertMutationCurrent);
+    }
+    if (threads.notice && params.operatorId && listing.notice && result.threads) {
+      const notice = await listing.notice({
+        operatorId: params.operatorId,
+        acknowledge: threads.notice === "acknowledge",
+        assertCurrent: assertMutationCurrent,
+      });
+      if (notice) {
+        result.threads.notice = notice;
+      }
+    }
+    return result;
+  }
+  const selected = eligible.slice(0, params.limit);
   return {
     conversations: selected.map((conversation) => {
       const row: Omit<

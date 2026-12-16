@@ -281,6 +281,9 @@ openclaw message poll --channel msteams \
 ### Threads
 
 Telegram supports topic creation and replies in forum groups and private chats with topics enabled.
+To [find known topics](/channels/telegram/threads-and-sessions#find-a-topic), run
+`openclaw message thread list --channel telegram --account work --target=-1001`.
+Use `--page-token` to continue a listing. Discord keeps its `--guild-id` and archive filters.
 Create a topic with the parent chat ID. Use the returned topic ID in the reply target.
 For example, if Telegram returns topic ID `23`, run the second command as shown.
 
@@ -304,6 +307,8 @@ For General, edits can change the name only. Channel inbox topics support replie
 Use `thread close` and `thread reopen` with a forum topic address. For General,
 `thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
 on the selected account first.
+
+For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. This removes every message in the Telegram topic.
 
 A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
 

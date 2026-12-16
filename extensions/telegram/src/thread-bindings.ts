@@ -22,6 +22,7 @@ import { loadTelegramSendModule } from "./send-runtime.js";
 import {
   loadBindingsFromStore,
   persistBindingMutation,
+  removeStoredTelegramBinding,
   updateStoredBindingSync,
 } from "./thread-bindings-persistence.js";
 import { reconcileTelegramAcpBindingsOnStartup } from "./thread-bindings-reconcile.js";
@@ -520,6 +521,20 @@ async function initializeThreadBindingManager(
 
   getThreadBindingsState().managersByAccountId.set(accountId, manager);
   return manager;
+}
+
+export async function unbindDeletedTelegramTopic(accountId: string, conversationId: string) {
+  const active = await queueBindingWork(accountId, async () => {
+    const manager = getTelegramThreadBindingManager(accountId);
+    if (!manager?.getByConversationId(conversationId)) {
+      await removeStoredTelegramBinding(getTelegramRuntime(), accountId, conversationId);
+      return null;
+    }
+    return manager;
+  });
+  await active?.unbindConversation({
+    conversationId, reason: "topic-deleted", sendFarewell: false, throwOnPersistError: true,
+  });
 }
 
 export function getTelegramThreadBindingManager(

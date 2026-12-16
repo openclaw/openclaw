@@ -9,9 +9,10 @@ import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import { getOptionalTelegramRuntime } from "./runtime.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
-function resolveTelegramDirectoryConfig(
+export function resolveTelegramDirectoryConfig(
   cfg: OpenClawConfig,
   accountId?: string | null,
 ): TelegramAccountConfig {
@@ -21,7 +22,7 @@ function resolveTelegramDirectoryConfig(
   return mergeTelegramAccountConfig(cfg, resolvedAccountId);
 }
 
-function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
+export function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
   const settings = (chatId.startsWith("-") ? config.groups : config.direct)?.[chatId];
   if (settings?.enabled === false) {
     return [];
@@ -34,6 +35,18 @@ function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
       ? [id]
       : [];
   });
+}
+
+async function excludeDeleted(params: DirectoryConfigParams, chatId: string, ids: number[]) {
+  if (!ids.length || !getOptionalTelegramRuntime()) {
+    return ids;
+  }
+  const { readDeletedTelegramTopics } = await import("./topic-discovery-state.js");
+  const accountId = params.accountId?.trim()
+    ? normalizeAccountId(params.accountId)
+    : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
+  const deleted = await readDeletedTelegramTopics(accountId, chatId);
+  return ids.filter((id) => !deleted.has(id));
 }
 
 function topicQuery(params: DirectoryConfigParams) {
@@ -71,7 +84,8 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
   if (!chatId || chatId.startsWith("-")) {
     return listPeers(params);
   }
-  return configuredTopicIds(resolveTelegramDirectoryConfig(params.cfg, params.accountId), chatId)
+  const ids = configuredTopicIds(resolveTelegramDirectoryConfig(params.cfg, params.accountId), chatId);
+  return (await excludeDeleted(params,chatId,ids))
     .slice(0, params.limit ?? undefined)
     .map((id) => ({
       kind: "user" as const,
@@ -97,6 +111,20 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!ids.length) {
     return [];
   }
+  const scope = await resolveTelegramGroupThreadKind(params, chatId);
+  if (!scope) {
+    return [];
+  }
+  return (scope === "forum" ? await excludeDeleted(params,chatId,ids) : ids)
+    .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
+    .slice(0, params.limit ?? undefined)
+    .map((id) => ({ kind: "group" as const, id }));
+}
+
+export async function resolveTelegramGroupThreadKind(
+  params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
+  chatId: string,
+) {
   const { withTelegramApiContext } = await import("./send-context.js");
   const chat = await withTelegramApiContext(
     { cfg: params.cfg, accountId: params.accountId ?? undefined },
@@ -107,11 +135,7 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
     chat.type !== "supergroup" ||
     (!chat.is_direct_messages && !chat.is_forum)
   ) {
-    return [];
+    return undefined;
   }
-  const scope = chat.is_direct_messages ? "direct-messages" : "forum";
-  return ids
-    .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
-    .slice(0, params.limit ?? undefined)
-    .map((id) => ({ kind: "group" as const, id }));
+  return chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const);
 }

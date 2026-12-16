@@ -92,6 +92,29 @@ describe("registerMessageThreadCommands", () => {
     },
   );
 
+  it("lists a single parent's known threads with a page token", async () => {
+    await createMessageCliProgram("topic-chat").parseAsync(
+      [
+        "message",
+        "thread",
+        "list",
+        "--channel",
+        "topic-chat",
+        "--target",
+        "room-1",
+        "--page-token",
+        "opaque",
+      ],
+      { from: "user" },
+    );
+    expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
+      action: "thread-list",
+      channel: "topic-chat",
+      target: "room-1",
+      pageToken: "opaque",
+    });
+  });
+
   it("passes explicit icon removal and a rename to topic editing", async () => {
     await createMessageCliProgram("topic-chat").parseAsync(
       [

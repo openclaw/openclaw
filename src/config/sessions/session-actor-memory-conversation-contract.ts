@@ -5,7 +5,11 @@ import type {
   ConversationDeliveryTransition,
 } from "./conversation-delivery-store.types.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
-import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
+import type {
+  ConversationReadQuery,
+  ConversationRecord,
+  ConversationRegistration,
+} from "./conversation-registry.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
 
 export type SessionActorMemoryConversationLink = {
@@ -48,11 +52,7 @@ export type SessionActorMemoryConversationReads = {
 };
 export type SessionActorMemoryConversationWrites = {
   "session.conversation.register": {
-    input: {
-      identities: readonly ConversationIdentity[];
-      discoveredAt: number;
-      query?: ConversationReadQuery;
-    };
+    input: ConversationRegistration;
     output: ConversationRecord[] | undefined;
   };
   "session.conversation.delivery.begin": {

@@ -1,6 +1,8 @@
+import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeTelegramLookupTarget,
   parseTelegramTarget,
+  resolveTelegramChatType,
   type TelegramTarget,
 } from "./targets.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
@@ -46,37 +48,30 @@ export function parseTelegramTopicConversation(params: {
     .replace(/:(direct-topic|topic):/i, (_match, marker: string) => `:${marker.toLowerCase()}:`);
   const target = parseTelegramTarget(conversationId);
   let chatId = normalizeTelegramLookupTarget(target.chatId);
-  let thread: TelegramThreadSpec | null =
-    target.directMessagesTopicId != null
-      ? { id: target.directMessagesTopicId, scope: "direct-messages" }
-      : target.messageThreadId == null
-        ? null
-        : { id: target.messageThreadId, scope: "forum" };
-  if (!chatId || !thread) {
+  let thread = resolveTelegramTargetThread(target);
+  if (!chatId || thread.scope === "none") {
     const parent = params.parentConversationId?.trim();
     if (!/^\d+$/.test(conversationId) || !parent || parent === conversationId) {
       return null;
     }
     chatId = parent;
-    thread = { id: Number(conversationId), scope: "forum" };
+    thread = resolveTelegramTargetThread({ chatId }, conversationId);
   }
   const canonicalConversationId = serializeTelegramTopicConversation({ chatId, thread });
   return canonicalConversationId ? { chatId, thread, canonicalConversationId } : null;
 }
 
 export function resolveTelegramTargetThread(
-  target: Pick<TelegramTarget, "messageThreadId" | "directMessagesTopicId">,
+  target: Pick<TelegramTarget, "chatId" | "messageThreadId" | "directMessagesTopicId">,
   fallbackThreadId?: string | number | null,
 ): TelegramThreadSpec {
   if (target.directMessagesTopicId != null) {
     return { id: target.directMessagesTopicId, scope: "direct-messages" };
   }
-  const forumThreadId = target.messageThreadId ?? fallbackThreadId;
-  if (forumThreadId == null) {
-    return { scope: "none" };
-  }
-  const id = Number(forumThreadId);
-  return Number.isFinite(id) ? { id, scope: "forum" } : { scope: "none" };
+  const id = target.messageThreadId ?? parseStrictNonNegativeInteger(fallbackThreadId);
+  return id === undefined
+    ? { scope: "none" }
+    : { id, scope: resolveTelegramChatType(target.chatId) === "direct" ? "dm" : "forum" };
 }
 
 export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {

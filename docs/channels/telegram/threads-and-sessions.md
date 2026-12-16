@@ -10,6 +10,23 @@ sidebarTitle: "Threads and sessions"
 
 How forum topics map to sessions, agents, and ACP bindings.
 
+## Find a topic
+
+Use the account that owns the chat. Pass the numeric group or private chat ID without a topic suffix.
+
+```bash
+openclaw message thread list --channel telegram --account work --target=-1001 --limit 20
+openclaw message thread list --channel telegram --account work --target=456 --json
+```
+
+The Gateway checks the selected account and agent before returning a page. It combines explicit configuration, active bindings, saved conversations and topics the bot has observed. It can include a topic with no title. Use the returned target to reply.
+
+Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there or add its ID under the chat's `topics` configuration. The terminal shows a reminder once per operator, account and chat. No reminder goes to Telegram.
+
+The JSON response always includes `payload.partial: true`. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
+
+The agent's `thread-list` action only describes its current authenticated topic. Cross-topic listings require operator access to `conversations.list`.
+
 ## Find configured topics
 
 List the topic IDs configured for one Telegram account. Replace `work` with the account ID.
@@ -94,6 +111,22 @@ openclaw message thread unhide --channel telegram --target=-1001:topic:1
 ```
 
 Hiding General also closes it. Unhiding it leaves it closed. Reopen General to allow messages again and make it visible. These actions apply to [forum supergroups](https://core.telegram.org/bots/api#closeforumtopic) only.
+
+## Delete a topic
+
+[Telegram deletes the topic and every message in it](https://core.telegram.org/bots/api#deleteforumtopic). To stop new posts and keep the messages, close the forum topic instead.
+
+Only a direct Gateway administrator can delete a topic. Enable `channels.telegram.accounts.<id>.actions.deleteForumTopic` on the selected account. It defaults to off. In a forum supergroup the bot needs the **Delete Messages** administrator right, even for a topic it created. Private bot topics also support deletion. General and channel inbox topics cannot be deleted this way.
+
+First check the account and full topic address. Without confirmation, the command stops before contacting Telegram.
+
+```bash
+openclaw message thread delete --channel telegram --account work --target=-1001:topic:23
+```
+
+To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly.
+
+After Telegram confirms deletion, OpenClaw stops listing the topic for that account and releases the active thread binding. Local session history stays available. Follow any cleanup warning separately. If the connection drops before confirmation, check Telegram before running the command again.
 
 ## Bot-created forum topics
 

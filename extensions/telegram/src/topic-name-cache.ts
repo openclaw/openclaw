@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
@@ -22,6 +23,7 @@ type TopicEntry = {
   iconCustomEmojiId?: string;
   closed?: boolean;
   hidden?: boolean;
+  observedBy?: Record<string, number>;
   updatedAt: number;
 };
 
@@ -93,7 +95,12 @@ function isTopicEntry(value: unknown): value is TopicEntry {
   const entry = value as Partial<TopicEntry>;
   return (
     (entry.name === undefined || (typeof entry.name === "string" && entry.name.length > 0)) &&
+    (entry.observedBy === undefined ||
+      (isRecord(entry.observedBy) &&
+        Object.keys(entry.observedBy).length > 0 &&
+        Object.values(entry.observedBy).every((time) => Number.isSafeInteger(time) && time > 0))) &&
     (entry.name !== undefined ||
+      entry.observedBy !== undefined ||
       typeof entry.iconCustomEmojiId === "string" ||
       typeof entry.closed === "boolean" ||
       typeof entry.hidden === "boolean") &&
@@ -156,7 +163,8 @@ export async function updateTopicMetadata(
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
   source: "edit" | "creation" = "edit",
-): Promise<void> {
+  observedBy?: string,
+): Promise<Readonly<TopicEntry> | undefined> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
@@ -175,10 +183,11 @@ export async function updateTopicMetadata(
   };
   const merged: TopicEntry = {
     ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
+    ...(observedBy ? { observedBy: { ...existing?.observedBy, [observedBy]: Date.now() } } : {}),
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {
-    return;
+    return undefined;
   }
   state.store.set(key, merged);
   await state.persistentStore.register(key, merged);
@@ -186,46 +195,88 @@ export async function updateTopicMetadata(
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
+  return merged;
+}
+
+export async function readTelegramTopicSnapshot(chatId: string, scope: string) {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  const prefix = `${chatId}:`;
+  const entries = new Map<number, Readonly<TopicEntry>>();
+  for (const [key, entry] of state.store) {
+    if (!key.startsWith(prefix)) {
+      continue;
+    }
+    const topicId = Number(key.slice(prefix.length));
+    if (Number.isSafeInteger(topicId) && topicId > 0 && key === cacheKey(chatId, topicId)) {
+      entries.set(topicId, { ...entry });
+    }
+  }
+  return entries;
+}
+
+export async function observeTelegramTopic(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+  chatId: string | number;
+  threadId: number;
+}) {
+  const scope = resolveTelegramTopicNameCacheScope({
+    cfg: params.cfg,
+    accountId: params.accountId,
+    direct: !String(params.chatId).startsWith("-"),
+  });
+  await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", params.accountId);
+}
+
+export async function forgetTelegramTopic(chatId: string, threadId: number, scope: string) {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  const key = cacheKey(chatId, threadId);
+  state.store.delete(key);
+  await state.persistentStore.delete(key);
 }
 
 export async function getTopicMetadata(
   chatId: number | string,
   threadId: number | string,
   scope?: string,
+  observedBy?: string,
 ): Promise<Readonly<TopicEntry> | undefined> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  const entry = state.store.get(key);
-  if (entry) {
-    entry.updatedAt = nextUpdatedAt(scope);
-    await state.persistentStore.register(key, entry);
-    if (entry.iconCustomEmojiId === "") {
-      const { iconCustomEmojiId: _cleared, ...topic } = entry;
-      return topic;
-    }
+  if (!observedBy && !state.store.has(key)) {
+    return undefined;
+  }
+  const entry = await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observedBy);
+  if (entry?.iconCustomEmojiId === "") {
+    const { iconCustomEmojiId: _cleared, ...topic } = entry;
+    return topic;
   }
   return entry;
 }
 
-export function topicControlMetadata(action: TelegramThreadControl) {
-  switch (action) {
-    case "thread-close":
-      return { closed: true };
-    case "thread-reopen":
-      return { closed: false, hidden: false };
-    case "thread-hide":
-      return { closed: true, hidden: true };
-    case "thread-unhide":
-      return { hidden: false };
-  }
-}
+export const topicControlMetadata = {
+  "thread-close": { closed: true },
+  "thread-reopen": { closed: false, hidden: false },
+  "thread-hide": { closed: true, hidden: true },
+  "thread-unhide": { hidden: false },
+} as const satisfies Record<TelegramThreadControl, Partial<Pick<TopicEntry, "closed" | "hidden">>>;
 
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
   creation: Omit<TopicEntry, "updatedAt" | "closed"> & { name: string },
   scope?: string,
+  observedBy?: string,
 ): Promise<void> {
-  await updateTopicMetadata(chatId, threadId, { ...creation, closed: false }, scope, "creation");
+  await updateTopicMetadata(
+    chatId,
+    threadId,
+    { ...creation, closed: false },
+    scope,
+    "creation",
+    observedBy,
+  );
 }

@@ -10,6 +10,7 @@ export type ChannelMessageActionReadPolicy =
 type ChannelMessageActionFacts = {
   readonly readPolicy: ChannelMessageActionReadPolicy;
   readonly targetMode: "to" | "channelId" | "none";
+  readonly optionalTarget?: true;
   readonly fencedRead?: true;
   readonly readOnly?: true;
   readonly sendsContent?: true;
@@ -17,6 +18,7 @@ type ChannelMessageActionFacts = {
   readonly crossContext?: "marker" | "guard";
   readonly threadTarget?: "explicit" | "no-inherit" | "delivery";
   readonly preferChannelId?: true;
+  readonly operatorOnly?: true;
 };
 
 const NO_CONVERSATION_READ = { readPolicy: { kind: "none" }, targetMode: "none" } as const;
@@ -81,12 +83,13 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
   { name: "thread-create", ...GUARDED_ACTION, preferChannelId: true },
-  { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit" },
+  { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
   { name: "thread-reopen", ...THREAD_CONTROL },
   { name: "thread-hide", ...THREAD_CONTROL },
   { name: "thread-unhide", ...THREAD_CONTROL },
+  { name: "thread-delete", ...THREAD_CONTROL, operatorOnly: true },
   { name: "search", ...RETRIEVAL },
   { name: "sticker", ...MARKED_CONTENT },
   {

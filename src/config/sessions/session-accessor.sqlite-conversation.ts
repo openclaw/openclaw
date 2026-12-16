@@ -210,6 +210,7 @@ export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
   encoded: string | undefined,
   updatedAt: number,
+  preserveExisting = false,
 ): ConversationPublication | undefined {
   if (encoded === undefined) {
     return undefined;
@@ -260,20 +261,22 @@ export function upsertConversationIdentities(
           ),
       )
       .onConflict((conflict) =>
-        conflict.column("conversation_id").doUpdateSet((eb) => ({
-          channel: eb.ref("excluded.channel"),
-          account_id: eb.ref("excluded.account_id"),
-          kind: eb.ref("excluded.kind"),
-          peer_id: eb.ref("excluded.peer_id"),
-          delivery_target: eb.ref("excluded.delivery_target"),
-          parent_conversation_id: eb.ref("excluded.parent_conversation_id"),
-          thread_id: eb.ref("excluded.thread_id"),
-          native_channel_id: eb.ref("excluded.native_channel_id"),
-          native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
-          label: eb.ref("excluded.label"),
-          metadata_json: eb.ref("excluded.metadata_json"),
-          updated_at: updatedAt,
-        })),
+        preserveExisting
+          ? conflict.column("conversation_id").doNothing()
+          : conflict.column("conversation_id").doUpdateSet((eb) => ({
+              channel: eb.ref("excluded.channel"),
+              account_id: eb.ref("excluded.account_id"),
+              kind: eb.ref("excluded.kind"),
+              peer_id: eb.ref("excluded.peer_id"),
+              delivery_target: eb.ref("excluded.delivery_target"),
+              parent_conversation_id: eb.ref("excluded.parent_conversation_id"),
+              thread_id: eb.ref("excluded.thread_id"),
+              native_channel_id: eb.ref("excluded.native_channel_id"),
+              native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
+              label: eb.ref("excluded.label"),
+              metadata_json: eb.ref("excluded.metadata_json"),
+              updated_at: updatedAt,
+            })),
       )
       .returningAll(),
   ).rows;

@@ -597,8 +597,24 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
   register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
   register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);
+  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", ["target"])
+    .option("--confirm-delete <address>", "Confirm permanent deletion, including every message, using the account and exact thread address");
 
-  register(thread, "list", "List threads", "thread-list", ["guild"])
+  register(thread, "list", "List threads", "thread-list", [])
+    .option("-t, --target <id>", "Parent conversation address")
+    .option("--guild-id <id>", "Guild id (Discord)")
+    .option("--page-token <token>", "Continue a known thread listing")
+    .hook("preAction", (command) => {
+      const { target, guildId } = command.opts();
+      if (!target && !guildId) {
+        command.error("Provide --target for a conversation or --guild-id for a Discord server.", {
+          code: "commander.missingMandatoryOptionValue",
+        });
+      }
+      if (target && guildId) {
+        command.error("Choose either --target or --guild-id.");
+      }
+    })
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")
     .option(
       "--include-archived",

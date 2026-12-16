@@ -270,6 +270,22 @@ describe("formatMessageCliText send results", () => {
   });
 });
 
+it("shows exact thread targets, statuses, pagination and a separate optional notice", () => {
+  const page = actionResult("thread-list", {
+    partial: true,
+    hasMore: true,
+    nextPageToken: "next",
+    threads: [{ target: "room:23", label: "Builds", thread: { closed: true } }],
+    notice: "Some rooms are missing.",
+  });
+  expect(formatMessageCliText(page).join("\n")).toMatch(
+    /room:23.*Builds.*closed\n.*--page-token next\n.*Some rooms are missing/,
+  );
+  expect(formatMessageCliText(actionResult("thread-list", { partial: true, threads: [] }))).toEqual(
+    ["No known threads in this conversation."],
+  );
+});
+
 it("preserves generic object primitive summaries", () => {
   const result = actionResult(
     "channel-info",

@@ -41,6 +41,21 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
+  it("keeps topic deletion out of model discovery and binds the CLI confirmation to the account", () => {
+    const cfg = telegramConfig({ botToken: "tok-manager", actions: {deleteForumTopic: true} });
+    expect(pluginActions?.describeOperatorThreadActions?.({cfg,accountId:"default"})).toEqual(["thread-delete"]);
+    expect(describeActions(cfg)?.actions).not.toContain("thread-delete");
+    const args = { target:"-1001:topic:77", account:"default" };
+    const resolve = (extra: Record<string,unknown>) => pluginActions?.resolveCliActionRequest?.({
+      action:"thread-delete",args:{...args,...extra},
+    });
+    expect(() => resolve({account:undefined})).toThrow(/account/);
+    expect(() => resolve({})).toThrow(/every message.*--confirm-delete default:-1001:topic:77/);
+    expect(() => resolve({confirmDelete:"other:-1001:topic:77"})).toThrow(/confirm-delete/);
+    expect(resolve({dryRun:true})).toMatchObject({action:"thread-delete"});
+    expect(resolve({confirmDelete:"default:-1001:topic:77"})).toMatchObject({action:"thread-delete"});
+  });
+
   it("enables topic controls only for accounts that opt in, independently of sending", () => {
     const controls = ["thread-close", "thread-reopen", "thread-hide", "thread-unhide"];
     const cfg = telegramConfig({
@@ -244,9 +259,26 @@ describe("telegram actions contract", () => {
   it("declares the same thread operations that the CLI routes", () => {
     expect(pluginActions?.threadActions).toEqual({
       create: "topic-create",
+      list: "thread-list",
       edit: "topic-edit",
       reply: "send",
     });
+  });
+
+  it("routes listing by chat without exposing a delivery action", () => {
+    const list = (target: string) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "thread-list",
+        args: { target },
+      });
+    expect(list("telegram:-1001")).toMatchObject({
+      action: "thread-list",
+      args: { target: "-1001" },
+    });
+    expect(() => list("-1001:topic:23")).toThrow(/parent/);
+    expect(() => list("123:topic:2")).toThrow(/parent/);
+    expect(describeActions(telegramConfig({ botToken: "tok" }))?.actions).toContain("thread-list");
+    expect(pluginActions?.isToolDeliveryAction?.({ args: { action: "thread-list" } })).toBe(false);
   });
 
   it("requires a forum or bot DM address before a CLI edit", () => {

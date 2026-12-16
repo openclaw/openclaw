@@ -9,6 +9,7 @@ import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js
 import { createTelegramMessageCache } from "./message-cache.js";
 import type { TelegramPromptContextProjection } from "./prompt-context-projection.js";
 import { resolveTelegramProviderObservedThreadSpec } from "./provider-thread-proof.js";
+import { observeTelegramTopic } from "./topic-name-cache.js";
 
 type TelegramOutboundPromptContextUser = {
   id?: number;
@@ -62,6 +63,20 @@ export async function recordOutboundMessageForPromptContext(params: {
     });
     const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
+    if (
+      providerObservedThread?.id != null &&
+      (providerObservedThread.scope === "forum" || providerObservedThread.scope === "dm") &&
+      String(chat.id) === String(params.chatId)
+    ) {
+      await observeTelegramTopic({
+        cfg: params.cfg,
+        accountId: params.account.accountId,
+        chatId: params.chatId,
+        threadId: providerObservedThread.id,
+      }).catch((error: unknown) =>
+        logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`),
+      );
+    }
     const text = params.message.text ?? params.message.caption ?? params.text;
     const rawSender = params.message.from;
     const stableSender = params.message.sender_chat ? undefined : rawSender;

@@ -22,10 +22,13 @@ function resolveTopicControl(msg: Message) {
   return undefined;
 }
 
+export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
+
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
   scope: string;
+  observedBy?: string;
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
@@ -52,7 +55,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const reply = msg.reply_to_message;
   const replyCreated = reply?.forum_topic_created;
   const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
-  const current = replyCreated ? await getTopicMetadata(chatId, threadId, scope) : undefined;
+  const current = replyCreated
+    ? await getTopicMetadata(chatId, threadId, scope, params.observedBy)
+    : undefined;
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.message_id === threadId ? reply.from?.id : undefined;
@@ -66,19 +71,25 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const patch = edited
     ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
     : control
-      ? topicControlMetadata(control)
+      ? topicControlMetadata[control]
       : undefined;
   if (patch) {
     await updateTopicMetadata(chatId, threadId, patch, scope);
     topic = undefined;
   }
 
-  topic ??= await getTopicMetadata(chatId, threadId, scope);
-  const legacyDmPlaceholder = msg.chat.type === "private" && topic?.name === "New Thread";
+  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observedBy);
+  const nameSource: TelegramTopicNameSource | undefined =
+    topic?.implicitName === undefined
+      ? historicalImplicit
+        ? "quoted"
+        : undefined
+      : topic.implicitName
+        ? "automatic"
+        : "explicit";
   return {
     topicName: topic?.name,
-    implicitName:
-      topic?.implicitName ?? (legacyDmPlaceholder ? true : historicalImplicit ? false : undefined),
+    nameSource,
     creatorUserId: topic?.creatorUserId,
   };
 }

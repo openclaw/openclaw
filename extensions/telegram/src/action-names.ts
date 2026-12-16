@@ -19,6 +19,7 @@ export const TELEGRAM_MESSAGE_ACTION_MAP = {
   poll: "poll",
   react: "react",
   read: "read",
+  "thread-list": "thread-list",
   send: "sendMessage",
   sticker: "sendSticker",
   "sticker-search": "searchSticker",
@@ -28,4 +29,5 @@ export const TELEGRAM_MESSAGE_ACTION_MAP = {
   "thread-reopen": "thread-reopen",
   "thread-hide": "thread-hide",
   "thread-unhide": "thread-unhide",
+  "thread-delete": "thread-delete",
 } as const satisfies Partial<Record<ChannelMessageActionName, string>>;

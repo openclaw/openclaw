@@ -309,6 +309,32 @@ type ChannelDirectoryListParams = {
 };
 
 export type ChannelDirectoryAdapter = {
+  prepareThreadListing?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+    parent: string;
+  }) => Promise<{
+    parent: string;
+    entries: readonly ChannelDirectoryEntry[];
+    resolve: (conversation: { target: string; threadId?: string }) =>
+      | {
+          target: string;
+          threadId: string;
+          name?: string;
+          source?: "configured" | "binding" | "observed" | "imported";
+          observedAt?: number;
+          closed?: boolean;
+          hidden?: boolean;
+        }
+      | undefined;
+    onRegistered?: (assertCurrent: () => void) => Promise<void>;
+    notice?: (params: {
+      operatorId: string;
+      acknowledge: boolean;
+      assertCurrent: () => void;
+    }) => Promise<string | undefined>;
+  }>;
   self?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

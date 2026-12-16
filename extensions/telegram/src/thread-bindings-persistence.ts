@@ -18,6 +18,10 @@ function openThreadBindingStore(runtime: TelegramRuntime): TelegramThreadBinding
   });
 }
 
+export async function removeStoredTelegramBinding(runtime: TelegramRuntime, accountId: string, conversationId: string) {
+  await openThreadBindingStore(runtime).delete(resolveStoredBindingKey({accountId, conversationId}));
+}
+
 export async function loadBindingsFromStore(
   runtime: TelegramRuntime,
   accountId: string,

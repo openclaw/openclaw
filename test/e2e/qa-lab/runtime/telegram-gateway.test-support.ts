@@ -149,7 +149,7 @@ export function createTelegramApi(options: {
   return {
     calls,
     updates,
-    async handle(req: IncomingMessage, res: ServerResponse) {
+    async handle(this: void, req: IncomingMessage, res: ServerResponse) {
       const [, token = "", method = ""] =
         new URL(req.url ?? "/", "http://127.0.0.1").pathname.match(/^\/bot([^/]+)\/([^/]+)$/) ?? [];
       const raw = await readTelegramRequest(req);
@@ -163,6 +163,8 @@ export function createTelegramApi(options: {
         updates.poll(res);
       } else if (method === "getChat") {
         succeedTelegram(res, { ...options.chat, ...options.chatDetails });
+      } else if (method === "getChatMember" && options.topicId !== undefined) {
+        succeedTelegram(res, { status: "administrator", can_delete_messages: true, user: options.bot });
       } else if (method === "createForumTopic" && options.topicId !== undefined) {
         succeedTelegram(res, {
           message_thread_id: options.topicId,

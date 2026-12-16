@@ -54,11 +54,11 @@ export function readTelegramThreadId(params: Record<string, unknown>) {
 
 export function readTelegramThreadControlTarget(
   params: Record<string, unknown>,
-  action: TelegramThreadControl,
+  action: TelegramThreadControl | "thread-delete",
 ) {
   const targets = ["target", "to", "chatId", "chat_id", "channelId", "channel_id"]
     .map((key) => readStringOrNumberParam(params, key))
-    .flatMap((value) => (value === undefined ? [] : [parseTelegramTarget(String(value))]));
+    .flatMap((value) => (value === undefined ? [] : [parseTelegramTarget(value)]));
   const chatId = targets[0]?.chatId;
   const ids = [
     ...targets.map((target) => target.messageThreadId),
@@ -69,7 +69,8 @@ export function readTelegramThreadControlTarget(
   const threadId = ids[0];
   if (
     !chatId ||
-    !/^-([1-9]\d*)$/.test(chatId) ||
+    !/^-?[1-9]\d*$/.test(chatId) ||
+    (action !== "thread-delete" && !chatId.startsWith("-")) ||
     !Number.isSafeInteger(Number(chatId)) ||
     !threadId ||
     !Number.isSafeInteger(threadId) ||
@@ -81,8 +82,11 @@ export function readTelegramThreadControlTarget(
     params.direct_messages_topic_id !== undefined
   ) {
     throw new Error(
-      "Select one Telegram forum topic with a numeric group ID, for example -1001:topic:23.",
+      "Select one Telegram forum topic with a numeric chat ID, for example -1001:topic:23.",
     );
+  }
+  if (action === "thread-delete" && chatId.startsWith("-") && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
+    throw new Error("Telegram does not support deleting General. Select a non-General topic.");
   }
   if (
     (action === "thread-hide" || action === "thread-unhide") &&
@@ -93,6 +97,17 @@ export function readTelegramThreadControlTarget(
     );
   }
   return { chatId, threadId };
+}
+
+export function assertTelegramTopicDeleteConfirmation(
+  params: Record<string, unknown>,
+  accountId: string,
+  target: { chatId: string; threadId: number },
+) {
+  const confirmation = `${accountId}:${target.chatId}:topic:${target.threadId}`;
+  if (readStringParam(params, "confirmDelete") !== confirmation) {
+    throw new Error(`Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`);
+  }
 }
 
 export function readTelegramReplyToMessageId(params: Record<string, unknown>) {

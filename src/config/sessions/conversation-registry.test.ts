@@ -169,6 +169,28 @@ describe("conversation registry", () => {
     storePath = path.join(tempDir, "sessions.json");
   });
 
+  it("inserts only missing directory addresses during backfill and preserves newer facts after restart", async () => {
+    const first = address("reef:peer-a", undefined, { label: "Current" })!;
+    const other = address("reef:peer-b")!;
+    const historical = { ...first, label: "Stale title" };
+    await registerConversationAddresses(registryScope(), [first], 100);
+    const backfill = (now: number) =>
+      registerConversationAddresses(registryScope(), [historical, other], now, undefined, {
+        preserveExisting: true,
+      });
+    await backfill(200);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    await backfill(300);
+    expect(await read(first.conversationRef)).toMatchObject({
+      label: "Current",
+      firstSeenAt: 100,
+      lastSeenAt: 100,
+    });
+    const added = await read(other.conversationRef);
+    expect(added).toMatchObject({ firstSeenAt: 200, lastSeenAt: 200 });
+    expectUnbound(added);
+  });
+
   it("catalogs a directory address without inventing a model-context session", async () => {
     const identity = address("reef:peer-a", undefined, { nativeDirectUserId: "peer-a" });
     await registerConversationAddresses(registryScope(), [identity!], 100);

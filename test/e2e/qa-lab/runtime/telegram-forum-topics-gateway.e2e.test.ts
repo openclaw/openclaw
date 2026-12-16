@@ -37,7 +37,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
             providerBaseUrl: `${mock.baseUrl}/v1`,
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
-              actions: { manageForumTopics: true },
+              actions: { manageForumTopics: true, deleteForumTopic: true },
               groups: { "-1001": {} },
             }),
             mutateConfig: bindTelegramProof,
@@ -57,14 +57,32 @@ test("a Telegram topic keeps its address through operator actions and a General 
         const to = String(chat.id);
         const created = await act("topic-create", { to, name: "Builds" });
         expect(created).toMatchObject({ ok: true, topicId: 77 });
+        const list = () =>
+          gateway.call("conversations.list", {
+            agentId: "qa",
+            channel: "telegram",
+            threads: { accountId: "proof", parent: to },
+          });
+        expect(await list()).toMatchObject({
+          threads: { parent: to, partial: true, hasMore: false },
+          conversations: [{ accountId: "proof", target: "-1001:topic:77", label: "Builds" }],
+        });
         const topic = { to: `${to}:topic:77` };
         await act("topic-edit", { to, threadId: 77, name: "Deploys" });
         await act("send", { ...topic, message: "Ready" });
         await act("thread-close", topic);
+        expect(await list()).toMatchObject({
+          conversations: [{ target: "-1001:topic:77", label: "Deploys", thread: { closed: true } }],
+        });
         await act("thread-reopen", topic);
+        expect(await list()).toMatchObject({ conversations: [{ thread: { closed: false } }] });
         await expect(act("thread-hide", topic)).rejects.toThrow(/General/);
         await act("thread-hide", { to: `${to}:topic:1` });
         await act("thread-unhide", { to: `${to}:topic:1` });
+        await expect(act("thread-delete",topic)).rejects.toThrow(/confirm-delete/);
+        await act("thread-delete",{...topic,confirmDelete:"proof:-1001:topic:77"});
+        const remaining = await list() as { conversations: {target: string}[] };
+        expect(remaining.conversations.map(row=>row.target)).not.toContain(topic.to);
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
@@ -77,6 +95,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["reopenForumTopic", to, 77],
           ["hideGeneralForumTopic", to, undefined],
           ["unhideGeneralForumTopic", to, undefined],
+          ["deleteForumTopic",to,77],
         ]);
       } finally {
         await settleTelegramCleanup(

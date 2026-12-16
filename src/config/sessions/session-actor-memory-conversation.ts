@@ -34,9 +34,13 @@ function registerIdentities(
   shared: SessionActorMemoryConversationOwner,
   identities: readonly ConversationIdentity[],
   now: number,
+  preserveExisting = false,
 ): void {
   for (const identity of identities) {
     const previous = shared.catalog.get(identity.conversationRef);
+    if (preserveExisting && previous) {
+      continue;
+    }
     shared.catalog.set(identity.conversationRef, {
       identity: structuredClone(identity),
       firstSeenAt: previous?.firstSeenAt ?? now,
@@ -311,7 +315,12 @@ export function writeSessionActorMemoryConversation(
     return undefined;
   }
   const shared = context.editConversations();
-  registerIdentities(shared, identities, command.input.discoveredAt);
+  registerIdentities(
+    shared,
+    identities,
+    command.input.discoveredAt,
+    command.input.preserveExisting,
+  );
   return command.input.query
     ? selectSessionActorMemoryConversations(context, command.input.query)
     : undefined;

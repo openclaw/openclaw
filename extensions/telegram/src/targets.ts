@@ -1,6 +1,6 @@
 import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { collectErrorGraphCandidates, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 
 export type TelegramTarget = {
   chatId: string;
@@ -20,6 +20,19 @@ const TELEGRAM_INTERNAL_PREFIXES_RE = /^(?:telegram|tg):(?:\s*(?:telegram|tg|gro
 
 export function stripTelegramInternalPrefixes(to: string): string {
   return to.trim().replace(TELEGRAM_INTERNAL_PREFIXES_RE, "").trim();
+}
+
+export function telegramThreadParent(value: string) {
+  const { chatId, messageThreadId, directMessagesTopicId } = parseTelegramTarget(value);
+  if (
+    messageThreadId != null ||
+    directMessagesTopicId != null ||
+    !/^-?[1-9]\d*$/.test(chatId) ||
+    parseStrictInteger(chatId) === undefined
+  ) {
+    throw new Error("Select one numeric Telegram parent chat, without a topic suffix.");
+  }
+  return chatId;
 }
 
 export function normalizeTelegramChatId(raw: string): string | undefined {
@@ -93,7 +106,7 @@ export function normalizeTelegramLookupTarget(raw: string): string | undefined {
   return TELEGRAM_USERNAME_REGEX.test(handle) ? `@${handle}` : undefined;
 }
 
-function resolveTelegramChatType(chatId: string): "direct" | "group" | "unknown" {
+export function resolveTelegramChatType(chatId: string): "direct" | "group" | "unknown" {
   const trimmed = chatId.trim();
   if (TELEGRAM_NUMERIC_CHAT_ID_REGEX.test(trimmed)) {
     return trimmed.startsWith("-") ? "group" : "direct";

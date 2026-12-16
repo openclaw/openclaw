@@ -304,6 +304,28 @@ describe("inspectTelegramConversationRouteOwner", () => {
     { agentId, match: { channel: "telegram", accountId: "bot-main" } },
   ];
   const mainOwner = { kind: "agent", agentId: "main" } as const;
+  it("resolves an outbound DM topic with the same peer binding as an inbound DM", async () => {
+    const cfg = config(tokenConfig, {
+      agents: { list: [{ id: "main" }, { id: "invoices" }] },
+      bindings: [
+        {
+          agentId: "invoices",
+          match: { channel: "telegram", peer: { kind: "direct", id: "456" } },
+        },
+      ],
+    });
+    const inspect = (peerId: string) =>
+      inspectTelegramConversationRouteOwner({
+        cfg,
+        accountId: "default",
+        conversation: { kind: "direct", peerId, threadId: "77", target: "telegram:456:topic:77" },
+      });
+    expect(await inspect("456")).toEqual({ kind: "agent", agentId: "invoices" });
+    expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
+    expect(await inspect("456:topic:78")).toBeNull();
+    expect(await inspect("987:topic:77")).toBeNull();
+  });
+
   const accountCases: [string, OpenClawConfig, Owner, string?, boolean?][] = [
     ["temporary adapter gap", configured(), { kind: "unavailable" }],
     ["disabled thread bindings", configured({ threadBindings: unbound }), mainOwner],
