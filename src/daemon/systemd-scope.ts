@@ -10,6 +10,7 @@ import { buildParseArgv } from "../cli/argv.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
+import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import {
   isDefaultInstallIdentity,
   isNamedProfile,
@@ -20,6 +21,9 @@ import {
   resolveStateDir,
 } from "../config/paths.js";
 import { decodeShellText } from "../infra/command-explainer/shell-text.js";
+import { resolveConfigDir } from "../infra/config-dir.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
+import { readDotEnvFileAsync } from "../infra/dotenv-global.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
@@ -580,6 +584,31 @@ export async function resolveLegacySystemdUninstallTarget(
     (await systemdInstallationIdentity(serviceEnv)) !== (await systemdInstallationIdentity(env))
   ) {
     return retained;
+  }
+  if (defaultGateway) {
+    const accountHome = () => home;
+    const stateEnvPath = path.join(resolveStateDir(serviceEnv, accountHome), ".env");
+    const trustedEnvPaths = new Set([
+      stateEnvPath,
+      path.join(resolveConfigDir(serviceEnv, accountHome), ".env"),
+      resolveGatewayDotEnvPath(stateEnvPath, home),
+    ]);
+    for (const filePath of trustedEnvPaths) {
+      if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
+        continue;
+      }
+      const parsed = await readDotEnvFileAsync({ filePath });
+      if (
+        !parsed ||
+        parsed.entries.some(
+          ({ key }) =>
+            GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()) ||
+            selector.test(`${key.toUpperCase()}=`),
+        )
+      ) {
+        return retained;
+      }
+    }
   }
   let startedAt: number | undefined;
   if (unit.activestate !== "inactive") {

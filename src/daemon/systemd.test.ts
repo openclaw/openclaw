@@ -1763,6 +1763,7 @@ describe("systemd service install and uninstall", () => {
     ["default-runtime-preload", false],
     ["default-manager-options", false],
     ["default-launch-options", false],
+    ["default-dotenv-config", false],
     ["default-argv-zero", false],
     ["default-bind-paths", false],
     ["default-extension-dirs", false],
@@ -1807,6 +1808,13 @@ describe("systemd service install and uninstall", () => {
         await fs.symlink(env.HOME!, home, "junction");
         env.HOME = home;
       }
+      const stateEnvPath = path.join(env.HOME!, ".openclaw", ".env");
+      if (kind === "default-dotenv-config") {
+        env.OPENCLAW_CONFIG_PATH = path.join(env.HOME!, ".openclaw", "openclaw.json");
+        await writeUnit(stateEnvPath, `OPENCLAW_CONFIG_PATH=${env.HOME}/other-config.json\n`);
+      } else if (kind === "default-stale-xdg") {
+        await writeUnit(stateEnvPath, "OPENCLAW_GATEWAY_TOKEN=fixture-token\n");
+      }
       const shellUnit = resolveSystemdUnitPath(env);
       if (kind === "default-stale-xdg") {
         await writeUnit(shellUnit, "stale shell-path definition");
@@ -1844,7 +1852,11 @@ describe("systemd service install and uninstall", () => {
       }
       const stopped =
         ["foreign", "manager-home", "failed"].includes(kind) ||
-        (defaultProfile && !defaultRemoval && !activeFile && kind !== "default-launch-options");
+        (defaultProfile &&
+          !defaultRemoval &&
+          !activeFile &&
+          kind !== "default-launch-options" &&
+          kind !== "default-dotenv-config");
       const restarting = kind === "auto-restart";
       const packageRoot = path.join(env.HOME!, "package");
       const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
