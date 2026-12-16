@@ -6,10 +6,15 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
+import {
+  isSqliteDatabaseBoundToPath,
+  readSqliteDatabaseIntegrityVerification,
+} from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
+import { readSqliteSchemaCookie } from "../infra/sqlite-pinned-read-snapshot.js";
 import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
 import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
+import { readSqliteSourceFileRevision } from "../infra/sqlite-source-revision.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-metadata.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly-open.js";
@@ -20,6 +25,7 @@ import {
 } from "./openclaw-agent-schema-inspection-response.js";
 import type { AgentSchemaInspectionSnapshot } from "./openclaw-agent-schema-inspection-worker.js";
 import type { AgentSchemaInspectionInput } from "./openclaw-agent-schema-inspection.js";
+import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import type { StateSchemaInspectionInput } from "./openclaw-state-schema-preflight.js";
 
@@ -79,7 +85,36 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
         inspection = withSqliteSourceReadDatabase(
           input.pathname,
           "source",
-          (database) => runSqliteReadSnapshotSync(database, () => inspect(database)),
+          (database) => {
+            const fileRevision = input.requireStartupMigrationReadiness
+              ? readSqliteSourceFileRevision(input.pathname)
+              : undefined;
+            return runSqliteReadSnapshotSync(database, () => {
+              const inspected = inspect(database);
+              if (
+                fileRevision &&
+                inspected.freshFullVerificationAt !== undefined &&
+                isSqliteDatabaseBoundToPath(database, input.pathname)
+              ) {
+                const schemaCookie = readSqliteSchemaCookie(database);
+                const schemaIdentity = sqliteDatabaseSealSchemaFor("state")?.schemaIdentity;
+                if (
+                  typeof schemaCookie === "number" &&
+                  schemaIdentity &&
+                  readSqliteSourceFileRevision(input.pathname) === fileRevision
+                ) {
+                  inspected.startupVerification = {
+                    pathname: input.pathname,
+                    fileRevision,
+                    schemaCookie,
+                    schemaIdentity,
+                    verifiedAt: inspected.freshFullVerificationAt,
+                  };
+                }
+              }
+              return inspected;
+            });
+          },
           { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: true },
         );
       } else {

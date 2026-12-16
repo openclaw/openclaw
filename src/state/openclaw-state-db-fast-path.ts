@@ -38,6 +38,7 @@ import {
   STATE_RUNTIME_SCHEMA_COMPATIBILITY,
 } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { reuseStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 export async function needsOpenClawStateDatabaseSchemaRepair(
   pathname: string,
@@ -139,6 +140,7 @@ export function isOpenClawStateSchemaFastPathEligible(
   if (admitted) {
     return admitted.startupReady;
   }
+  reuseStateStartupVerification(database, pathname);
   let publishIntegrity: (() => void) | undefined;
   const eligible = withSqlitePostCommitPublications(database, () =>
     runSqliteDeferredTransactionSync(

@@ -74,6 +74,7 @@ import {
 } from "./openclaw-agent-db.paths.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
+import { withStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 const log = createSubsystemLogger("state/agent-admission");
 const startupAdmission = new AsyncLocalStorage<AgentDatabaseStartupAdmission>();
@@ -904,7 +905,7 @@ export async function withAgentDatabaseStartupAdmission<T>(
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(
         () => admission.observation,
-        () => run(admission),
+        () => withStateStartupVerification(() => run(admission)),
       ),
     );
   } finally {
