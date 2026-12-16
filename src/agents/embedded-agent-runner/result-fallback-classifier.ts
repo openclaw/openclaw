@@ -5,7 +5,6 @@ import { classifyFailoverReason, isProviderRequestSizeCeilingError } from "../fa
 import type { FailoverReason } from "../failover/signal.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import {
-  OPENAI_CYBER_REFUSAL_FAILOVER_CODE,
   PROVIDER_REFUSAL_FAILOVER_CODE,
   type ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
@@ -14,7 +13,11 @@ import {
   hasCommittedOutboundDeliveryEvidence,
   hasVisibleAgentPayload,
 } from "./delivery-evidence.js";
-import { isReplaySafeEmbeddedProviderRefusal } from "./embedded-cyber-failover.js";
+import {
+  EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
+  isReplaySafeEmbeddedOpenAiCyberRefusal,
+  isReplaySafeEmbeddedProviderRefusal,
+} from "./embedded-cyber-failover.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 function isEmbeddedAgentRunResult(value: unknown): value is EmbeddedAgentRunResult {
@@ -122,13 +125,31 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
   }
 }
 
-export function classifyEmbeddedAgentRunResultForModelFallback(params: {
+type ModelFallbackResultParams = {
   provider: string;
   model: string;
   result: unknown;
   hasDirectlySentBlockReply?: boolean;
   hasBlockReplyPipelineOutput?: boolean;
-}): ModelFallbackResultClassification {
+};
+
+export function classifyEmbeddedAgentRunResultForModelFallback(
+  params: ModelFallbackResultParams,
+): ModelFallbackResultClassification {
+  return classifyResultUnderPolicy(params, false);
+}
+
+/** The embedded runner's policy: any replay-safe safety refusal also goes to the configured fallback. */
+export function classifyEmbeddedRunnerResultForModelFallback(
+  params: ModelFallbackResultParams,
+): ModelFallbackResultClassification {
+  return classifyResultUnderPolicy(params, true);
+}
+
+function classifyResultUnderPolicy(
+  params: ModelFallbackResultParams,
+  providerRefusals: boolean,
+): ModelFallbackResultClassification {
   if (!isEmbeddedAgentRunResult(params.result)) {
     return null;
   }
@@ -168,15 +189,26 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       preserveResultOnExhaustion: true,
     };
   }
-  if (isReplaySafeEmbeddedProviderRefusal(params.result)) {
+  if (
+    isReplaySafeEmbeddedOpenAiCyberRefusal({
+      provider: params.provider,
+      result: params.result,
+    })
+  ) {
+    return {
+      message: `${params.provider}/${params.model} was refused by OpenAI cyber policy`,
+      reason: "unknown",
+      code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
+      preserveResultOnExhaustion: true,
+      preserveResultPriority: 100,
+    };
+  }
+  if (providerRefusals && isReplaySafeEmbeddedProviderRefusal(params.result)) {
     const category = params.result.meta.agentMeta?.providerRefusal?.category;
     return {
       message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
       reason: "unknown",
-      code:
-        params.provider === "openai" && category === "cyber"
-          ? OPENAI_CYBER_REFUSAL_FAILOVER_CODE
-          : PROVIDER_REFUSAL_FAILOVER_CODE,
+      code: PROVIDER_REFUSAL_FAILOVER_CODE,
       preserveResultOnExhaustion: true,
       preserveResultPriority: 100,
     };

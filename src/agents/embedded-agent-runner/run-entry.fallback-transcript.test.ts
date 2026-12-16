@@ -56,6 +56,7 @@ describe("run entry durable fallback notices", () => {
       repeatedRoute?: boolean;
       accessFallback?: boolean;
       cyberReturn?: boolean;
+      elevatedAccess?: "daybreak_blue" | "daybreak_red";
       ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
       onCandidate?: (provider: string, runId: string) => void;
@@ -146,7 +147,11 @@ describe("run entry durable fallback notices", () => {
                 provider,
                 model,
                 agentHarnessId: "openclaw",
-                providerRefusal: { provider: "openai", category: "cyber" },
+                providerRefusal: {
+                  provider: "openai",
+                  category: "cyber",
+                  ...(options.elevatedAccess ? { accessProgram: options.elevatedAccess } : {}),
+                },
               };
             } else if (provider !== "openai") {
               result.meta.error = {
@@ -303,6 +308,16 @@ describe("run entry durable fallback notices", () => {
     ]);
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe(primary);
   });
+
+  it.each(["daybreak_blue", "daybreak_red"] as const)(
+    "keeps a %s cyber refusal terminal despite a configured backup",
+    async (elevatedAccess) => {
+      using f = await fixture({ cyberReturn: true, elevatedAccess });
+      const result = await f.run();
+      expect(f.candidates).toEqual([primary]);
+      expect(result.result.meta.agentMeta?.providerRefusal).toMatchObject({ category: "cyber" });
+    },
+  );
 
   it("keeps the fallback usable when notice storage and an observer fail", async () => {
     using f = await fixture({

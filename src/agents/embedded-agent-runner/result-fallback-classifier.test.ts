@@ -7,7 +7,10 @@ import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { resolveEmbeddedCyberFailoverConfig } from "./embedded-cyber-failover.js";
-import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
+import {
+  classifyEmbeddedAgentRunResultForModelFallback,
+  classifyEmbeddedRunnerResultForModelFallback,
+} from "./result-fallback-classifier.js";
 import { buildPayloads } from "./run/payloads.test-helpers.js";
 
 const supplementalSpeechPayload = {
@@ -164,28 +167,19 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   });
 
-  it.each([
-    { provider: "openai", code: "OPENAI_CYBER_POLICY_REFUSAL" },
-    { provider: "anthropic", code: "PROVIDER_REFUSAL" },
-  ])(
-    "sends a replay-safe $provider cyber refusal to the configured fallback as $code",
-    ({ provider, code }) => {
-      const result = cyberRefusalResult();
-      result.meta.agentMeta.provider = provider;
-      result.meta.agentMeta.providerRefusal.provider = provider;
-      expect(
-        classifyEmbeddedAgentRunResultForModelFallback({
-          provider,
-          model: "gpt-general",
-          result,
-        }),
-      ).toMatchObject({
-        reason: "unknown",
-        code,
-        preserveResultOnExhaustion: true,
-      });
-    },
-  );
+  it("classifies a replay-safe embedded OpenAI cyber refusal for policy failover", () => {
+    expect(
+      classifyEmbeddedAgentRunResultForModelFallback({
+        provider: "openai",
+        model: "gpt-general",
+        result: cyberRefusalResult(),
+      }),
+    ).toMatchObject({
+      reason: "unknown",
+      code: "OPENAI_CYBER_POLICY_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+  });
 
   it("keeps an explicit misalignment refusal terminal despite a fallback-safe error projection", () => {
     const result = cyberRefusalResult();
@@ -200,19 +194,8 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     ).toBeNull();
   });
 
-  it("sends an OpenAI cyber refusal on another provider route to the next model", () => {
-    const result = cyberRefusalResult();
-    result.meta.agentMeta.provider = "openai-proxy";
-    expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "openai-proxy",
-        model: "gpt-general",
-        result,
-      }),
-    ).toMatchObject({ code: "PROVIDER_REFUSAL" });
-  });
-
   it.each([
+    { label: "another provider", provider: "anthropic", harness: "openclaw", replayInvalid: false },
     { label: "another harness", provider: "openai", harness: "codex", replayInvalid: false },
     { label: "replay-unsafe work", provider: "openai", harness: "openclaw", replayInvalid: true },
   ])(
@@ -231,57 +214,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       ).toBeNull();
     },
   );
-
-  const safetyRefusalResult = (refusal: { provider?: string; category?: string }) => {
-    const result = cyberRefusalResult();
-    result.payloads = [
-      {
-        isError: true,
-        text: "The provider refused this request (category: bio). Revise the request and try again.",
-      },
-    ];
-    Object.assign(result.meta.agentMeta, {
-      provider: "claude-proxy",
-      model: "claude-opus",
-      providerRefusal: refusal,
-    });
-    return result;
-  };
-
-  it.each([
-    { label: "a categorized", refusal: { provider: "claude-proxy", category: "bio" } },
-    { label: "an uncategorized", refusal: { provider: "claude-proxy" } },
-  ])("sends $label replay-safe safety refusal to the next model", ({ refusal }) => {
-    expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "claude-proxy",
-        model: "claude-opus",
-        result: safetyRefusalResult(refusal),
-      }),
-    ).toMatchObject({
-      reason: "unknown",
-      code: "PROVIDER_REFUSAL",
-      preserveResultOnExhaustion: true,
-    });
-  });
-
-  it.each([
-    { label: "reasoning_extraction", category: "reasoning_extraction", harness: "openclaw" },
-    { label: "a model-authored refusal", category: "refusal", harness: "openclaw" },
-    { label: "another harness", category: "bio", harness: "codex" },
-    { label: "replay-unsafe work", category: "bio", harness: "openclaw", replayInvalid: true },
-  ])("keeps $label out of safety refusal failover", ({ category, harness, replayInvalid }) => {
-    const result = safetyRefusalResult({ provider: "claude-proxy", category });
-    result.meta.agentMeta.agentHarnessId = harness;
-    Object.assign(result.meta, replayInvalid ? { replayInvalid: true } : {});
-    expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "claude-proxy",
-        model: "claude-opus",
-        result,
-      }),
-    ).toBeNull();
-  });
 
   it("does not fallback when sessions_spawn accepted a child session", () => {
     expect(
@@ -800,5 +732,68 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       code: "incomplete_result",
       preserveResultOnExhaustion: true,
     });
+  });
+});
+
+describe("classifyEmbeddedRunnerResultForModelFallback", () => {
+  const safetyRefusalResult = (
+    refusal: { provider?: string; category?: string },
+    overrides: { harness?: string; replayInvalid?: boolean } = {},
+  ) => ({
+    payloads: [{ isError: true, text: "The provider refused this request." }],
+    meta: {
+      durationMs: 1,
+      ...(overrides.replayInvalid ? { replayInvalid: true } : {}),
+      agentMeta: {
+        sessionId: "session-refusal",
+        provider: "claude-proxy",
+        model: "claude-opus",
+        agentHarnessId: overrides.harness ?? "openclaw",
+        providerRefusal: refusal,
+      },
+      error: { kind: "incomplete_turn" as const, message: "provider refusal", fallbackSafe: false },
+    },
+  });
+  const classify = (
+    classifier: typeof classifyEmbeddedAgentRunResultForModelFallback,
+    result: ReturnType<typeof safetyRefusalResult>,
+  ) => classifier({ provider: "claude-proxy", model: "claude-opus", result });
+
+  it.each([
+    { label: "a bio", refusal: { provider: "claude-proxy", category: "bio" } },
+    { label: "a cyber", refusal: { provider: "claude-proxy", category: "cyber" } },
+    { label: "an uncategorized", refusal: { provider: "claude-proxy" } },
+  ])("sends $label replay-safe safety refusal to the next model", ({ refusal }) => {
+    expect(
+      classify(classifyEmbeddedRunnerResultForModelFallback, safetyRefusalResult(refusal)),
+    ).toMatchObject({
+      reason: "unknown",
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+  });
+
+  it("leaves the exported harness classifier's terminal refusal contract unchanged", () => {
+    expect(
+      classify(
+        classifyEmbeddedAgentRunResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category: "bio" }),
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    { label: "misalignment", category: "misalignment" },
+    { label: "reasoning_extraction", category: "reasoning_extraction" },
+    { label: "a model-authored refusal", category: "refusal" },
+    { label: "another harness", category: "bio", harness: "codex" },
+    { label: "replay-unsafe work", category: "bio", replayInvalid: true },
+  ])("keeps $label out of safety refusal failover", ({ category, ...overrides }) => {
+    expect(
+      classify(
+        classifyEmbeddedRunnerResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category }, overrides),
+      ),
+    ).toBeNull();
   });
 });

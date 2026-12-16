@@ -59,7 +59,7 @@ import {
   recordUltrafastFallbackNotice,
 } from "./model-fallback-transcript.js";
 import {
-  classifyEmbeddedAgentRunResultForModelFallback,
+  classifyEmbeddedRunnerResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
 } from "./result-fallback-classifier.js";
 import { observeCandidateGoalUsage } from "./run-entry-goal-usage.js";
@@ -165,6 +165,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertCurrent,
   });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
+  const stickySessionFallback =
+    params.behavior.kind !== "maintenance" &&
+    !hookOwnsFallbacks &&
+    (!hookSelection ||
+      (hookSelection.provider === params.selection.provider &&
+        hookSelection.modelId === params.selection.model));
   const runSelection = params.modelResolve?.modelSelectionLocked
     ? { ...params.selection, fallbacksOverride: [] }
     : hookOwnsFallbacks && hookSelection
@@ -333,12 +339,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...params.identity,
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
-        stickySessionFallback:
-          params.behavior.kind !== "maintenance" &&
-          !hookOwnsFallbacks &&
-          (!hookSelection ||
-            (hookSelection.provider === params.selection.provider &&
-              hookSelection.modelId === params.selection.model)),
+        stickySessionFallback,
         skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
@@ -466,7 +467,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               const classification =
                 params.behavior.kind === "maintenance"
                   ? undefined
-                  : classifyEmbeddedAgentRunResultForModelFallback({
+                  : classifyEmbeddedRunnerResultForModelFallback({
                       result,
                       provider: agentMeta?.provider ?? provider,
                       model: agentMeta?.model ?? model,
@@ -476,8 +477,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 classification &&
                 "code" in classification &&
                 isProviderRefusalFailoverCode(classification.code);
+              const accessProgram = agentMeta?.providerRefusal?.accessProgram;
               const allowedClassification =
-                refusalFailover && cyberFailover.mode === "off" ? undefined : classification;
+                refusalFailover &&
+                (cyberFailover.mode === "off" ||
+                  accessProgram === "daybreak_blue" ||
+                  accessProgram === "daybreak_red")
+                  ? undefined
+                  : classification;
               const effectiveClassification =
                 params.behavior.kind === "followup-delivery"
                   ? preserveFollowupResultForDelivery(allowedClassification)
@@ -490,16 +497,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   result,
                 });
               if (isRequestedRoute) {
-                const refusal = agentMeta?.providerRefusal;
                 capturedCyberRefusal =
-                  cyberRefusal &&
-                  agentMeta &&
-                  refusal?.accessProgram !== "daybreak_blue" &&
-                  refusal?.accessProgram !== "daybreak_red"
+                  cyberRefusal && agentMeta
                     ? {
                         provider: agentMeta.provider,
                         model: agentMeta.model,
-                        authProfileId: refusal?.authProfileId,
+                        authProfileId: agentMeta.providerRefusal?.authProfileId,
                       }
                     : undefined;
               }
@@ -827,9 +830,10 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         : fallbackResult.result.result;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
     if (
-      candidateResult.meta.agentMeta?.providerRefusal ||
-      candidateResult.meta.error ||
-      candidateResult.meta.aborted === true
+      stickySessionFallback &&
+      (candidateResult.meta.agentMeta?.providerRefusal ||
+        candidateResult.meta.error ||
+        candidateResult.meta.aborted === true)
     ) {
       forgetStickyRefusalFallback(params.identity.sessionId);
     }
