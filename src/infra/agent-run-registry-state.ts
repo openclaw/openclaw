@@ -38,7 +38,7 @@ export function collectAgentRunRegistryMetrics() {
   metrics.subscribers++;
   let stopped = false;
   return {
-    read() {
+    read: () => {
       if (stopped) {
         return undefined;
       }
@@ -79,7 +79,7 @@ export function collectAgentRunRegistryMetrics() {
         sweeps: metrics.sweeps,
       };
     },
-    stop() {
+    stop: () => {
       if (!stopped) {
         stopped = true;
         if (--metrics.subscribers === 0) {
