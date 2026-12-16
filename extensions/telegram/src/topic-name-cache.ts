@@ -14,7 +14,7 @@ const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
 const TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheState");
 const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
-export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
+export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "quoted";
 
 type TopicEntry = {
   name?: string;
@@ -180,7 +180,12 @@ export async function updateTopicMetadata(
   };
   const merged: TopicEntry = {
     ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
-    ...(applyTitle ? { name: patch.name, nameSource: patch.nameSource ?? "explicit" } : {}),
+    ...(applyTitle
+      ? {
+          name: patch.name,
+          nameSource: patch.nameSource ?? (source === "creation" ? "created" : "explicit"),
+        }
+      : {}),
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {
