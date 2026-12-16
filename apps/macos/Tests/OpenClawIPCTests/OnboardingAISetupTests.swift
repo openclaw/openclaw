@@ -2086,6 +2086,248 @@ struct OnboardingAISetupTests {
         }.count == 1)
     }
 
+    @Test func `Llama requires an explicit current action and preserves API key confirmation`() async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaPrepareActions"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let frames = AISetupSocketGeneration()
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                return detectedSetupResponse(id: request.id)
+            case "openclaw.setup.prepare.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"key","type":"confirm","executor":"client","initialValue":false}}}
+                """.utf8)
+            case "wizard.next":
+                let answer = try #require(request.params["answer"] as? [String: Any])
+                let index = frames.claim()
+                switch index {
+                case 0:
+                    #expect(answer["stepId"] as? String == "key")
+                    #expect(answer["value"] as? Bool == false)
+                case 1:
+                    #expect(answer["stepId"] as? String == "empty")
+                    #expect(answer["value"] as? String == "retry")
+                default:
+                    #expect(index == 2)
+                    #expect(answer["stepId"] as? String == "ready")
+                    #expect(answer["value"] as? String == "use")
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":true,"status":"error",
+                    "reason":"network","error":"HTTP 503 at localhost"}}
+                    """.utf8)
+                }
+                let id = index == 0 ? "empty" : "ready"
+                let value = index == 0 ? "retry" : "use"
+                let title = index == 0 ? "Modèles disponibles" : "Utiliser Gemma"
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                "step":{"id":"\(id)","type":"select","executor":"client","initialValue":"cancel","options":[
+                {"value":"cancel","label":"Annuler"},{"value":"\(value)","label":"\(title)"}]}}}
+                """.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app", brandId: nil, label: "Llama", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "prepare", featured: false, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        let key = await inspectAISetupSheet(model)
+        #expect(key.labels.contains("Confirm"))
+        #expect(key.actions["Continue"] == true)
+        await model.continueProviderAuth()?.value
+        let check = try #require(model.llamaSetupActions)
+        let empty = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(empty.actions["Modèles disponibles"] == true)
+        #expect(empty.actions["Annuler"] == true)
+        #expect(empty.actions["Cancel"] == nil)
+        #expect(empty.actions["Continue"] == nil)
+        #expect(model.failedLlamaAttempt == nil)
+        let request = try #require(model.answerLlamaSetup(check))
+        #expect(model.answerLlamaSetup(check) == nil)
+        await request.value
+        let use = try #require(model.llamaSetupActions)
+        let ready = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(ready.actions["Utiliser Gemma"] == true)
+        #expect(ready.actions["Annuler"] == true)
+        #expect(ready.actions["Continue"] == nil)
+        #expect(!ready.labels.contains("Confirm"))
+        #expect(model.answerLlamaSetup(check) == nil)
+        #expect(model.continueProviderAuth() == nil)
+        #expect(model.authStep?.id == "ready")
+        await model.answerLlamaSetup(use)?.value
+        #expect(model.authError?.summary == "Check that Llama is open and the Gateway can reach it, then try again.")
+        #expect(model.authError?.detail == "HTTP 503 at localhost")
+        #expect(model.answerLlamaSetup(use) == nil)
+        await harness.gateway.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func `Llama recovery masks sensitive input and waits for retirement`(_ unresolved: Bool) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaPrepareRecovery"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let canCancel = LockIsolated(false)
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                return detectedSetupResponse(id: request.id)
+            case "openclaw.setup.prepare.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"input","type":"text","executor":"client","sensitive":true}}}
+                """.utf8)
+            case "wizard.next":
+                if unresolved {
+                    return unavailableGatewayResponse(id: request.id)
+                }
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":true,"status":"error",
+                "reason":"grant_rejected","error":"Rejected fixture-input at localhost"}}
+                """.utf8)
+            case "wizard.cancel":
+                let status = canCancel.value ? "cancelled" : "running"
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"status":"\(status)"}}
+                """.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app", brandId: nil, label: "Llama", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "prepare", featured: false, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        model.authText = "fixture-input"
+        await model.continueProviderAuth()?.value
+        if unresolved {
+            #expect(model.failedLlamaAttempt == nil)
+            #expect(model.providerAuthCancellation == .unconfirmed)
+            let sheet = await inspectAISetupSheet(model)
+            #expect(sheet.actions["Try again"] == nil)
+            #expect(sheet.actions["Continue"] == nil)
+            #expect(sheet.actions["Cancel"] == true)
+        } else {
+            let screen = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+            #expect(screen.labels.contains("Check your API key and access to the Llama server, then try again."))
+            #expect(screen.actions["Show details"] == true)
+            #expect(!screen.labels.contains("Rejected [redacted] at localhost"))
+            #expect(model.authError?.detail == "Rejected [redacted] at localhost")
+            #expect(model.failedLlamaAttempt != nil)
+        }
+        canCancel.setValue(true)
+        await model.cancelProviderAuth()?.value
+        #expect(model.activeAuthOption == nil)
+        #expect(model.authError == nil)
+        await harness.gateway.shutdown()
+    }
+
+    @Test(arguments: ["retry", "route-change", "superseded", "unavailable"])
+    func `Llama retry refreshes the retired socket only on the same route`(_ scenario: String) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaRetryLease"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let config = AISetupGatewayConfig(url: url, token: "route-a-token")
+        let refreshing = LockIsolated(false)
+        let gate = AISetupRequestGate()
+        let starts = LockIsolated<[String]>([])
+        let cancellations = LockIsolated<[String]>([])
+        let session = makeAISetupRequestSession(handler: { task, request in
+            switch request.method {
+            case "openclaw.setup.detect":
+                task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id)))
+            case "openclaw.setup.prepare.start":
+                let id = try #require(request.params["sessionId"] as? String)
+                starts.withValue { $0.append(id) }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(id)","done":false,
+                "status":"running","step":{"id":"input","type":"text","executor":"client"}}}
+                """.utf8)))
+            case "wizard.next":
+                task.emitReceiveFailure(URLError(.networkConnectionLost))
+            case "wizard.cancel":
+                let id = try #require(request.params["sessionId"] as? String)
+                cancellations.withValue { $0.append(id) }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"status":"cancelled"}}
+                """.utf8)))
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+            }
+        })
+        let gateway = GatewayConnection(
+            configProvider: {
+                if refreshing.value {
+                    if scenario == "superseded" { await gate.wait() }
+                    if scenario == "unavailable" { throw URLError(.cannotConnectToHost) }
+                }
+                return config.snapshot()
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app",
+            brandId: nil,
+            label: "Llama",
+            hint: nil,
+            groupLabel: nil,
+            icon: nil,
+            website: nil,
+            kind: "prepare",
+            featured: false,
+            modelTarget: nil)
+        await model.detectConnections()
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        let original = try #require(model._test_authSessionID)
+        model.authText = "answer"
+        await model.continueProviderAuth()?.value
+        let failed = try #require(model.failedLlamaAttempt)
+        #expect(cancellations.value == [original])
+        #expect(session.snapshotMakeCount() == 2)
+        #expect(model._test_authSessionID == nil)
+        if scenario == "route-change" { config.setToken("route-b-token") }
+        refreshing.setValue(true)
+        let retry = try #require(model.retryLlamaSetup(failed))
+        #expect(model.retryLlamaSetup(failed) == nil)
+        if scenario == "superseded" {
+            await gate.waitUntilStarted()
+            model.cancelProviderAuth()
+            await gate.release()
+        }
+        await retry.value
+        refreshing.setValue(false)
+        #expect(!model.authBusy)
+        #expect(model.retryLlamaSetup(failed) == nil)
+        #expect(cancellations.value == [original])
+        if scenario == "retry" {
+            let replacement = try #require(model._test_authSessionID)
+            #expect(replacement != original)
+            #expect(starts.value == [original, replacement])
+            #expect(session.snapshotMakeCount() == 2)
+            #expect(model.authStep?.id == "input")
+            #expect(model.authError == nil)
+        } else {
+            #expect(starts.value == [original])
+            #expect(model._test_authSessionID == nil)
+            if scenario == "superseded" {
+                #expect(model.activeAuthOption == nil)
+                #expect(model.authError == nil)
+            } else {
+                #expect(model.failedLlamaAttempt != nil)
+                #expect(model.authError != nil)
+            }
+        }
+        await gateway.shutdown()
+    }
+
     @Test(arguments: ["select", "confirm"])
     func `cancelled setup clears the wizard and preserves retry errors`(_ stepType: String) async throws {
         let defaults = try #require(isolatedAISetupDefaults(prefix: "PrepareCancellation"))
@@ -2134,11 +2376,12 @@ struct OnboardingAISetupTests {
         await model.startProviderWizard(option, kind: .prepare)?.value
         try #require(model.authStep?.id == "model")
         if stepType == "select" {
-            model.authSelection = 1
+            let actions = try #require(model.llamaSetupActions)
+            await model.answerLlamaSetup(actions, cancel: true)?.value
         } else {
             model.authConfirmation = false
+            await model.continueProviderAuth()?.value
         }
-        await model.continueProviderAuth()?.value
         #expect(model.authError == nil)
         #expect(model.activeAuthOption == nil)
         #expect(model.providerWizardKind == nil)
@@ -2152,6 +2395,19 @@ struct OnboardingAISetupTests {
         #expect(model.activeAuthOption == option)
         #expect(model._test_authSessionID == nil)
         #expect(!model.isBusy)
+        let failed = try #require(model.failedLlamaAttempt)
+        let screen = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(screen.actions["Try again"] == true)
+        #expect(screen.actions["Back to options"] == true)
+        #expect(screen.actions["Show details"] == true)
+        #expect(!screen.labels.contains("Model download failed"))
+        #expect(!screen.labels.contains("Model setup didn’t complete"))
+        let retry = try #require(model.retryLlamaSetup(failed))
+        #expect(model.retryLlamaSetup(failed) == nil)
+        await retry.value
+        #expect(model.failedLlamaAttempt != nil)
+        #expect(model.retryLlamaSetup(failed) == nil)
+        await harness.gateway.shutdown()
     }
 
     @Test(arguments: [ColorScheme.light, .dark])

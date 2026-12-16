@@ -1335,6 +1335,7 @@ extension OnboardingAISetupModel {
                     step: result.step,
                     status: wizardStatusString(result.status),
                     error: result.error,
+                    reason: result.reason,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
                     activationRejection: result.activationrejection,
@@ -1363,6 +1364,67 @@ extension OnboardingAISetupModel {
                     sessionID: authSessionID,
                     serverLease: serverLease)
             }
+        }
+    }
+
+    var llamaSetupActions: LlamaSetupActions? {
+        guard self.isPreparingLlama, let step = self.authStep,
+              wizardStepExecutor(step) == "client", wizardStepType(step) == "select",
+              step.devicecode == nil, step.externalurl == nil, step.sensitive != true
+        else { return nil }
+        let options = self.authWizardOptions
+        guard options.count == 2,
+              let primary = options.first(where: { $0.value?.value as? String != "cancel" }),
+              let value = primary.value?.value as? String, value == "retry" || value == "use",
+              let cancel = options.first(where: { $0.value?.value as? String == "cancel" }),
+              !primary.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !cancel.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return LlamaSetupActions(
+            attempt: self.authAttemptID, stepID: step.id, value: value, title: primary.label, cancelTitle: cancel.label)
+    }
+
+    @discardableResult
+    func answerLlamaSetup(_ actions: LlamaSetupActions, cancel: Bool = false) -> Task<Void, Never>? {
+        guard !self.authBusy, self.providerAuthCancellation == nil,
+              self.llamaSetupActions == actions
+        else { return nil }
+        return self.advanceProviderAuth(stepID: actions.stepID, value: AnyCodable(cancel ? "cancel" : actions.value))
+    }
+
+    var failedLlamaAttempt: UUID? {
+        guard self.isPreparingLlama, self.authError != nil, self.authSessionID == nil,
+              self.authRequestID == nil, self.providerAuthCancellation == nil, !self.isBusy,
+              self.serverLease != nil
+        else { return nil }
+        return self.authAttemptID
+    }
+
+    @discardableResult
+    func retryLlamaSetup(_ attempt: UUID) -> Task<Void, Never>? {
+        guard self.failedLlamaAttempt == attempt, let option = self.activeAuthOption,
+              let previous = self.serverLease, let context = self.captureAttemptContext()
+        else { return nil }
+        let displayName = self.authDisplayName
+        let failure = self.authError
+        self.authBusy = true
+        self.authError = nil
+        return Task {
+            let lease = try? await self.gateway.acquireServerLease(ifSameRouteAs: previous, timeoutMs: 5000)
+            guard self.authAttemptID == attempt else { return }
+            self.authBusy = false
+            self.authError = failure
+            guard self.isCurrentAttempt(context), !Task.isCancelled, self.failedLlamaAttempt == attempt else { return }
+            guard let lease else {
+                self.retireProviderAuthSession()
+                self.authError = Failure(
+                    summary: String(localized: "Check the connection to your Gateway, then try again."),
+                    detail: nil)
+                return
+            }
+            self.serverLease = lease
+            self.clearProviderAuth()
+            await self.startProviderWizard(option, kind: .prepare, displayName: displayName)?.value
         }
     }
 
@@ -1488,6 +1550,7 @@ extension OnboardingAISetupModel {
                     step: result.step,
                     status: wizardStatusString(result.status),
                     error: result.error,
+                    reason: result.reason,
                     preparedModelRef: result.preparedmodelref,
                     modelActivation: result.modelactivation,
                     activationRejection: result.activationrejection,
@@ -1535,11 +1598,21 @@ extension OnboardingAISetupModel {
         }
         // Reconciliation also returns false when a replacement retires this flow.
         guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
+        if self.isPreparingLlama {
+            self.authError = Failure(
+                summary: cancellation == .unresolved
+                    ? Self.providerAuthCancellationUnconfirmed().summary
+                    : String(localized: "Check the connection to your Gateway, then try again."),
+                detail: self.llamaSetupDetail(error.localizedDescription))
+        } else {
+            self.authError = Self.transportFailure(error.localizedDescription)
+        }
         if cancellation != .unresolved {
             self.retireProviderAuthSession()
+        } else if self.isPreparingLlama {
+            self.providerAuthCancellation = .unconfirmed
         }
         self.authBusy = false
-        self.authError = Self.transportFailure(error.localizedDescription)
     }
 
     private func applyAuthWizardResult(
@@ -1547,6 +1620,7 @@ extension OnboardingAISetupModel {
         step: WizardStep?,
         status: String?,
         error: String?,
+        reason: String? = nil,
         preparedModelRef: String?,
         modelActivation: [String: AnyCodable]? = nil,
         activationRejection: [String: AnyCodable]? = nil,
@@ -1577,11 +1651,17 @@ extension OnboardingAISetupModel {
         let validationError = !done && status == "running" && error?.isEmpty == false
         let preserveEnteredValue = validationError && self.authStep?.id == step?.id
         if status == "error" || (done && error != nil) {
+            if self.isPreparingLlama {
+                self.authError = Failure(
+                    summary: Self.llamaSetupSummary(reason: reason),
+                    detail: self.llamaSetupDetail(error))
+            } else {
+                self.authError = Self.failure(
+                    label: self.authDisplayName ?? option.label,
+                    status: "unavailable",
+                    error: error)
+            }
             self.retireProviderAuthSession()
-            self.authError = Self.failure(
-                label: self.authDisplayName ?? option.label,
-                status: "unavailable",
-                error: error)
             return
         }
         if done || status == "done" {

@@ -181,6 +181,9 @@ it("publishes the K3 profile as a plain default in all three catalog formats", a
     provider: "moonshot",
     profileFile: "model-profiles/kimi-k3.yml",
     modelId: "kimi-k3",
+    installedProfiles: { "kimi-k3": "openclaw/moonshot-kimi-k3" },
+    alternate: "low",
+    effectiveAlternate: "max",
     expectedDefaults: {
       "kimi-k3": "max",
       "kimi-k3.1-pro": "max",
@@ -241,6 +244,7 @@ it("carries the registered K3 default into both regional Chat Completions reques
       profileId: "openclaw/moonshot-kimi-k3",
       pluginId: "moonshot",
       providerCatalogEntry: "./provider-discovery.ts",
+      packagedProviderCatalogEntry: "./dist/provider-discovery.js",
       provider: "moonshot",
       model: "kimi-k3",
       scope: "catalog",

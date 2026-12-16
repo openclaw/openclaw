@@ -470,6 +470,8 @@ export async function prepareUpdate(params: {
               replayedRoot: target.replayedRoot,
               staging: staging.path,
               node,
+              nodeEngine: target.engines?.node,
+              env,
               timeoutMs: remainingMs(),
               onStep,
             })

@@ -106,6 +106,7 @@ export function resolveMemoryCapabilityRegistration(
     const preserveExisting =
       Boolean(registration.capability.publicArtifacts) &&
       !registration.capability.promptBuilder &&
+      !registration.capability.workspacePromptBuilder &&
       !registration.capability.flushPlanResolver &&
       !registration.capability.providerFlushPlanResolver &&
       !registration.capability.runtime &&
@@ -367,6 +368,12 @@ export async function runWithPreparedMemoryPromptSection<T>(
 
 export function getActivePreparedMemoryPromptSection(): PreparedMemoryPromptSection | undefined {
   return activePreparedMemoryPromptSection.getStore();
+}
+
+export function buildWorkspaceMemoryPromptSection(params: MemoryPromptSectionParams): string[] {
+  return filterStringEntries(
+    getMemoryCapability()?.capability.workspacePromptBuilder?.(params) ?? [],
+  );
 }
 
 export function buildMemoryPromptSection(
