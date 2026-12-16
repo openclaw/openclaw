@@ -230,6 +230,7 @@ merging a nested value such as voice settings.
       },
       catalogByModel: {
         "acme-image-video": {
+          label: "Acme Image-to-Video",
           modes: ["imageToVideo"],
           capabilities: {
             imageToVideo: {
@@ -272,14 +273,23 @@ merging a nested value such as voice settings.
     still belong in `resolveModelCapabilities` and `generateVideo`; reuse
     the same capability constant for both paths when possible.
 
+    Set `catalogByModel[model].label` to a readable model name for catalog rows
+    and reference-input errors. When rejecting unsupported visual references in
+    direct provider calls, reuse `formatUnsupportedVideoReferenceInputError`
+    from `openclaw/plugin-sdk/video-generation` for the same user-facing wording
+    as the runtime.
+
     The following [private-local helpers](/plugins/sdk-subpaths#compatibility-and-private-local-helpers)
     are supported only for bundled and separately published official plugins.
 
     For asynchronous provider jobs, `pollProviderOperation` from
     `openclaw/plugin-sdk/provider-http` shares the bounded polling loop while
     the plugin supplies its request, completion/failure checks, and wait function.
-    `pollProviderOperationJson` adds the standard HTTP JSON transport.
-    Keep vendor authentication and deadline scope in the provider adapter.
+    Pass the operation `deadline` to keep polling until it expires; `maxAttempts`
+    is the fallback when there is no finite deadline.
+    `pollProviderOperationJson` adds the standard HTTP JSON transport and forwards
+    its deadline automatically. Keep vendor authentication and deadline scope
+    in the provider adapter.
 
     Reuse `createProviderOperationTimeoutError(deadline)` when a custom body
     reader exhausts that same deadline. It preserves the operation label and

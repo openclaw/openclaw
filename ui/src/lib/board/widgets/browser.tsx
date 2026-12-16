@@ -18,6 +18,7 @@ import { projectGateway } from "../../reactive/application.ts";
 import { useOptionalApplication } from "../../reactive/context.ts";
 import { t } from "../../reactive/i18n.ts";
 import { projectMutableSource } from "../../reactive/projection.ts";
+import { normalizeAgentId, resolveUiConversationIdentity } from "../../sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../solid-bridge.ts";
 import type { BoardWidget } from "../types.ts";
 import "./browser.css";
@@ -49,9 +50,7 @@ function BrowserDashboardWidgetContent(
     <Show when={scope()} keyed>
       {(binding) => {
         let dashboard: BrowserDashboard | undefined;
-        // A failed activation waits for explicit retry or a dashboard event.
         let failed = false;
-        // Command admission stays synchronous across user and event-driven requests.
         let pending = false;
         let refreshNeeded = false;
         let connected = true;
@@ -116,7 +115,6 @@ function BrowserDashboardWidgetContent(
           })();
           void setCompletion(task);
           state.publish();
-          // Consume the task even if its error slot has been disposed.
           await task.catch(() => undefined);
         }
         function activate() {
@@ -248,6 +246,11 @@ function BrowserDashboardWidgetContent(
                           available={available()}
                           remoteAvailable={available()}
                           presented={props.active}
+                          agentId={
+                            props.session.agentId?.trim()
+                              ? normalizeAgentId(props.session.agentId)
+                              : resolveUiConversationIdentity({}, props.session.sessionKey).agentId
+                          }
                           sessionKey={resolvedDashboard().sessionKey}
                           fixedTab={resolvedDashboard().browserTab}
                           dashboardTarget={{

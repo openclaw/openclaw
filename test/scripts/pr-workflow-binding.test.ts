@@ -28,7 +28,6 @@ function fixture() {
     PATH: process.env.PATH,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
-    // Automatic maintenance must not race copying the completed seed.
     GIT_CONFIG_PARAMETERS: "'maintenance.auto=false' 'gc.auto=0'",
     GIT_AUTHOR_NAME: "Workflow Fixture",
     GIT_AUTHOR_EMAIL: "fixture@example.invalid",
@@ -54,7 +53,6 @@ function fixture() {
     git(["update-ref", "refs/remotes/origin/main", source]);
 
     const templateRoot = realpathSync(templates.make("pr-workflow-binding-template-"));
-    // Capture before any binding writes; every copy owns its mutable Git files.
     cpSync(root, templateRoot, copyOptions);
     seed = { root: templateRoot, source };
   }
@@ -286,7 +284,6 @@ finally:
         const [name, oid] = row.split(" ");
         return `100644 blob ${fault === "evidence mismatch" ? env : oid}\t${name!.slice(7)}\n`;
       });
-    // Invalid inventory cases can contain duplicate paths; keep mktree itself valid.
     const evidenceTree = f.git(["mktree"], [...new Set(evidence)].join(""));
     const record = {
       ...f.record,

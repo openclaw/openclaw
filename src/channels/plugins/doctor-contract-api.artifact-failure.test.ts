@@ -1,4 +1,3 @@
-// A channel doctor artifact that resolves but fails to initialize is not a missing artifact.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";

@@ -105,6 +105,7 @@ import { templateProjectBuildEntrypoint } from "../../src/templates/project-runt
 import { tempDirEntrypoint } from "../../src/test-helpers/temp-dir-runtime.test-support.ts";
 import { transcriptLibraryTimezoneEntrypoint } from "../../src/transcripts/library-timezone-runtime.test-support.ts";
 import { tuiPtyRuntimeEntrypoints } from "../../src/tui/tui-pty-runtime-test-support.ts";
+import { frozenContractCandidateEntrypoint } from "../../src/update/frozen-contract-runtime.test-support.ts";
 import { clackPrompterProcessEntrypoint } from "../../src/wizard/clack-prompter-process-runtime.test-support.ts";
 import { nativeWorkerTestEntrypoint } from "../../src/worker/native-worker-entrypoints.test-support.ts";
 import { workerBackgroundExecEntrypoints } from "../../src/worker/worker-runtime-background-exec-entrypoints.test-support.ts";
@@ -116,7 +117,6 @@ import { runtimeProcessBuildEntrypoints } from "./runtime-process-build-entries.
 import { createRuntimeProcessBuildEntries } from "./runtime-process-core-build-entries.mts";
 import { nativeSchtasksIntegrationEnabled } from "./vitest-worker-declarations.mts";
 
-// These fixture hooks require physical module boundaries and complete namespaces.
 export const preservedModuleBuildSources = [
   "scripts/update-gateway-build.mts",
   "scripts/stage-bundled-plugin-runtime.mts",
@@ -267,7 +267,6 @@ export const preservedModuleBuildSources = [
   "src/cli/update-cli/update-command-service-command.ts",
 ];
 
-// Source-relative script readers retain their exact input bytes in the prepared layout.
 export const preservedModuleBuildAssets = [
   "src/infra/runtime-worker-loader.mjs",
   "scripts/e2e/lib/kitchen-sink-plugin/npm-version.txt",
@@ -290,13 +289,15 @@ export const preservedModuleBuildAssets = [
   "scripts/e2e/lib/upgrade-survivor/config-recipe/skills.json",
   "scripts/e2e/lib/upgrade-survivor/config-recipe/tools-tool-search.json",
   "scripts/e2e/parallels/parallels-exec.py",
+  ".github/workflows/plugin-clawhub-release.yml",
   ".github/workflows/plugin-npm-release.yml",
   "scripts/plugin-npm-release-admission.py",
+  "scripts/plugin-release-branch-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
+  "scripts/lib/vitest-outcome.mts",
 ];
 
-// Test-only roots share the invocation generation without changing package entries.
 export const vitestWorkerBuildEntries = {
   "state/openclaw-state-read-maintenance.test-support":
     "src/state/openclaw-state-read-maintenance.test-support.ts",
@@ -344,6 +345,7 @@ export const vitestWorkerBuildEntries = {
     ...Object.values(nativeProcessTestEntrypoints),
     ...Object.values(storageProcessTestEntrypoints),
     postgresLockTestEntrypoint,
+    frozenContractCandidateEntrypoint,
     ...Object.values(workerTaskPoolEntrypoints),
     nativeWorkerLifecycleEntrypoint,
     nativeWorkerResourceEntrypoint,
@@ -416,19 +418,13 @@ export const vitestWorkerBuildEntries = {
     agentDatabaseHeldRuntimeEntrypoint,
     transcriptLibraryTimezoneEntrypoint,
   ]),
-  // The real ulimit fixture must import its parent before imposing a file-size limit.
   "infra/sqlite-snapshot-source": "src/infra/sqlite-snapshot-source.ts",
   "infra/package-update-activation.process.test-support":
     "src/infra/package-update-activation.process.test-support.ts",
-  // The journaled kill sweep seals the built recovery helper, which only a compiled graph has.
   "infra/package-update-release-switch.process.test-support":
     "src/infra/package-update-release-switch.process.test-support.ts",
-  // Keep provider preparation in the same compiled graph as payload rendering;
-  // a source-injected plugin would miss duplicated registry scope state.
   "plugins/provider-hook-runtime": "src/plugins/provider-hook-runtime.ts",
-  // Real provider preparation uses packaged JavaScript, avoiding per-child source transforms.
   "extensions/anthropic/index": "extensions/anthropic/index.ts",
-  // CLI preflight must share its native host graph with the real Teams Doctor/setup contracts.
   "extensions/msteams/index": "extensions/msteams/index.ts",
   "extensions/msteams/config-doctor-api": "extensions/msteams/config-doctor-api.ts",
   "extensions/msteams/doctor-contract-api": "extensions/msteams/doctor-contract-api.ts",
@@ -438,6 +434,5 @@ export const vitestWorkerBuildEntries = {
   "extensions/msteams/configured-state": "extensions/msteams/configured-state.ts",
   "test-support/anthropic-preparation": "test/scripts/anthropic-preparation-probe.ts",
   "test-support/provider-hook-scope": "test/scripts/provider-hook-scope.test-support.ts",
-  // Exercise native writes through the existing plugin facade in the private graph.
   "plugin-sdk/file-access-runtime": "src/plugin-sdk/file-access-runtime.ts",
 };

@@ -36,6 +36,25 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.accessibilityIdentifier == "chat-message-input")
     }
 
+    @Test func `stable interaction skips dispatch and changed interaction still settles`() async {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+
+        coordinator.scheduleInteractionUpdate(textView)
+        textView.isSelectable = false
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(!textView.isSelectable)
+
+        coordinator.scheduleInteractionUpdate(textView)
+        #expect(!textView.isSelectable)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(textView.isSelectable)
+    }
+
     @Test func `draft changes tell the keyboard and skip an unchanged draft`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         let keyboard = RecordingInputDelegate()

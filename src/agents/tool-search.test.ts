@@ -440,44 +440,75 @@ describe("Tool Search", () => {
     }
   });
 
-  it("keeps direct-only tools visible and redirects mistaken catalog calls only while declared", async () => {
-    const computer: AnyAgentTool = {
-      ...fakeTool("computer", "Control a desktop"),
-      catalogMode: "direct-only",
-    };
-    const lookup = pluginTool("fake_lookup", "Look up a record");
-    const { catalogRef, compacted } = catalogFixture([computer, lookup], {
-      // Caller-specific selection may narrow eligibility, never widen it.
-      shouldCatalogTool: () => true,
-    });
-
-    expect(compacted.tools.map((tool) => tool.name)).toEqual([...controlNames, "computer"]);
-    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(["fake_lookup"]);
-    const { dispatch } = controlCalls({ catalogRef });
-    await expect(dispatch("computer")).rejects.toThrow("Call it directly by its declared name");
-    expect(computer.execute).not.toHaveBeenCalled();
-    let activeToolNames = compacted.tools.map((tool) => tool.name);
-    const definitions = toToolDefinitions(compacted.tools);
-    const policy = createPromptBuildToolPolicy({
-      session: {
-        getActiveToolNames: () => activeToolNames,
-        getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
-        setActiveToolsByName: (names) => {
-          activeToolNames = names;
+  it.each([
+    {
+      label: "direct-only",
+      targetName: "computer",
+      makeTarget: (): AnyAgentTool => ({
+        ...fakeTool("computer", "Control a desktop"),
+        catalogMode: "direct-only",
+      }),
+      fixtureParams: { shouldCatalogTool: () => true },
+    },
+    {
+      label: "tools.toolSearch.exclude",
+      targetName: "browser",
+      makeTarget: (): AnyAgentTool => fakeTool("browser", "Control a browser"),
+      fixtureParams: {
+        config: {
+          tools: { toolSearch: { enabled: true, exclude: [{ name: "browser" }] } },
         },
       },
-      effectiveTools: compacted.tools,
-      uncompactedEffectiveTools: [computer, lookup],
-      tools: compacted.tools,
-      catalogRef,
-      codeModeControlsEnabled: false,
-    });
-    policy.apply(["fake_lookup"]);
-    await expect(dispatch("computer")).rejects.toThrow("Use tool_search");
-    policy.apply(undefined);
-    await expect(dispatch("computer")).rejects.toThrow("Call it directly by its declared name");
-    await expect(dispatch("not_a_tool")).rejects.toThrow("Use tool_search");
-  });
+    },
+    {
+      label: "shouldCatalogTool exclusion",
+      targetName: "browser",
+      makeTarget: (): AnyAgentTool => fakeTool("browser", "Control a browser"),
+      fixtureParams: { shouldCatalogTool: (tool: AnyAgentTool) => tool.name !== "browser" },
+    },
+  ])(
+    "keeps $label tools visible and redirects mistaken catalog calls only while declared",
+    async ({ targetName, makeTarget, fixtureParams }) => {
+      const directTarget = makeTarget();
+      const lookup = pluginTool("fake_lookup", "Look up a record");
+      const { catalogRef, compacted } = catalogFixture([directTarget, lookup], fixtureParams);
+
+      expect(compacted.tools.map((tool) => tool.name)).toEqual([...controlNames, targetName]);
+      expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(["fake_lookup"]);
+      const { describe: describeControl, dispatch } = controlCalls({ catalogRef });
+      await expect(dispatch(targetName)).rejects.toThrow("Call it directly by its declared name");
+      await expect(describeControl(targetName)).rejects.toThrow(
+        "Call it directly by its declared name",
+      );
+      expect(directTarget.execute).not.toHaveBeenCalled();
+      let activeToolNames = compacted.tools.map((tool) => tool.name);
+      const definitions = toToolDefinitions(compacted.tools);
+      const policy = createPromptBuildToolPolicy({
+        session: {
+          getActiveToolNames: () => activeToolNames,
+          getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+          setActiveToolsByName: (names) => {
+            activeToolNames = names;
+          },
+        },
+        effectiveTools: compacted.tools,
+        uncompactedEffectiveTools: [directTarget, lookup],
+        tools: compacted.tools,
+        catalogRef,
+        codeModeControlsEnabled: false,
+      });
+      policy.apply(["fake_lookup"]);
+      await expect(dispatch(targetName)).rejects.toThrow("Use tool_search");
+      await expect(describeControl(targetName)).rejects.toThrow("Use tool_search");
+      policy.apply(undefined);
+      await expect(dispatch(targetName)).rejects.toThrow("Call it directly by its declared name");
+      await expect(describeControl(targetName)).rejects.toThrow(
+        "Call it directly by its declared name",
+      );
+      await expect(dispatch("not_a_tool")).rejects.toThrow("Use tool_search");
+      await expect(describeControl("not_a_tool")).rejects.toThrow("Use tool_search");
+    },
+  );
 
   it("keeps run-contract tools direct-only so search never hides them", async () => {
     const { createStructuredOutputTool } = await import("./tools/structured-output-tool.js");
@@ -569,7 +600,6 @@ describe("Tool Search", () => {
       { name: "read", input: { value: "file.txt" } },
     );
 
-    // Same tools, different native surface: a cached deferred row must disappear.
     const direct = apply({ ...ctx, tools, directToolNames: ["session_status"] });
     expect(direct.tools).toContain(status);
     expect(buildToolSchemaDirectoryPrompt(ctx)).toBe("Deferred tools: none.");
@@ -808,7 +838,6 @@ describe("Tool Search", () => {
     });
     expect(resultDetails(result).result).toEqual(targetResult);
     expect(result.terminate).toBe(true);
-    // The model sees the target's own blocks, as a direct call would.
     expect(result.content).toEqual(targetResult.content);
   });
 
@@ -1402,7 +1431,6 @@ describe("Tool Search", () => {
 
   it("does not traverse remote schemas but detects a replacement schema object", () => {
     const tool = mcpPluginTool("remote_schema_swap", "Stable remote description");
-    // Selectors keep the size-based direct MCP choice, which reads schemas, out of this check.
     const config = { tools: { toolSearch: { include: [{ source: "mcp" }] } } } as never;
     const { ctx } = catalogFixture([tool], { config });
     tool.parameters = unreadableSchema(

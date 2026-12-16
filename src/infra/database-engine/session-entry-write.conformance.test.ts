@@ -448,7 +448,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
         patch("coldPatch", { label: "Cold participant projection" });
         delete f.hooks.admit;
         if (engine === "postgres") {
-          // BEGIN + eager lock, hydrated entry, node/window CTE, COMMIT.
           expect(recorder.queries.coldPatch).toHaveLength(4);
         }
         const initial = state();
@@ -463,7 +462,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
             participants: [untimestampedParticipant, ...timestampedParticipants],
           },
         });
-        // Actor hydration has always normalized NULL timestamps first on both engines.
         expect(before.entry?.participants).toEqual([
           untimestampedParticipant,
           ...timestampedParticipants,

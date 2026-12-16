@@ -5,7 +5,6 @@ type ProcessEvents = Required<
 >;
 type ErrorListener = Parameters<ProcessEvents["onError"]>[0];
 
-/** Preserve terminal facts and startup errors until the transport owner subscribes. */
 export function createProcessAdapterEvents() {
   let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const exitListeners = new Set<Parameters<ProcessEvents["onExit"]>[0]>();

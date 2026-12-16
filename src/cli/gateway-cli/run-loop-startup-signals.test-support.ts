@@ -22,7 +22,6 @@ export function registerGatewayStartupSignalTests(
       const previousExitCode = process.exitCode;
       const releaseLock = vi.fn(async () => {});
       acquireGatewayLock.mockImplementationOnce(async () => {
-        // The stop lands while startup acquires custody, before the loop's handlers exist.
         void waitForSignalExitBarriers(signal);
         return { release: releaseLock };
       });
@@ -59,7 +58,6 @@ export function registerGatewayStartupSignalTests(
       });
       const loop = withGatewayStartupSignalOwner(() => runGatewayLoop({ start }));
       await started.promise;
-      // The startup owner is gone, so a stop now runs only the loop's own shutdown.
       expect(added()).toHaveLength(2);
       captureSignal("SIGTERM")();
       await expect(loop).resolves.toBe(0);

@@ -17,7 +17,7 @@ import {
 
 function* telegramUpdateMessages(update: unknown) {
   const root = asOptionalObjectRecord(update);
-  for (const key of ["message", "edited_message", "channel_post", "edited_channel_post"] as const) {
+  for (const key of ["message", "channel_post"] as const) {
     const message = asOptionalObjectRecord(root?.[key]);
     if (message) {
       yield message;
@@ -35,6 +35,9 @@ function isTelegramSessionResetCommand(rawText: string, botUsername?: string): b
 function extractUpdateText(update: unknown): string {
   const root = asOptionalObjectRecord(update);
   for (const msg of telegramUpdateMessages(root)) {
+    if (msg.forward_origin != null) {
+      return "";
+    }
     const text = readStringField(msg, "text") ?? readStringField(msg, "caption");
     if (text !== undefined) {
       return text;
@@ -43,11 +46,6 @@ function extractUpdateText(update: unknown): string {
   return readStringField(asOptionalObjectRecord(root?.callback_query), "data") ?? "";
 }
 
-/**
- * Drain-level supersede predicate over raw spooled payloads.
- * Authorization is resolved from the new event's numeric sender via the same
- * ingress command gate as the old fence (CommandAuthorized).
- */
 export function createShouldSupersedeTelegramSpooledPending(
   auth: Omit<TelegramSupersedeAuthContext, "cfg"> & {
     getConfig: () => TelegramSupersedeAuthContext["cfg"];
@@ -59,7 +57,6 @@ export function createShouldSupersedeTelegramSpooledPending(
       accountId: auth.accountId,
       cfg,
     });
-    // The drain invokes this after all awaits and before aborting pending work.
     return authorized ? () => auth.getConfig() === cfg : false;
   };
   return async (
@@ -68,8 +65,6 @@ export function createShouldSupersedeTelegramSpooledPending(
   ) => {
     const pendingUpdate = pendingEvent.payload.update;
     const newUpdate = newEvent.payload.update;
-    // Ambient pending supersede still requires an authorized sender — same as the
-    // old fence (post-auth). Unauthorized strangers cannot cancel pre-adoption work.
     if (
       isTelegramAmbientSpooledUpdate(pendingUpdate) &&
       !isTelegramAmbientSpooledUpdate(newUpdate)
@@ -83,9 +78,6 @@ export function createShouldSupersedeTelegramSpooledPending(
     const abortCommandOptions = auth.botUsername
       ? { botUsername: auth.botUsername }
       : { targetedCommandMode: "pre-identity" as const };
-    // Only cancellation and session reset commands discard accepted input.
-    // Settings, skills, and other native commands must retain their place after it;
-    // a bot_command entity identifies a command, not permission to cancel a turn.
     if (
       !isAbortRequestText(text, abortCommandOptions) &&
       !isTelegramSessionResetCommand(text, auth.botUsername)

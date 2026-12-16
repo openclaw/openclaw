@@ -1,8 +1,3 @@
-// Benchmark-only worker allocation sampling, including objects collected by GC.
-// --import 'file:///absolute/path/to/this.mjs?directory=/absolute/output&interval=1000'
-// Profiles cover each worker lifetime, including bootstrap. Sampling ends at the
-// recorded cutoff; an abrupt terminate can omit the final interval. Keep allocation
-// runs separate from timing and allow an interval before closing workers.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -29,7 +24,6 @@ workerThreads.Worker = class extends NativeWorker {
 };
 syncBuiltinESMExports();
 
-// The benchmark itself controls warm main-thread sampling independently.
 if (!isMainThread) {
   mkdirSync(directory, { recursive: true });
   const inspector = new Session();

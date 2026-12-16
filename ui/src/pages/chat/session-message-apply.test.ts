@@ -105,7 +105,7 @@ it("leaves the active run assistant message on the terminal stream path", () => 
 });
 
 it.each(
-  ["commentary", "tool image"].flatMap((kind) =>
+  ["commentary", "tool image", "tool text"].flatMap((kind) =>
     ["metadata", "conflicting envelope", "client correlation"].map((authority) => ({
       kind,
       authority,
@@ -132,7 +132,10 @@ it.each(
           role: "toolResult",
           toolCallId: "image-a",
           toolName: "read",
-          content: [{ type: "image", artifactId: "image-artifact", mimeType: "image/png" }],
+          content:
+            kind === "tool image"
+              ? [{ type: "image", artifactId: "image-artifact", mimeType: "image/png" }]
+              : [{ type: "text", text: "Completed script output" }],
         }),
     __openclaw: {
       id: "current-message",

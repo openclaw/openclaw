@@ -73,6 +73,8 @@ type SessionTranscript = {
 
 const { providerState, resetProviderState } = vi.hoisted(() => {
   const defaults = () => ({
+    localWeightsSha256: undefined as string | undefined,
+    localWeightsChanged: undefined as AbortSignal | undefined,
     beforeEmbedBatch: null as (() => Promise<void>) | null,
     beforeEmbedQuery: null as ((options?: EmbeddingProviderCallOptions) => Promise<void>) | null,
     embedQueryCalls: 0,
@@ -266,6 +268,8 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         provider: {
           id: providerId,
           model,
+          weightsSha256: providerId === "local" ? providerState.localWeightsSha256 : undefined,
+          weightsChanged: providerId === "local" ? providerState.localWeightsChanged : undefined,
           close: async () => {
             providerState.providerCloseCalls += 1;
             await providerState.providerCloseGate;
@@ -485,7 +489,6 @@ export function createManagerIndexFixture(deps: {
       layout: "state-only",
       applyEnv: false,
     });
-    // A file-owned store keeps shared SQLite workers available across complete case cleanup.
     await createPluginStateKeyedStoreForTests<boolean>("memory-core", {
       namespace: "index-fixture-worker",
       maxEntries: 1,
@@ -552,7 +555,6 @@ export function createManagerIndexFixture(deps: {
   };
 }
 
-/** Fixture writes use the native test owner; the manager retains only its reader. */
 export function memoryIndexFixtureWriter(manager: MemoryIndexManager): DatabaseSync {
   const databasePath = manager.status().dbPath;
   if (!databasePath) {

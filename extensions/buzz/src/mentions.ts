@@ -85,9 +85,7 @@ function extractNostrPubkeys(content: string): string[] {
       if (HEX_PUBLIC_KEY_PATTERN.test(publicKey)) {
         publicKeys.add(publicKey);
       }
-    } catch {
-      // Invalid NIP-27 references remain presentation text, matching Buzz.
-    }
+    } catch {}
   }
   return [...publicKeys];
 }

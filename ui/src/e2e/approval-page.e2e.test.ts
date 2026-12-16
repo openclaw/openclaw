@@ -135,7 +135,6 @@ async function closeRecordedSurface(surface: ApprovalSurface, targetName: string
     return;
   }
   await video.saveAs(path.join(suite.artifactDir, targetName));
-  // Remove raw footage only after the retained named copy succeeds.
   await video.delete();
   await rm(surface.rawVideoDir, { force: true, recursive: true });
 }
@@ -152,7 +151,11 @@ async function visitApproval({ page }: ApprovalSurface, url = approvalUrl("")) {
 }
 
 async function expectLoadedApproval({ page, gateway }: ApprovalSurface): Promise<void> {
-  expect((await gateway.waitForRequest("approval.get")).params).toEqual({ id: APPROVAL_ID });
+  expect((await gateway.waitForRequest("approval.get")).params).toEqual({
+    id: APPROVAL_ID,
+    includeParticipation: true,
+    includeReviewEvidence: true,
+  });
   await expectStandaloneApprovalPage(page);
 }
 

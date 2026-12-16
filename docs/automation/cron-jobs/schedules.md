@@ -37,6 +37,8 @@ An `on-exit` job disables itself when its payload is queued to run. Re-enable th
 
 An `on-exit` watch with a saved requester admits that requester under current access and role policy before each new command starts, including after a Gateway restart. If the requester can no longer run host commands, the watch records an error. Recreate it from an authorized account, or use an agent-turn automation in a sandboxed session.
 
+Changing the watched command or working directory captures your current authorization, including the OpenClaw ID device you used. Converting into or out of an `on-exit` schedule does the same. Enabling an unchanged watch keeps its existing requester.
+
 The Gateway owns the watched command's process tree, including cleanup after failed startup. Cleanup must finish before its payload fires or a replacement command starts. If cleanup cannot be confirmed, the Gateway reports the failure, keeps a suspension blocker, and refuses to rearm that watch in the same process. Inspect and stop any remaining command processes, then restart the Gateway; disabling and re-enabling the job does not clear uncertain cleanup.
 
 Changing an `at` or `on-exit` job to an `every` or `cron` schedule clears its inherited `deleteAfterRun` setting. An explicit `deleteAfterRun` value in the same update takes precedence.
@@ -362,11 +364,18 @@ When you add an enabled `every` watcher, or change the condition of one, inside 
 
 `openclaw doctor --fix` converts persisted trigger scripts that call `tools.call('exec', args)` and read the `.result.details` envelope. Doctor leaves custom or ambiguous scripts unchanged and identifies each affected job for manual conversion; standalone script payloads are not converted.
 
-The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the watcher after its first fired run completes successfully. If required delivery fails, the watcher stays armed and keeps its previous condition state. A later scheduled check can fire the payload again; it does not just resend the previous output.
+The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the watcher after its first fired run completes successfully. If required delivery fails, both one-shot and recurring watchers stay armed and keep their previous condition state. A later scheduled check can fire the payload again; it does not just resend the previous output.
+
+If you switch a repeating automation to run once while webhook notices are waiting,
+the editor and CLI save the change and warn you. A single run may miss notices
+that are due later. Keep the automation repeating until those notices arrive if
+you need them all.
 
 Changing only a watcher's run-once setting keeps its saved condition state, so an
-unchanged observation does not fire again. Changing the condition script or
-script payload still resets the previous script's state.
+unchanged observation does not fire again. A successful run already in progress
+still saves its condition state, but does not disable a watcher whose run-once
+setting changed during that run. Changing the condition script or script payload
+still resets the previous script's state.
 
 Changing a running watcher's condition or saved state protects that edit from the
 old evaluation's state updates and `once` completion, including after a Gateway
@@ -375,8 +384,17 @@ watcher keeps its usual `once` behavior; renaming it does not reset its conditio
 Changing only its polling interval while its payload is running does not rearm
 it: the first successful run still disables the watcher, whether you save the
 change in Control UI or use `--every`. You can change its display name in the same edit.
+Changing its name or execution settings likewise does not rearm it. This includes
+model and fallback preferences, thinking and context settings, timeouts and output
+limits, active hours, idle gating, wake mode, retention, and failure notifications.
+A single pacing-bounds edit follows the same completion rule as a polling-interval
+edit. The updated settings stay saved.
+Changing the task or its permissions protects that replacement from the old
+completion. When timing and successful delivery requirements both change, the
+replacement stays protected regardless of the order of those edits.
+Saving an explicit next check also keeps that check pending after the old run finishes.
 
-`fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
+`fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. For interval watchers, quiet checks keep the configured schedule instead of using the time of the last manual run. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
 
 Up to three conditions evaluate at once. Further checks stay queued, earliest due
 time first, and start as soon as a running check finishes or its condition fires.

@@ -105,7 +105,6 @@ describe("local TLS probes", () => {
     handler = (request, response) => {
       response.end(JSON.stringify({ ready: request.url === "/readyz" }));
     };
-    // The configured private key is absent: client probes need only the public certificate.
     const config = configFor(certPath);
     const proxy = await startProxy({ proxyUrl: "http://127.0.0.1:1" });
     try {
@@ -139,7 +138,6 @@ describe("local TLS probes", () => {
   )(
     "scopes verified pins across endpoint history (websocketFirst=$websocketFirst, mask=$mask)",
     async ({ websocketFirst, mask }) => {
-      // Equal certificates cannot hide trust leaking between different listeners.
       const secondPort = await listen(createServer(tls, respondLive));
       const fingerprint = pin(TEST_TLS_CERT_PEM);
       const observe = (target: number, websocket: boolean, current = probe) =>
@@ -190,7 +188,6 @@ describe("local TLS probes", () => {
     await writeFile(certPath, PROXY_FIXTURE_CERTIFICATE);
     server.setSecureContext({ cert: PROXY_FIXTURE_CERTIFICATE, key: PROXY_FIXTURE_KEY });
     expect(await request("/readyz")).toMatchObject({ statusCode: 200 });
-    // Stage a different pin without changing the listener; only its verified replacement may serve.
     await writeFile(certPath, TEST_TLS_CERT_PEM);
     expect(await request("/healthz")).toMatchObject({
       statusCode: 200,
@@ -210,7 +207,6 @@ test.each(["silent", "dripping"])("bounds a %s native HTTP peer by one deadline"
   });
   const port = await listen(server);
   const controller = new AbortController();
-  // Socket I/O stays native; only the absolute request deadline uses the fake clock.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = requestHttp(createConfiguredGatewayLocalProbe({}), port, {
     timeoutMs: 10,

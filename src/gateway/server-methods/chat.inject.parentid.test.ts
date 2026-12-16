@@ -122,7 +122,6 @@ it("ends a stopped partial's model content with the interruption tag, never empt
         },
       ],
     });
-    // Display-only media keeps no model content of its own; Bedrock rejects `content: []`.
     for (const [runId, message, content, modelContent] of [
       [
         "text-partial",

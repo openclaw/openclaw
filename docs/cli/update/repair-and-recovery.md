@@ -1310,8 +1310,6 @@ eligible update and Doctor captures can still be retired.
 There is no age-only expiration of update captures or migration originals, no
 total-size cap, and no byte-budget-driven deletion.
 
-<a id="what-automatic-cleanup-deletes" />
-
 ### What automatic cleanup deletes
 
 Automatic cleanup deletes a file only when it can prove the updater made it: the

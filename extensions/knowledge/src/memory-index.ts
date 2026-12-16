@@ -3,19 +3,15 @@ import { recordOccurrence } from "./claim-occurrence.js";
 import type { LoadedRecord } from "./model.js";
 import type { GateEntry } from "./recall-gate.js";
 
-/** Character budget for the rendered standing index (about 1k tokens). */
 const MEMORY_INDEX_MAX_CHARS = 4_000;
 const RECENT_DAYS = 14;
 const DAY_MS = 86_400_000;
 const TITLE_MAX = 80;
 const CLAIM_MAX = 110;
 const HANDLE_MAX = 60;
-// The busiest recent pages get their newest decisions and commitments listed:
-// a bare claim count says nothing, and these pages are too large to open casually.
 const HUB_PAGES = 3;
 const HUB_HEADLINES = 3;
 const HUB_KINDS = new Set(["decision", "commitment"]);
-// Ingested material, not things the agent works with by name.
 const EXCLUDED_PAGE_TYPES = new Set(["source", "artifact"]);
 const TYPE_WEIGHT: Record<string, number> = {
   project: 3,
@@ -32,15 +28,10 @@ const CLAIM_RANK: Record<string, number> = {
   belief: 4,
   event: 5,
 };
-// Imperatives aimed at the assistant, role markers and override vocabulary.
 const INSTRUCTION_LIKE =
   /\b(ignore|disregard|override|forget)\b.{0,40}\b(instructions?|previous|prior|above|rules?)\b|\b(system|assistant|developer)\s*(prompt|message|:)|\byou (must|should|are now)\b|\b(from now on|always respond|do not tell)\b/iu;
-// Tags, code spans, wikilinks, Markdown links and template braces; plain arrows stay.
 const MARKUP = /<\/?[a-z!]|`|\[\[|\]\(|\{\{/iu;
 
-/** Renders one stored label for prompt context: one line, clipped, and replaced by
- * null when it reads like an instruction or carries markup. Shared label owner for
- * prompt-facing Knowledge record labels. */
 export function promptLabel(value: unknown, max: number): string | null {
   const flat = (typeof value === "string" ? value : "")
     .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
@@ -57,14 +48,12 @@ type Page = {
   touched: number;
   links: number;
   recentClaims: number;
-  /** Recent decision and commitment claims about this page. */
   recentHeadlines: LoadedRecord[];
 };
 
 const recordedAt = (record: LoadedRecord) => Date.parse(record.metadata.recorded_at);
 const date = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-// Shortest unaltered alias or title that knowledge_lookup resolves exactly.
 function handle(record: LoadedRecord): string | undefined {
   return (
     [...(record.metadata.aliases ?? []), record.title]
@@ -92,7 +81,6 @@ function claimLine(record: LoadedRecord, indent = ""): string {
   return `${indent}- ${kind}${when ? " (" + when + ")" : ""}: ${text}`;
 }
 
-// Picks each hub's newest headlines, never repeating a claim already shown under another hub.
 function hubHeadlines(pages: readonly Page[]): Map<string, LoadedRecord[]> {
   const busiest = pages
     .filter((p) => p.recentHeadlines.length > 0)
@@ -117,7 +105,6 @@ function hubHeadlines(pages: readonly Page[]): Map<string, LoadedRecord[]> {
   return result;
 }
 
-// Collects pages plus the claim/relationship activity that touches them as of the cutoff.
 function collect(records: readonly LoadedRecord[], asOf: number) {
   const visible = records.filter((r) => r.lifecycle === "active" && recordedAt(r) <= asOf);
   const pages = new Map<string, Page>();
@@ -170,9 +157,6 @@ function collect(records: readonly LoadedRecord[], asOf: number) {
   return { pages: [...pages.values()], unfiled, claims, relationships };
 }
 
-/** Every indexable page as a recall-gate entry, most connected first. Uses the
- * same labels as the standing index; a title that reads like an instruction or
- * carries markup is left out. */
 export function buildGateEntries(records: readonly LoadedRecord[], asOf: number): GateEntry[] {
   const weight = (p: Page) => (TYPE_WEIGHT[p.record.type] ?? 1) * Math.log2(2 + p.links);
   return collect(records, asOf)
@@ -195,10 +179,6 @@ export function buildGateEntries(records: readonly LoadedRecord[], asOf: number)
     });
 }
 
-/** Deterministic standing index of an owner-private vault as of `asOf` (ms).
- * Lists page labels, recent claims not filed under any page and the newest
- * decisions and commitments about the busiest pages; never bodies.
- * Returns an empty string when the vault has nothing to list. */
 export function buildMemoryIndex(
   records: readonly LoadedRecord[],
   asOf: number,
@@ -216,10 +196,8 @@ export function buildMemoryIndex(
   const weight = (p: Page) => (TYPE_WEIGHT[p.record.type] ?? 1) * Math.log2(2 + p.links);
   const connected = pages.toSorted((a, b) => weight(b) - weight(a) || byId(a, b));
   const headlines = hubHeadlines(pages);
-  // A hub's entry is its page line plus its nested headlines, listed or dropped together.
   const entry = (p: Page) =>
     [pageLine(p), ...(headlines.get(p.record.id) ?? []).map((c) => claimLine(c, "  "))].join("\n");
-  // The footer names every page type, so its worst case is reserved before listing.
   // oxlint-disable-next-line unicorn/no-array-sort -- The spread creates a private type list.
   const types = [...new Set(pages.map((p) => p.record.type))].sort();
   const footerFor = (unlisted: Page[]) =>
@@ -242,11 +220,16 @@ export function buildMemoryIndex(
   const listed = new Set<string>();
   const seen = new Set<string>();
 
-  // Appends lines under a heading until the section cap or the overall budget runs out.
-  const section = (heading: string, lines: Row[], cap: number) => {
+  const section = <T>(
+    heading: string,
+    items: readonly T[],
+    renderRow: (item: T) => Row,
+    cap: number,
+  ) => {
     const start = used;
     let opened = false;
-    for (const [record, line] of lines) {
+    for (const item of items) {
+      const [record, line] = renderRow(item);
       if (listed.has(record.id) || seen.has(line)) {
         continue;
       }
@@ -265,40 +248,31 @@ export function buildMemoryIndex(
     }
   };
 
-  const unfiledLines: Row[] = unfiled
-    // oxlint-disable-next-line unicorn/no-array-sort -- collect created this private array; only its length is reused.
-    .sort(
-      (a, b) =>
-        (CLAIM_RANK[a.metadata.claim_kind ?? ""] ?? 9) -
-          (CLAIM_RANK[b.metadata.claim_kind ?? ""] ?? 9) ||
-        recordedAt(b) - recordedAt(a) ||
-        a.id.localeCompare(b.id),
-    )
-    .map((r) => [r, claimLine(r)]);
+  unfiled.sort(
+    (a, b) =>
+      (CLAIM_RANK[a.metadata.claim_kind ?? ""] ?? 9) -
+        (CLAIM_RANK[b.metadata.claim_kind ?? ""] ?? 9) ||
+      recordedAt(b) - recordedAt(a) ||
+      a.id.localeCompare(b.id),
+  );
   section(
     `Recent claims not filed under any page (${unfiled.length}):`,
-    unfiledLines,
+    unfiled,
+    (record) => [record, claimLine(record)],
     maxChars * 0.15,
   );
   const unfiledEnd = out.length;
-  section(
-    `Recently active pages (last ${RECENT_DAYS} days):`,
-    recent.map((p) => [p.record, entry(p)]),
-    maxChars * 0.55,
-  );
-  section(
-    "Most connected pages:",
-    connected.map((p) => [p.record, entry(p)]),
-    maxChars,
-  );
+  const pageRow = (page: Page): Row => [page.record, entry(page)];
+  section(`Recently active pages (last ${RECENT_DAYS} days):`, recent, pageRow, maxChars * 0.55);
+  section("Most connected pages:", connected, pageRow, maxChars);
   const unlisted = pages.filter((p) => !listed.has(p.record.id));
-  // When every page fits, the space left goes back to unfiled claims (small vaults).
   if (unlisted.length === 0) {
     const extra: Row[] = [];
-    for (const [record, line] of unfiledLines) {
+    for (const record of unfiled) {
       if (listed.has(record.id)) {
         continue;
       }
+      const line = claimLine(record);
       if (used + line.length + 1 + "All pages are listed.".length + 1 > maxChars) {
         break;
       }
@@ -309,7 +283,6 @@ export function buildMemoryIndex(
   }
   const footer = unlisted.length ? footerFor(unlisted) : "All pages are listed.";
   const caution = "Take care applying another person's memory to the current user.";
-  // Label only selected records, using spare space rather than displacing memories.
   let spare = maxChars - used - footer.length - caution.length - 2;
   let labeled = false;
   const lines = out.flatMap((row) => {

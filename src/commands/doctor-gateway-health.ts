@@ -72,7 +72,6 @@ function safeDoctorSecretOwnerText(value: string, maxChars: number): string {
   return safe.length <= maxChars ? safe : `${truncateUtf16Safe(safe, maxChars - 1)}…`;
 }
 
-/** Projects Gateway-owned secret degradation into the shared bounded Doctor display shape. */
 function projectDoctorSecretRuntimeDegradations(
   status: Pick<StatusSummary, "degradedSecretOwners" | "secretEgressProxy">,
 ) {
@@ -356,8 +355,6 @@ function noteGatewayStateDirectory(
 }
 
 async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs: number) {
-  // A remote Gateway can use a loopback tunnel or have no configured URL.
-  // Neither case makes the local installed service authoritative.
   if (cfg.gateway?.mode === "remote" || isServiceRepairExternallyManaged()) {
     return;
   }
@@ -376,12 +373,6 @@ async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs
   }
 }
 
-/**
- * Probes gateway status and reports user-facing connection/auth/channel warnings.
- *
- * A credentials-required gateway still counts as healthy but unauthenticated when the preauth
- * probe confirms the server is reachable.
- */
 export async function checkGatewayHealth(params: {
   runtime: RuntimeEnv;
   cfg: OpenClawConfig;
@@ -449,7 +440,6 @@ export async function checkGatewayHealth(params: {
       },
     });
     const statusElapsedMs = performance.now() - statusStartedAt;
-    // Preserve five seconds of channel work, plus the measured round-trip and result-delivery margin.
     const transportMs = Math.ceil(statusElapsedMs) + 1_000;
     const diagnosticsTimeoutMs = Math.min(
       30_000,
@@ -646,7 +636,6 @@ export async function checkGatewayHealth(params: {
   return { healthOk, authenticated: false, status };
 }
 
-/** Doctor callers also create skipped probes without diagnostic fields. */
 type GatewayMemoryProbe = {
   checked: boolean;
   ready: boolean;
@@ -655,7 +644,6 @@ type GatewayMemoryProbe = {
   skipped: boolean;
 };
 
-/** Probes gateway memory readiness without forcing deep embedding checks. */
 export async function probeGatewayMemoryStatus(params: {
   cfg: OpenClawConfig;
 }): Promise<GatewayMemoryProbe> {
@@ -680,7 +668,6 @@ export async function probeGatewayMemoryStatus(params: {
         skipped: false,
       };
     }
-    // An intentional shallow skip must not look like an embedding-readiness failure.
     const gatewayChecked = payload.embedding.checked !== false;
     return {
       checked: gatewayChecked,

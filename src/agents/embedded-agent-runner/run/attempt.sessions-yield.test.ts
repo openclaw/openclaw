@@ -39,6 +39,7 @@ import { jsonResult } from "../../tools/common.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
+import { getActiveNativeAttempt } from "../run-state.js";
 import {
   attemptToolCall,
   createAgentBackedAttemptSession,
@@ -195,7 +196,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
       sessionPrompt: async (session) => {
         session.steer = sessionSteer;
         operation = findSessionControllerOperationByRunId(runId);
-        // The steer captures the running turn before the yield and reaches it after.
         const target = expectDefined(
           captureCurrentReplyMessageInjectionTarget(sessionKey),
           "running turn injection target",
@@ -211,7 +211,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
           claimYield: () => true,
           onYield: (...args) => {
             const ended = onYield(...args);
-            // The steer reaches the turn between the yield and the operation's settlement.
             duringYield = { phase: operation?.phase, result: operation?.result };
             steerOutcome = submitSessionControllerSteer({
               input: steer,
@@ -235,7 +234,6 @@ describe("runEmbeddedAttempt sessions_yield", () => {
     });
     expect(sessionSteer).not.toHaveBeenCalled();
     expect(operation?.result).toEqual({ kind: "completed" });
-    // The rejected steer keeps its mailbox place for the followup after the turn ends.
     const queued = expectDefined(input, "steer input");
     expect(queued.phase).toBe("preparing");
     expect(queued.mailbox.entries).toContain(queued);
@@ -391,6 +389,7 @@ describe("embedded yield tool batch", () => {
     const stopError = new Error("operator stopped the turn");
     const yielded = createDeferred();
     const sideEffects: string[] = [];
+    const handleStates: Array<{ name: string; canSteer?: boolean; isStopped?: boolean }> = [];
     const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
     let requests = 0;
     hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => {
@@ -399,6 +398,12 @@ describe("embedded yield tool batch", () => {
         ...createStubTool(name),
         execute: async (_id: string, _args: unknown, signal?: AbortSignal) => {
           await yielded.promise;
+          const activeHandle = getActiveNativeAttempt("embedded-session");
+          handleStates.push({
+            name,
+            canSteer: activeHandle?.messageInjectionV2?.isAvailable(),
+            isStopped: activeHandle?.isStopped?.(),
+          });
           signal?.throwIfAborted();
           sideEffects.push(name);
           return jsonResult({ exitCode: 0, sibling: name });
@@ -469,6 +474,10 @@ describe("embedded yield tool batch", () => {
     });
 
     expect(requests).toBe(1);
+    expect(handleStates).toEqual([
+      { name: "before", canSteer: false, isStopped: stop },
+      { name: "after", canSteer: false, isStopped: stop },
+    ]);
     expect(sideEffects).toEqual(stop ? [] : ["before", "after"]);
     expect(outcomes).toHaveLength(3);
     const outcomesByCallId = Object.fromEntries(
@@ -506,8 +515,6 @@ describe("embedded yield tool batch", () => {
   });
 });
 
-// Real Agent loop and attempt yield/cleanup; harness collaborators are mocked.
-// Retained-send admission/replay is covered by the Gateway product file.
 describe("conditional handoff yield at the runtime boundary", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:dashboard:later-work");
 
@@ -652,7 +659,6 @@ describe("conditional handoff yield at the runtime boundary", () => {
   );
 });
 
-// Exercise the scheduler's unread-result state through the real publication tool.
 describe("GitHub publication with an earlier asynchronous result", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:github-async");
 

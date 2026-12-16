@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import SwiftUI
+import UIKit
 
 /// Keeps operator sessions for non-focused gateways live in the foreground.
 /// The focused gateway remains owned by `NodeAppModel`, including its capability-bearing
@@ -40,10 +41,12 @@ final class GatewayOperatorFleet {
     {
         let desiredKeys = Set(desiredStableIDs.compactMap(GatewayStableIdentifier.key))
         var desired: [GatewayStableIdentifier.Key: GatewayConnectConfig] = [:]
-        for config in configs {
+        for var config in configs {
             guard let key = GatewayStableIdentifier.key(config.effectiveStableID),
                   desiredKeys.contains(key)
             else { continue }
+            // Compare and retain the options sent by this operator, not any node inventory.
+            config.nodeOptions = Self.operatorOptions(from: config.nodeOptions)
             desired[key] = config
         }
 
@@ -128,7 +131,7 @@ final class GatewayOperatorFleet {
         while !Task.isCancelled, self.runtimes[key]?.id == runtime.id {
             do {
                 let bindingStore = GatewayAccessDeviceAuthBindingStore.shared
-                let optionsBase = Self.operatorOptions(from: config.nodeOptions)
+                let optionsBase = config.nodeOptions
                 let deviceAuthGatewayID = optionsBase.deviceAuthGatewayID ?? config.effectiveStableID
                 let storedOperatorAuth = bindingStore.storedDeviceAuth(
                     role: "operator",
@@ -355,9 +358,25 @@ extension GatewayConnectionController {
                 currentCredentials.suppressStoredDeviceAuth == credentials.suppressStoredDeviceAuth &&
                 GatewayTLSStore.loadFingerprint(stableID: stableID) == route.1?.expectedFingerprint
         }
-        let nodeOptions = await makeConnectOptions(
-            deviceAuthGatewayID: GatewaySettingsStore.authenticationOwnerID(routeStableID: stableID),
-            allowStoredDeviceAuth: !credentials.suppressStoredDeviceAuth)
+        let device = UIDevice.current
+        let displayName = NodeDisplayName.resolve(
+            existing: UserDefaults.standard.string(forKey: "node.displayName"),
+            deviceName: device.name,
+            interfaceIdiom: device.userInterfaceIdiom)
+        // The fleet normalizes these identity inputs to its operator role. Only the focused
+        // route needs to query OS permissions or persist a default node display name.
+        let identityOptions = GatewayConnectOptions(
+            role: "operator",
+            scopes: [],
+            caps: [],
+            commands: [],
+            permissions: [:],
+            clientId: "openclaw-ios",
+            clientMode: "ui",
+            clientDisplayName: displayName,
+            allowStoredDeviceAuth: !credentials.suppressStoredDeviceAuth,
+            deviceAuthGatewayID: GatewayStableIdentifier.exact(
+                GatewaySettingsStore.authenticationOwnerID(routeStableID: stableID)))
         // Endpoint and permission work may outlive Forget's initial invalidation.
         // Its retained registry row is cleanup ownership, not fresh admission authority.
         guard isCurrent() else { return nil }
@@ -377,7 +396,7 @@ extension GatewayConnectionController {
             token: credentials.token,
             bootstrapToken: credentials.bootstrapToken,
             password: credentials.password,
-            nodeOptions: nodeOptions,
+            nodeOptions: identityOptions,
             ingressAuthorization: ingressAuthorization,
             personalTailscaleAuthentication: entry.personalTailscaleAuthentication == true)
     }

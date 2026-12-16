@@ -1,4 +1,3 @@
-// Shares durable session-store fixtures and run results across command tests.
 import path from "node:path";
 import { onTestFinished } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";

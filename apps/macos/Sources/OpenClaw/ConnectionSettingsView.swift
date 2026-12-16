@@ -459,7 +459,7 @@ extension ConnectionSettingsView {
         LabeledContent {
             HStack(spacing: 8) {
                 Button("Retry now") {
-                    Task { await HealthStore.shared.refresh(onDemand: true) }
+                    Task { await HealthStore.shared.refresh(.retryNow) }
                 }
                 .disabled(self.healthStore.isRefreshing)
                 Button("Open logs") { self.revealLogs() }

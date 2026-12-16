@@ -19,6 +19,11 @@ model auth profile; signing in only to a native Codex user home does not supply
 Direct Images API generation and editing preserve provider-reported token usage
 in result metadata, including text/image breakdowns and zero-valued counters.
 
+For the official OpenAI API, `models.providers.openai.baseUrl` accepts both
+`https://api.openai.com` and `https://api.openai.com/v1`. Image generation and
+editing normalize either spelling to `https://api.openai.com/v1`, as chat does.
+Custom endpoint paths stay unchanged.
+
 | Capability                | OpenAI API key                     | Codex OAuth                          |
 | ------------------------- | ---------------------------------- | ------------------------------------ |
 | Model ref                 | `openai/gpt-image-2`               | `openai/gpt-image-2`                 |

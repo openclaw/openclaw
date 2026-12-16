@@ -107,7 +107,6 @@ export async function retainWorktreeTemplate(
   }
 }
 
-/** The cache key lease and retained readers jointly own template retirement. */
 async function retireWorktreeTemplate(
   env: NodeJS.ProcessEnv,
   record: WorktreeTemplateRecord,
@@ -158,8 +157,6 @@ async function retireWorktreeTemplate(
         })
       ).some((entry) => path.resolve(entry.path) === record.path);
     assertCurrent();
-    // An interrupted clone may still carry the source generation's Git link.
-    // Remove only our owned tree before Git retires its registered metadata.
     await nativeWorktreeFilesystem.remove(record.path, options);
     if (registered) {
       await requireGit(record.repoRoot, ["worktree", "remove", "--force", record.path], {
@@ -181,7 +178,6 @@ async function retireWorktreeTemplate(
   }
 }
 
-/** Collection rechecks each generation after acquiring its template custody. */
 export async function collectWorktreeTemplates(
   env: NodeJS.ProcessEnv,
   before: number,
@@ -207,7 +203,6 @@ export async function collectWorktreeTemplates(
     record.backend.startsWith("sandbox-")
       ? JSON.stringify([record.commonDir, record.worktreeRoot])
       : worktreeTemplateMutationKey(record.cacheKey);
-  // Bound across runtime identities, so a changed image/store cannot add another allowance.
   for (const record of records.toReversed()) {
     if (record.status !== "ready" || record.cacheKey.startsWith("warm:")) {
       continue;
@@ -242,7 +237,6 @@ export async function collectWorktreeTemplates(
       continue;
     }
     try {
-      // Wait for maintenance IO capacity without blocking this identity's foreground readers.
       await options.beforeRemoval?.();
       await withWorktreeMutationLease(
         { env, ...options, id: `template:${worktreeTemplateMutationKey(record.cacheKey)}` },
@@ -284,7 +278,6 @@ export type PreparedWorktreeTemplate = WorktreeTemplateRecord & {
   release: (outcome?: unknown) => Promise<void>;
 };
 
-/** Source and sandbox templates share persisted build and reader custody. */
 export async function prepareWorktreeTemplate(params: {
   env: NodeJS.ProcessEnv;
   now: () => number;
@@ -298,8 +291,7 @@ export async function prepareWorktreeTemplate(params: {
   backend: string;
   reuseOnly?: boolean;
   backgroundUsedAt?: number;
-  requireSpace: () => Promise<void>;
-  /** Immutable generations consume producer validation; mutable templates revalidate on reuse. */
+  requireSpace: (options: WorktreeAllocationGuard) => Promise<void>;
   validate?: (
     record: WorktreeTemplateRecord,
     options: WorktreeFilesystemOptions,
@@ -314,6 +306,7 @@ export async function prepareWorktreeTemplate(params: {
   setWorktreePreparationTemplate(undefined, {
     refreshRejectReason: undefined,
     validationFailure: undefined,
+    checkoutPolicyComponent: undefined,
     refreshErrorClass: undefined,
   });
   const { validate } = params;
@@ -394,8 +387,6 @@ export async function prepareWorktreeTemplate(params: {
         );
         break;
       }
-      // Wait for local publication, then acquire our own reader. Idle templates
-      // still need validation; the persisted lease coordinates other processes.
       const waiting = startWorktreeWait(params.options.waitBudget);
       const finishWait = startWorktreePreparationPhase("mutationWait");
       const deadline = AbortSignal.timeout(waiting.waitMs);
@@ -424,8 +415,6 @@ export async function prepareWorktreeTemplate(params: {
         finishWait();
       }
     }
-    // Validation only reads an existing generation. A different commit's builder
-    // must not hold up a session that can already use its own exact base.
     const ready = await readTemplateAsync(
       params.env,
       params.cacheKey,
@@ -484,8 +473,6 @@ export async function prepareWorktreeTemplate(params: {
           (existing.contentKey === params.contentKey ||
             (params.refresh && !params.reuseOnly && (!hasReaders || retainCommits)))
         ) {
-          // Idle validation is read-only and owned by the selection lease. Publishing
-          // no reader until it succeeds keeps fast readers behind that validation.
           const valid = hasReaders || (await validateExisting(existing, options));
           if (valid && existing.contentKey === params.contentKey) {
             retained = await retainWorktreeTemplate(
@@ -523,7 +510,6 @@ export async function prepareWorktreeTemplate(params: {
           });
           return undefined;
         }
-        // Preserve the observed miss after build progress replaces reason with ready.
         setWorktreePreparationTemplate("cold", {
           reason: "template-disk-admission",
           missReason: !existing
@@ -540,7 +526,7 @@ export async function prepareWorktreeTemplate(params: {
           priorSourceCommit: existing?.sourceCommit.slice(0, 12),
           requestedSourceCommit: params.sourceCommit.slice(0, 12),
         });
-        await params.requireSpace();
+        await params.requireSpace(options);
         const id = randomUUID();
         const directory = path.join(params.worktreeRoot, WORKTREE_TEMPLATE_DIRECTORY);
         const record: WorktreeTemplateRecord & { status: "preparing" } = {
@@ -628,7 +614,6 @@ export async function prepareWorktreeTemplate(params: {
       await collectWorktreeTemplates(params.env, 0, {
         ...params.options,
         maxRemovals: 1,
-        // Invalid managed generations remain deferred to maintenance, not request-path IO.
         readyOnly: !params.backend.startsWith("sandbox-"),
         scope: { commonDir: params.commonDir, worktreeRoot: params.worktreeRoot },
       });

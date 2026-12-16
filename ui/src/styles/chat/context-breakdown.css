@@ -61,22 +61,17 @@
   white-space: nowrap;
 }
 .chat-context--popover {
-  margin-top: 10px;
+  margin-top: 9px;
   .chat-context__bar {
     height: 5px;
-    margin: 0 0 6px;
+    margin: 0 0 4px;
     border-radius: var(--radius-full);
     background: color-mix(in srgb, var(--muted) 20%, transparent);
   }
   .chat-context__row {
-    grid-template-columns: 16px minmax(0, 1fr) auto;
-    min-height: 26px;
-    height: 26px;
-    padding: 0;
-    border-radius: 0;
-  }
-  .chat-context__swatch {
-    justify-self: center;
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    gap: 8px;
+    height: 24px;
   }
   .context-usage__report-skeleton {
     margin-top: 0;
@@ -122,7 +117,6 @@ openclaw-chat-context-panel {
     padding: 0;
     font-size: 12px;
   }
-  /* Only the panel promotes Compact near the limit; the composer popover keeps it secondary. */
   .chat-context__compact--high {
     background: var(--primary);
     color: var(--primary-foreground);
@@ -259,18 +253,17 @@ openclaw-chat-context-panel {
   .chat-context__search input::placeholder {
     color: var(--muted);
   }
+  .chat-context__show-all,
+  .chat-context__no-matches {
+    color: var(--muted);
+    font-size: 12px;
+  }
   .chat-context__show-all {
     display: block;
     height: 30px;
     border: 0;
     padding: 0;
     background: transparent;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .chat-context__no-matches {
-    color: var(--muted);
-    font-size: 12px;
   }
   .chat-context__swatch {
     transition: opacity 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -331,24 +324,23 @@ openclaw-chat-context-panel {
 .chat-context-page__percent--high {
   color: var(--warn);
 }
-.chat-context-page__legend {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 20px;
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 11px;
-}
+.chat-context-page__legend,
 .chat-context-page__latest {
   display: flex;
   align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+.chat-context-page__legend {
+  justify-content: space-between;
+  height: 20px;
+  margin-top: 8px;
+}
+.chat-context-page__latest {
   height: 44px;
   margin-top: 16px;
   gap: 4px;
   border-top: 1px solid var(--border);
-  font-size: 11px;
-  color: var(--muted);
 }
 .chat-context-page__latest b {
   color: var(--text);
@@ -429,7 +421,6 @@ openclaw-chat-context-panel {
     font-size: 24px;
   }
 }
-/* A bottom dock must not reserve its entire height for the fixed header. */
 @container context-panel (max-height: 320px) {
   .chat-context-page__header {
     position: static;

@@ -30,7 +30,10 @@ type Runtime = {
   pool?: WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>;
   closing?: Promise<void>;
 };
-type Options = Pick<WorkerTaskOptions<FsSafeFilesystemCommand>, "onNotification" | "inputBytes">;
+type Options = Pick<
+  WorkerTaskOptions<FsSafeFilesystemCommand>,
+  "onNotification" | "inputBytes" | "signal"
+>;
 
 export function runFsSafeFilesystemTask(
   command: FsSafeCanonicalPathsCommand,
@@ -84,7 +87,6 @@ export function runFsSafeFilesystemTask(
   return pool.run(command, options);
 }
 
-/** Keep store mutation checks and native policy inside the existing filesystem owner. */
 export async function runFsSafeStoreOperation(command: FsSafeStoreOperation): Promise<void> {
   const reply = await runFsSafeFilesystemTask({
     ...command,

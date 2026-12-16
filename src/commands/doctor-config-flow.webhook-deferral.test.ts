@@ -29,7 +29,6 @@ it("publishes deferred official Teams listener pins before candidate startup", a
       await fs.mkdir(bundledTeams, { recursive: true });
       const write = (root: string, name: string, data: unknown) =>
         fs.writeFile(path.join(root, name), typeof data === "string" ? data : JSON.stringify(data));
-      // Retain the real Teams contract without scanning unrelated bundled plugins.
       const contract = `export * from ${JSON.stringify(pathToFileURL(path.resolve("extensions/msteams/config-doctor-api.ts")).href)};\n`;
       const manifest = { id: "msteams", channels: ["msteams"], configSchema: { type: "object" } };
       await write(bundledTeams, "package.json", { type: "module" });

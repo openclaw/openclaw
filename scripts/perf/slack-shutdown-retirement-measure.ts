@@ -1,9 +1,3 @@
-// Synthetic owner workload: 44 registry instances, one real Slack SDK monitor
-// waiting to retry apps.connections.open. No credentials, network, sessions, or DB.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/slack-shutdown-retirement-measure.ts
-// Add --allocations for a separate sampled-allocation pass; compare timing without it.
-// Run serial interleaved baseline/candidate samples and A/A controls. The 5 s
-// cutoff reports retained resources; it never releases their outstanding custody.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { createRequire } from "node:module";
@@ -97,7 +91,7 @@ try {
   const cpuBefore = process.cpuUsage();
   const started = performance.now();
   abort.abort();
-  await gracefulStopSlackApp(app, socketClient);
+  await gracefulStopSlackApp(app);
   const stopMs = performance.now() - started;
   const retiring = retirePluginCache(cache);
   void retiring.catch(() => {});

@@ -11,7 +11,7 @@ extension OpenClawSnapshotUITests {
         missing.tap()
         let toast = app.staticTexts["Toast.Text"]
         XCTAssertTrue(toast.waitForExistence(timeout: 4))
-        XCTAssertEqual(toast.label, "Couldn’t open this session.")
+        XCTAssertEqual(toast.label, "Couldn’t open this session")
         XCTAssertTrue(missing.exists, "The source chat stays open")
         app.links["Launch plan"].tap()
         XCTAssertTrue(app.staticTexts["The launch plan is ready for review."].waitForExistence(timeout: 8))

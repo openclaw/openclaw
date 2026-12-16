@@ -1,4 +1,3 @@
-// ACP bind live gateway tests exercise real ACP runtime sessions, cron visibility, and image probe routing.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -738,8 +737,6 @@ describeLive("gateway live (ACP bind)", () => {
         const { mainAssistantTexts, spawnedSessionKey } = bindResult;
         logLiveStep("bind command completed");
         expect(mainAssistantTexts.join("\n\n")).toContain("Bound this conversation to");
-        // Raw harness ids stay owned by the requesting `main` agent; this lane configures no agent
-        // named after the harness, which would keep its own namespace instead.
         expect(spawnedSessionKey).toMatch(/^agent:main:acp:/);
         logLiveStep(`binding announced for session ${spawnedSessionKey ?? "missing"}`);
 
@@ -770,8 +767,6 @@ describeLive("gateway live (ACP bind)", () => {
           }
         }
         if (!firstBoundHistory) {
-          // Correlate by transcript order instead of counts: a late spawn reply
-          // precedes this uniquely tokened user turn and cannot satisfy the check.
           const deadline = Date.now() + 60_000;
           let correlatedHistory: { messages?: unknown[] } | null = null;
           let correlatedAssistantText = "";
@@ -835,8 +830,6 @@ describeLive("gateway live (ACP bind)", () => {
           }
         }
         if (!recallHistory) {
-          // The intermediate recall is advisory for every connector; the later
-          // marker remains the shared strict proof of bound transcript progress.
           recallHistory = firstBoundHistory;
           logLiveStep(
             "bound memory recall response not observed; continuing from previous bound transcript",

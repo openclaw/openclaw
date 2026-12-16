@@ -85,7 +85,6 @@ function configFor(
       defaults: { sandbox: { sessionToolsVisibility: "spawned" } },
       entries: {
         main: options.send === undefined ? {} : { tools: { agentToAgent: { send: options.send } } },
-        // This is an outbound edge, not the worker's permission to receive.
         worker: { tools: { agentToAgent: { send: [] } } },
         stranger: {},
       },
@@ -195,7 +194,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
   });
 
   beforeEach(() => {
-    // Model only the Gateway transport: resolution returns inventory facts, never policy decisions.
     callGateway.mockReset();
     callGateway.mockImplementation(
       async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -454,7 +452,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
       expect(denied.details).toMatchObject({ status: "forbidden" });
       expectNoDispatch();
 
-      // The identical target and outbound edge work without the sandbox ceiling.
       const allowed = await send(config, { sessionKey: workerKey }, { agentSessionKey });
       expect(allowed.details).toMatchObject({ status: "ok", reply: replyText });
     },

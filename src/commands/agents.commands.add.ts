@@ -159,7 +159,6 @@ export async function agentsAddCommand(
       },
       target: agentId,
       recoveryCommand: "openclaw agents list",
-      // Guided role, auth-directory, and binding setup has no matching creation RPC.
       ...(opts.role || opts.agentDir || opts.bind?.length
         ? { onForeignOwner: "refuse" as const }
         : {}),

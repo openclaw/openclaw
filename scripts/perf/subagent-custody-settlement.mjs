@@ -1,8 +1,3 @@
-// Measure completion-custody settlement in a pinned source checkout.
-// node --expose-gc --import ./scripts/tsx.mjs /absolute/subagent-custody-settlement.mjs \
-//   /absolute/source-root /absolute/fresh-output-directory [allocation]
-// Preparation/GC outside timing. Tiny authority release callback deliberately
-// excludes full operator/source destructor cost; the real Map owner is imported.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -17,7 +12,7 @@ assert(sourceArg && outputArg && ["timing", "allocation"].includes(mode));
 assert(global.gc, "Use --expose-gc");
 const sourceRoot = path.resolve(sourceArg);
 const outputRoot = path.resolve(outputArg);
-await fs.mkdir(outputRoot); // Require a fresh task-owned output directory.
+await fs.mkdir(outputRoot);
 process.env.OPENCLAW_HOME = path.join(outputRoot, "home");
 process.env.OPENCLAW_STATE_DIR = path.join(outputRoot, "state");
 process.env.OPENCLAW_AGENT_DIR = path.join(outputRoot, "state", "agents", "main", "agent");
@@ -62,7 +57,7 @@ function prepareBatch(start) {
         releases++;
       },
     });
-    return [runId]; // The actual publication caller supplies changed run IDs.
+    return [runId];
   });
 }
 async function collect() {

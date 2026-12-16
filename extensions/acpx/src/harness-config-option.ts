@@ -1,6 +1,9 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export function readAcpSelectOption(configOptions: unknown, category: "model" | "thought_level") {
+export function readAcpSelectOption(
+  configOptions: unknown,
+  category: "model" | "thought_level" | "mode",
+) {
   if (!Array.isArray(configOptions)) {
     return undefined;
   }

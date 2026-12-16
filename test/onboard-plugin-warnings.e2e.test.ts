@@ -1,4 +1,3 @@
-// Built-CLI onboarding regression for candidate-scoped plugin validation.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";

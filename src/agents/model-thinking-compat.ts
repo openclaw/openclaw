@@ -6,10 +6,18 @@ import {
 } from "../plugins/provider-manifest-defaults.js";
 import { modelTransportRoutesMatch, type ModelTransportRoute } from "./model-compat-catalog.js";
 
-/**
- * Configured effort facts (list, map or support flag) replace a profile the catalog row owns,
- * unless config states its own ladder or default, so the provider derives the ladder from them.
- */
+export function hasDeclaredModelReasoningEfforts(model: {
+  thinkingLevelMap?: unknown;
+  compat?: ModelCompatConfig;
+}): boolean {
+  return (
+    model.thinkingLevelMap !== undefined ||
+    model.compat?.supportedReasoningEfforts !== undefined ||
+    model.compat?.supportsReasoningEffort !== undefined ||
+    model.compat?.reasoningEffortMap !== undefined
+  );
+}
+
 export function withoutOverriddenThinkingProfile(
   catalogCompat: ModelCompatConfig | undefined,
   configuredCompat: ModelCompatConfig | undefined,
@@ -25,7 +33,35 @@ export function withoutOverriddenThinkingProfile(
   return copyProfileDefaultOrigin(rest, undefined);
 }
 
-/** Catalogs own route defaults; operator reasoning declarations take precedence. */
+const profileFields = [
+  "defaultThinkingLevel",
+  "thinkingLevels",
+  "adaptiveThinking",
+  "thinkingRequired",
+  "thinkingLevelLabels",
+] as const;
+const thinkingFields = [
+  ...profileFields,
+  "thinkingFormat",
+  "supportedReasoningEfforts",
+  "supportsReasoningEffort",
+  "reasoningEffortMap",
+] as const;
+
+export function projectCatalogThinkingFields(
+  compat: ModelCompatConfig | undefined,
+  scope: "profile" | "request",
+): ModelCompatConfig | undefined {
+  if (!compat) {
+    return undefined;
+  }
+  const fields = scope === "profile" ? profileFields : thinkingFields;
+  const selected = fields.flatMap((key) => (compat[key] === undefined ? [] : [[key, compat[key]]]));
+  return selected.length
+    ? copyProfileDefaultOrigin(Object.fromEntries(selected), compat)
+    : undefined;
+}
+
 export function resolveCatalogOwnedModelCompat(params: {
   catalogRoute?: ModelTransportRoute;
   catalogCompat?: ModelCompatConfig;
@@ -39,25 +75,14 @@ export function resolveCatalogOwnedModelCompat(params: {
     return params.configuredCompat;
   }
   const configured = params.configuredCompat;
-  // Thinking-profile settings a config states explicitly win over the catalog's.
-  const thinkingOverrides = Object.fromEntries(
-    (
-      [
-        "defaultThinkingLevel",
-        "thinkingLevels",
-        "adaptiveThinking",
-        "thinkingRequired",
-        "thinkingLevelLabels",
-      ] as const
-    ).flatMap((key) => (configured?.[key] === undefined ? [] : [[key, configured[key]]])),
-  );
+  const thinkingOverrides = projectCatalogThinkingFields(configured, "profile");
   const efforts = configured?.supportedReasoningEfforts;
   if (
     efforts === undefined &&
     configured?.supportsReasoningEffort === undefined &&
     configured?.reasoningEffortMap === undefined
   ) {
-    return Object.keys(thinkingOverrides).length > 0
+    return thinkingOverrides
       ? mergeProfileDefaultOrigin(
           { ...params.catalogCompat, ...thinkingOverrides },
           params.catalogCompat,
