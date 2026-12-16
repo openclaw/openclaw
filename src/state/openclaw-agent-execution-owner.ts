@@ -54,7 +54,6 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseNativeGeneration } from "./openclaw-agent-execution-native.js";
-import { captureAgentDatabasePreparedIntegrity } from "./openclaw-agent-execution-preparation.js";
 import {
   type AgentDatabaseExecutionPreparedTarget,
   captureBorrowedAgentDatabaseFile,
@@ -166,7 +165,6 @@ export function createAgentDatabaseExecution(
   const { agentId, pathname, identity, initialIdentity, expectedCreationIdentity } = prepared;
   const context = captureOpenClawStateWorkerContext({ env: options.env });
   const executionOptions = { agentId, path: pathname, env: context.environment };
-  const observePreparedIntegrity = captureAgentDatabasePreparedIntegrity(executionOptions);
   const deletionCleanup = getAgentDeletionDatabaseCleanup(executionOptions);
   const cleanupOwner = deletionCleanup?.ownsDatabase ? deletionCleanup : undefined;
   const creationClaim = creationClaims.captureAgentCreationClaim(options);
@@ -317,7 +315,6 @@ export function createAgentDatabaseExecution(
       )
         ? "startup"
         : undefined,
-      observePreparedIntegrity,
       identity,
     );
     return created;

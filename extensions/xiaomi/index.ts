@@ -42,12 +42,11 @@ const XIAOMI_WIZARD_GROUP = {
   groupLabel: "Xiaomi",
   groupHint: "Pay-as-you-go / Token Plan",
 };
-const MIMO_26_PRO = "mimo-v2.6-pro";
+const MIMO_PROFILE_MODEL_IDS = new Set(["mimo-v2.6-flash", "mimo-v2.6-pro"]);
 const MIMO_REASONING_MODEL_IDS = new Set([
   "mimo-v2.5",
   "mimo-v2.5-pro",
-  "mimo-v2.6-flash",
-  MIMO_26_PRO,
+  ...MIMO_PROFILE_MODEL_IDS,
   "mimo-v2.6-pro-ultraspeed",
 ]);
 
@@ -82,7 +81,7 @@ const XIAOMI_PROVIDER_HOOKS = {
     }
     const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
     return requestedDefaultLevel !== undefined &&
-      ctx.modelId === MIMO_26_PRO &&
+      MIMO_PROFILE_MODEL_IDS.has(ctx.modelId) &&
       isXiaomiProvider(ctx.provider) &&
       ctx.agentRuntime === "openclaw" &&
       ctx.api === "openai-completions" &&

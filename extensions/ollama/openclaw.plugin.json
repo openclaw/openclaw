@@ -220,6 +220,8 @@
           {
             "id": "minimax-m2.7",
             "name": "MiniMax M2.7",
+            "status": "deprecated",
+            "statusReason": "Ollama retired this model on 2026-11-09.",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 196608,
@@ -244,6 +246,8 @@
           {
             "id": "mistral-large-3:675b",
             "name": "Mistral Large 3 675B",
+            "status": "deprecated",
+            "statusReason": "Ollama retired this model on 2026-11-09.",
             "reasoning": false,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -256,6 +260,8 @@
           {
             "id": "nemotron-3-nano:30b",
             "name": "Nemotron 3 Nano 30B",
+            "status": "deprecated",
+            "statusReason": "Ollama retired this model on 2026-11-09.",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 262144,
@@ -295,7 +301,33 @@
     "discovery": {
       "ollama": "refreshable",
       "ollama-cloud": "refreshable"
-    }
+    },
+    "suppressions": [
+      {
+        "provider": "ollama-cloud",
+        "model": "minimax-m2.7",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "minimax-m2.7:cloud",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "mistral-large-3:675b",
+        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "nemotron-3-nano:30b",
+        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      }
+    ]
   },
   "contracts": {
     "embeddingProviders": ["ollama"],

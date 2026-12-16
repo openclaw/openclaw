@@ -118,125 +118,136 @@ it.each([
     profileId: "openclaw/tencent-tokenhub-hy4",
     baseUrl: "https://tokenhub.tencentmaas.com/v1",
   },
-])("carries only the exact $provider HY4 defaults to completions", async ({
-  provider,
-  sibling,
-  profileId,
-  baseUrl,
-}) => {
-  const { cold, providers } = await registerTencent();
-  const owner = requireRegisteredProvider(providers, provider);
-  const registered = await runProviderStaticCatalog({ provider: owner });
-  const other = await runProviderStaticCatalog({
-    provider: requireRegisteredProvider(providers, sibling),
-  });
-  assert(registered && "provider" in registered && other && "provider" in other);
-  const exact = ["hy4", "hy4-flash"];
-  const listed = [...exact, "hy4-foo", "hy4-flash-2030", "hy4-preview", "hy3"];
-  clearLiveCatalogCacheForTests();
-  const url = `${baseUrl}/models`;
-  const release = vi.fn(async () => {});
-  catalogFetch.mockResolvedValueOnce({
-    response: Response.json({ data: listed.map((id) => ({ id })) }),
-    finalUrl: url,
-    release,
-  });
-  const live = await runProviderCatalog({
-    provider: owner,
-    config: {},
-    env: {},
-    resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
-    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
-  });
-  expect(catalogFetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url }));
-  expect(release).toHaveBeenCalledOnce();
-  assert(live && "provider" in live);
-  const config = live.provider;
-  const models = buildInlineProviderModels({ [provider]: config }).map((row) =>
-    completeInlineProviderModel(row, config),
-  );
-  expect(models.map(({ id }) => id).toSorted()).toEqual(listed.toSorted());
-  for (const row of models.filter(({ id }) => !exact.includes(id))) {
-    const inferred = row.id === "hy4-foo" || row.id === "hy4-flash-2030";
-    expect(row.compat?.defaultThinkingLevel).toBe(inferred ? "high" : undefined);
-    expect(captureProfileDefaultSources([row.compat])).toEqual([]);
-    const candidate = prepareCandidateModelProfile({ provider, modelId: row.id, runtime: "openclaw" });
-    expect(candidate.modelProfile.resolved.profileId).not.toBe(profileId);
-  }
-
-  for (const modelId of exact) {
-    const model = expectDefined(models.find((row) => row.id === modelId), modelId);
-    expect(model).toMatchObject({ provider, baseUrl, api: "openai-completions" });
-    const staticRow = expectDefined(
-      registered.provider.models.find((row) => row.id === modelId),
-      modelId,
+])(
+  "carries only the exact $provider HY4 defaults to completions",
+  async ({ provider, sibling, profileId, baseUrl }) => {
+    const { cold, providers } = await registerTencent();
+    const owner = requireRegisteredProvider(providers, provider);
+    const registered = await runProviderStaticCatalog({ provider: owner });
+    const other = await runProviderStaticCatalog({
+      provider: requireRegisteredProvider(providers, sibling),
+    });
+    assert(registered && "provider" in registered && other && "provider" in other);
+    const exact = ["hy4", "hy4-flash"];
+    const listed = [...exact, "hy4-foo", "hy4-flash-2030", "hy4-preview", "hy3"];
+    clearLiveCatalogCacheForTests();
+    const url = `${baseUrl}/models`;
+    const release = vi.fn(async () => {});
+    catalogFetch.mockResolvedValueOnce({
+      response: Response.json({ data: listed.map((id) => ({ id })) }),
+      finalUrl: url,
+      release,
+    });
+    const live = await runProviderCatalog({
+      provider: owner,
+      config: {},
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    expect(catalogFetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url }));
+    expect(release).toHaveBeenCalledOnce();
+    assert(live && "provider" in live);
+    const config = live.provider;
+    const models = buildInlineProviderModels({ [provider]: config }).map((row) =>
+      completeInlineProviderModel(row, config),
     );
-    const peer = expectDefined(other.provider.models.find((row) => row.id === modelId), modelId);
-    const [peerSource] = captureProfileDefaultSources([peer.compat]);
-    expect(peer.compat?.defaultThinkingLevel).toBe("high");
-    expect(peerSource?.profileId).not.toBe(profileId);
-    const identity = { provider, modelId, wireModelId: model.id };
-    const candidate = { ...identity, runtime: "openclaw" };
-    const siblingProfile = prepareCandidateModelProfile({ ...candidate, provider: sibling });
-    expect(siblingProfile.modelProfile.resolved.profileId).not.toBe(profileId);
-    for (const row of [expectDefined(cold(identity), modelId), staticRow, model]) {
-      expect(row.compat?.defaultThinkingLevel).toBe("high");
-      expect(captureProfileDefaultSources([row.compat])).toStrictEqual([
-        {
-          profileId,
-          pluginId: "tencent",
-          providerCatalogEntry: "./provider-discovery.ts",
+    expect(models.map(({ id }) => id).toSorted()).toEqual(listed.toSorted());
+    for (const row of models.filter(({ id }) => !exact.includes(id))) {
+      const inferred = row.id === "hy4-foo" || row.id === "hy4-flash-2030";
+      expect(row.compat?.defaultThinkingLevel).toBe(inferred ? "high" : undefined);
+      expect(captureProfileDefaultSources([row.compat])).toEqual([]);
+      const candidate = prepareCandidateModelProfile({
+        provider,
+        modelId: row.id,
+        runtime: "openclaw",
+      });
+      expect(candidate.modelProfile.resolved.profileId).not.toBe(profileId);
+    }
+
+    for (const modelId of exact) {
+      const model = expectDefined(
+        models.find((row) => row.id === modelId),
+        modelId,
+      );
+      expect(model).toMatchObject({ provider, baseUrl, api: "openai-completions" });
+      const staticRow = expectDefined(
+        registered.provider.models.find((row) => row.id === modelId),
+        modelId,
+      );
+      const peer = expectDefined(
+        other.provider.models.find((row) => row.id === modelId),
+        modelId,
+      );
+      const [peerSource] = captureProfileDefaultSources([peer.compat]);
+      expect(peer.compat?.defaultThinkingLevel).toBe("high");
+      expect(peerSource?.profileId).not.toBe(profileId);
+      const identity = { provider, modelId, wireModelId: model.id };
+      const candidate = { ...identity, runtime: "openclaw" };
+      const siblingProfile = prepareCandidateModelProfile({ ...candidate, provider: sibling });
+      expect(siblingProfile.modelProfile.resolved.profileId).not.toBe(profileId);
+      for (const row of [expectDefined(cold(identity), modelId), staticRow, model]) {
+        expect(row.compat?.defaultThinkingLevel).toBe("high");
+        expect(captureProfileDefaultSources([row.compat])).toStrictEqual([
+          {
+            profileId,
+            pluginId: "tencent",
+            providerCatalogEntry: "./provider-discovery.ts",
+            packagedProviderCatalogEntry: "./dist/provider-discovery.js",
+            provider,
+            model: modelId,
+            scope: "catalog",
+            defaultThinkingLevel: "high",
+          },
+        ]);
+      }
+      const prepared = prepareCandidateModelProfile({
+        ...candidate,
+        selectedModel: model,
+        modelParams: model.params,
+      });
+      expect(prepared.modelProfile.resolved).toMatchObject({
+        profileId,
+        selection: { source: "model" },
+        origins: { "/behavior/chat/defaults/reasoning/level": { profileId, inherited: false } },
+      });
+      const alternate = prepareThinkingProfileFixture({ ...identity, level: "off" });
+      const startup = { provider, modelId, model, agentRuntime: "openclaw" };
+      expect(resolveInitialThinkLevel(startup)).toBe("medium");
+      expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile: prepared })).toBe(
+        "medium",
+      );
+      const configured = { agents: { defaults: { thinkingDefault: "low" as const } } };
+      for (const [preparedModelProfile, cfg, level, expected, effort, attributed] of [
+        [prepared, {}, undefined, "high", "high", true],
+        [alternate, {}, undefined, "off", "none", true],
+        [alternate, configured, undefined, "low", "high", false],
+        [prepared, configured, "off", "off", "none", false],
+      ] as const) {
+        const selected = resolveThinkingSelectionCore({
           provider,
           model: modelId,
-          scope: "catalog",
-          defaultThinkingLevel: "high",
-        },
-      ]);
+          agentRuntime: startup.agentRuntime,
+          catalog: [model],
+          preparedModelProfile,
+          cfg,
+          level,
+        });
+        expect(selected).toStrictEqual({
+          requestedLevel: expected,
+          level: expected,
+          supported: true,
+          ...(attributed ? { requestedProfileDefault: true } : {}),
+        });
+        const initial = resolveInitialThinkLevel({
+          ...startup,
+          preparedModelProfile,
+          requested: selected.level,
+          config: cfg,
+        });
+        expect(initial).toBe(expected);
+        await expectCompletion(owner, model, initial, effort);
+      }
     }
-    const prepared = prepareCandidateModelProfile({
-      ...candidate,
-      selectedModel: model,
-      modelParams: model.params,
-    });
-    expect(prepared.modelProfile.resolved).toMatchObject({
-      profileId,
-      selection: { source: "model" },
-      origins: { "/behavior/chat/defaults/reasoning/level": { profileId, inherited: false } },
-    });
-    const alternate = prepareThinkingProfileFixture({ ...identity, level: "off" });
-    const startup = { provider, modelId, model, agentRuntime: "openclaw" };
-    expect(resolveInitialThinkLevel(startup)).toBe("medium");
-    expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile: prepared })).toBe("medium");
-    const configured = { agents: { defaults: { thinkingDefault: "low" as const } } };
-    for (const [preparedModelProfile, cfg, level, expected, effort, attributed] of [
-      [prepared, {}, undefined, "high", "high", true],
-      [alternate, {}, undefined, "off", "none", true],
-      [alternate, configured, undefined, "low", "high", false],
-      [prepared, configured, "off", "off", "none", false],
-    ] as const) {
-      const selected = resolveThinkingSelectionCore({
-        provider,
-        model: modelId,
-        agentRuntime: startup.agentRuntime,
-        catalog: [model],
-        preparedModelProfile,
-        cfg,
-        level,
-      });
-      expect(selected).toStrictEqual({
-        requestedLevel: expected,
-        level: expected,
-        supported: true,
-        ...(attributed ? { requestedProfileDefault: true } : {}),
-      });
-      const initial = resolveInitialThinkLevel({
-        ...startup,
-        preparedModelProfile,
-        requested: selected.level,
-        config: cfg,
-      });
-      expect(initial).toBe(expected);
-      await expectCompletion(owner, model, initial, effort);
-    }
-  }
-});
+  },
+);

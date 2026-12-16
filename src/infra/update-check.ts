@@ -96,6 +96,7 @@ type ExtendedStableResolutionResult =
       status: "resolved";
       selector: "extended-stable";
       version: string;
+      nodeEngine: string | null;
       packageSpec: string;
     }
   | {
@@ -205,6 +206,7 @@ export async function resolveExtendedStablePackage(params: {
     status: "resolved",
     selector: "extended-stable",
     version: selector.version,
+    nodeEngine: exact.nodeEngine,
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }
@@ -561,7 +563,11 @@ export async function resolveNpmChannelTag(
       signal: params.signal,
     });
     return resolved.status === "resolved"
-      ? { tag: resolved.selector, version: resolved.version }
+      ? {
+          tag: resolved.selector,
+          version: resolved.version,
+          metadata: { version: resolved.version, nodeEngine: resolved.nodeEngine },
+        }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
   const fetchTag = (tag: string) =>
@@ -587,7 +593,7 @@ export async function checkUpdateStatus(params: {
   onGitProbeTimeout?: GitUpdateOptions["onGitProbeTimeout"];
   fetchGit?: boolean;
   useDetachedDevUpstream?: boolean;
-  gitSourceHint?: GitUpdateSourceHint | null;
+  resolveGitSourceHint?: () => Promise<GitUpdateSourceHint | null>;
   includeRegistry?: boolean;
   resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel;
 }): Promise<UpdateCheckResult> {
@@ -666,6 +672,8 @@ export async function checkUpdateStatus(params: {
   }
   params.signal?.throwIfAborted();
 
+  const gitSourceHint = isGit ? await params.resolveGitSourceHint?.() : undefined;
+  params.signal?.throwIfAborted();
   const identity = isGit
     ? readGitUpdateIdentity(root, {
         timeoutMs: params.timeoutMs ?? (params.fetchGit ? UPDATE_NETWORK_TIMEOUT_MS : 6000),
@@ -699,7 +707,7 @@ export async function checkUpdateStatus(params: {
           onGitProbeTimeout: params.onGitProbeTimeout,
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
-          gitSourceHint: params.gitSourceHint,
+          gitSourceHint,
         })
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),

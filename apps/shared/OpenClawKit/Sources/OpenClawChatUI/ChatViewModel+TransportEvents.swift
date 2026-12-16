@@ -702,9 +702,7 @@ extension OpenClawChatViewModel {
         if chat.state == "error" {
             chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
             #if os(iOS)
-            if !self.postRunBlockingFailure(chat) {
-                self.errorText = String(localized: "Couldn’t finish the reply.")
-            }
+            if !self.postRunBlockingFailure(chat) { self.showFailedReply(runID: terminalRunID) }
             #else
             self.errorText = String(localized: "Couldn’t finish the reply.")
             #endif
@@ -735,6 +733,8 @@ extension OpenClawChatViewModel {
     /// Posts the strip line for a failure that blocks the next message; false when the failure has none.
     private func postRunBlockingFailure(_ chat: OpenClawChatEventPayload) -> Bool {
         guard let failure = ChatRunBlockingFailure(chat) else { return false }
+        self.statusStrip.clear(ChatRunFailure.stripID)
+        self.statusStrip.clear(ChatRunFailure.receiptStripID)
         self.statusStrip.post(failure.status { [weak self] in
             guard let self, await self.refreshHistoryAfterRun().applied else { return }
             self.statusStrip.clear(ChatRunBlockingFailure.stripID)
@@ -1191,7 +1191,15 @@ extension OpenClawChatViewModel {
 
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         if !interrupted, isFailure || aborted {
+            #if os(iOS)
+            if aborted {
+                self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: true)
+            } else {
+                self.showFailedReply(runID: evt.runId)
+            }
+            #else
             self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: aborted)
+            #endif
         }
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
@@ -1315,7 +1323,11 @@ extension OpenClawChatViewModel {
                 return false
             }
             chatUILogger.error("chat run failed: \(message, privacy: .public)")
+            #if os(iOS)
+            self.showFailedReply(runID: runId)
+            #else
             self.errorText = String(localized: "Couldn’t finish the reply.")
+            #endif
             self.retirePendingRun(runId, hapticEvent: .runFailed)
             self.clearStreamingActivity()
             return false
@@ -1516,10 +1528,7 @@ extension OpenClawChatViewModel {
                                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
-                    if result.cancelled {
-                        self.applyTransportHealth(false)
-                        return
-                    }
+                    if result.cancelled { return }
                 } else {
                     let payload = try await routeLease.requestHistory(
                         sessionKey: target.deliverySessionKey,
@@ -1534,7 +1543,6 @@ extension OpenClawChatViewModel {
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
                 // unconfirmed row durable for a later matching reconnect.
-                applyTransportHealth(false)
                 return
             } catch {
                 self.logDiagnostic(

@@ -214,8 +214,8 @@ export function buildChatItems(
     selected?: true;
   };
   let transitions: Transition[] = [];
-  // Each handoff carries its hover detail, read when its reply was built.
-  const handoffs = new Map<string, ContextHandoffFact & { detail?: string }>();
+  // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
+  const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
   const settleHandoff = () => {
     const target = transitions.findLast((entry) => handoffs.has(entry.to));
     if (target) {
@@ -229,7 +229,7 @@ export function buildChatItems(
         icon: "arrowLeftRight",
         label: t("chat.systemNotice.contextHandoff", { from, to }),
         modelChange: { from, to },
-        handoffDetail: handoff.detail,
+        ...(handoff.metric ? { handoffMetric: handoff.metric } : { handoffDetail: handoff.detail }),
         ...(description ? { description } : {}),
         text: "",
       };
@@ -239,19 +239,16 @@ export function buildChatItems(
   };
   // Prompt size of the latest reply, which a handoff's first reply is compared against.
   let lastPrompt: number | undefined;
-  const handoffLabel = (idle: boolean, reply: Record<string, unknown>) => {
+  const handoffSizes = (reply: Record<string, unknown>) => {
     const after = promptTokens(reply);
-    if (lastPrompt === undefined || after === undefined) {
-      return t(idle ? "chat.systemNotice.idleCompacted" : "chat.systemNotice.contextHandoffDone");
-    }
-    const sizes = {
-      before: formatCompactTokenCount(lastPrompt),
-      after: formatCompactTokenCount(after),
-    };
-    return idle
-      ? t("chat.systemNotice.idleCompactedTokens", sizes)
-      : t("chat.systemNotice.contextHandoffDoneTokens", sizes);
+    return lastPrompt === undefined || after === undefined
+      ? undefined
+      : { before: formatCompactTokenCount(lastPrompt), after: formatCompactTokenCount(after) };
   };
+  const idleLabel = (sizes: ReturnType<typeof handoffSizes>) =>
+    sizes
+      ? t("chat.systemNotice.idleCompactedTokens", sizes)
+      : t("chat.systemNotice.idleCompacted");
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -271,13 +268,16 @@ export function buildChatItems(
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: handoffLabel(true, record!),
+          label: idleLabel(handoffSizes(record!)),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
+        const sizes = handoffSizes(record!);
         handoffs.set(handoff.route, {
           ...handoff,
-          detail: handoffLabel(false, record!),
+          ...(sizes
+            ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) }
+            : { detail: t("chat.systemNotice.contextHandoffDone") }),
         });
         const to = handoff.route;
         if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {

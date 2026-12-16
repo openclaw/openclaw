@@ -472,7 +472,9 @@ export abstract class MatrixClientBase {
   }
 
   abortPendingRequests(): void {
-    this.requestAbortController.abort(new Error("Matrix client generation is no longer active."));
+    const reason = new Error("Matrix client generation is no longer active.");
+    reason.name = "AbortError";
+    this.requestAbortController.abort(reason);
   }
 
   async withLiveEncryptedRoom<T>(
