@@ -2189,7 +2189,7 @@ struct OnboardingAISetupTests {
                 }
                 return Data("""
                 {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":true,"status":"error",
-                "error":"Rejected fixture-input at localhost"}}
+                "reason":"grant_rejected","error":"Rejected fixture-input at localhost"}}
                 """.utf8)
             case "wizard.cancel":
                 let status = canCancel.value ? "cancelled" : "running"
@@ -2217,6 +2217,10 @@ struct OnboardingAISetupTests {
             #expect(sheet.actions["Continue"] == nil)
             #expect(sheet.actions["Cancel"] == true)
         } else {
+            let screen = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+            #expect(screen.labels.contains("Check your API key and access to the Llama server, then try again."))
+            #expect(screen.actions["Show details"] == true)
+            #expect(!screen.labels.contains("Rejected [redacted] at localhost"))
             #expect(model.authError?.detail == "Rejected [redacted] at localhost")
             #expect(model.failedLlamaAttempt != nil)
         }

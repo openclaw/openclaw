@@ -644,12 +644,14 @@ extension OnboardingAISetupModel {
 
     static func llamaSetupSummary(reason: String?) -> String {
         switch reason {
+        case "grant_rejected", "scope_missing", "account_unavailable", "admin_blocked", "consent_denied":
+            String(localized: "Check your API key and access to the Llama server, then try again.")
         case "network", "timed_out", "host_network_blocked":
             String(localized: "Check that Llama is open and the Gateway can reach it, then try again.")
         case "provider_unavailable", "rate_limited":
             String(localized: "Wait a moment for Llama to respond, then try again.")
         default:
-            String(localized: "Check the server address and available chat models in Llama, then try again.")
+            String(localized: "Check the Llama server address and your access, then try again.")
         }
     }
 
