@@ -2,12 +2,18 @@ name: iOS Release E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      harness_only:
+        type: boolean
+        default: false
+        description: Run only the pinned capability-checker harness
 
 permissions:
   contents: read
 
 jobs:
   control:
+    if: inputs.harness_only != true
     cache-mode: none
     runs-on: xcode-27-xlarge
     env:
@@ -86,5 +92,53 @@ jobs:
             ${{ runner.temp }}/notification-profile-comparison-*.json
             ${{ runner.temp }}/notification-profile-*.json
             ${{ runner.temp }}/notification-authorization-control.json
+          if-no-files-found: error
+          retention-days: 14
+
+  harness:
+    if: inputs.harness_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: eb1dac23332cb5c1a20baf512d0d183a590b5b4a
+          persist-credentials: false
+      - name: Verify pinned checker source
+        run: test "$(git rev-parse HEAD)" = eb1dac23332cb5c1a20baf512d0d183a590b5b4a
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          cache-mode: "off"
+      - name: Test current checker and workflow boundaries
+        id: checks
+        run: |
+          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ios-release-e2e-build.test.ts test/scripts/stable-release-source-workflow.test.ts --maxWorkers=1
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/lib/ios-test-results.mjs test/scripts/ios-release-e2e.test.ts test/scripts/ios-test-results.test.ts test/scripts/stable-release-source-workflow.test.ts
+          pnpm check:workflows
+      - name: Write exact-source harness receipt
+        if: always()
+        env:
+          CHECKS_RESULT: ${{ steps.checks.outcome }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {writeFileSync} from 'node:fs';
+          import path from 'node:path';
+          const targetSha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+          const expectedSource='eb1dac23332cb5c1a20baf512d0d183a590b5b4a';
+          const checks=process.env.CHECKS_RESULT;
+          const proof={schema:1,kind:'capability-harness',targetSha,expectedSource,checks,
+            status:targetSha===expectedSource&&checks==='success'?'passed':'failed',
+            node:process.version,platform:process.platform};
+          writeFileSync(path.join(process.env.RUNNER_TEMP,'capability-harness.json'),JSON.stringify(proof,null,2));
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: capability-harness-${{ github.run_id }}
+          path: ${{ runner.temp }}/capability-harness.json
           if-no-files-found: error
           retention-days: 14
