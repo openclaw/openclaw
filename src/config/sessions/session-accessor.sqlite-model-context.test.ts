@@ -405,8 +405,9 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
       );
 
     const sql = observeHostDataSql();
+    const [prepareMock] = sql.calls;
     const countPreparedBatchSql = () =>
-      sql.prepare.mock.calls.filter(
+      prepareMock.mock.calls.filter(
         ([sqlText]) =>
           typeof sqlText === "string" &&
           sqlText.includes('from "transcript_events"') &&
