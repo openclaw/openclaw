@@ -221,12 +221,29 @@ describe("runMessageAction context isolation", () => {
         { chat_id: other },
         { channelId: Number(other) },
         { target: current, chatId: other },
-        { target: current, channelId: Number(other) },
       ]) {
         await expect(run(action, params)).rejects.toThrow(
           new RegExp(
             `Cross-context messaging denied: action=${action} target="(telegram:)?${other}"`,
           ),
+        );
+      }
+      // Core drops a channelId beside a target, numeric or not, so the action runs on the target.
+      for (const channelId of [other, Number(other)]) {
+        handleAction.mockClear();
+        await expect(run(action, { target: current, channelId })).resolves.toMatchObject({
+          kind: "action",
+          action,
+        });
+        expect(handleAction).toHaveBeenCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ to: `telegram:${current}` }),
+          }),
+        );
+        expect(handleAction).not.toHaveBeenCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ channelId: expect.anything() }),
+          }),
         );
       }
       for (const allowWithinProvider of [false, true]) {
