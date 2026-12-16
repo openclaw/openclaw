@@ -48,6 +48,7 @@ import { TENCENT_TOKENHUB_HY4_MODEL_PROFILE } from "./tencent-tokenhub-hy4.gener
 import { TENCENT_TOKENPLAN_HY4_MODEL_PROFILE } from "./tencent-tokenplan-hy4.generated.js";
 import { VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE } from "./vercel-claude-opus-4-6.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
+import { XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-5-pro.generated.js";
 import { XIAOMI_MIMO_2_5_MODEL_PROFILE } from "./xiaomi-mimo-2-5.generated.js";
 import { XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE } from "./xiaomi-mimo-2-6-flash.generated.js";
 import { XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro.generated.js";
@@ -97,6 +98,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-pro" }],
   [XIAOMI_MIMO_2_6_FLASH_MODEL_PROFILE, { canonicalModelId: "mimo-v2.6-flash" }],
   [XIAOMI_MIMO_2_5_MODEL_PROFILE, { canonicalModelId: "mimo-v2.5" }],
+  [XIAOMI_MIMO_2_5_PRO_MODEL_PROFILE, { canonicalModelId: "mimo-v2.5-pro" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
   [QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],

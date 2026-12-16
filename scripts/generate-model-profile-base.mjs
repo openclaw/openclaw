@@ -479,6 +479,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: "mimo-v2.5" } },
   ],
   [
+    "XIAOMI_MIMO_2_5_PRO",
+    "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
+    { selector: { canonicalModelId: "mimo-v2.5-pro" } },
+  ],
+  [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
     { selector: { canonicalModelId: "qwen4-max" } },
