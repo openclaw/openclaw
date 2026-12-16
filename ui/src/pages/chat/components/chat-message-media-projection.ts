@@ -14,6 +14,7 @@ import {
   labelForMediaPath,
 } from "../../../lib/media-file-extension.ts";
 import { isCrossOriginHttpSource } from "./chat-attachment-href.ts";
+import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import type {
   AttachmentItem,
   AssistantAttachmentItem,
@@ -280,6 +281,53 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     expiredPairingQrCount,
     nextPairingQrExpiresAt,
   };
+}
+
+type MessageMediaProjection = ReturnType<typeof projectMessageMedia>;
+
+export function messageImageSlots(
+  projection: Pick<MessageMediaProjection, "images" | "orderedContent" | "supplementalImages">,
+  renderInOrder: boolean,
+) {
+  return renderInOrder
+    ? [
+        ...projection.supplementalImages,
+        ...projection.orderedContent.flatMap((item) => (item.type === "image" ? [item.image] : [])),
+      ]
+    : projection.images;
+}
+
+export function messageAttachmentSlots(
+  projection: Pick<
+    MessageMediaProjection,
+    "attachments" | "orderedContent" | "supplementalAttachments"
+  >,
+  renderInOrder: boolean,
+): AssistantAttachmentItem[] {
+  return renderInOrder
+    ? [
+        ...projection.orderedContent.flatMap((item) =>
+          item.type === "attachment" || item.type === "attachment_error" ? [item] : [],
+        ),
+        ...projection.supplementalAttachments,
+      ]
+    : projection.attachments;
+}
+
+export function rendersMediaInOrder(params: {
+  role: string;
+  markdown: string | null;
+  asyncQuestions: boolean;
+  disclosure?: GroupedMessageOptions["assistantMessageDisclosure"];
+  orderedContent: MessageMediaProjection["orderedContent"];
+}) {
+  return (
+    params.role === "assistant" &&
+    Boolean(params.markdown) &&
+    !params.asyncQuestions &&
+    (!params.disclosure?.expanded || Boolean(params.disclosure.message)) &&
+    params.orderedContent.some((item) => item.type !== "text")
+  );
 }
 
 export function omittedMediaReason(sizeBytes: number | undefined): string {

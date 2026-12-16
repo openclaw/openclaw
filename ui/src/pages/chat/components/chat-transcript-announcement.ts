@@ -17,8 +17,12 @@ import {
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
-import { projectMessageMedia } from "./chat-message-media-projection.ts";
-import type { ImageBlock } from "./chat-message-media.ts";
+import {
+  messageAttachmentSlots,
+  messageImageSlots,
+  projectMessageMedia,
+  rendersMediaInOrder,
+} from "./chat-message-media-projection.ts";
 
 registerChatComposerEnglish();
 
@@ -97,24 +101,21 @@ function withoutMediaDirectives(message: unknown): unknown {
   return stripped;
 }
 
-function assistantMessageAttachmentLabels(message: unknown): string[] {
-  const { orderedContent, supplementalImages, supplementalAttachments } = projectMessageMedia(
-    message,
-    normalizeMessage(message).content,
-  );
+function assistantMessageAttachmentLabels(message: unknown, prose: string): string[] {
+  const projection = projectMessageMedia(message, normalizeMessage(message).content);
+  const renderInOrder = rendersMediaInOrder({
+    role: "assistant",
+    markdown: prose || null,
+    asyncQuestions: false,
+    orderedContent: projection.orderedContent,
+  });
   const label = (name: string | undefined) =>
     `${t("chat.attachments.attachedFile")}: ${name?.trim() || t("chat.imageLightbox.untitled")}`;
-  const imageLabel = (image: ImageBlock) => label(image.fileName?.trim() || image.alt);
   return [
-    ...orderedContent.flatMap((item) =>
-      item.type === "attachment"
-        ? [label(item.attachment.label)]
-        : item.type === "image"
-          ? [imageLabel(item.image)]
-          : [],
+    ...messageImageSlots(projection, renderInOrder).map((image) =>
+      label(image.fileName?.trim() || image.alt),
     ),
-    ...supplementalImages.map(imageLabel),
-    ...supplementalAttachments.flatMap((item) =>
+    ...messageAttachmentSlots(projection, renderInOrder).flatMap((item) =>
       item.type === "attachment" ? [label(item.attachment.label)] : [],
     ),
   ];
@@ -152,9 +153,9 @@ function composeAnnouncement(
 type MessageAnnouncement = Omit<AnnouncementPart, "key">;
 
 function assistantMessageAnnouncement(message: unknown): MessageAnnouncement | null {
-  const attachments = assistantMessageAttachmentLabels(message);
-  const failures = assistantMessageAttachmentFailures(message);
   const text = extractTextCached(withoutMediaDirectives(message))?.trim() ?? "";
+  const attachments = assistantMessageAttachmentLabels(message, text);
+  const failures = assistantMessageAttachmentFailures(message);
   return text || attachments.length || failures.length ? { text, attachments, failures } : null;
 }
 

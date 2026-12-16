@@ -31,7 +31,11 @@ import {
   prepareMarkdownMediaSource,
   readMarkdownImageSlots,
 } from "./chat-message-media-markdown.ts";
-import { projectMessageMedia } from "./chat-message-media-projection.ts";
+import {
+  messageImageSlots,
+  projectMessageMedia,
+  rendersMediaInOrder,
+} from "./chat-message-media-projection.ts";
 import type { AttachmentItem, ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 import {
   type AssistantMessageDisclosure,
@@ -52,31 +56,6 @@ function messageVideoSlots(
   return [...projection.orderedContent, ...projection.supplementalAttachments].filter(
     (item): item is AttachmentItem =>
       item.type === "attachment" && item.attachment.kind === "video",
-  );
-}
-
-function messageImageSlots(projection: MessageMediaProjection, renderInOrder: boolean) {
-  return renderInOrder
-    ? [
-        ...projection.supplementalImages,
-        ...projection.orderedContent.flatMap((item) => (item.type === "image" ? [item.image] : [])),
-      ]
-    : projection.images;
-}
-
-function rendersMediaInOrder(params: {
-  role: string;
-  markdown: string | null;
-  asyncQuestions: boolean;
-  disclosure?: GroupedMessageOptions["assistantMessageDisclosure"];
-  orderedContent: MessageMediaProjection["orderedContent"];
-}) {
-  return (
-    params.role === "assistant" &&
-    Boolean(params.markdown) &&
-    !params.asyncQuestions &&
-    (!params.disclosure?.expanded || Boolean(params.disclosure.message)) &&
-    params.orderedContent.some((item) => item.type !== "text")
   );
 }
 

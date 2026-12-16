@@ -652,6 +652,15 @@ describe("chat transcript rendering", () => {
       ]);
     });
 
+    it("counts the file cards a file-only reply shows, not its duplicate blocks", async () => {
+      expect(
+        await announce(
+          [file("/media/a/report.pdf"), file("/media/a/report.pdf")],
+          [file("/media/a/report.pdf"), file("/media/b/report.pdf")],
+        ),
+      ).toEqual(["Attached file: report.pdf", "Attached file: report.pdf"]);
+    });
+
     it("announces a second distinct file that has the same name", async () => {
       const first = [{ type: "text", text: "Two reports." }, file("/media/a/report.pdf")];
       expect(await announce(first, [...first, file("/media/b/report.pdf")])).toEqual([
