@@ -13,7 +13,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramPlugin } from "./channel.js";
 import {
   isTelegramMessageCacheSourceMessage,
@@ -524,11 +524,19 @@ describe("Telegram registered action authority and input contracts", () => {
     const first = await prepareTelegramThreadListing(input);
     expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
     const view = { operatorId: "operator-a", acknowledge: false, assertCurrent: () => {} };
-    expect(await first.notice?.(view)).toContain("known Telegram topics");
+    const competing = await prepareTelegramThreadListing(input);
+    const displayed = await Promise.all([first.notice?.(view), competing.notice?.(view)]);
+    expect(displayed.filter(Boolean)).toEqual([expect.stringContaining("known Telegram topics")]);
     await first.onRegistered?.(view.assertCurrent);
     const next = await prepareTelegramThreadListing(input);
     expect(next.entries).toEqual([]);
-    expect(await next.notice?.(view)).toContain("known Telegram topics");
+    expect(await next.notice?.(view)).toBeUndefined();
+    const interruptedDisplay = vi.spyOn(Date,"now").mockReturnValue(Date.now() + 61_000);
+    try {
+      expect(await next.notice?.(view)).toContain("known Telegram topics");
+    } finally {
+      interruptedDisplay.mockRestore();
+    }
     await next.notice?.({ ...view, acknowledge: true });
     resetTelegramTopicNameCacheForTest();
     const reopened = await prepareTelegramThreadListing(input);

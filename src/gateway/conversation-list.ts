@@ -346,6 +346,7 @@ export async function runGatewayConversationList(params: {
         result.threads.notice = notice;
       }
     }
+    assertMutationCurrent();
     return result;
   }
   const selected = eligible.slice(0, params.limit);
