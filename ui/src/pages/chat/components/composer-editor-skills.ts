@@ -24,7 +24,7 @@ class SkillChip extends WidgetType {
     const node = document.createElement("span");
     node.className = "chat-composer-skill";
     node.dataset.skillName = this.name;
-    node.append(createIconElement("pencilSparkles", node.ownerDocument), this.label);
+    node.append(createIconElement("sparkles", node.ownerDocument), this.label);
     return node;
   }
   override ignoreEvent() {

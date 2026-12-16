@@ -382,30 +382,38 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   }
 });
 
-it("omits sidecars below 24 KiB for deferred scripts but keeps them for startup scripts", async () => {
+it("omits sidecars below 128 KiB for deferred scripts but keeps startup compression", async () => {
   const file = "assets/deferred.js";
-  const small = "x".repeat(24 * 1024 - 1);
+  const small = "x".repeat(128 * 1024 - 1);
   await expectEncodings(file, small);
   await expectEncodings(file, small, ["br", "gz"], new Set([file]));
-  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", small, ["br", "gz"]);
+  const smallStartup = "x".repeat(24 * 1024);
+  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", smallStartup, [
+    "br",
+    "gz",
+  ]);
+  await expectEncodings("sw.js", smallStartup, ["br", "gz"]);
+  const belowPluginCutoff = smallStartup.slice(1);
+  await expectEncodings("sw.js", belowPluginCutoff, ["br", "gz"]);
+  await expectEncodings("assets/plugins/example.js", belowPluginCutoff);
   await expectEncodings("assets/locale-namespace-es-configView-AbCd1234.js", small);
-  const boundary = "é".repeat(12 * 1024);
+  const boundary = "é".repeat(64 * 1024);
   const variants = await expectEncodings(file, boundary, ["br", "gz"]);
   for (const variant of variants) {
     expect(variant.source.byteLength).toBeLessThan(Buffer.byteLength(boundary));
   }
 });
 
-it("precompresses Wasm starting at 16 KiB only when the encoding saves bytes", async () => {
-  await expectEncodings("assets/small.wasm", "x".repeat(16 * 1024 - 1));
+it("precompresses Wasm starting at 18 KiB only when the encoding saves bytes", async () => {
+  await expectEncodings("assets/small.wasm", "x".repeat(18 * 1024 - 1));
   const incompressible = Buffer.concat(
-    Array.from({ length: 512 }, (_, index) => createHash("sha256").update(String(index)).digest()),
+    Array.from({ length: 576 }, (_, index) => createHash("sha256").update(String(index)).digest()),
   );
   await expectEncodings("assets/random.wasm", incompressible);
-  // These tails produce an exactly 16 KiB Brotli or gzip output, respectively.
-  incompressible.fill(0, 16 * 1024 - 19);
+  // These tails produce an exactly 18 KiB Brotli or gzip output, respectively.
+  incompressible.fill(0, incompressible.length - 17);
   await expectEncodings("assets/equal-br.wasm", incompressible);
-  incompressible.fill(0, 16 * 1024 - 62);
+  incompressible.fill(0, incompressible.length - 59);
   await expectEncodings("assets/equal-gzip.wasm", incompressible, ["br"]);
 });
 
@@ -797,7 +805,7 @@ it("defers page and config-hint translations until their namespace loads", async
   expect(catalog.notificationErrors).toBeUndefined();
   expect(catalog.nativeDeviceEditError).toBeUndefined();
   await loadNamespace("notificationErrors");
-  expect(flattenTranslations(catalog).get("notificationErrors.manageDenied")).toBeTypeOf("string");
+  expect(flattenTranslations(catalog).get("notificationErrors.testFailed")).toBeTypeOf("string");
   expect(flattenTranslations(catalog).has("runtimeErrors.nativeTimeout")).toBe(false);
   expect(catalog.nativeDeviceEditError).toBeUndefined();
   await loadNamespace("configHints");

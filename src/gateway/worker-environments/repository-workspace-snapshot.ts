@@ -2,6 +2,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { assertRepositoryWorkspaceDiskIdentity } from "../../state/session-repository-workspaces.authority.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
+import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
@@ -40,7 +41,12 @@ export async function captureRepositoryDiskCheckpoint<T>(
 ): Promise<T> {
   const { repository, identity, checkpointRef, placements, environments } = params;
   const authority = repository.diskAuthority;
-  if (!authority || !repository.baseManifestHash || !repository.manifestHash) {
+  if (
+    !authority ||
+    !repository.baseCommit ||
+    !repository.baseManifestHash ||
+    !repository.manifestHash
+  ) {
     throw new Error("An initialized exact repository disk is required for capture");
   }
   if (params.purpose === "gateway-move" && !params.quiescence) {
@@ -146,7 +152,11 @@ export async function captureRepositoryDiskCheckpoint<T>(
     if (params.purpose === "gateway-move") {
       // Existing checkpoint restoration preserves HEAD and files, not partial index contents.
       const index = await tunnel.runWorkspaceCommand({
-        argv: ["git", "diff", "--cached", "--quiet", "HEAD", "--"],
+        argv: workerGitInspectionArgv(
+          placement.remoteWorkspaceDir,
+          repository.baseCommit,
+          "staged",
+        ),
         transportRetry: "never",
         assertCurrent,
         timeoutMs: 30_000,

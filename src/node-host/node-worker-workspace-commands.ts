@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -16,7 +17,13 @@ import {
   createRemoteWorkspaceManifestScript,
   REMOTE_WORKSPACE_MANIFEST_JS,
 } from "../gateway/worker-environments/workspace-sync-scripts.js";
+import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { executeGitCommandBuffered, executeGitCommandBytes } from "../infra/git-exec.js";
+import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
@@ -24,7 +31,17 @@ import {
   type NodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecResult,
 } from "../worker/node-workspace-protocol.js";
-import { AUTHENTICATED_REF_REFRESH_JS } from "../worker/workspace-git-policy.js";
+import {
+  BIND_PREPARED_REPOSITORY_JS,
+  runPreparedRepositoryBinding,
+} from "../worker/prepared-repository-binding.js";
+import {
+  AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS,
+  AUTHENTICATED_REF_REFRESH_JS,
+  isWorkerGitInspectionCommand,
+  parseNodeWorkerGitInspectionCommand,
+  workerGitInspectionArgv,
+} from "../worker/workspace-git-policy.js";
 import {
   withNodeWorkerFilesystemCommands,
   type NodeWorkerCommandIsolation,
@@ -76,7 +93,7 @@ async function runNodeWorkspaceManifestCapture(
   },
 ): Promise<string> {
   const { env, signal, isolation, ...input } = params;
-  const commandEnv = { ...workspaceCommandEnv(input.home, env), GIT_NO_LAZY_FETCH: "1" };
+  const commandEnv = { ...workspaceInternalCommandEnv(input.home, env), GIT_NO_LAZY_FETCH: "1" };
   return await computeWorkspaceManifest(
     { type: "workspace.manifest.remote-capture", input },
     signal,
@@ -140,6 +157,23 @@ export function workspaceCommandEnv(
   };
 }
 
+export function workspaceInternalCommandEnv(
+  homeDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return { ...workspaceCommandEnv(homeDir, baseEnv), PATH: baseEnv.PATH };
+}
+
+export function nodeWorkerGitExecutable(env: NodeJS.ProcessEnv): string {
+  const executable = resolveExecutableFromPathEnv("git", env.PATH ?? "", env, {
+    cwd: process.cwd(),
+  });
+  if (!executable) {
+    throw new Error("Git is required for node worker workspace operations");
+  }
+  return executable;
+}
+
 /** Runs one workspace-scoped command, requiring successful exit and complete stdout. */
 export async function runWorkspaceCommand(params: {
   workspaceDir: string;
@@ -152,9 +186,15 @@ export async function runWorkspaceCommand(params: {
   outputDirectories?: readonly string[];
 }): Promise<string> {
   const maxOutputBytes = params.maxOutputBytes ?? 128 * 1024;
-  const baseEnv = workspaceCommandEnv(params.homeDir);
+  const baseEnv = workspaceInternalCommandEnv(params.homeDir);
+  const inspection = isWorkerGitInspectionCommand(params.argv);
+  const argv = inspection
+    ? [process.execPath, ...params.argv.slice(1)]
+    : params.argv[0] === "git"
+      ? [nodeWorkerGitExecutable(baseEnv), ...params.argv.slice(1)]
+      : params.argv;
   const result = await withNodeWorkerFilesystemCommands({ ...params, env: baseEnv }, () =>
-    runCommandWithTimeout(params.argv, {
+    runCommandWithTimeout(argv, {
       executionIntent: "gateway-internal",
       cwd: params.workspaceDir,
       baseEnv,
@@ -261,9 +301,27 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     input.argv[0] === "node" &&
     input.argv[1] === "-e" &&
     input.argv[2] === AUTHENTICATED_REF_REFRESH_JS;
+  const inspection = parseNodeWorkerGitInspectionCommand(input.argv);
+  if (
+    inspection &&
+    (inspection.root !== workspaceDir || input.process || input.input !== undefined)
+  ) {
+    throw new Error("INVALID_REQUEST: workspace Git inspection does not match its owner");
+  }
+  const trustedArgv = trustedGitRefresh
+    ? [process.execPath, "-e", AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS]
+    : inspection
+      ? [
+          process.execPath,
+          ...workerGitInspectionArgv(
+            inspection.root,
+            inspection.baseCommit,
+            inspection.operation,
+          ).slice(1),
+        ]
+      : undefined;
   const commandEnv = workspaceCommandEnv(homeDir, env);
-  if (trustedGitRefresh) {
-    // A model-writable HOME must not choose the program receiving a GitHub token.
+  if (trustedArgv) {
     commandEnv.PATH = env.PATH;
   }
   if (input.quiescence) {
@@ -277,6 +335,88 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     return projectWorkspaceOperationResult(workspaceDir, stdout);
   }
   assertWorkspaceArgv(workspaceDir, input.argv);
+  if (
+    !input.process &&
+    input.argv.length === 3 &&
+    input.argv[0] === "node" &&
+    input.argv[1] === "-e" &&
+    input.argv[2] === BIND_PREPARED_REPOSITORY_JS &&
+    input.input !== undefined
+  ) {
+    const bindingInput = input.input;
+    return await params.processes.executeNative(params, async (nativeSignal) => {
+      const bindingSignal = AbortSignal.any([nativeSignal, AbortSignal.timeout(timeoutMs)]);
+      const bindingEnv = { ...commandEnv };
+      for (const key of Object.keys(bindingEnv)) {
+        if (/^(GIT_|GH_TOKEN$|GITHUB_TOKEN$)/iu.test(key)) {
+          delete bindingEnv[key];
+        }
+      }
+      const nil = process.platform === "win32" ? "NUL" : "/dev/null";
+      Object.assign(bindingEnv, gitMaintenanceEnvironment(), {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: nil,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_NO_REPLACE_OBJECTS: "1",
+      });
+      try {
+        await withNodeWorkerFilesystemCommands(
+          { isolation, workspaceDir, homeDir, env: bindingEnv, signal: bindingSignal },
+          () =>
+            runPreparedRepositoryBinding(
+              bindingInput,
+              workspaceDir,
+              realpathSync,
+              async (args, allowAbsent) => {
+                const result = await executeGitCommandBuffered(
+                  workspaceDir,
+                  ["-c", "core.hooksPath=" + nil, "-c", "core.fsmonitor=false", ...args],
+                  {
+                    baseEnv: bindingEnv,
+                    signal: bindingSignal,
+                    timeoutMs: Math.min(30_000, timeoutMs),
+                    maxOutputBytes: 262_144,
+                    beforeRun: params.assertCurrent,
+                  },
+                );
+                if (
+                  result.error &&
+                  (hasCommandProcessCleanupError(result.error) ||
+                    readCommandProcessFailure(result.error)?.cleanup === "uncertain")
+                ) {
+                  throw result.error;
+                }
+                if (allowAbsent && result.termination === "exit" && result.code === 1) {
+                  return undefined;
+                }
+                if (result.termination !== "exit" || result.code !== 0 || result.error) {
+                  throw new Error("Prepared repository Git verification failed");
+                }
+                return result.stdout.toString("utf8").trim();
+              },
+            ),
+        );
+        return projectWorkspaceOperationResult(workspaceDir, "", input.argv);
+      } catch (error) {
+        if (
+          hasCommandProcessCleanupError(error) ||
+          readCommandProcessFailure(error)?.cleanup === "uncertain"
+        ) {
+          throw error;
+        }
+        bindingSignal.throwIfAborted();
+        return projectNodeWorkerWorkspaceExecResult(workspaceDir, {
+          stdout: "",
+          stderr: error instanceof Error ? error.message : String(error),
+          code: 1,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        });
+      }
+    });
+  }
   const capture = input.process
     ? undefined
     : nodeWorkspaceManifestCapture(input.argv, workspaceDir);
@@ -292,10 +432,8 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
   }
   const output = await params.processes.execute({
-    input: trustedGitRefresh
-      ? { ...input, argv: [process.execPath, ...input.argv.slice(1)] }
-      : input,
-    ...(trustedGitRefresh ? { temporaryHome: true as const } : {}),
+    input: trustedArgv ? { ...input, argv: trustedArgv } : input,
+    ...(trustedArgv ? { temporaryHome: true as const } : {}),
     assertCurrent: params.assertCurrent,
     workspaceDir,
     env: commandEnv,

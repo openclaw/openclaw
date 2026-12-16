@@ -225,7 +225,7 @@ async function measureGatewayTraceSpan<T>(
       }
     }
     const now = nowMs();
-    if (trace) {
+    if (trace || (trackPending && isGatewayRestartTraceActive())) {
       emitRestartTrace(
         name,
         now - before,

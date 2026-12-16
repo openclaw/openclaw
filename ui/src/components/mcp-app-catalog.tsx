@@ -1,4 +1,4 @@
-import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
+import { createMemo, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import type { McpAppDiscoveredServer } from "../../../src/shared/mcp-app-extensions.js";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -16,6 +16,7 @@ export function McpAppCatalog(props: {
   agentId?: string;
   surface?: "global" | "thread" | "sidebar" | "file";
   filePath?: string;
+  bindResourceCatalog?: (catalog: ReturnType<typeof createMcpAppCatalog>) => () => void;
 }) {
   let host!: HTMLElement;
   const context = useApplication();
@@ -28,6 +29,7 @@ export function McpAppCatalog(props: {
     }),
     () => surface() === "global",
   );
+  onSettled(() => props.bindResourceCatalog?.(catalog));
   const entries = (server: McpAppDiscoveredServer) =>
     server.entrypoints.filter(({ entrypoint }) =>
       surface() === "file"

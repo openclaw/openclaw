@@ -278,9 +278,10 @@ describe("AppSidebar group mutation collapsed state", () => {
   it.each([false, true])(
     "leaves group deletion retryable after cancellation or reconnect (%s)",
     async (reconnected) => {
-      const { sidebar, harness, gatewayHarness } = await mountCollapsedGroup({});
+      const { sidebar, provider, harness, gatewayHarness } = await mountCollapsedGroup({});
+      // Like the app shell, the provider gives the toast a home after the modal closes.
       const toast = reconnected
-        ? document.body.appendChild(document.createElement("openclaw-toast-host"))
+        ? provider.appendChild(document.createElement("openclaw-toast-host"))
         : null;
       await toast?.updateComplete;
       await selectGroupMenuAction(sidebar, "delete-group");
@@ -314,6 +315,7 @@ describe("AppSidebar group mutation collapsed state", () => {
             "The connection changed before “Alpha” was deleted.",
           ),
         );
+        expect(toast.parentElement).toBe(provider);
         expect(toast.querySelector(".app-toast__description")?.textContent).toBe("Try again.");
         expect(toast.querySelector('.app-toast[role="alert"]')).not.toBeNull();
         toast.remove();

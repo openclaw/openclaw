@@ -13,7 +13,7 @@ export const handleFollowupCommand: CommandHandler = defineAuthorizedTextCommand
   },
   (params, message) => {
     if (!message) {
-      return commandReply("Usage: /followup <message>");
+      return commandReply("Type your follow-up message after /followup.");
     }
     const source = resolveCommandTurnContext(params.ctx).kind === "native" ? "native" : "text";
     const commandTurn = createCommandTurnContext(source, {

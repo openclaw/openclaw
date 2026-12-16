@@ -34,6 +34,7 @@ import {
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
 } from "../providers/anthropic-model-contract.js";
+import { readAnthropicProgressUpdateSignature } from "../providers/anthropic-progress-update.js";
 import { ANTHROPIC_SERVER_SIDE_FALLBACKS } from "../providers/anthropic-server-fallback.js";
 import {
   applyAnthropicThinkingBindingControls,
@@ -56,10 +57,6 @@ import {
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import {
-  buildAnthropicReplayPlan,
-  type AnthropicCompactionBlock,
-} from "./anthropic-compaction-replay.js";
-import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
   buildAnthropicSystemBlocks,
@@ -77,7 +74,6 @@ import {
 
 type AnthropicReplayBlock =
   | ContentBlockParam
-  | AnthropicCompactionBlock
   | {
       type: "redacted_thinking";
       data?: string;
@@ -213,23 +209,18 @@ export async function buildAnthropicRequest(
       isOAuthToken ? toClaudeCodeToolName(name) : name,
     );
   }
-  const replayPlan = buildAnthropicReplayPlan(context.messages, model, {
-    enabled: !isOAuthToken && options?.anthropicServerCompaction === true,
-    sessionId: options?.sessionId,
-  });
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
-        replayPlan.messages,
+        context.messages,
         model,
         normalizeAnthropicToolCallId,
         { preserveUnframedToolResults: preparedRequestSuffix.has(context) },
       )
-    : transformProviderMessages(replayPlan.messages, model, normalizeAnthropicToolCallId);
+    : transformProviderMessages(context.messages, model, normalizeAnthropicToolCallId);
   const allowReasoningContentReplay =
     managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
   const allowEmptySignature = model.compat?.allowEmptySignature;
-  const compaction = replayPlan.compaction;
   const replayThinkingEnabled =
     requiresClaudeAdaptiveThinking(model) || options?.thinkingEnabled === true;
   const messages: AnthropicWireMessage[] = [];
@@ -312,12 +303,23 @@ export async function buildAnthropicRequest(
       };
     }
     if (msg.role === "assistant") {
-      const blocks: AnthropicReplayBlock[] = i === 0 && compaction ? [compaction] : [];
+      const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
       for (const block of msg.content) {
         if (block.type === "text") {
-          if (block.text.trim().length > 0) {
+          const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
+          if (
+            progressUpdateSignature &&
+            (replayThinkingEnabled || i === activeToolTurnAssistantIndex)
+          ) {
+            // Shown as text, but Anthropic expects its signed thinking block back unchanged.
+            blocks.push({
+              type: "thinking",
+              thinking: block.text,
+              signature: progressUpdateSignature,
+            });
+          } else if (block.text.trim().length > 0) {
             blocks.push({
               type: "text",
               text: sanitizeTransportPayloadText(block.text),
@@ -473,9 +475,8 @@ export async function buildAnthropicRequest(
         end++;
       }
     }
-    // Image budgets and prepared suffix IDs are request-scoped. Compaction inserts
-    // a request-owned block before replay; none of these enter the projection cache.
-    let reusable = !compaction && !preparedRequestSuffix.has(context) && canReuse(msg);
+    // Image budgets and prepared suffix IDs are request-scoped; neither enters the projection cache.
+    let reusable = !preparedRequestSuffix.has(context) && canReuse(msg);
     for (let j = i + 1; reusable && j < end; j++) {
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
@@ -523,7 +524,7 @@ export async function buildAnthropicRequest(
   const params: MessageCreateParamsStreaming = {
     model:
       managed && isDirectAnthropicModel(model) ? model.id.replace(/^anthropic\//i, "") : model.id,
-    // SAFETY: the API accepts in-history system messages and compaction blocks absent from the SDK union.
+    // SAFETY: the API accepts in-history system messages absent from the SDK union.
     messages: messages as MessageParam[],
     max_tokens: maxTokens ?? model.maxTokens,
     stream: true,
@@ -626,7 +627,7 @@ export async function buildAnthropicRequest(
     supportsCacheControlOnTools,
     cacheBreakpointOptOutMessageIndexes,
   );
-  return { params, toolProjection, replayedCompaction: replayPlan.compaction };
+  return { params, toolProjection };
 }
 
 /** Apply caller payload edits before restoring required request contracts and beta headers. */

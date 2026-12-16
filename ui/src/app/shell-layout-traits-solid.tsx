@@ -4,9 +4,11 @@ import { elementRef } from "../lib/reactive/element-ref.ts";
 import { ShellLayoutOwner, type ShellLayoutTraits } from "./shell-layout-owner.ts";
 
 /** The scope anchors page reporters to the shell content owner. */
-export const ShellLayoutProvider = createContext<{ owner: ShellLayoutOwner; host: Element } | null>(
-  null,
-);
+export const ShellLayoutProvider = createContext<{
+  owner: ShellLayoutOwner;
+  host: Element;
+  readonly sidebarAlongsidePage?: boolean;
+} | null>(null);
 
 export function createFooterControlRef() {
   const scope = useContext(ShellLayoutProvider);

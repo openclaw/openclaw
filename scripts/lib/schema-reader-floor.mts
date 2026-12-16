@@ -12,10 +12,14 @@ import { readSqliteSchemaCatalog } from "./sqlite-schema-catalog.mts";
 
 export type SchemaFamily = "agent" | "state";
 export type CompatibilityExports = Readonly<Record<string, SqliteSchemaCompatibility>>;
-export type PostgresStep = { version: number; minReader?: number };
+export type PostgresStep = { version: number; minReader?: number; sql?: string };
 export type FloorSide = {
   version: number;
   sql: string;
+  agentReaderFloors?: { strict: number; fresh: number };
+  /** Floor a fresh PostgreSQL agent store publishes (`agentEngineSchema.minReader`). */
+  freshPostgresFloor?: number;
+  migrationSchema?: (version: number) => string;
   /** Every exported compatibility object of the family's allowlist modules. */
   compatibility: CompatibilityExports;
   postgresSteps: readonly PostgresStep[];
@@ -171,6 +175,78 @@ function findAllowlistBypasses(
   return found;
 }
 
+/**
+ * Writes PostgreSQL engine metadata, which holds the store floor (`openclaw_schema_meta.min_reader`).
+ * PostgreSQL never reads a floor from the agent's own `schema_meta`.
+ */
+const FLOOR_WRITE =
+  /\b(?:INSERT\s+INTO|UPDATE|ALTER\s+TABLE|DELETE\s+FROM|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?)\s+(?:IF\s+EXISTS\s+)?(?:[\w"]+\.)?"?openclaw_schema_meta\b/iu;
+
+function migrationSchemaOrError(schema: (version: number) => string, version: number): string {
+  try {
+    return schema(version);
+  } catch (error) {
+    return `error: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/**
+ * The agent files an additive bump edits, checked by content: the fresh PostgreSQL floor, the
+ * PostgreSQL steps already released, and the migration-schema history of released versions.
+ */
+function evaluateAgentContent(input: FloorInput): string[] {
+  const messages: string[] = [];
+  const before = input.base.agent;
+  const after = input.head.agent;
+  const policy = before.agentReaderFloors;
+  if (policy) {
+    const expected = Math.min(after.version, Math.max(policy.fresh, policy.strict));
+    if (after.freshPostgresFloor !== expected) {
+      messages.push(
+        `schema-reader-floor: a fresh PostgreSQL agent store publishes floor ${after.freshPostgresFloor ?? after.version} (\`agentEngineSchema.minReader\`), not ${expected} from the reader-floor policy. ${LANDING}`,
+      );
+    }
+  }
+  const released = new Map(before.postgresSteps.map((step) => [step.version, step]));
+  for (const step of after.postgresSteps) {
+    // Step SQL runs before the adapter publishes the step floor, so it may not write a floor.
+    if (step.sql !== undefined && FLOOR_WRITE.test(step.sql)) {
+      messages.push(
+        `schema-reader-floor: the PostgreSQL agent migration to schema ${step.version} writes reader-floor metadata in its SQL. Only the migration adapter publishes floors. ${LANDING}`,
+      );
+    }
+    const old = released.get(step.version);
+    if (old?.sql !== undefined && step.sql !== undefined && old.sql !== step.sql) {
+      messages.push(
+        `schema-reader-floor: the released PostgreSQL agent migration to schema ${step.version} changes its SQL. Stores that already took it keep the old result; add a new step instead. ${LANDING}`,
+      );
+    }
+  }
+  if (before.migrationSchema && after.migrationSchema) {
+    const rewritten: number[] = [];
+    // The current version may change additively without a bump; the catalog diff judges that.
+    for (let version = 1; version <= Math.min(before.version, after.version - 1); version++) {
+      if (
+        migrationSchemaOrError(before.migrationSchema, version) !==
+        migrationSchemaOrError(after.migrationSchema, version)
+      ) {
+        rewritten.push(version);
+      }
+    }
+    if (rewritten.length > 0) {
+      messages.push(
+        `schema-reader-floor: \`getOpenClawAgentMigrationSchema\` changes the SQLite schema of released versions ${rewritten.join(", ")}. Admission and the reader-floor simulation compare stores with these schemas, so they must stay byte for byte; add a branch for the new version only. ${LANDING}`,
+      );
+    }
+    if (migrationSchemaOrError(after.migrationSchema, after.version) !== after.sql) {
+      messages.push(
+        `schema-reader-floor: \`getOpenClawAgentMigrationSchema(${after.version})\` differs from \`src/state/openclaw-agent-schema.sql\`. The current version must answer the canonical schema. ${LANDING}`,
+      );
+    }
+  }
+  return messages;
+}
+
 /** One paragraph per floor raise or unchecked floor risk; empty when every store keeps its floor. */
 export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
   const messages: string[] = [];
@@ -178,6 +254,19 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     messages.push(
       `schema-reader-floor: this PR edits the schema classifier or this check (\`${input.changedGuardFiles.join("`, `")}\`). These files decide whether a schema change keeps the old floor of every store, and whether an edit only makes them stricter cannot be decided cheaply, so these edits count as a possible floor raise. ${LANDING}`,
     );
+  }
+  messages.push(...evaluateAgentContent(input));
+  const beforeFloors = input.base.agent.agentReaderFloors;
+  const afterFloors = input.head.agent.agentReaderFloors;
+  for (const [key, name] of [
+    ["strict", "AGENT_STRICT_READER_FLOOR"],
+    ["fresh", "AGENT_SCHEMA_READER_FLOOR"],
+  ] as const) {
+    if (beforeFloors && afterFloors && beforeFloors[key] !== afterFloors[key]) {
+      messages.push(
+        `schema-reader-floor: ${name} changes from ${beforeFloors[key]} to ${afterFloors[key]}. This changes the per-agent reader-floor contract. ${LANDING}`,
+      );
+    }
   }
   for (const family of FAMILIES) {
     const store = STORES[family];
@@ -222,8 +311,13 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const baseFloors = new Map(
       before.postgresSteps.map((step) => [step.version, step.minReader ?? step.version]),
     );
-    // The base store's PostgreSQL floor is the one its newest step declares.
-    const oldFloor = baseFloors.get(before.version) ?? before.version;
+    // Each publisher retains max(stored floor, step floor), not just the newest declaration.
+    const oldFloor = Math.max(
+      ...before.postgresSteps
+        .filter((step) => step.version <= before.version)
+        .map((step) => step.minReader ?? step.version),
+      before.postgresSteps.length === 0 ? before.version : 1,
+    );
     for (const { version, minReader } of after.postgresSteps) {
       // The migration adapter records a floor below the version; the runtime refuses to read an invalid one.
       if (
@@ -235,6 +329,16 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
           `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, which the runtime rejects (a floor is a whole number from 1 to the step's version), so no build could open a store that took this step. ${LANDING}`,
         );
         continue;
+      }
+      if (
+        family === "agent" &&
+        afterFloors &&
+        minReader !== undefined &&
+        minReader !== afterFloors.strict
+      ) {
+        messages.push(
+          `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, not AGENT_STRICT_READER_FLOOR (${afterFloors.strict}). ${LANDING}`,
+        );
       }
       if (version <= before.version) {
         const old = baseFloors.get(version);

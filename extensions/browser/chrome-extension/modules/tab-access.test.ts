@@ -19,10 +19,10 @@ function createHarness({
   tabs?: Array<BrowserTabSnapshot & { id: number }>;
   denied?: unknown[];
 } = {}) {
-  const session = storageArea({ deniedTabIdsV1: denied });
+  const local = storageArea({ deniedTabIdsV1: denied });
   const current = new Map(tabs.map((tab) => [tab.id, tab]));
   const chromeApi = {
-    storage: { session },
+    storage: { local, session: storageArea() },
     tabGroups: {
       get: vi.fn(async (groupId: number) => ({
         id: groupId,
@@ -42,7 +42,7 @@ function createHarness({
   };
   vi.stubGlobal("chrome", chromeApi);
   const policy = createTabAccessPolicy({});
-  return { chromeApi, current, policy, session };
+  return { chromeApi, current, policy, local };
 }
 
 async function initialized(
@@ -230,7 +230,7 @@ describe("tab access policy", () => {
       denied: [1, 1, 2, -1, 999, "1"],
     });
     await h.policy.initialize("all", true);
-    expect(h.session.values.deniedTabIdsV1).toEqual([1, 2]);
+    expect(h.local.values.deniedTabIdsV1).toEqual([1, 2]);
     await expect(h.policy.requireTab(1)).rejects.toThrow("paused for OpenClaw");
     h.current.set(2, { id: 2, url: "https://two.example" });
     await expect(h.policy.requireTab(2)).rejects.toThrow("paused for OpenClaw");
@@ -241,9 +241,39 @@ describe("tab access policy", () => {
     await expect(reloaded.requireTab(1)).rejects.toThrow("paused for OpenClaw");
     await reloaded.allow(1);
     await expect(reloaded.requireTab(1)).resolves.toMatchObject({ id: 1 });
-    expect(h.session.values.deniedTabIdsV1).toEqual([2]);
+    expect(h.local.values.deniedTabIdsV1).toEqual([2]);
     await reloaded.allow(2);
-    expect(h.session.values).not.toHaveProperty("deniedTabIdsV1");
+    expect(h.local.values).not.toHaveProperty("deniedTabIdsV1");
+  });
+
+  it("keeps a pause when Chrome reloads the extension and clears session storage", async () => {
+    const h = await initialized(
+      {
+        tabs: [
+          { id: 1, url: "https://one.example" },
+          { id: 2, url: "https://two.example" },
+        ],
+      },
+      "all",
+    );
+    await h.policy.pause(1);
+
+    // Reload, update, and re-enable clear chrome.storage.session. The pairing in
+    // chrome.storage.local and the open tab ids survive in the same browser session.
+    vi.stubGlobal("chrome", {
+      ...h.chromeApi,
+      storage: { local: h.local, session: storageArea() },
+    });
+    const reloaded = createTabAccessPolicy({});
+    await reloaded.initialize("all", true);
+
+    await expect(reloaded.requireTab(1)).rejects.toThrow("paused for OpenClaw");
+    await expect(reloaded.listAccessibleTabs()).resolves.toEqual([
+      expect.objectContaining({ id: 2 }),
+    ]);
+    await expect(reloaded.requireTab(2)).resolves.toMatchObject({ id: 2 });
+    await reloaded.allow(1);
+    await expect(reloaded.requireTab(1)).resolves.toMatchObject({ id: 1 });
   });
 
   it("prunes a denied id when its tab closes", async () => {
@@ -254,7 +284,7 @@ describe("tab access policy", () => {
     await h.policy.initialize("all", true);
     h.current.delete(1);
     await h.policy.forgetTab(1);
-    expect(h.session.values).not.toHaveProperty("deniedTabIdsV1");
+    expect(h.local.values).not.toHaveProperty("deniedTabIdsV1");
   });
 
   it("moves a pause to Chrome's replacement tab id", async () => {
@@ -271,7 +301,7 @@ describe("tab access policy", () => {
 
     expect(h.policy.isDenied(1)).toBe(false);
     expect(h.policy.isDenied(2)).toBe(true);
-    expect(h.session.values.deniedTabIdsV1).toEqual([2]);
+    expect(h.local.values.deniedTabIdsV1).toEqual([2]);
     await expect(h.policy.requireTab(2)).rejects.toThrow("paused for OpenClaw");
   });
 });

@@ -14,7 +14,7 @@ import {
   readNativeSubagentCollection,
   withNativeSubagentCollectorOwner,
 } from "./agents-wait-tool.js";
-import { collectorRun } from "./agents-wait-tool.test-support.js";
+import { collectorRun, waitAtBoundary } from "./agents-wait-tool.test-support.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const key = "agent:main:main";
@@ -113,8 +113,8 @@ describe("native collector requester ownership", () => {
   );
 });
 
-describe("agents_wait collection receipts", () => {
-  it("settles every terminal collection on the admitted run's receipts for every harness", async () => {
+describe("collector receipts", () => {
+  it("settles terminal results collected by Code Mode and agents_wait on the admitted run", async () => {
     await withOpenClawTestState(
       {
         label: "native-collector-receipts",
@@ -165,11 +165,13 @@ describe("agents_wait collection receipts", () => {
         const tool = createAgentsWaitTool({ agentSessionKey: key, agentId: "main" });
         await withGatewayToolCallerIdentity(
           { agentId: "main", sessionKey: key, operationalRunInstance: run },
-          () =>
-            tool.execute("wait", {
-              ids: ["done", "failed", "timeout", "cancelled", "pending"],
+          async () => {
+            await waitAtBoundary("bridge", "done");
+            await tool.execute("wait", {
+              ids: ["failed", "timeout", "cancelled", "pending"],
               timeoutSeconds: 0,
-            }),
+            });
+          },
         );
 
         // Harnesses that only project sessions_spawn receipts (Copilot) settle through the run.

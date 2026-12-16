@@ -37,6 +37,7 @@ import { diffConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
+  formatConfigReloadFailure,
   isConfigReloadSuperseded,
   isDeferredPluginApplication,
   promoteAcceptedConfigSnapshot,
@@ -540,13 +541,7 @@ export function startGatewayConfigReloader(
       ) {
         // The watcher can publish before the writer's notification arrives. Consume
         // that accepted runtime, not the notification's unresolved SecretRefs.
-        await acceptCurrentRuntimeEcho(
-          initialEpoch,
-          sourceSnapshot,
-          true,
-          assertInvokerOwned,
-          candidate,
-        );
+        await acceptCurrentRuntimeEcho(initialEpoch, sourceSnapshot, true, assertInvokerOwned);
         settleRuntimeApplication();
         return completeApplication();
       }
@@ -571,7 +566,8 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(candidate, "failed");
       return completeApplication();
     }
-    const plan = buildPlan(pluginLifecycle);
+    const plan = await buildPlan(pluginLifecycle);
+    await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       opts.log.info("config reload disabled (gateway.reload.mode=off)");
       await commitReloadBaseline({ runtimeApplied: false });
@@ -684,7 +680,6 @@ export function startGatewayConfigReloader(
     snapshot: ConfigFileSnapshot,
     runtimeApplied: boolean,
     assertLeaseOwned: () => void,
-    candidate?: GatewayConfigReloadCandidate,
   ) => {
     const sourceOnly = runtimeApplied ? undefined : lastSourceOnly;
     const runtimeRefresh = runtimeApplied ? currentRuntimeRefresh : sourceOnly?.runtimeRefresh;
@@ -706,29 +701,23 @@ export function startGatewayConfigReloader(
       ...(runtimeRefresh ? { runtimeRefresh } : {}),
       markRuntimeCommitted: () => {},
     };
-    await runAcceptedTransaction(async () => {
-      await appliedRevision.flush(currentConfig);
-      assertLeaseOwned();
-      if (!ownership.isCurrent()) {
-        throw new GatewayConfigReloadSupersededError();
-      }
-      await opts.onConfigAccepted?.(
-        sourceOnly?.config ?? currentConfig,
-        ownership,
-        sourceOnly?.sourceConfig ?? currentSourceConfig,
-        { runtimeApplied },
-      );
-      assertLeaseOwned();
-      if (!ownership.isCurrent()) {
-        throw new GatewayConfigReloadSupersededError();
-      }
-      if (snapshot.valid && typeof snapshot.hash === "string") {
-        await updateAcceptedSnapshot(hashConfigRaw(snapshot.raw), snapshot.parsed);
-      }
-    }, candidate);
-    source.accept(transactionEpoch);
-    if (snapshot.valid) {
-      await source.acceptPaths(snapshot.includedPaths ?? []);
+    await appliedRevision.flush(currentConfig);
+    assertLeaseOwned();
+    if (!ownership.isCurrent()) {
+      throw new GatewayConfigReloadSupersededError();
+    }
+    await opts.onConfigAccepted?.(
+      sourceOnly?.config ?? currentConfig,
+      ownership,
+      sourceOnly?.sourceConfig ?? currentSourceConfig,
+      { runtimeApplied },
+    );
+    assertLeaseOwned();
+    if (!ownership.isCurrent()) {
+      throw new GatewayConfigReloadSupersededError();
+    }
+    if (snapshot.valid && typeof snapshot.hash === "string") {
+      await updateAcceptedSnapshot(hashConfigRaw(snapshot.raw), snapshot.parsed);
     }
   };
 
@@ -864,12 +853,18 @@ export function startGatewayConfigReloader(
         acceptedSourceSnapshot &&
         configSourceSnapshotsMatch(snapshot, acceptedSourceSnapshot)
       ) {
-        await acceptCurrentRuntimeEcho(
-          transactionEpoch,
-          snapshot,
-          snapshot.hash !== lastSourceOnly?.hash,
-          assertLeaseOwned,
+        await runAcceptedTransaction(() =>
+          acceptCurrentRuntimeEcho(
+            transactionEpoch,
+            snapshot,
+            snapshot.hash !== lastSourceOnly?.hash,
+            assertLeaseOwned,
+          ),
         );
+        source.accept(transactionEpoch);
+        if (snapshot.valid) {
+          await source.acceptPaths(snapshot.includedPaths ?? []);
+        }
         return;
       }
       acceptedSourceSnapshot = undefined;
@@ -1011,9 +1006,9 @@ export function startGatewayConfigReloader(
       withPluginLifecycleLeaseAsync(
         { signal: lifecycle.signal, processBound: true },
         async (lease) => {
+          await lease.assertOwned();
           enteredReload = true;
           leaseRetryDelayMs = 0;
-          await lease.assertOwned();
           await runReload(() => lease.assertCurrent());
         },
       ),
@@ -1036,15 +1031,15 @@ export function startGatewayConfigReloader(
         opts.log.warn(`config reload retry in ${leaseRetryDelayMs}ms: ${String(error)}`);
       } else {
         if (!enteredReload) {
-          // The maximum-backoff attempt exhausts admission. Retain writer intent
-          // for a later observation, but release its waiting RPC.
+          // Admission failed before runReload took ownership of the receipt.
+          // Keep the saved intent for a later observation and release the RPC.
           settleCandidateApplications(pendingInProcessConfig, "failed");
           settleCandidateApplications(retryCandidate, "failed");
           pending = false;
           clearReloadTimer();
         }
         leaseRetryDelayMs = 0;
-        opts.log.error(`config reload failed: ${String(error)}`);
+        opts.log.error(formatConfigReloadFailure(error));
       }
     });
     watcherReload = reload;
@@ -1095,7 +1090,10 @@ export function startGatewayConfigReloader(
         // Refresh identity and bytes without inventing independent passive reload work.
         source.observe(undefined, false);
         const epoch = source.observation.revision;
-        const snapshot = await source.readSnapshot();
+        // Replacement defaults belong to the candidate manifests, not the running generation.
+        const snapshot = await source.readSnapshot(undefined, () =>
+          opts.readSnapshot(currentRuntimeEnvSourceConfig, { allowCurrentPluginMetadata: false }),
+        );
         params.assertInvokerOwned?.();
         if (!snapshot.valid || !snapshot.exists) {
           throw new Error("Plugin runtime application requires a valid persisted config.");

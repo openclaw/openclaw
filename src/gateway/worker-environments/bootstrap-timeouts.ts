@@ -1,5 +1,3 @@
-import type { WorkerInstallationArtifact } from "./bundle.js";
-
 export const DEFAULT_BOOTSTRAP_TIMEOUT_MS = 10 * 60_000;
 const BUNDLE_TRANSFER_MIN_THROUGHPUT_BYTES_PER_SECOND = 125_000;
 const BUNDLE_TRANSFER_TIMEOUT_MAX_MS = 60 * 60_000;
@@ -26,7 +24,7 @@ export function bundleTransferTimeoutMs(tarballBytes: number, floorMs: number): 
   );
 }
 
-type BootstrapArtifact = WorkerInstallationArtifact | { tarballBytes: number };
+type BootstrapArtifact = { tarballBytes: number } | { install: "npm" };
 
 /** Bounds the complete bootstrap lifecycle without preempting any permitted phase. */
 export function workerBootstrapOperationTimeoutMs(artifact: BootstrapArtifact): number {

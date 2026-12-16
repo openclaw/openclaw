@@ -29,31 +29,59 @@ export function normalizeBoundedContextLimits(selection: SessionTranscriptContex
       };
 }
 
-/** The newest contiguous eligible rows must fit together with the canonical header. */
-export function selectBoundedContextRows<T extends { serialized_bytes: number }>(
+/**
+ * The newest contiguous eligible rows must fit together with the canonical header.
+ * The latest boundary stands for all history before it, so it is charged with the header and
+ * newer rows fill what is left; it is omitted only when it cannot fit with the header at all.
+ * Readers restore only the newest system-prompt checkpoint, so a bounded read omits older
+ * checkpoints instead of letting them displace conversation rows.
+ */
+export function selectBoundedContextRows<
+  T extends { serialized_bytes: number; prompt_checkpoint?: number | null },
+>(
   rows: Iterable<T>,
   headerBytes: number,
   limits?: { maxBytes: number; maxEvents: number },
-): { selectedRows: T[]; serializedBytes: number; truncated: boolean } {
+  boundary?: { serialized_bytes: number; matches: (row: T) => boolean },
+): {
+  selectedRows: T[];
+  serializedBytes: number;
+  truncated: boolean;
+  boundaryReserved: boolean;
+} {
   if (limits && headerBytes > limits.maxBytes) {
     throw new RangeError("Session transcript header exceeds the active-context byte limit");
   }
+  const reserved =
+    limits && boundary && headerBytes + boundary.serialized_bytes <= limits.maxBytes
+      ? boundary
+      : undefined;
   const selectedRows: T[] = [];
-  let serializedBytes = headerBytes;
+  let serializedBytes = headerBytes + (reserved?.serialized_bytes ?? 0);
   let truncated = false;
+  // Omitted checkpoints still count against the event cap, which the SQL row limit applies.
+  let examinedRows = 0;
+  let checkpointSelected = false;
   for (const row of rows) {
-    if (
-      limits &&
-      (selectedRows.length >= limits.maxEvents ||
-        serializedBytes + row.serialized_bytes > limits.maxBytes)
-    ) {
+    if (limits && examinedRows++ >= limits.maxEvents) {
+      truncated = true;
+      break;
+    }
+    if (limits && row.prompt_checkpoint === 1) {
+      if (checkpointSelected) {
+        continue;
+      }
+      checkpointSelected = true;
+    }
+    const bytes = reserved?.matches(row) ? 0 : row.serialized_bytes;
+    if (limits && serializedBytes + bytes > limits.maxBytes) {
       truncated = true;
       break;
     }
     selectedRows.push(row);
-    serializedBytes += row.serialized_bytes;
+    serializedBytes += bytes;
   }
-  return { selectedRows, serializedBytes, truncated };
+  return { selectedRows, serializedBytes, truncated, boundaryReserved: reserved !== undefined };
 }
 
 /** Shared cut policy; cold readers measure payloads lazily from newest to oldest. */
@@ -62,6 +90,7 @@ export function selectBoundedContextStart(
   maxBytes: number | undefined,
   tokenBudget: number | undefined,
   measure: (index: number) => { bytes: number; tokens: number },
+  options: { enforceTokenBudget?: boolean } = {},
 ): number {
   let bytes = 2;
   let tokens = 0;
@@ -88,7 +117,10 @@ export function selectBoundedContextStart(
     }
   }
   // Ordinary token pressure still belongs to semantic compaction.
-  if (!exceedsLimit) {
+  if (
+    !exceedsLimit &&
+    (!options.enforceTokenBudget || tokenBudget === undefined || tokens <= tokenBudget)
+  ) {
     return 0;
   }
   // Pairing uses the complete navigation, including calls outside the measured suffix.

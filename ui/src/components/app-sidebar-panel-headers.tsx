@@ -19,6 +19,8 @@ export function SidebarPanelHeader(props: { host: AppSidebarRenderHost; toolbar:
   } | null>(() => {
     const host = props.host;
     switch (host.navigationView) {
+      case "portals":
+        return { title: titleForRoute("portals", t) };
       case "automations":
         return { title: titleForRoute("cron", t), filter: "automationsFilter" };
       case "online":

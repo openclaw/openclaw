@@ -1,2 +1,2 @@
 export const TOOL_FAILURE_INSTRUCTION =
-  "If a tool failed, say so; never claim completion or success.";
+  "Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.";

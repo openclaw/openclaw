@@ -118,7 +118,7 @@ export const browserArmFileChooser = createBrowserOperation<
     element?: string;
   },
   BrowserActionOk
->("/hooks/file-chooser", ["paths", "ref", "inputRef", "element", "targetId", "timeoutMs"], "local");
+>("/hooks/file-chooser", ["paths", "ref", "inputRef", "element", "targetId", "timeoutMs"], "all");
 
 export const browserWaitForDownload = createBrowserOperation<
   BrowserTimedActionOptions & { path?: string },

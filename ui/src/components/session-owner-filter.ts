@@ -1,5 +1,7 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { createEffect, onCleanup } from "solid-js";
 import type { SessionsListResult } from "../api/types.ts";
+import { readBootRecordProfileId } from "../app/boot-record.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { isRestrictedSessionGuest } from "../app/operator-access.ts";
@@ -17,6 +19,7 @@ export class SessionOwnerFilter {
     scope: null,
   };
   private userIntent = false;
+  private unscopedChoiceScope?: number;
   private ownerFacet: { agentId: string; multiple: boolean } | null = null;
 
   constructor(
@@ -26,13 +29,17 @@ export class SessionOwnerFilter {
 
   get selfUserId(): string | undefined {
     const gateway = this.getGateway();
-    if (gateway?.snapshot.phase === "connected") {
-      const viewerId = gateway.snapshot.hello?.auth?.profileActivityViewerId;
-      if (viewerId !== undefined) {
-        return viewerId ?? undefined;
-      }
-    }
-    return gateway ? gatewayPresentationScope(gateway).displayUser?.id.trim() : undefined;
+    return gateway && (resolvedProfileId(gateway) ?? rememberedProfileId(gateway));
+  }
+
+  get awaitingProfile(): boolean {
+    const gateway = this.getGateway();
+    return (
+      gateway !== undefined &&
+      profileUnresolved(gateway) &&
+      !this.selfUserId &&
+      this.unscopedChoiceScope !== gatewayPresentationScope(gateway).key
+    );
   }
 
   read() {
@@ -42,19 +49,27 @@ export class SessionOwnerFilter {
     const viewerId = hello?.auth?.profileActivityViewerId;
     const scope =
       gateway && selfUserId ? JSON.stringify([gateway.connection.gatewayUrl, selfUserId]) : null;
-    const scopeChanged = scope !== this.value.scope;
+    const retired =
+      this.unscopedChoiceScope !== undefined &&
+      this.unscopedChoiceScope !== (gateway && gatewayPresentationScope(gateway).key);
     let value = this.value;
-    if (scopeChanged) {
-      value = {
-        ...(gateway && selfUserId
-          ? loadStoredSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, {
-              guest: typeof viewerId === "string" || isRestrictedSessionGuest(hello?.auth ?? null),
-            })
-          : { ownerId: null, involvingMe: false }),
-        scope,
-      };
+    if (scope !== value.scope || retired) {
+      value =
+        value.scope === null && this.unscopedChoiceScope !== undefined && !retired
+          ? // A choice made before the first identification outlives it; it is still not saved.
+            { ...value, scope }
+          : {
+              ...(gateway && selfUserId
+                ? loadStoredSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, {
+                    guest:
+                      typeof viewerId === "string" || isRestrictedSessionGuest(hello?.auth ?? null),
+                  })
+                : { ownerId: null, involvingMe: false }),
+              scope,
+            };
     }
     if (value !== this.value) {
+      this.unscopedChoiceScope = undefined;
       this.userIntent = false;
       this.ownerFacet = null;
       this.value = value;
@@ -94,12 +109,49 @@ export class SessionOwnerFilter {
     };
     this.userIntent = true;
     const gateway = this.getGateway();
-    const selfUserId = this.selfUserId;
+    const selfUserId = gateway && resolvedProfileId(gateway);
     if (gateway && selfUserId) {
       storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, this.value);
+    } else if (gateway && profileUnresolved(gateway)) {
+      this.unscopedChoiceScope = gatewayPresentationScope(gateway).key;
     }
     this.notify();
   }
+}
+
+function resolvedProfileId(gateway: ApplicationGateway): string | undefined {
+  if (gateway.snapshot.phase === "connected") {
+    const viewerId = gateway.snapshot.hello?.auth?.profileActivityViewerId;
+    if (viewerId !== undefined) {
+      return viewerId ?? undefined;
+    }
+  }
+  return gatewayPresentationScope(gateway).displayUser?.id.trim();
+}
+
+let remembered: [key: string, profileId: string | undefined] | undefined;
+
+function rememberedProfileId(gateway: ApplicationGateway): string | undefined {
+  const recoveryScope = profileUnresolved(gateway) && gateway.snapshot.hello?.auth?.recoveryScope;
+  if (!recoveryScope) {
+    remembered = undefined;
+    return undefined;
+  }
+  const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
+  const key = `${gateway.connectionRevision}\n${scope}\n${recoveryScope}`;
+  if (remembered?.[0] !== key) {
+    remembered = [key, readBootRecordProfileId(scope, recoveryScope)];
+  }
+  return remembered[1];
+}
+
+function profileUnresolved(gateway: ApplicationGateway): boolean {
+  const snapshot = gateway.snapshot;
+  return (
+    snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === true &&
+    snapshot.selfUser === undefined &&
+    snapshot.hello.auth?.profileActivityViewerId === undefined
+  );
 }
 
 /** Solid observes query changes; the session capability owns reads and admission. */

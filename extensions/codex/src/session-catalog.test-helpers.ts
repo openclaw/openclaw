@@ -580,6 +580,16 @@ export function createRuntime(
           filterEntries(query?.agentId ? `agent:${query.agentId}:` : undefined),
         ),
         listSessionEntriesAsync: vi.fn(async (query) => filterEntries(`agent:${query.agentId}:`)),
+        listSessionEntriesByKeyAsync: vi.fn<
+          PluginRuntime["agent"]["session"]["listSessionEntriesByKeyAsync"]
+        >(async ({ agentId, keySelection }) => {
+          if (keySelection.kind !== "agent-rest") {
+            throw new Error("Expected supervision key selection");
+          }
+          return filterEntries(`agent:${agentId}:`).filter(({ sessionKey }) =>
+            keySelection.rests.includes(sessionKey.slice(`agent:${agentId}:`.length)),
+          );
+        }),
         prepareSessionEntryPatch: patchSessionEntry,
       },
     },

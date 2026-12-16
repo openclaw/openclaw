@@ -1123,6 +1123,7 @@ describe("release validation no-push transport", () => {
         GITHUB_RUN_ATTEMPT: "1",
         RUNNER_TEMP: root,
         BARE_IMAGE: fixture.image,
+        CRON_REQUESTER_IMAGE: "",
         FUNCTIONAL_IMAGE: "openclaw-docker-e2e-functional:test",
         LIVE_IMAGE: fixture.image,
         NEEDS_BARE_IMAGE: "1",

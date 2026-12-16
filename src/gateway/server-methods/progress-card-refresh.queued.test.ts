@@ -13,7 +13,7 @@ import { enqueueFollowupRun, reserveSteerCandidate } from "../../auto-reply/repl
 import { admitFollowupRunLifecycle } from "../../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import type { FollowupRun, QueueSettings } from "../../auto-reply/reply/queue/types.js";
-import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-turn-admission.types.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   bindSessionControllerSource,
@@ -61,7 +61,8 @@ vi.mock("../../auto-reply/reply/reply-agent-turn-preparation.js", async (importO
   >()),
   prepareReplyAgentTurn: mocks.admit,
 }));
-vi.mock("../../auto-reply/reply/followup-turn-execution.js", () => ({
+vi.mock("../../auto-reply/reply/followup-turn-execution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../auto-reply/reply/followup-turn-execution.js")>()),
   executeFollowupTurn: mocks.execute,
 }));
 vi.mock("../../auto-reply/reply/agent-runner-result-accounting.js", () => ({

@@ -32,10 +32,29 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
   ensureSqliteLibrarySelected: mock.selectSqlite,
   getSqliteRuntimeCapabilities: mock.capabilities,
 }));
-vi.mock("../infra/worker-task-pool.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/worker-task-pool.js")>()),
-  createOwnedWorkerTaskPool: mock.create,
-}));
+const poolFactoryScope = vi.hoisted(() => ({ stateRead: false }));
+vi.mock("./openclaw-state-read-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./openclaw-state-read-pool.js")>();
+  return {
+    ...actual,
+    createStateReadPool: (...args: Parameters<typeof actual.createStateReadPool>) => {
+      poolFactoryScope.stateRead = true;
+      try {
+        return actual.createStateReadPool(...args);
+      } finally {
+        poolFactoryScope.stateRead = false;
+      }
+    },
+  };
+});
+vi.mock("../infra/worker-task-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/worker-task-pool.js")>();
+  return {
+    ...actual,
+    createOwnedWorkerTaskPool: (...args: Parameters<typeof actual.createOwnedWorkerTaskPool>) =>
+      poolFactoryScope.stateRead ? mock.create(...args) : actual.createOwnedWorkerTaskPool(...args),
+  };
+});
 
 import {
   closeOpenClawStateDatabaseAsync,

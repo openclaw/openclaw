@@ -108,6 +108,7 @@ it("keeps an embedded relay out of its downloaded worker's generic runtime mode"
   try {
     spawnServiceChildRelay({ workerUrl, stdio: "ignore", env, detached: false });
     expect(vi.mocked(spawnProcess).mock.lastCall?.[2]?.env).toEqual({
+      BUN_BE_BUN: "0",
       HOME: "/synthetic-worker-home",
     });
     expect(env.BUN_BE_BUN).toBe("1");

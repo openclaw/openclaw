@@ -302,7 +302,7 @@ it("rejects an async prepared message after a foreign transcript write", async (
     });
     const message = { role: "assistant", content: "prepared", idempotencyKey: "prepared" };
     const appending = f.appendTurn(message, prepare, "prepared");
-    await expect(appending).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+    await expect(appending).rejects.toThrow("Transcript changed while preparing rewrite");
     expect(f.messages().map((event) => event.id)).toEqual(["foreign"]);
   });
 });

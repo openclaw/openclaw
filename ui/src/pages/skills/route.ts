@@ -17,7 +17,9 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
       context: ApplicationContext,
       options: RouteLoaderOptions,
     ): Promise<SkillsRouteData> => {
-      const search = new URLSearchParams(skillsRouteLocation(options.location).search);
+      const requestedAgentId = new URLSearchParams(
+        skillsRouteLocation(options.location).search,
+      ).get("agent");
       const gateway = context.gateway;
       const gatewaySnapshot = gateway.snapshot;
       const agents = context.agents;
@@ -31,10 +33,9 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
       if (gatewaySnapshot.phase === "connected" && client) {
         try {
           const loadedAgentsList = await agents.ensureList();
-          const requestedAgentId =
-            search.get("agent") ?? selection.selectedId ?? loadedAgentsList?.defaultId;
-          selectedAgentId = loadedAgentsList?.agents.some((agent) => agent.id === requestedAgentId)
-            ? (requestedAgentId ?? null)
+          const agentId = requestedAgentId ?? selection.selectedId ?? loadedAgentsList?.defaultId;
+          selectedAgentId = loadedAgentsList?.agents.some((agent) => agent.id === agentId)
+            ? (agentId ?? null)
             : null;
         } catch (err) {
           error = formatUiError(err);
@@ -59,6 +60,7 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
         gateway,
         gatewaySnapshot,
         agents,
+        requestedAgentId,
         selectedAgentId,
         selectionIntentRevision,
         reportRead,

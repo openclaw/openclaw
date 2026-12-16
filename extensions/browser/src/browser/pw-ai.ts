@@ -21,6 +21,7 @@ export const pwAi = {
   focusPageByTargetIdViaPlaywright: session.focusPageByTargetIdViaPlaywright,
   getObservedBrowserStateViaPlaywright: session.getObservedBrowserStateViaPlaywright,
   getDocumentIdentitiesViaPlaywright: session.getDocumentIdentitiesViaPlaywright,
+  getCurrentHistoryUrlViaPlaywright: session.getCurrentHistoryUrlViaPlaywright,
   getPageForTargetId: session.getPageForTargetId,
   hasCachedPlaywrightBrowserConnection: session.hasCachedPlaywrightBrowserConnection,
   listPagesViaPlaywright: session.listPagesViaPlaywright,

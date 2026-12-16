@@ -129,8 +129,7 @@ export async function startClickClackGatewayAccount(
   const processIncomingEvent = async (event: ClickClackEvent) => {
     const { abortSignal, cfg: config, log } = ctx;
     const botUserId = account.botUserId;
-    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-      .buildContext;
+    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext;
     if (event.type !== "message.created" && event.type !== "thread.reply_created") {
       return;
     }

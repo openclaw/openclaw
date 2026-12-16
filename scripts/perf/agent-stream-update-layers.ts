@@ -111,7 +111,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
   const [
     { observeResponsesStream },
     { createResponseModelTracker },
-    { createResponsesV2CompactionCollector },
     { withProviderResponseHook, iterateModelStream },
     { withResponsesRequestAcceptance },
     { withFirstStreamEventTimeout },
@@ -127,7 +126,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
   ] = await Promise.all([
     import("../../packages/ai/src/transports/openai-responses-stream-observer-internal.js"),
     import("../../packages/ai/src/transports/openai-transport-shared.js"),
-    import("../../packages/ai/src/transports/openai-responses-compaction-v2.js"),
     import("../../packages/ai/src/transports/transport-stream-shared.js"),
     import("../../packages/ai/src/transports/openai-responses-request-lifecycle.js"),
     import("../../packages/ai/src/utils/stream-first-event-timeout.js"),
@@ -173,8 +171,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
       )(model, context),
     "response-model": (count) =>
       createResponseModelTracker().track(undefined, replay(count, rawEvent)),
-    "compaction-v2": (count) =>
-      createResponsesV2CompactionCollector().observe(replay(count, rawEvent)),
     "provider-hook": (count) => {
       const controller = new AbortController();
       return withProviderResponseHook({

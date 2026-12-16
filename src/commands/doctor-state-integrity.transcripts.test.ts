@@ -16,6 +16,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -59,12 +60,17 @@ vi.mock("../channels/plugins/package-state-probes.js", async (importOriginal) =>
 });
 const routeStateOwnerState = vi.hoisted(() => ({ owners: [] as Array<Record<string, unknown>> }));
 vi.mock("../plugins/doctor-contract-registry.js", async () => {
-  const actual = await vi.importActual<typeof import("../plugins/doctor-contract-registry.js")>(
+  const actual = await vi.importActual<typeof DoctorContractRegistry>(
     "../plugins/doctor-contract-registry.js",
   );
   return {
     ...actual,
-    listPluginDoctorSessionRouteStateOwners: vi.fn(() => routeStateOwnerState.owners),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "sessionRouteStateOwners"
+        ? routeStateOwnerState.owners
+        : actual.readPluginDoctorContracts(params),
   };
 });
 

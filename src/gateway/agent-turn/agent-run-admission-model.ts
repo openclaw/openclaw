@@ -4,6 +4,7 @@ import {
   resolvePersistedOverrideModelRef,
 } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
@@ -21,8 +22,9 @@ export async function resolveAgentRunAdmissionModel(
     | "modelOverride"
     | "allowModelOverride"
     | "lifecycleStorePath"
+    | "inputProvenance"
   > & {
-    request: Pick<PrepareAgentRunDispatchParams["request"], "thinking">;
+    request: Pick<PrepareAgentRunDispatchParams["request"], "thinking" | "internalEvents">;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
 ) {
@@ -35,12 +37,17 @@ export async function resolveAgentRunAdmissionModel(
   const sessionModel =
     effectiveProviderOverride?.trim() && effectiveModelOverride?.trim()
       ? undefined
-      : await resolveGatewaySessionTurnModelRef({
+      : ((await resolveGatewaySessionTurnModelRef({
           cfg: runtimeConfig,
           agentId: params.activeSessionAgentId,
           sessionKey: params.resolvedSessionKey,
           entry: params.sessionEntry,
-        });
+        })) ??
+        // With no session or agent model, a subagent completion runs on its spawning run's model.
+        subagentRuns.getCompletionProducingRunModel(params.resolvedSessionKey, {
+          internalEvents: params.request.internalEvents,
+          inputProvenance: params.inputProvenance,
+        }));
   const activeModel = effectiveModelOverride
     ? (resolvePersistedOverrideModelRef({
         defaultProvider: effectiveProviderOverride ?? sessionModel?.provider,

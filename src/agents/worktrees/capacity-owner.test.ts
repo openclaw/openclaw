@@ -25,6 +25,7 @@ vi.mock("./registry-read.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./registry-read.js")>()),
   readRegistryWorktrees: async () => inventory.records,
   readLiveRegistryWorktreeIds: async () => inventory.records.map((item) => item.id),
+  readLiveWorktreeRunLeaseScopes: async () => [...inventory.live].map(worktreeRunLeaseScope),
   readWorktreeCleanupState: async () => ({
     records: inventory.records,
     leases: {

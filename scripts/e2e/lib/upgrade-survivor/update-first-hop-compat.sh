@@ -337,8 +337,8 @@ PLUGIN_CONFIG
   cp "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE" "$ARTIFACT_DIR/$lane-before.pid"
   record_service_state "$ARTIFACT_DIR/$lane-service-before.txt"
   openclaw_e2e_wait_gateway_ready \
-    "$(cat "$ARTIFACT_DIR/$lane-before.pid")" \
-    "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG" 300 "$port" || return $?
+    "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" \
+    "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG" 300 "$port"
   if [ "$missing_path" = "1" ]; then
     node scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path unavailable
   fi
@@ -394,8 +394,7 @@ run_negative_control() {
 
 run_positive_hops() {
   local lane=positive
-  local port=18792
-  openclaw_prepublish_plugin_registry_run_published setup_lane "$lane" "$port"
+  openclaw_prepublish_plugin_registry_run_published setup_lane "$lane" 18792
   local previous_pid current_pid hop target assert_started route=""
   local completed_receipts=()
   local service_pids

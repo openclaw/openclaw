@@ -46,6 +46,11 @@ it("preserves thinking and vision for live-only upstream models", () => {
     input: ["text", "image"],
   });
   expect(resolveModel("anthropic/claude-sonnet-4-6").input).toEqual(["text", "image"]);
+  expect(resolveModel("openai/gpt-6.2-sol")).toMatchObject({
+    reasoning: true,
+    input: ["text", "image"],
+  });
+  expect(resolveModel("anthropic/claude-fable-5").input).toEqual(["text", "image"]);
 });
 
 it("filters non-language models and preserves vision and legacy rows", async () => {
@@ -54,11 +59,13 @@ it("filters non-language models and preserves vision and legacy rows", async () 
     { id, type: "language", tags: ["vision", "reasoning"] },
     { id: "alibaba/qwen3-embedding-0.6b", type: "embedding" },
     { id: "custom/legacy-model" },
+    { id: "anthropic/claude-fable-5", type: "language" },
   ]);
 
   expect((await buildProvider()).models).toMatchObject([
     { id, reasoning: true, input: ["text", "image"] },
     { id: "custom/legacy-model", input: ["text"] },
+    { id: "anthropic/claude-fable-5", reasoning: true, input: ["text", "image"] },
   ]);
   expect(fetchMock).toHaveBeenCalledWith(
     expect.objectContaining({ mode: "trusted_env_proxy", url: endpoint }),

@@ -5,7 +5,7 @@ import runpy
 import sys
 from pathlib import Path
 
-from ci_git_owner import GitFailure, git_output
+from ci_git_owner import GitFailure, fetch, git_output
 
 branch_admission = runpy.run_path(Path(__file__).with_name("plugin-release-branch-admission.py"))
 branch_tips = branch_admission["branch_tips"]
@@ -26,10 +26,22 @@ def exact_ref_match(left_ref, right_ref):
         return False
     return left == right
 
-def require_current_main_tooling(message):
+def is_current_main_tooling():
     main_ref = "refs/heads/main"
-    if not is_reachable(os.environ["WORKFLOW_SHA"], branch_tips(main_ref)[main_ref]):
+    return is_reachable(os.environ["WORKFLOW_SHA"], branch_tips(main_ref)[main_ref])
+
+def require_current_main_tooling(message):
+    if not is_current_main_tooling():
         fail(message)
+
+def is_waiver_only_tooling(candidate_sha, workflow_sha):
+    if not is_reachable(candidate_sha, workflow_sha):
+        return False
+    fetch(workspace, workflow_sha, blobless=True)
+    changes = git_output(
+        workspace, "diff", "--name-status", "--no-renames", "-z", candidate_sha, workflow_sha, "--",
+    )
+    return changes == "M\0scripts/lib/release-validation-waivers.json\0"
 
 head_sha = git_output(workspace, "rev-parse", "HEAD").rstrip("\n")
 preflight = os.environ["PREFLIGHT_ONLY"] == "true"
@@ -136,8 +148,6 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
         fail(f"Extended-stable plugin source must equal the exact {extended_branch} branch tip.")
     if os.environ["TRUSTED_PUBLISHER_PREFLIGHT"] == "true":
         raise SystemExit(0)
-    # Nonpublishing preflight accepts the canonical branch and its immutable
-    # transport. Different tooling must retain the trusted-main ancestry check.
     workflow_ref = os.environ["WORKFLOW_REF"]
     if workflow_ref in (f"refs/heads/{extended_branch}", "refs/heads/main"):
         raise SystemExit(0)
@@ -149,14 +159,18 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
         workflow_sha = os.environ["WORKFLOW_SHA"]
         if not workflow_sha.startswith(release_ci.group(1)):
             fail("Extended-stable release-ci ref does not match the workflow SHA.")
-        if head_sha != workflow_sha:
-            require_current_main_tooling(
-                "Extended-stable release-ci workflow revision is not reachable from current main."
+        if head_sha != workflow_sha and not (
+            is_current_main_tooling() or is_waiver_only_tooling(head_sha, workflow_sha)
+        ):
+            fail(
+                "Extended-stable release-ci workflow revision is not reachable from current main "
+                "and is not a waiver-only descendant of the exact candidate."
             )
         raise SystemExit(0)
     fail(
         f"Extended-stable plugin npm preflights must run from {extended_branch} "
-        "trusted main, or a candidate/main-pinned release-ci ref, targeting the exact canonical branch tip."
+        "trusted main, or a candidate/main-pinned or waiver-only release-ci ref, "
+        "targeting the exact canonical branch tip."
     )
 
 if candidate_branch.strip():

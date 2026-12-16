@@ -257,6 +257,9 @@ export async function prepareToolExecutionEnd(
         }
       : {}),
   });
+  if (terminal.effectReceipt.state === "read_completed") {
+    terminalMeta.replaySafe = true;
+  }
   const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
   if (
     ctx.params.toolUsageRecorder &&

@@ -212,7 +212,9 @@ async function runColdMutationWorker(
         );
       } else {
         result = await admit(() =>
-          mutateSessionColdTranscriptInWorker(data.plan, undefined, onCommit, sourceGuard),
+          mutateSessionColdTranscriptInWorker(data.plan, undefined, onCommit, sourceGuard, () =>
+            assertSqliteReclamationAuthority(commitGate, () => undefined),
+          ),
         );
       }
     } catch (error) {

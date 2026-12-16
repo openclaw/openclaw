@@ -226,3 +226,11 @@ export function readScheduledScriptSenderBit(
   const context = run ? contextsByRun.get(run) : undefined;
   return context ? senderBitOf(context, false) : undefined;
 }
+
+/** The requester role ceiling for the run its caller names, when its admission minted one. */
+export function readScheduledRequesterCeiling(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return run ? contextsByRun.get(run)?.requesterCeiling : undefined;
+}

@@ -1,5 +1,8 @@
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
-import { createArtifactTransferService } from "./artifact-transfer-service.js";
+import {
+  createArtifactTransferService,
+  type ArtifactTransferCapability,
+} from "./artifact-transfer-service.js";
 import { workerBootstrapOperationTimeoutMs } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 
@@ -16,8 +19,8 @@ export function createNodeWorkerBundleTransferService() {
       prefetch?: 1;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
-      onProgress?: (servedBytes: number) => void;
-      onInterrupted?: (servedBytes: number, reason: string) => void;
+      onProgress?: ArtifactTransferCapability["onProgress"];
+      onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; input: NodeWorkerBundleInstallInput } {
       // The caller's live-authority check owns the node binding.
       const { token } = transfer.prepare({

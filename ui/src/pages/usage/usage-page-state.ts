@@ -41,6 +41,7 @@ export function createUsagePage(context: ApplicationContext) {
     result: SessionsUsageResult | null;
   } | null = null;
   let usageError: string | null = null;
+  let latestUsageRead: { query: SessionUsageQuery; querySubmission: boolean } | null = null;
   let filters: Omit<UsageFilterState, "selectedSessions"> = {
     ...createDefaultUsageDateRange(),
     scope: "family",
@@ -73,6 +74,7 @@ export function createUsagePage(context: ApplicationContext) {
   let usageOffset = 0;
   let selectedSession: UsageSessionEntry | null = null;
   let usageAgentId: string | null = null;
+  let manualRefreshQuery: SessionUsageQuery | null = null;
   const timers: { dateDebounceTimer: number | null; queryDebounceTimer: number | null } = {
     dateDebounceTimer: null,
     queryDebounceTimer: null,
@@ -113,6 +115,7 @@ export function createUsagePage(context: ApplicationContext) {
         return;
       }
       refreshPolicy.interrupt();
+      manualRefreshQuery = null;
       usageRequest.reset();
       providerUsage.cancel();
       details.cancel();
@@ -132,11 +135,18 @@ export function createUsagePage(context: ApplicationContext) {
 
   const usageRequest = createPageRequest(notify, {
     task: async (
-      [client, refreshSessionKey]: readonly [GatewayBrowserClient, string | undefined],
+      {
+        client,
+        query,
+        refreshSessionKey,
+      }: {
+        client: GatewayBrowserClient;
+        query: SessionUsageQuery;
+        refreshSessionKey: string | undefined;
+      },
       { signal },
     ) => {
       refreshPolicy.beginSessionsLoad();
-      const query = currentQuery();
       return {
         query,
         refreshSessionKey,
@@ -253,6 +263,7 @@ export function createUsagePage(context: ApplicationContext) {
 
   function resetForClientChange() {
     clearDebounce("dateDebounceTimer");
+    manualRefreshQuery = null;
     usageRequest.reset();
     if (routeDataInitialized) {
       routeDataEnabled = false;
@@ -314,8 +325,8 @@ export function createUsagePage(context: ApplicationContext) {
   function isCurrentQuery(
     query: SessionUsageQuery,
     projection: "all" | "roster" | "calendar" | "filterOptions" = "all",
+    current = currentQuery(),
   ): boolean {
-    const current = currentQuery();
     return (
       query.startDate === current.startDate &&
       query.endDate === current.endDate &&
@@ -373,9 +384,32 @@ export function createUsagePage(context: ApplicationContext) {
     return !routeDataInitialized || timers.dateDebounceTimer !== null || usageRequest.pending;
   }
 
+  function manualRefreshPending(): boolean {
+    return manualRefreshQuery !== null && isCurrentQuery(manualRefreshQuery);
+  }
+
+  async function refreshUsageManually(): Promise<void> {
+    if (manualRefreshPending()) {
+      return;
+    }
+    const query = currentQuery();
+    manualRefreshQuery = query;
+    for (const receipt of usagePublication().failures) {
+      acknowledgedUsageFailures.add(receipt);
+    }
+    try {
+      await refreshPolicy.request("manual");
+    } finally {
+      if (manualRefreshQuery === query) {
+        manualRefreshQuery = null;
+        notify();
+      }
+    }
+  }
+
   const canReadUsage = () => hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null);
 
-  function loadUsage(refreshSessionKey?: string): Promise<void> {
+  function loadUsage(refreshSessionKey?: string, querySubmission = false): Promise<void> {
     const client = gateway.client;
     if (!client || !gateway.connected || !canReadUsage()) {
       refreshPolicy.markLoadDeferred();
@@ -385,7 +419,9 @@ export function createUsagePage(context: ApplicationContext) {
     // so it cannot publish under the newly rendered query controls.
     routeDataEnabled = false;
     usageError = null;
-    return usageRequest.run([client, refreshSessionKey]);
+    const query = currentQuery();
+    latestUsageRead = { query, querySubmission };
+    return usageRequest.run({ client, query, refreshSessionKey });
   }
 
   function setFilters(next: Partial<typeof filters>) {
@@ -497,10 +533,26 @@ export function createUsagePage(context: ApplicationContext) {
     refreshOverview();
   }
 
+  function isDraftQueryPending(): boolean {
+    return (
+      usageRequest.pending &&
+      latestUsageRead !== null &&
+      isCurrentQuery(latestUsageRead.query, "all", {
+        ...currentQuery(),
+        query: filters.queryDraft,
+        offset: 0,
+      })
+    );
+  }
+
   function applyQuery() {
     clearDebounce("queryDebounceTimer");
+    if (isDraftQueryPending()) {
+      return;
+    }
     setFilters({ query: filters.queryDraft });
-    refreshOverview();
+    usageOffset = 0;
+    void loadUsage(undefined, true);
   }
 
   function read() {
@@ -510,6 +562,10 @@ export function createUsagePage(context: ApplicationContext) {
       result: usageResult(),
       data: {
         loading: usageLoading(),
+        manualRefreshPending: manualRefreshPending(),
+        querySubmitting:
+          (filters.queryDraft.trim() !== "" || latestUsageRead?.querySubmission === true) &&
+          isDraftQueryPending(),
         read: !routeDataInitialized ? routeRead.promise : (dateRead?.promise ?? usageRequest.read),
         exporting: usageExportRequest.pending,
         error: usageError,
@@ -565,12 +621,7 @@ export function createUsagePage(context: ApplicationContext) {
             clearSelectionsAndDetails();
             void refreshPolicy.request("manual");
           },
-          onRefresh: (): void | Promise<void> => {
-            for (const receipt of usagePublication().failures) {
-              acknowledgedUsageFailures.add(receipt);
-            }
-            return refreshPolicy.request("manual");
-          },
+          onRefresh: refreshUsageManually,
           onToggleHeaderPinned: () => {
             setPresentation((draft) => {
               draft.display.headerPinned = !draft.display.headerPinned;

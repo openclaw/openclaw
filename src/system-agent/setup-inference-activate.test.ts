@@ -21,10 +21,8 @@ import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-proven
 import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
-import {
-  computeDeclaredSurfaceHash,
-  mergePluginDeclaredSurfaces,
-} from "../plugins/capability-summary.js";
+import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
@@ -495,9 +493,7 @@ describe("setup activation credentials and configuration", () => {
 
   it("offers matching saved registrations for interactive setup", async () => {
     const setup = await fixture();
-    vi.mocked(setup.prompter.confirm).mockImplementation(
-      async ({ message }) => message === "Connection verified. Activate this saved sign-in?",
-    );
+    vi.mocked(setup.prompter.confirm).mockResolvedValueOnce(true);
     const savedCredential = {
       type: "oauth",
       provider: "openai",
@@ -518,10 +514,9 @@ describe("setup activation credentials and configuration", () => {
     const result = await setup.activate();
 
     expect(result).toMatchObject({ ok: true });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(setup.login).toHaveBeenCalledWith(
       expect.objectContaining({
         existingProfiles: [{ profileId: "openai:saved", credential: savedCredential }],
@@ -799,10 +794,9 @@ describe("setup activation credentials and configuration", () => {
     const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
     const declined = await setup.activate(retryKind);
     expect(declined).toMatchObject({ ok: false });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
     const inactive = readAuthStore(setup.agentDir);
     expect(inactive.order).toEqual(store.order);

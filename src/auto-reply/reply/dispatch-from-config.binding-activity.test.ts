@@ -1,4 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
 import { inspectRuntimeConversationBindingRoute } from "../../channels/plugins/binding-routing.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
@@ -29,6 +31,56 @@ describe("dispatch binding activity settlement", () => {
     describe0BeforeEach0();
     mocks.tryFastAbortFromMessage.mockClear();
   });
+
+  it.each([{ scopes: ["operator.admin"] }, { scopes: ["operator.write"] }])(
+    "retains the admitted caller for a bound plugin with scopes $scopes",
+    async ({ scopes }) => {
+      setNoAbort();
+      mockPluginBindingClaim();
+      const sessionKey = "agent:main:discord:channel:bound-authority";
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "bound-plugin-requester",
+        scopes,
+        signal: new AbortController().signal,
+      });
+      const binding = createPluginBindingRecord({
+        bindingId: "binding-authority",
+        targetSessionKey: sessionKey,
+        pluginRoot: "/tmp/test-plugin",
+        conversation: {
+          channel: "discord",
+          accountId: "default",
+          conversationId: "channel:bound-authority",
+        },
+      });
+      sessionBindingMocks.resolveByConversation.mockReturnValue(binding);
+      sessionBindingMocks.resolveByConversationAsync.mockResolvedValue(binding);
+      let caller: ReturnType<typeof getGatewayToolCallerIdentity>;
+      hookMocks.runner.runInboundClaimForPluginOutcome.mockImplementationOnce(async () => {
+        caller = getGatewayToolCallerIdentity();
+        return { status: "handled", result: { handled: true } };
+      });
+      await dispatchReplyFromConfig({
+        ctx: buildTestCtx({
+          Provider: "discord",
+          Surface: "discord",
+          To: "channel:bound-authority",
+          Body: "continue",
+          SessionKey: sessionKey,
+          MessageSid: "bound-authority-message",
+        }),
+        cfg: emptyConfig,
+        dispatcher: createDispatcher(),
+        replyOptions: { operatorAuthority },
+        replyResolver: vi.fn(async () => ({ text: "should not run" })),
+      });
+      expect(hookMocks.runner.runInboundClaimForPluginOutcome).toHaveBeenCalledOnce();
+      expect(caller?.agentId).toBe("main");
+      expect(caller?.sessionKey).toBe(sessionKey);
+      expect(caller?.operatorAuthority).toBe(operatorAuthority);
+      expect(caller?.operatorAuthority?.scopes).toEqual(scopes);
+    },
+  );
 
   it.each([
     { mode: "plugin claim", fail: false, aborted: false, stoppedSubagents: 0 },

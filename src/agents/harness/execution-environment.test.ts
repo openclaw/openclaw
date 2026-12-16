@@ -36,6 +36,23 @@ const account: PolicyParams = {
   },
 };
 
+it("requires remote execution support even when tool calls are mediated", () => {
+  const restriction = resolveAgentHarnessSessionExecutionRestriction({
+    harness: {
+      id: "fixture-cli",
+      label: "Fixture CLI",
+      executionEnvironment: "host-only",
+      conversationToolPolicySupport: "exact",
+      toolExecutionMediated: true,
+    },
+    cfg: { tools: { profile: "full" } },
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    entry: { execHost: "node" },
+  });
+  expect(restriction).toMatchObject({ reason: "remote-execution" });
+});
+
 it.each([
   ["conversation deny", { config: denyExec }, "conversation", true, []],
   ["narrow allowlist", { config: { tools: { allow: ["message"] } } }, "conversation", true, []],

@@ -399,6 +399,8 @@ const input = {
     },
   },
   sessionKey: "agent:main:testchat:direct:user-1",
+  // runMessageAction settles the run session before execution.
+  sourceReplySessionKey: "agent:main:testchat:direct:user-1",
   defaultAccountId: "default",
 };
 

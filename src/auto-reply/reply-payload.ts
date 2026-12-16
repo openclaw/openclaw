@@ -245,6 +245,8 @@ export type SessionWriterDeliveryAuthority = {
 };
 
 export type ReplyPayloadMetadata = {
+  /** The notice owner has replaced raw classified failure text with its presentation. */
+  providerNoticeRendered?: true;
   /** Raw parsing classified the text as silent before removing its control token. */
   silentReply?: true;
   /** The model failed after a committed recovery compaction in the same turn. */
@@ -274,6 +276,8 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptMediaUrls?: string[];
   /** Original references associated with each successfully normalized media URL. */
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  /** Same-reply origins, before staging rewrites media URLs. Never a grant to read either file. */
+  imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   /** A delivery modifier selected the current payload media for this operation. */
   replyMediaSelectionChanged?: true;
   /** Ordered per-source failures retained until transcript/display projection. */
@@ -363,10 +367,16 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   /** Payload preparation generated this provider error; it is not an authored answer. */
   terminalProviderError?: true;
+  /** Host-owned failure final, distinct from a tool warning or other error-shaped reply. */
+  runFailureReply?: true;
+  /** Exact dispatch whose reply hook changed this failure final's normalized text. */
+  rewrittenFailure?: { runId: string; originalText?: string };
   /** Model fallback uses observed failure facts, never the displayed wording. */
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    /** Absolute Retry-After observed at the terminal provider failure. */
+    rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };
   /** The warning owner observed this tool failure; presentation text is not evidence. */

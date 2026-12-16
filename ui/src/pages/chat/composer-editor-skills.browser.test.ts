@@ -61,6 +61,18 @@ function fixture(value: string, person = false) {
 }
 afterEach(() => replaceSlashCommands(buildFallbackSlashCommands()));
 
+it("reveals a fenced session reference when only its opening fence is removed", async () => {
+  const f = fixture(
+    "Use $clawhub\n~~~\n[Design notes](/chat?session=agent:main:design-notes)\n~~~",
+  );
+  await expect.poll(f.chip).not.toBeNull();
+  const session = () => f.surface.querySelector(".markdown-session-link--titled");
+  expect(session()).toBeNull();
+  const fence = f.view().state.doc.line(2);
+  f.view().dispatch({ changes: { from: fence.from, to: fence.to, insert: "Notes:" } });
+  expect(session()?.textContent).toBe("Design notes");
+});
+
 it("restores the selected draft text as soon as the rich composer regains focus", async () => {
   const f = fixture("Use $clawhub later");
   await expect.poll(f.chip).not.toBeNull();

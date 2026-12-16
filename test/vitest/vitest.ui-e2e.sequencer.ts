@@ -105,6 +105,9 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 // These source fixtures borrow one invocation's compiled subprocess generation.
 // New borrowers may add preparation elsewhere until this measured group is refreshed.
 const UI_E2E_SHARED_WORKER_FILES = new Set([
+  "extensions/team-reports/browser/avatar.e2e.test.ts",
+  "extensions/team-reports/browser/navigation.e2e.test.ts",
+  "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
   "ui/src/e2e/guest-person-identities.e2e.test.ts",
   "ui/src/e2e/model-providers-profile-outcomes.e2e.test.ts",
   "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
@@ -112,6 +115,7 @@ const UI_E2E_SHARED_WORKER_FILES = new Set([
   "ui/src/e2e/question-guest.e2e.test.ts",
   "ui/src/e2e/route-asset-requests.e2e.test.ts",
   "ui/src/e2e/screen-requester-routing.e2e.test.ts",
+  "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
   "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
 ]);
 

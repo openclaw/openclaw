@@ -214,8 +214,9 @@ export function registerCodexFastModeTests({
           data: expect.objectContaining({ phase: "turn_starting", serviceTier: "priority" }),
         });
       }
+      // A resumed binding on another model also reads the multi-agent versions once.
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        fastMode === "ultrafast" && enableUltrafast ? 1 : 0,
+        (fastMode === "ultrafast" && enableUltrafast ? 1 : 0) + (fresh ? 0 : 1),
       );
     },
   );
@@ -278,7 +279,7 @@ export function registerCodexFastModeTests({
         undefined,
       ]);
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        fastMode === "ultrafast" ? 2 : 1,
+        fastMode === "ultrafast" ? 3 : 2,
       );
     },
   );

@@ -521,9 +521,11 @@ vi.mock("../../acp/runtime/session-meta.js", () => ({
   upsertAcpSessionMetaForControl:
     vi.fn<typeof import("../../acp/runtime/session-meta.js").upsertAcpSessionMetaForControl>(),
 }));
-vi.mock("../../acp/runtime/registry.js", () => ({
+vi.mock("../../acp/runtime/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../acp/runtime/registry.js")>()),
   getAcpRuntimeBackend: acpMocks.getAcpRuntimeBackend,
   requireAcpRuntimeBackend: acpMocks.requireAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 vi.mock("../../infra/outbound/session-binding-service.js", () => sessionBindingModule);
 vi.mock("../../infra/agent-events.js", () => ({

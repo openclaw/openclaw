@@ -227,6 +227,14 @@ it("preserves consumer import/require conditions and explicitly selected caches"
     { root, cache, consumer: "esm" },
   ]);
   assertManagedHandoffTestConsumer(binding, child.pid, root);
+  assertManagedHandoffTestConsumer(binding, child.pid, pathToFileURL(esmConsumer));
+  expect(() =>
+    assertManagedHandoffTestConsumer(
+      binding,
+      child.pid,
+      pathToFileURL(path.join(consumer, "other.mjs")),
+    ),
+  ).toThrow(/No bound handoff resolver witness/);
 });
 
 it("refuses aliased, shared, and relative binding roots without allocating there", () => {

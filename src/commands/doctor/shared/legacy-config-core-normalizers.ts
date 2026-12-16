@@ -199,7 +199,7 @@ function retainConflictingLegacyCliProviders(
       }
     }
   }
-  for (const { path, agentId, groups } of routeGroups(cfg.agents, migrate)) {
+  for (const { path, agentId, groups } of routeGroups(cfg, migrate)) {
     for (const refs of groups) {
       for (const ref of refs) {
         const migrated = migrate(ref);
@@ -216,7 +216,10 @@ function retainConflictingLegacyCliProviders(
         );
         if (
           canonicalRuntime === migrated.runtime ||
-          !refs.some((other) => !migrate(other) && canonicalModelRef(other) === migrated.ref)
+          !refs.some(
+            (other) =>
+              !migrate(other) && canonicalModelRef(other) === canonicalModelRef(migrated.ref),
+          )
         ) {
           continue;
         }
@@ -250,6 +253,24 @@ function selectionRefs(owner: unknown): string[] {
 
 const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
 
+function externalTurnModelRefs(cfg: OpenClawConfig): string[] {
+  const refs: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") {
+      refs.push(value);
+    } else if (isRecord(value)) {
+      Object.values(value).forEach(collect);
+    }
+  };
+  collect(cfg.channels?.modelByChannel);
+  const hooks = isRecord(cfg.hooks) ? cfg.hooks : undefined;
+  for (const mapping of Array.isArray(hooks?.mappings) ? hooks.mappings : []) {
+    collect(isRecord(mapping) ? mapping.model : undefined);
+  }
+  collect(isRecord(hooks?.gmail) ? hooks.gmail.model : undefined);
+  return refs;
+}
+
 /**
  * Refs whose runtime one migration pin decides. Migration pins a CLI ref's runtime on the
  * canonical ref in its scope's model map. That pin reaches every selection the scope runs,
@@ -259,14 +280,18 @@ const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
  * legacy entries alone are a sign-in seed, so both still migrate.
  */
 function* routeGroups(
-  agents: unknown,
+  cfg: OpenClawConfig,
   migrate: LegacyRuntimeRefMigrator,
 ): Generator<{ path: string; agentId?: string; groups: string[][] }> {
+  const agents = cfg.agents;
+  const external = externalTurnModelRefs(cfg);
+  const externalLegacy = external.filter((ref) => migrate(ref));
+  yield { path: "channels and hooks", groups: [external] };
   const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
   const selections = (agent: Record<string, unknown> | undefined) =>
     SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent));
   const inherited = selections(defaults);
-  const inheritedLegacy = inherited.flat().filter((ref) => migrate(ref));
+  const inheritedLegacy = [...inherited.flat().filter((ref) => migrate(ref)), ...externalLegacy];
   for (const [path, agent, agentId] of agentScopes(agents)) {
     const isDefaults = agent === defaults;
     const effective = selections(agent).flatMap((refs, index) =>
@@ -279,11 +304,11 @@ function* routeGroups(
       path,
       agentId,
       groups: [
-        isDefaults ? effective : [...effective, ...inheritedLegacy],
+        isDefaults ? [...effective, ...externalLegacy] : [...effective, ...inheritedLegacy],
         Object.keys(isRecord(agent.models) ? agent.models : {}).filter(
           (ref) => migrate(ref) || direct.has(canonicalModelRef(ref)),
         ),
-        allow,
+        [...allow, ...externalLegacy],
       ],
     };
   }
@@ -453,6 +478,20 @@ export function normalizeLegacyRuntimeModelRefs(
   };
   for (const [path, agent] of agentScopes(next.agents)) {
     migrateRuntimeAgent(agent, path, changes, migrate);
+  }
+  const externalPins = externalTurnModelRefs(next).flatMap((ref) => {
+    const migrated = migrate(ref);
+    return migrated?.cli
+      ? [{ ref: splitTrailingAuthProfile(migrated.ref).model, runtime: migrated.runtime }]
+      : [];
+  });
+  if (externalPins.length) {
+    const agents = (next.agents ??= {});
+    if (ensureSelectedModelRuntimePolicies((agents.defaults ??= {}), externalPins)) {
+      changes.push(
+        "Selected CLI runtimes in agents.defaults.models for channel and hook model overrides.",
+      );
+    }
   }
   const rewritten = rewriteModelRefs(next, "config", changes, (ref) => {
     const migrated = migrate(ref);

@@ -308,7 +308,7 @@ export async function createInitialSubagentSession(input: {
               throw new Error(prepared.error.message);
             }
             preparedWorktree = prepared.value;
-            initialChildSessionPatch.projectId = projectId;
+            initialChildSessionPatch.projectId = projectId ?? preparedWorktree.projectId;
             initialChildSessionPatch.pendingWorktree = preparedWorktree.pendingWorktree;
           }
           const commit = async (assertSourceCurrent?: SessionSourceAssertion) => {

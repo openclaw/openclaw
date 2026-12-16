@@ -43,8 +43,8 @@ const systemMarkLiteralGuardSources = [
 // Channel conversation ids are opaque outside their codec: core asks the channel plugin.
 const topicGrammarSources = [path.join(repoRoot, "src")];
 const topicGrammarExempt = new Set([
-  // Doctor migration owns rewriting legacy Telegram General-topic rows.
-  "src/commands/doctor-telegram-general-topic-conversations.ts",
+  // The persisted address codec serves both Doctor and session writes without loading a plugin.
+  "src/config/sessions/telegram-general-topic-identity.ts",
   // Telegram-named session protection; moves to a channel capability next.
   "src/config/sessions/store-maintenance.ts",
 ]);

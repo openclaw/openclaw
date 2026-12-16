@@ -266,7 +266,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     expect(f.recordInboundSession).toHaveBeenCalled();
     expect(f.context()).toMatchObject({
       BodyForAgent:
-        'Voice message\n[STT generated (may contain transcription mistakes)]: "hello bot from fallback audio"',
+        'Voice message\n[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello bot from fallback audio"',
       MediaTranscribedIndexes: [0],
     });
   });
@@ -280,7 +280,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     await f.text("$text-after-unmentioned-audio", "bot what did I say before?");
     expect(f.recordInboundSession).toHaveBeenCalled();
     expect(f.context().InboundHistory?.map((entry) => entry.body)).toContain(
-      '[STT generated (may contain transcription mistakes)]: "hello world"',
+      '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello world"',
     );
   });
 

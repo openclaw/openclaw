@@ -169,7 +169,6 @@ it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy 
   const listAllMcpTools = mcpCatalogListing.listAllMcpTools;
   using _ = vi.spyOn(mcpCatalogListing, "listAllMcpTools").mockImplementation(async (...args) => {
     const tools = await listAllMcpTools(...args);
-    // Only the healthy request can complete while the hung response is held.
     healthyListingFinished.resolve();
     return tools;
   });
@@ -201,7 +200,6 @@ it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy 
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     preparing = materializeBundleMcpToolsForRun(acquired);
-    // Advancing the shared clock earlier would also expire the healthy request's timer.
     await withinTest(
       Promise.all([hungListingStarted.promise, healthyListingFinished.promise]),
       signal,

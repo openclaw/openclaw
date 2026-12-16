@@ -5,8 +5,8 @@
  * git show <base>:src/gateway/session-event-projection.ts > .local/base-projection.ts
  * node --import ./scripts/tsx.mjs scripts/perf/session-event-field-order.ts \
  *   --baseline-source .local/base-projection.ts --publications 500 --pairs 5
- * --baseline-ancestor-source <file.ts> isolates the saved ancestor owner for both
- * baseline connection histories and event projection; candidate imports stay current.
+ * --baseline-owners <dir> also loads saved Gateway owners in the baseline
+ * import graph. Keep their paths relative to src/gateway.
  * CPU and sampled allocation use separate counterbalanced phases.
  * CPU is untraced; sampled allocation includes collected objects.
  * Field-enumeration counts are diagnostic: newer baselines may already avoid tuples.
@@ -23,6 +23,8 @@
  * --ancestor-depth 16 --advance-clock --prepared-events reproduces an active deep
  * subagent chain with tool-call/result messages. Each publication prepares real rows;
  * advancing time is synchronized by publication sequence across both revisions.
+ * --sessions 1000 --clients 100 also seeds a roster with active child executions.
+ * --work-counts records V8 call counts in a separate untimed publication per arm.
  * This measures owner work only, not whole-Gateway latency or throughput.
  */
 import assert from "node:assert/strict";
@@ -37,7 +39,7 @@ import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import type { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
+import { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
 import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -45,6 +47,9 @@ const { values } = parseArgs({
   options: {
     "baseline-source": { type: "string" },
     "baseline-ancestor-source": { type: "string" },
+    "baseline-owners": { type: "string" },
+    sessions: { type: "string" },
+    "work-counts": { type: "boolean" },
     publications: { type: "string", default: "500" },
     pairs: { type: "string", default: "5" },
     clients: { type: "string", default: "66" },
@@ -121,7 +126,7 @@ function observeClientReads(client: GatewayWsClient, trace: ClientReadTrace): Ga
 }
 
 const integer = (
-  key: "publications" | "pairs" | "clients" | "sampling-interval" | "ancestor-depth",
+  key: "publications" | "pairs" | "clients" | "sampling-interval" | "ancestor-depth" | "sessions",
   min: number,
 ) => parseStrictIntegerOption({ raw: values[key], fallback: min, min, label: `--${key}` });
 const publications = integer("publications", 1);
@@ -129,6 +134,7 @@ const pairs = integer("pairs", 1);
 const clientCount = integer("clients", 1);
 const samplingInterval = integer("sampling-interval", 1024);
 const ancestorDepth = values["without-ancestors"] ? 0 : integer("ancestor-depth", 0);
+const sessionCount = values.sessions ? integer("sessions", ancestorDepth + 1) : ancestorDepth + 1;
 assert(ancestorDepth <= 64, "--ancestor-depth must be at most 64");
 const ownerUrl = new URL("../../src/gateway/session-event-projection.ts", import.meta.url);
 const baselineUrl = `${ownerUrl.href}?field-order-baseline`;
@@ -138,43 +144,61 @@ const baselineSource = readFileSync(values["baseline-source"], "utf8");
 const candidateSource = readFileSync(ownerUrl, "utf8");
 const connectionUrl = new URL("../../src/gateway/server-connection-state.ts", import.meta.url);
 const ancestorUrl = new URL("../../src/gateway/session-ancestor-references.ts", import.meta.url);
-const baselineAncestorUrl = `${ancestorUrl.href}?field-order-baseline`;
 const baselineAncestorSource =
   values["baseline-ancestor-source"] && readFileSync(values["baseline-ancestor-source"], "utf8");
 const candidateAncestorSource = readFileSync(ancestorUrl, "utf8");
-let baselineAncestorLoaded = false;
 const baselineConnectionUrl = `${connectionUrl.href}?field-order-baseline`;
-let baselineLoaded = false;
+const baselineOwners = new Map<string, string>([[ownerUrl.href, baselineSource]]);
+if (baselineAncestorSource !== undefined) {
+  baselineOwners.set(ancestorUrl.href, baselineAncestorSource);
+}
+if (values["baseline-owners"]) {
+  for (const file of [
+    "session-row-presentation.ts",
+    "session-row-identity.ts",
+    "server-methods/session-active-runs.ts",
+  ]) {
+    baselineOwners.set(
+      new URL(file, ownerUrl).href,
+      readFileSync(path.join(values["baseline-owners"], file), "utf8"),
+    );
+  }
+}
+const remainingOwners = new Set(baselineOwners.keys());
 let candidateLoaded = false;
 const sourceHash = (source: string) => createHash("sha256").update(source).digest("hex");
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (
-      baselineAncestorSource !== undefined &&
-      (context.parentURL === baselineConnectionUrl || context.parentURL === baselineUrl) &&
-      specifier === "./session-ancestor-references.js"
-    ) {
-      return { url: baselineAncestorUrl, shortCircuit: true };
+    const resolved = nextResolve(specifier, context);
+    if (context.parentURL?.endsWith("?field-order-baseline") && baselineOwners.has(resolved.url)) {
+      return { ...resolved, url: `${resolved.url}?field-order-baseline` };
     }
-    return nextResolve(specifier, context);
+    return resolved;
   },
   load(url, context, nextLoad) {
-    if (url === baselineUrl) {
-      baselineLoaded = true;
-      return { format: "module-typescript", source: baselineSource, shortCircuit: true };
-    }
     if (url === candidateUrl) {
       candidateLoaded = true;
       return { format: "module-typescript", source: candidateSource, shortCircuit: true };
     }
-    if (url === baselineAncestorUrl && baselineAncestorSource !== undefined) {
-      baselineAncestorLoaded = true;
-      return { format: "module-typescript", source: baselineAncestorSource, shortCircuit: true };
+    if (url.endsWith("?field-order-baseline")) {
+      const key = url.split("?")[0]!;
+      const source = baselineOwners.get(key);
+      if (source !== undefined) {
+        remainingOwners.delete(key);
+        return { format: "module-typescript", source, shortCircuit: true };
+      }
     }
     if (url === baselineConnectionUrl) {
       return {
         format: "module-typescript",
         source: readFileSync(connectionUrl, "utf8"),
+        shortCircuit: true,
+      };
+    }
+    if (baselineOwners.has(url) || url === connectionUrl.href) {
+      return {
+        format: "module-typescript",
+        source: readFileSync(new URL(url), "utf8"),
         shortCircuit: true,
       };
     }
@@ -184,23 +208,22 @@ const hook = registerHooks({
 const baseline: typeof import("../../src/gateway/session-event-projection.js") = await import(
   baselineUrl
 );
-assert(baselineLoaded, "baseline owner was not loaded");
 const { prepareSessionEventProjection }: typeof baseline = await import(candidateUrl);
 assert(candidateLoaded, "candidate owner was not loaded");
 const { createGatewayConnectionState } =
   await import("../../src/gateway/server-connection-state.js");
 const baselineConnection: typeof import("../../src/gateway/server-connection-state.js") =
-  baselineAncestorSource === undefined
+  baselineOwners.size === 1
     ? { createGatewayConnectionState }
     : await import(baselineConnectionUrl);
-assert(
-  baselineAncestorSource === undefined || baselineAncestorLoaded,
-  "baseline ancestor owner was not loaded",
-);
+assert.deepEqual([...remainingOwners], [], "baseline owners were not loaded");
 hook.deregister();
 const { prepareGatewayRecipientProfile } = await import("../../src/gateway/expected-profile.js");
 const { createSessionRowProjection } = await import("../../src/gateway/session-row-projection.js");
 const { replaceSessionEntrySync } = await import("../../src/config/sessions/session-accessor.js");
+const { writeSessionEntry } =
+  await import("../../src/config/sessions/session-accessor.sqlite-entry-store.js");
+const { runOpenClawAgentWriteTransaction } = await import("../../src/state/openclaw-agent-db.js");
 const { ensureProfileForEmail } = await import("../../src/state/user-profiles.js");
 const { setUserProfileRole } = await import("../../src/state/user-profile-writes.worker.js");
 const { createTestGatewayScheduler } =
@@ -296,20 +319,47 @@ try {
         createdActor: { type: "human", source: "profile", id: profiles[0]!.id },
       },
     );
+    const childCount = Math.min(64, sessionCount - ancestorDepth - 1);
+    if (values.sessions) {
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          for (let index = 0; index < sessionCount - ancestorDepth - 1; index++) {
+            writeSessionEntry(database, `agent:main:subagent:field-order-${index}`, {
+              sessionId: `fixture-${index}`,
+              label: `Synthetic session ${index}`,
+              updatedAt: 1,
+              visibility: index % 3 === 0 ? "draft" : "shared",
+              ...(index < childCount ? { parentSessionKey: root, spawnedBy: root } : {}),
+              createdActor: { type: "human", source: "profile", id: profiles[index % 3]!.id },
+            });
+          }
+        },
+        { agentId: "main" },
+      );
+    }
     if (values["advance-clock"]) {
-      for (const [index, childSessionKey] of [root, ...ancestorKeys].entries()) {
+      const runningKeys = values.sessions
+        ? Array.from(
+            { length: childCount },
+            (_, index) => `agent:main:subagent:field-order-${index}`,
+          )
+        : [root, ...ancestorKeys];
+      for (const [index, childSessionKey] of runningKeys.entries()) {
         const runId = `field-order-run-${index}`;
         const entry = {
           runId,
           childSessionKey,
-          requesterSessionKey: ancestorKeys[index] ?? childSessionKey,
+          requesterSessionKey: values.sessions ? root : (ancestorKeys[index] ?? childSessionKey),
           requesterDisplayKey: "main",
           task: "Synthetic Code Mode burst",
           cleanup: "keep",
           createdAt: 900_000,
           execution: { status: "running", startedAt: 900_000 },
         } satisfies import("../../src/agents/subagents/registry/subagent-registry.types.js").SubagentRunRecord;
-        subagentRuns.set(runId, entry);
+        const registered = !values.sessions || index % 2 === 0;
+        if (registered) {
+          subagentRuns.set(runId, entry);
+        }
         const claim = claimAgentRunContext(
           runId,
           { sessionKey: childSessionKey },
@@ -317,25 +367,18 @@ try {
         );
         assert(claim, "active subagent fixture claim failed");
         runClaims.push({ runId, claim });
-        subagentRuns.commitOwnership(entry);
+        if (registered) {
+          subagentRuns.commitOwnership(entry);
+        }
       }
     }
-    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-    const record = projection.describe({ key: root, agentId: "main" });
-    assert(record);
-    const ancestors = projection.ancestorRows(record);
-    assert.equal(ancestors?.length, ancestorDepth, "fixture ancestor chain is incomplete");
-    const snapshot = buildGatewaySessionSnapshot({
-      sessionRow: projection.present(record),
-      agentId: "main",
-    });
     // Only publication entropy is fixed; profile/catalog creation above keeps normal identities.
     crypto.randomUUID = () =>
       `00000000-0000-4000-8000-${publicationSequence.toString(16).padStart(12, "0")}`;
     syncBuiltinESMExports();
     const results: unknown[] = [];
     for (const history of ["divergent", "aligned"] as const) {
-      const variants = [
+      const pendingVariants = [
         {
           name: "base",
           prepare: baseline.prepareSessionEventProjection,
@@ -346,7 +389,16 @@ try {
           prepare: prepareSessionEventProjection,
           createConnection: createGatewayConnectionState,
         },
-      ].map(({ name, prepare, createConnection }) => {
+      ].map(async ({ name, prepare, createConnection }) => {
+        const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+        const record = projection.describe({ key: root, agentId: "main" });
+        assert(record);
+        const ancestors = projection.ancestorRows(record);
+        assert.equal(ancestors?.length, ancestorDepth, "fixture ancestor chain is incomplete");
+        const snapshot = buildGatewaySessionSnapshot({
+          sessionRow: projection.present(record),
+          agentId: "main",
+        });
         const connection = createConnection({
           cfg,
           scheduler: createTestGatewayScheduler(),
@@ -454,7 +506,9 @@ try {
                     }),
                   }
                 : source;
-            const opts = { prepareSessionProjection: preparePublication(read, preparedAncestors) };
+            const opts = {
+              prepareSessionProjection: preparePublication(read, preparedAncestors),
+            };
             if (connIds) {
               connection.broadcastToConnIds(event, currentSource, connIds, opts);
             } else {
@@ -470,6 +524,8 @@ try {
         return {
           name,
           connection,
+          projection,
+          snapshot,
           detach,
           peers,
           readTrace,
@@ -534,6 +590,7 @@ try {
           },
         };
       });
+      const variants = await Promise.all(pendingVariants);
       const verify = () => {
         for (let index = 0; index < clientCount; index++) {
           const a = variants[0]!.peers[index]!.received;
@@ -543,6 +600,15 @@ try {
             a.last?.toString(),
             b.last?.toString(),
             `wire mismatch at recipient ${index}`,
+          );
+          assert.deepEqual(
+            a.last instanceof SerializedGatewayFrame
+              ? a.last.segments.map((segment) => segment.byteLength)
+              : undefined,
+            b.last instanceof SerializedGatewayFrame
+              ? b.last.segments.map((segment) => segment.byteLength)
+              : undefined,
+            `compression input boundaries differ at recipient ${index}`,
           );
         }
       };
@@ -597,7 +663,7 @@ try {
                             },
                   }
                 : {}),
-              ...snapshot,
+              ...variants[0]!.snapshot,
               ["__proto__"]: { synthetic: true },
             };
             const previousCounts = variants[0]!.peers.map(({ received }) => received.count);
@@ -735,7 +801,37 @@ try {
             inspector.disconnect();
           }
         }
-        results.push({ history, fieldEnumerations, measurements });
+        const workCounts: Record<string, unknown> = {};
+        if (values["work-counts"]) {
+          inspector.connect();
+          await inspector.post("Profiler.enable");
+          for (const variant of variants) {
+            await inspector.post("Profiler.startPreciseCoverage", {
+              callCount: true,
+              detailed: true,
+            });
+            await variant.publish();
+            const { result } = await inspector.post("Profiler.takePreciseCoverage");
+            await inspector.post("Profiler.stopPreciseCoverage");
+            workCounts[variant.name] = result.flatMap(({ url, functions }) => {
+              if (
+                !/session-(event-projection|row-presentation|active-runs|row-identity)\.ts/.test(
+                  url,
+                )
+              ) {
+                return [];
+              }
+              return functions.filter(({ functionName }) =>
+                /^(getAudienceKey|getPresentation|prepareProjectedSessionPresentation|present|candidateSessionIdsOrKeys|mayHaveChildExecution|prepareEnvelopeSerialization|serializePayload|serializeDeliveredRow|definedSessionRowFields|freezeSessionRow|freezeRowField)$/.test(
+                  functionName,
+                ),
+              );
+            });
+          }
+          inspector.disconnect();
+          verify();
+        }
+        results.push({ history, fieldEnumerations, measurements, workCounts });
       } finally {
         inspector.disconnect();
         for (const variant of variants) {
@@ -744,14 +840,15 @@ try {
           }
           variant.detach();
           await variant.connection.mentionInbox.dispose();
+          variant.projection.dispose();
         }
       }
     }
-    projection.dispose();
     console.log(
       JSON.stringify(
         {
           clientCount,
+          sessionCount,
           audiences: profiles.length,
           publications,
           pairs,

@@ -1,7 +1,7 @@
 // Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
-import { planLegacyConfigForUpdateChannel } from "../commands/doctor/legacy-config-repair.js";
+import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
   normalizeConfigIoDeps,
@@ -19,6 +19,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
@@ -87,7 +88,15 @@ export async function checkRelease(
             await import("../commands/doctor-automatic-heartbeat-repair.js");
           return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
         }
-        const plan = planLegacyConfigForUpdateChannel(snapshot, writeOptions);
+        const plan = planLegacyConfigWithPluginContracts(
+          await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            env,
+            surface: "configRepair",
+          }),
+          snapshot,
+          writeOptions,
+        );
         if (!plan?.changes.length) {
           return undefined;
         }

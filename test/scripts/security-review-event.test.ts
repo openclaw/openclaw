@@ -19,6 +19,7 @@ const pullRequest = {
 };
 const run = {
   id: 123,
+  run_number: 321,
   run_attempt: 1,
   workflow_id: 456,
   path: ".github/workflows/ci.yml",
@@ -46,9 +47,16 @@ const branchPath = `${prefix}/pulls?state=open&head=contributor%3Afeature&per_pa
 const get = (path: string) => ({ path, method: "GET" });
 const reply = (body: unknown) => ({ body });
 const reviewEntry = (pr = 42, sha = head) => ({ pr, head: sha });
-const completionEntry = (pr = 42, sha = head, ciRunId = 123, ciRunAttempt = 1) => ({
+const completionEntry = (
+  pr = 42,
+  sha = head,
+  ciRunId = 123,
+  ciRunAttempt = 1,
+  ciRunNumber = run.run_number,
+) => ({
   ...reviewEntry(pr, sha),
   ciRunId,
+  ciRunNumber,
   ciRunAttempt,
 });
 const creator = (login = "github-actions[bot]", type = "Bot") => ({ creator: { login, type } });
@@ -75,7 +83,8 @@ function listingPages(
   sizes: number[],
   total: number,
   path = ciRunsPath,
-  makeRun: (index: number) => object = (index) => completed({ id: index + 1 }),
+  makeRun: (index: number) => object = (index) =>
+    completed({ id: index + 1, run_number: index + 1 }),
 ): Record<string, Reply> {
   return Object.fromEntries(
     sizes.map((size, index) => [
@@ -115,7 +124,13 @@ type Options = {
   responses?: Record<string, Reply | Reply[]>;
   expected?: Expected;
 };
-type Selection = { pr: number; head: string; ciRunId?: number; ciRunAttempt?: number }[];
+type Selection = {
+  pr: number;
+  head: string;
+  ciRunId?: number;
+  ciRunNumber?: number;
+  ciRunAttempt?: number;
+}[];
 type Expected = { status?: number; include?: Selection; posts?: number; truncated?: boolean };
 
 function evaluate(options: Options = {}) {
@@ -648,12 +663,12 @@ describe("scheduled reconciliation", () => {
       },
     ],
     [
-      "dedupes reruns by highest run id",
+      "selects the latest CI run for a head when the older run has a higher ID",
       {
-        [ciRunsPath]: runListing([completed({ id: 124 }), completed({ updated_at: at("23:20") })]),
+        [ciRunsPath]: runListing([completed({ id: 124, run_number: 320 }), completedRun]),
       },
       true,
-      [completionEntry(42, head, 124)],
+      [completionEntry()],
     ],
     [
       "uses the current PR head across completed heads",
@@ -721,11 +736,11 @@ describe("scheduled reconciliation", () => {
       Object.assign(
         responses,
         listingPages(pageSizes(count), count, slice, (index) =>
-          completed({ id: offset + index + 1 }),
+          completed({ id: offset + index + 1, run_number: offset + index + 1 }),
         ),
       );
     }
-    const result = scheduled(responses, { include: [completionEntry(42, head, 1500)] });
+    const result = scheduled(responses, { include: [completionEntry(42, head, 1500, 1, 1500)] });
     expect(result.listingRequests).toEqual(Object.keys(responses).map(get));
   });
 
@@ -782,6 +797,7 @@ describe("scheduled reconciliation", () => {
     const candidates = Array.from({ length: count }, (_, index) => ({
       ...completedRun,
       id: index + 1,
+      run_number: index + 1,
       head_sha: (index + 1).toString(16).padStart(40, "0"),
       updated_at: new Date(Date.parse(at("23:00")) + Math.floor(index / 2) * 1000).toISOString(),
       pull_requests: [{ number: 1000 - index }],
@@ -800,8 +816,8 @@ describe("scheduled reconciliation", () => {
       );
     }
     const selected = candidates.slice(0, 100);
-    const include = selected.map(({ pull_requests, head_sha, id, run_attempt }) =>
-      completionEntry(pull_requests[0]!.number, head_sha, id, run_attempt),
+    const include = selected.map(({ pull_requests, head_sha, id, run_number, run_attempt }) =>
+      completionEntry(pull_requests[0]!.number, head_sha, id, run_attempt, run_number),
     );
     const result = scheduled(responses, { include, truncated: true });
     expect(result.statusRequests).toEqual(

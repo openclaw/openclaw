@@ -4,6 +4,7 @@ import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -13,12 +14,13 @@ import { isStrictAgenticExecutionContractActive } from "../execution-contract.js
 import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
 import { log } from "./logger.js";
 import type { EmbeddedPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import { createEmbeddedRunReplayState } from "./replay-state.js";
+import { createEmbeddedRunReplayState, replayMetadataFromState } from "./replay-state.js";
 import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
@@ -55,6 +57,7 @@ import {
   prepareTerminalWithSettledTurnFinalization,
   requestSettledTurnFinalizationContext,
 } from "./run/settled-turn-finalization.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./run/superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
@@ -111,10 +114,12 @@ export async function runPreparedEmbeddedLoop(
   );
   // Admission and cancellation travel together: recovery must observe queue expiry
   // after the physical attempt closes, even when the caller signal remains live.
+  const runContext = getAgentRunContext(params.runId);
   const admittedRunInput: PreparedEmbeddedRunInput = {
     ...input,
     runParams: params,
-    modelCallSequence: getAgentRunContext(params.runId)?.modelCallSequence ?? { value: 0 },
+    modelCallSequence: runContext?.modelCallSequence ?? { value: 0 },
+    projectMemoryBudget: projectMemoryBudgetForRun(runContext),
   };
   ({ provider, modelId } = preparedRuntime);
   const {
@@ -130,7 +135,7 @@ export async function runPreparedEmbeddedLoop(
     assertModelFallbackTranscriptContinuable(params.runId, `${initialHarness.id} harness`);
   }
   // An earlier candidate of this turn already ran tools; this run continues its transcript.
-  const transcriptContinuation = getAgentRunContext(params.runId)?.transcriptContinuation;
+  const transcriptContinuation = runContext?.transcriptContinuation;
   const traceAttempts: TraceAttempt[] = [];
   // Same-model retry diagnostics inform exhaustion, not model-routing authority.
   const resolveRuntimeFallbackReason = (): string | null =>
@@ -163,7 +168,9 @@ export async function runPreparedEmbeddedLoop(
   const usageAccumulator = createUsageAccumulator();
   let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
   let overloadProfileRotations = 0;
-  const terminalRetryState = createEmbeddedRunTerminalRetryState();
+  const terminalRetryState = createEmbeddedRunTerminalRetryState(
+    params.toolBindings?.knowledge_scribe,
+  );
   // Keep the idle-timeout cost breaker across attempts and auth-profile retries.
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   // Presentation survives retry attempts, but a newer tool result must clear stale text.
@@ -217,7 +224,16 @@ export async function runPreparedEmbeddedLoop(
       sessionPromptState,
       isTurnTainted: turnTaintState.isTainted,
     });
-    let authRetryPending = false;
+    let refreshedAccounts = runContext?.reactivelyRefreshedAccounts;
+    const refreshAccountKey = (profileId: string | undefined) =>
+      profileId ? `profile:${profileId}` : `provider:${provider}`;
+    const recordAuthRefresh = (profileId: string | undefined) => {
+      refreshedAccounts ??= new Set<string>();
+      refreshedAccounts.add(refreshAccountKey(profileId));
+      if (runContext) {
+        runContext.reactivelyRefreshedAccounts = refreshedAccounts;
+      }
+    };
     // The handed-off transcript holds the earlier candidate's tool side effects.
     let accumulatedReplayState = createEmbeddedRunReplayState(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
@@ -249,9 +265,14 @@ export async function runPreparedEmbeddedLoop(
             `provider=${provider}/${modelId} attempts=${runRetryBudget.attemptsDispatched} ` +
             `countedAttempts=${runRetryBudget.attemptsCounted} maxAttempts=${runRetryBudget.maxAttempts}`,
         );
+        const canContinueToolResults =
+          getAgentRunContext(params.runId)?.transcriptContinuation !== undefined &&
+          contextRecoveryState.observeToolSettlement(undefined);
         const retryLimitDecision = resolveRunFailoverDecision({
           stage: "retry_limit",
-          fallbackConfigured,
+          fallbackConfigured:
+            fallbackConfigured &&
+            (replayMetadataFromState(accumulatedReplayState).replaySafe || canContinueToolResults),
           failoverReason: lastRetryFailoverReason,
         });
         return providerReview.finish(
@@ -281,18 +302,16 @@ export async function runPreparedEmbeddedLoop(
       preReplyGeneration?.release();
       preReplyGeneration = undefined;
       params.onAttemptStart?.();
-      const runtimeAuthRetry: boolean = authRetryPending;
-      authRetryPending = false;
-      attemptedThinking.add(thinkLevel);
+      const runtimeAuthRetry = refreshedAccounts?.has(refreshAccountKey(lastProfileId)) === true;
+      if (thinkLevel !== undefined) {
+        attemptedThinking.add(thinkLevel);
+      }
       const codexAppServerRecoveryRetryAvailable = hasCodexAppServerRecoveryRetryBudget({
         alreadyRetried: codexAppServerRecoveryRetries > 0,
         runLoopIterations: runRetryBudget.attemptsCounted,
         maxRunLoopIterations: runRetryBudget.maxAttempts,
       });
-      const accounting = contextRecoveryState.beginAttempt(
-        abortSignal,
-        params.onCompactionRequestBudget,
-      );
+      const accounting = contextRecoveryState.beginAttempt(abortSignal);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
         runParams: {
@@ -379,6 +398,34 @@ export async function runPreparedEmbeddedLoop(
       } catch (error) {
         accounting.close();
         providerReview.failure(error);
+        if (
+          error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
+          runRetryBudget.attemptsDispatched === 1 &&
+          transcriptContinuation === undefined &&
+          params.pluginRuntimeRefreshContinuation !== true &&
+          refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
+        ) {
+          input.laneController.throwIfAborted();
+          log.warn(
+            `prepared model runtime publication superseded before the first request; refreshing runtime generation ` +
+              `(${refresh.supersededRuntimeRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
+              `runId=${params.runId} sessionId=${params.sessionId}`,
+          );
+          return providerReview.finish(
+            refresh.continueAfterSupersededRuntime(
+              {
+                runInput: admittedRunInput,
+                sessionPromptState,
+                usageAccumulator,
+                provider,
+                modelId,
+              },
+              assertAdmittedActive,
+              turnTaintState.isTainted,
+              { continueFromTranscript: false },
+            ),
+          );
+        }
         const retryTrace = await failoverRetryController.recoverThrownHarnessAuthFailure(error);
         if (!retryTrace) {
           throw error;
@@ -438,10 +485,6 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
         lastRunPromptUsage = normalizedAttempt.lastRunPromptUsage;
         accumulatedReplayState = normalizedAttempt.replayState;
-        if (normalizedAttempt.action === "retry") {
-          recordRunRetry(runRetryBudget, normalizedAttempt.retryKind);
-          continue;
-        }
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
           // The operator aborted this attempt mid-flight; its tail can hold partial output.
@@ -512,13 +555,16 @@ export async function runPreparedEmbeddedLoop(
                 sessionPromptState.activePrompt.persisted &&
                 params.modelRun !== true &&
                 params.promptMode !== "none",
-              includeToolFailureInstruction: Boolean(attempt.lastToolError),
+              includeToolFailureInstruction:
+                sessionPromptState.activePrompt.includeToolFailureInstruction,
             },
           );
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
-          authRetryPending = recovery.authRetryPending;
+          if (recovery.authRetryPending) {
+            recordAuthRefresh(lastProfileId);
+          }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
           continue;
@@ -545,10 +591,12 @@ export async function runPreparedEmbeddedLoop(
           rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
           traceAttempts,
           suspensionSessionId: sessionPromptState.sessionId ?? params.sessionId,
-          transcriptContinuationFallback: recovery.transcriptContinuationFallback,
+          settledToolContinuation: recovery.settledToolContinuation,
         });
         preparedRuntime.setThinkLevel(assistantFailureOutcome.thinkLevel);
-        authRetryPending = assistantFailureOutcome.authRetryPending;
+        if (assistantFailureOutcome.authRetryPending) {
+          recordAuthRefresh(lastProfileId);
+        }
         emptyErrorRetries = assistantFailureOutcome.emptyErrorRetries;
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
@@ -670,9 +718,6 @@ export async function runPreparedEmbeddedLoop(
       }
     }
   } finally {
-    // Successful registration already cleared the marker; every earlier exit
-    // must restore terminal suppression before asynchronous settlement begins.
-    contextRecoveryState.restoreTimeoutRecoveryAbandonment();
     permissionChanges.close();
     await settleEmbeddedRun({
       runInput: admittedRunInput,

@@ -224,16 +224,25 @@ function removePairedDeviceRecord(state: DevicePairingStoreState, deviceId: stri
 }
 
 export function removePairedDeviceInWorker(
+  database: OpenClawStateDatabase,
   deviceId: string,
   nowMs: number,
 ): { deviceId: string } | null {
   const state = loadDevicePairingStateForMutation(nowMs);
   const normalized = deviceId.trim();
-  if (!normalized || !state.pairedByDeviceId[normalized]) {
+  const paired = state.pairedByDeviceId[normalized];
+  if (!normalized || !paired) {
     return null;
   }
   removePairedDeviceRecord(state, normalized);
   persistState(state, undefined, "both", { clearApnsNodeIds: [normalized] });
+  if (paired.publicKey) {
+    revokeDeviceBootstrapTokensForDeviceInDatabase(database, {
+      deviceId: normalized,
+      publicKey: paired.publicKey,
+      nowMs,
+    });
+  }
   return { deviceId: normalized };
 }
 

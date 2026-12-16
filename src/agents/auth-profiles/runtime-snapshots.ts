@@ -77,6 +77,7 @@ export const {
   getRuntimeAuthProfileStoreSnapshotCore,
   getRuntimeAuthProfileStoreSnapshotAtDatabasePath,
   getPreparedRuntimeAuthProfileStoreSnapshotCore,
+  prepareRuntimeAuthProfileStoreSnapshotReader,
   hasRuntimeAuthProfileStoreSource,
   hasAnyRuntimeAuthProfileStoreSource,
   getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath,

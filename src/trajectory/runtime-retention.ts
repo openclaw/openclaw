@@ -1,4 +1,4 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as pause } from "node:timers/promises";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { readSqliteInspectionBudgetAsync } from "../infra/sqlite-readonly-worker.js";
@@ -28,6 +28,9 @@ import {
 import { invalidateTrajectoryRuntimeWindowFacts } from "./runtime-window-facts.js";
 
 const log = createSubsystemLogger("trajectory");
+const CONFLICT_RETRY_MS = 60_000;
+const DELETE_BATCH_PAUSE_MS = 100;
+const MAX_DELETE_BATCHES_PER_SWEEP = 128;
 
 /** One lifecycle-owned sweep; reads never hold the canonical writer reservation. */
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
@@ -51,8 +54,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
     return undefined;
   }
   const { physicalIdentity } = identity;
-  // Interrupted sweeps wait for the next interval too; appends must not amplify contention.
+  const retry = state.retryAt !== undefined;
   state.sweptAt = now;
+  state.retryAt = undefined;
   const controller = new AbortController();
   const lease = new Int32Array(new SharedArrayBuffer(4));
   Atomics.store(lease, 0, 1);
@@ -105,6 +109,9 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   }
   const retainedReader = reader;
   state.pending = runInDetachedAsyncContext(async () => {
+    let deleted = 0;
+    let deletedBytes = 0;
+    let outcome = "revoked";
     try {
       const retained = await captureOpenClawAgentDatabaseExecutionAsync(options, {
         expectedIdentity: identity,
@@ -169,7 +176,11 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
             timeoutMs,
           },
         );
-      for (;;) {
+      outcome = "batch limit reached";
+      for (let batch = 0; batch < MAX_DELETE_BATCHES_PER_SWEEP; batch++) {
+        if (batch > 0) {
+          await pause(DELETE_BATCH_PAUSE_MS, undefined, { signal: controller.signal });
+        }
         assertCurrent();
         const result = await execute((worker) => {
           invalidateTrajectoryRuntimeWindowFacts(identity);
@@ -179,15 +190,25 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
           });
         });
         snapshot = undefined;
+        deleted += result.deleted;
+        deletedBytes += result.deletedBytes;
         if (result.complete || result.refresh) {
+          outcome = result.complete ? "complete" : "snapshot changed";
+          if (result.refresh && !retry) {
+            state.retryAt = Date.now() + CONFLICT_RETRY_MS;
+          }
           break;
         }
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        log.warn(`Trajectory retention deferred until the next sweep: ${String(error)}`);
-      }
+      outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {
+      const summary = `Trajectory retention for agent ${options.agentId}: ${outcome}; deleted ${deleted} runs (${deletedBytes} logical bytes)`;
+      if (outcome.startsWith("deferred:")) {
+        log.warn(summary);
+      } else {
+        log.info(summary);
+      }
       await cleanup();
     }
   });

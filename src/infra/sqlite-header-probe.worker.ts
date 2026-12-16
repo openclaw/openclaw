@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const magic = Buffer.from("SQLite format 3\0");
+const header = Buffer.alloc(magic.length);
 const retryDelaysMs = [50, 100];
 const input: unknown = JSON.parse(fs.readFileSync(0, "utf8"));
 if (!Array.isArray(input) || !input.every((pathname) => typeof pathname === "string")) {
@@ -18,10 +19,10 @@ function probeSqliteHeader(pathname: string): boolean {
       }
       const fd = fs.openSync(pathname, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try {
-        if (!fs.fstatSync(fd).isFile()) {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || stat.size < magic.length) {
           return false;
         }
-        const header = Buffer.alloc(magic.length);
         return (
           fs.readSync(fd, header, 0, header.length, 0) === header.length && header.equals(magic)
         );

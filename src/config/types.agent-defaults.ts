@@ -27,10 +27,6 @@ export type AgentDefaultsConfig = Omit<SchemaAgentDefaultsConfig, "sandbox"> & {
   heartbeat?: LegacyHeartbeatConfig;
   sandbox?: AgentSandboxConfig;
 };
-export type AgentCompactionMode = NonNullable<AgentCompactionConfig["mode"]>;
-export type AgentCompactionIdentifierPolicy = NonNullable<
-  AgentCompactionConfig["identifierPolicy"]
->;
 export type AgentCompactionConfig = NonNullable<SchemaAgentDefaultsConfig["compaction"]>;
 
 /** July 2026+ input for the one-way Heartbeat to Automations Doctor migration. */

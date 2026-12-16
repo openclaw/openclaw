@@ -229,6 +229,28 @@ it("links a task PR without claiming an unverified GitHub state", async () => {
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it("describes a failed collection snapshot with no cached pull requests", async () => {
+  const { view, element, query } = await mountMobileHost(details());
+  try {
+    element.bindings = {
+      ...element.bindings!,
+      pullRequests: {
+        snapshot: { pullRequests: [], rateLimited: false, status: "unavailable" },
+        requestRefresh: () => false,
+      },
+    };
+    await settle(element);
+    const recovery = query(
+      '[data-details-page="root"] [data-details-group="pull-requests"] [role="status"]',
+    );
+    expect(recovery?.querySelector("strong")?.textContent).toBe(
+      "Couldn’t refresh pull request statuses",
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 it("keeps a verified task PR readable without checkout-owned CI actions", async () => {
   const request = pullRequest({ title: "Task PR", headSha: "a".repeat(40) });
   const { element, navigate, show, query } = await mountMobileHost(
@@ -242,6 +264,30 @@ it("keeps a verified task PR readable without checkout-owned CI actions", async 
   const actions = query('[data-details-page="pull-request"] .chat-pr-mobile__actions');
   expect(actions?.querySelector("a")?.getAttribute("href")).toBe(request.url);
   expect(actions?.textContent).not.toMatch(/Checks|CI monitoring/);
+});
+
+it("describes a failed status refresh on mobile pull request details", async () => {
+  const request = pullRequest();
+  const { view, element, navigate, show, query } = await mountMobileHost(
+    details({ pullRequests: [request] }),
+  );
+  try {
+    query('[data-details-page="root"] .chat-pr-mobile__row')!.click();
+    await show(navigate.mock.calls[0]![0]);
+    element.bindings = {
+      ...element.bindings!,
+      pullRequests: {
+        snapshot: { pullRequests: [request], rateLimited: false, status: "unavailable" },
+        requestRefresh: () => false,
+      },
+    };
+    await settle(element);
+    expect(query('[data-details-page="pull-request"] [role="status"] strong')?.textContent).toBe(
+      "Couldn’t refresh this pull request’s status",
+    );
+  } finally {
+    view.unmount();
+  }
 });
 
 it("routes current mobile PRs to Checks and rejects hidden or superseded navigation", async () => {

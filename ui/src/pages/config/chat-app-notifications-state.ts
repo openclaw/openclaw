@@ -1,3 +1,8 @@
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client/browser";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
 import type {
   NotificationSessionScope,
@@ -7,6 +12,7 @@ import {
   GATEWAY_OWNER_PROFILE_ID,
   type UsersChannelIdentityResult,
   type UsersPrefsGetResult,
+  type UsersPrefsSetResult,
 } from "../../../../packages/gateway-protocol/src/schema/users.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
@@ -46,6 +52,7 @@ type StoredSettings = {
   accounts?: Record<string, ChatAppAccountSettings>;
   linkPromptDismissed?: boolean;
 };
+type ChatAppActionError = { kind: "rejected"; message: string } | { kind: "unconfirmed" };
 
 /** Must match the Gateway's per-account key. */
 export function chatAppAccountKey(
@@ -84,13 +91,25 @@ export class ChatAppNotificationsState {
   available = false;
   loading = false;
   busy = false;
-  error: string | null = null;
+  readError: string | null = null;
   private client: GatewayBrowserClient | null = null;
   private profileId: string | null = null;
   private connectionId: string | null = null;
   private admin = false;
+  private hasPersonalPreferences = true;
   private generation = 0;
-  constructor(readonly publish: () => void) {}
+  constructor(
+    readonly publish: () => void,
+    readonly onActionError: (error: ChatAppActionError) => void,
+  ) {}
+
+  get visible() {
+    return this.available && this.hasPersonalPreferences;
+  }
+
+  get disabled() {
+    return this.busy || this.loading || this.readError !== null;
+  }
 
   sync(snapshot: ApplicationGatewaySnapshot) {
     const profileId = snapshot.selfUser?.id ?? null;
@@ -120,7 +139,8 @@ export class ChatAppNotificationsState {
     this.accounts = [];
     this.settings = {};
     this.prompt = null;
-    this.error = null;
+    this.readError = null;
+    this.hasPersonalPreferences = true;
     this.loading = false;
     this.busy = false;
     if (available) {
@@ -141,11 +161,11 @@ export class ChatAppNotificationsState {
     return accounts && Object.hasOwn(accounts, key) ? (accounts[key] ?? {}) : {};
   }
 
-  async load() {
+  private async load(): Promise<boolean> {
     const client = this.client;
     const generation = this.generation;
     if (!client || !this.available) {
-      return;
+      return false;
     }
     this.loading = true;
     this.publish();
@@ -177,21 +197,27 @@ export class ChatAppNotificationsState {
         keys: [CHAT_APP_NOTIFICATIONS_KEY],
       });
       if (generation !== this.generation) {
-        return;
+        return false;
+      }
+      this.hasPersonalPreferences = prefs.status === "ok";
+      if (prefs.status !== "ok") {
+        return false;
       }
       this.accounts = linked.flat();
-      const stored = prefs.status === "ok" ? prefs.entries[CHAT_APP_NOTIFICATIONS_KEY] : undefined;
+      const stored = prefs.entries[CHAT_APP_NOTIFICATIONS_KEY];
       // SAFETY: only this view writes this key, and the Gateway normalizes every field it reads.
       this.settings = stored && typeof stored === "object" ? (stored as StoredSettings) : {};
       this.prompt =
         this.admin && this.accounts.length === 0 && !this.settings.linkPromptDismissed
           ? firstAllowlistEntry(status)
           : null;
-      this.error = null;
+      this.readError = null;
+      return true;
     } catch (error) {
       if (generation === this.generation) {
-        this.error = formatUiError(error);
+        this.readError = formatUiError(error, "Request failed");
       }
+      return false;
     } finally {
       if (generation === this.generation) {
         this.loading = false;
@@ -201,26 +227,35 @@ export class ChatAppNotificationsState {
   }
 
   /** Runs one mutation; `apply` publishes its result only while the same connection is current. */
-  private async run(
-    work: (client: GatewayBrowserClient) => Promise<void>,
-    apply: () => void = () => {},
+  private async run<Result>(
+    work: (client: GatewayBrowserClient) => Promise<Result>,
+    apply: (result: Result) => void | Promise<void>,
+    confirmed: () => boolean,
   ) {
     const client = this.client;
     const generation = this.generation;
-    if (!client || this.busy) {
+    if (!client || !this.visible || this.disabled) {
       return;
     }
     this.busy = true;
-    this.error = null;
     this.publish();
     try {
-      await work(client);
+      const result = await work(client);
       if (generation === this.generation) {
-        apply();
+        await apply(result);
       }
     } catch (error) {
       if (generation === this.generation) {
-        this.error = formatUiError(error);
+        // A lost reply is not a rejection. Let the same profile's read-back settle the action.
+        const rejected = isGatewayProtocolResponseError(error);
+        const readBack = !rejected && (await this.load());
+        if (generation === this.generation && (!readBack || !confirmed())) {
+          this.onActionError(
+            rejected
+              ? { kind: "rejected", message: formatUiError(error) }
+              : { kind: "unconfirmed" },
+          );
+        }
       }
     } finally {
       if (generation === this.generation) {
@@ -230,27 +265,47 @@ export class ChatAppNotificationsState {
     }
   }
 
-  private save(next: StoredSettings) {
+  private save(next: StoredSettings, confirmed: () => boolean) {
     return this.run(
-      async (client) => {
-        await client.request("users.prefs.set", {
-          entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
-        });
-      },
-      () => {
+      (client) =>
+        client.request<UsersPrefsSetResult>(
+          "users.prefs.set",
+          {
+            entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
+          },
+          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        ),
+      (result) => {
+        if (result.status !== "ok") {
+          this.hasPersonalPreferences = result.status !== "no_durable_identity";
+          this.onActionError({ kind: "rejected", message: "" });
+          return;
+        }
         this.settings = next;
+        if (next.linkPromptDismissed) {
+          this.prompt = null;
+        }
       },
+      confirmed,
     );
   }
 
   update(account: ChatAppAccount, patch: ChatAppAccountSettings) {
-    return this.save({
-      ...this.settings,
-      accounts: {
-        ...this.settings.accounts,
-        [chatAppAccountKey(account)]: { ...this.settingsFor(account), ...patch },
+    return this.save(
+      {
+        ...this.settings,
+        accounts: {
+          ...this.settings.accounts,
+          [chatAppAccountKey(account)]: { ...this.settingsFor(account), ...patch },
+        },
       },
-    });
+      () => {
+        const saved = this.settingsFor(account);
+        return Object.entries(patch).every(
+          ([field, value]) => stableStringify(Reflect.get(saved, field)) === stableStringify(value),
+        );
+      },
+    );
   }
 
   /** Links the suggested allowlist entry to the signed-in person after they confirm. */
@@ -260,26 +315,33 @@ export class ChatAppNotificationsState {
     if (!prompt || !profileId) {
       return Promise.resolve();
     }
-    const generation = this.generation;
+    const key = chatAppAccountKey(prompt);
     return this.run(
-      async (client) => {
-        await client.request("users.linkChannelIdentity", {
-          profileId,
-          identity: {
-            channelId: prompt.channelId,
-            accountId: prompt.accountId,
-            senderId: prompt.senderId,
+      (client) =>
+        client.request(
+          "users.linkChannelIdentity",
+          {
+            profileId,
+            identity: {
+              channelId: prompt.channelId,
+              accountId: prompt.accountId,
+              senderId: prompt.senderId,
+            },
           },
-        });
-      },
-      () => {
+          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        ),
+      async () => {
         this.prompt = null;
+        await this.load();
       },
-    ).then(() => (generation === this.generation ? this.load() : undefined));
+      () => this.accounts.some((account) => chatAppAccountKey(account) === key),
+    );
   }
 
   dismissPrompt() {
-    this.prompt = null;
-    return this.save({ ...this.settings, linkPromptDismissed: true });
+    return this.save(
+      { ...this.settings, linkPromptDismissed: true },
+      () => this.settings.linkPromptDismissed === true,
+    );
   }
 }

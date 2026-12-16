@@ -79,10 +79,10 @@ type SharedTestSetupHandle = {
   tempHome: string;
 };
 
-export function installSharedTestSetup(options?: SharedTestSetupOptions): {
+export async function installSharedTestSetup(options?: SharedTestSetupOptions): Promise<{
   cleanup: () => void;
   tempHome: string;
-} {
+}> {
   const globalState = globalThis as typeof globalThis & {
     [SHARED_TEST_SETUP]?: SharedTestSetupHandle;
   };
@@ -91,7 +91,7 @@ export function installSharedTestSetup(options?: SharedTestSetupOptions): {
     return existing;
   }
 
-  const testEnv = withIsolatedTestHome({
+  const testEnv = await withIsolatedTestHome({
     loadProfileEnv: options?.loadProfileEnv,
   });
   installProcessWarningFilter();

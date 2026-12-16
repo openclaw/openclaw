@@ -182,14 +182,23 @@ describe("AppSidebar session catalog pagination", () => {
     );
   });
 
-  it.each(["catalog", "host"] as const)(
-    "preserves the current page while exposing a structured %s load-more error",
-    async (errorOwner) => {
-      const structuredError = catalogErrorPage("Host page failed");
-      if (errorOwner === "catalog") {
-        const catalog = structuredError.catalogs[0]!;
+  it.each([
+    ["catalog", "Catalog page failed"],
+    ["host", "Host page failed"],
+    [
+      "missing host",
+      "Couldn’t load more sessions. The session source didn’t include the requested computer",
+    ],
+  ] as const)(
+    "preserves the current page while exposing a %s load-more error",
+    async (errorOwner, message) => {
+      const structuredError = catalogErrorPage(message);
+      const catalog = structuredError.catalogs[0]!;
+      if (errorOwner !== "host") {
         catalog.hosts = [];
-        catalog.error = { code: "catalog_error", message: "Catalog page failed" };
+      }
+      if (errorOwner === "catalog") {
+        catalog.error = { code: "catalog_error", message };
       }
       const request = vi
         .fn()
@@ -206,7 +215,7 @@ describe("AppSidebar session catalog pagination", () => {
       expect(section?.querySelector('[data-session-catalog-error="codex"]')).not.toBeNull();
       expect(
         section?.querySelector(".sidebar-session-group-toggle")?.getAttribute("aria-label"),
-      ).toContain(errorOwner === "catalog" ? "Catalog page failed" : "Host page failed");
+      ).toContain(message + ". Configure automatic session discovery");
       expect(sidebar.textContent).toContain("Newest");
       expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("page-2");
 

@@ -53,7 +53,10 @@ import type {
 import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
 import { workspaceCtimeIsReusable, workspaceStatIdentity } from "./workspace-hash-memo.js";
 import { sameEntry } from "./workspace-manifest-comparison.js";
-import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
+import {
+  MAX_RECONCILIATION_FILE_BYTES,
+  parseWorkerWorkspaceManifest,
+} from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
   buildCacheInputPaths,
@@ -619,7 +622,18 @@ export async function executeLocalWorkspaceManifestRead(
   }
 
   const inspected = new Set<string>();
+  const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
   for (const change of changes) {
+    if (
+      target === "canonical" &&
+      change.node?.type === "file" &&
+      change.node.size > MAX_RECONCILIATION_FILE_BYTES
+    ) {
+      oversizedFiles.push([
+        change.path,
+        canonicalPaths.has(change.path) || records.has(change.path),
+      ]);
+    }
     inspected.add(change.path);
     for (const ancestor of workspacePathAncestors(change.path)) {
       inspected.add(ancestor);
@@ -718,6 +732,7 @@ export async function executeLocalWorkspaceManifestRead(
     kind: "scan",
     ...(action.kind === "scan" && action.prehash ? { preparedEntries } : {}),
     ...(existingObjects.length ? { existingObjects } : {}),
+    ...(oversizedFiles.length ? { oversizedFiles } : {}),
     previousRoot: row.baseline_ref,
     resultingRoot,
     treeRoot,

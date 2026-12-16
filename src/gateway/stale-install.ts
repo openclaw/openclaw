@@ -23,6 +23,8 @@ import {
 import { acquirePackageReleaseLease } from "../infra/package-release-lease.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
+import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";
+import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewaySuspendAdmissionPhase,
@@ -88,10 +90,10 @@ type InstallationObserver = {
 };
 
 // SDK chunks and the Gateway share one process owner without loading restart machinery.
-const installationState = resolveGlobalSingleton<{ observer?: InstallationObserver }>(
-  Symbol.for("openclaw.gatewayInstallationReplacement"),
-  () => ({}),
-);
+const installationState = resolveGlobalSingleton<{
+  observer?: InstallationObserver;
+  stopListener?: boolean;
+}>(Symbol.for("openclaw.gatewayInstallationReplacement"), () => ({}));
 
 export function registerGatewayInstallationReplacementHandler(
   onReplacement: InstallationObserver["onReplacement"],
@@ -187,11 +189,39 @@ async function readInstallationMetadata(file: string): Promise<unknown> {
   }
 }
 
-export async function captureGatewayInstallationTrial(): Promise<void> {
+export async function captureGatewayInstallationTrial(
+  readiness: PreparedReadinessChecker,
+): Promise<void> {
+  // IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
+  // Listening before readiness lets a trial that never became ready stop and say where it was.
+  if (process.env.OPENCLAW_LAUNCHER_IPC === "1" && !installationState.stopListener) {
+    installationState.stopListener = true;
+    process.on("message", (message: unknown) => {
+      if (asNullableRecord(message)?.type !== "openclaw.stop") {
+        return;
+      }
+      try {
+        const current = installationState.observer?.readiness?.();
+        const phases = listActiveDiagnosticPhases().slice(-6);
+        if (current && !current.ready && phases.length > 0) {
+          // The launcher keeps the last phase line in the rollback reason and this whole line
+          // in the stderr tail it records on the update run.
+          writeConsoleDiagnosticWarning(
+            `[gateway] startup phase: ${phases.at(-1)} starting total=${performance.now().toFixed(1)}ms; stopped before ready; failing: ${current.failing.join(", ")}; open phases: ${phases.join(" > ")}`,
+          );
+        }
+      } finally {
+        process.kill(process.pid, "SIGTERM");
+      }
+    });
+    // The listener must receive stop requests without keeping a settled Gateway alive.
+    process.channel?.unref();
+  }
   const observer = installationState.observer;
   if (!observer) {
     return;
   }
+  observer.readiness = readiness;
   try {
     const { captureLegacyTrial } = await import("../update/legacy-trial.js");
     observer.legacyTrial = await captureLegacyTrial(observer.root, observer.running.buildId);

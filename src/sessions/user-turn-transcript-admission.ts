@@ -115,6 +115,17 @@ export function getUserTurnTranscriptAdmissionOwner(
   return admissionOwners.get(recorder);
 }
 
+export function isDispatchedUserTurnFallback(attempt: {
+  fallbackActive?: boolean;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
+}): boolean {
+  return (
+    attempt.fallbackActive === true &&
+    attempt.userTurnTranscriptRecorder !== undefined &&
+    admissionOwners.get(attempt.userTurnTranscriptRecorder)?.sentToProvider() === true
+  );
+}
+
 // Invitation plans travel with the exact host-owned guard, never SDK append options.
 const mentionCommitInvitations = new WeakMap<() => void, SessionMentionInvitation>();
 

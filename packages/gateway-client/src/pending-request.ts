@@ -234,27 +234,35 @@ export class GatewayPendingRequests {
         return;
       }
       pending.cleanup = cleanup;
-      if (timeoutMs !== undefined) {
+      let timeoutStartedAtMs = pending.startedAtMs;
+      const armTimeout = (durationMs: number) => {
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
             return;
           }
           reject(
-            this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
-              new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
+            this.opts.createRequestTimeoutError?.(method, durationMs, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({
+                method,
+                timeoutMs: durationMs,
+                requestSent,
+              }),
           );
-        }, timeoutMs);
+        }, durationMs);
         timeout.unref?.();
+      };
+      if (timeoutMs !== undefined) {
+        armTimeout(timeoutMs);
       }
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, pending);
       try {
         const frame = JSON.stringify({ type: "req", id, method, params });
-        const send = () => {
+        const send = (startInitialHistoryWindow = false) => {
           if (
             this.pending.get(id) !== pending ||
             options?.signal?.aborted ||
-            (timeoutMs !== undefined && this.opts.nowMs() - pending.startedAtMs >= timeoutMs)
+            (timeoutMs !== undefined && this.opts.nowMs() - timeoutStartedAtMs >= timeoutMs)
           ) {
             return;
           }
@@ -281,6 +289,11 @@ export class GatewayPendingRequests {
             }
             // A synchronous refusal can already have proved non-delivery.
             requestSent = inFlight;
+            if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
+              timeoutStartedAtMs = this.opts.nowMs();
+              clearTimeout(timeout);
+              armTimeout(timeoutMs);
+            }
             this.invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             if (retire("CLIENT_SEND_ERROR")) {
@@ -311,7 +324,7 @@ export class GatewayPendingRequests {
           pending.resend = send;
         }
         if (deferUntilHello) {
-          pending.afterHello = send;
+          pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
         } else {
           send();
         }

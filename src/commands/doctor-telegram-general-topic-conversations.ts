@@ -1,4 +1,4 @@
-/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID and delivery target. */
+/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID. */
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -10,6 +10,7 @@ import {
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { resolveAllAgentSessionStoreTargetsSync } from "../config/sessions/targets.js";
+import { canonicalTelegramGeneralTopicAddress } from "../config/sessions/telegram-general-topic-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
@@ -27,31 +28,28 @@ import {
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 
 const GENERAL_TOPIC_ID = "1";
-const LEGACY_GENERAL_TARGET = /^telegram:(-?\d+):topic:1$/u;
 
 function canonicalIdentity(row: Conversations) {
-  const targetMatch = LEGACY_GENERAL_TARGET.exec(row.delivery_target);
-  if (
-    row.channel !== "telegram" ||
-    row.kind !== "group" ||
-    row.thread_id !== GENERAL_TOPIC_ID ||
-    row.parent_conversation_id !== null ||
-    !targetMatch ||
-    row.peer_id !== `${targetMatch[1]}:topic:${GENERAL_TOPIC_ID}`
-  ) {
+  const address = canonicalTelegramGeneralTopicAddress({
+    channel: row.channel,
+    kind: row.kind,
+    threadId: row.thread_id,
+    parentConversationRef: row.parent_conversation_id,
+    peerId: row.peer_id,
+    deliveryTarget: row.delivery_target,
+  });
+  if (!address) {
     return null;
   }
-  const peerId = targetMatch[1]!;
   return {
+    ...address,
     conversationId: buildConversationRef({
       channel: row.channel,
       accountId: row.account_id,
       kind: "group",
-      peerId,
+      peerId: address.peerId,
       threadId: GENERAL_TOPIC_ID,
     }),
-    deliveryTarget: `telegram:${peerId}`,
-    peerId,
   };
 }
 
@@ -230,7 +228,7 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
     }
     const normalized = canonicalizeLegacySessionEntry(
       current.entry,
-      legacy.delivery_target,
+      `telegram:${legacy.peer_id}`,
       canonical.deliveryTarget,
     );
     if (normalized) {

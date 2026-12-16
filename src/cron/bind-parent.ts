@@ -34,7 +34,7 @@ export function resolveCronBindParent(
         "cron bind only applies to automations linked to a parent conversation by session key alone.",
     };
   }
-  return { parentSessionKey: principal.parentSessionKey };
+  return { parentSessionKey: principal.parent.sessionKey };
 }
 
 /** Store-owner check repeated at commit: bind fills only an absent link for the same parent. */

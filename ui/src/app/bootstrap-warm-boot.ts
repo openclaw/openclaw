@@ -32,15 +32,17 @@ export function subscribeWarmBootConnection(
           liveScope ?? readOfflineStorageScope({ client: snapshot.client }) ?? retainedScope;
         const capturedOwner = admittedOwner;
         const currentOwner = owner ? { recoveryScope: owner } : capturedOwner;
-        if (replacement && !sameBootRecordOwner(replacement, capturedOwner)) {
-          admittedOwner = undefined;
+        if (sameBootRecordOwner(replacement, currentOwner)) {
+          if (!sameBootRecordOwner(replacement, capturedOwner)) {
+            admittedOwner = undefined;
+          }
+          return;
         }
         if (
           !currentOwner ||
           (retiredOwner &&
             !sameBootRecordOwner(retiredOwner, currentOwner) &&
-            !sameBootRecordOwner(retiredOwner, capturedOwner)) ||
-          sameBootRecordOwner(replacement, currentOwner)
+            !sameBootRecordOwner(retiredOwner, capturedOwner))
         ) {
           return;
         }

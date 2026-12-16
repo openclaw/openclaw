@@ -94,6 +94,7 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -106,6 +107,8 @@ export function createCronCreatorAuthorityRunScope(
     grantTokens: new Set(),
     ...(managementEntitlement ? { managementEntitlement } : {}),
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
+    ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
+    ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
     abort: () => {
@@ -131,7 +134,8 @@ export function hasCronAuthenticatedRequester(scope: CronCreatorAuthorityRunScop
     (scope.callerOrigin.kind === "external" &&
       scope.managementEntitlement?.source === "channel-owner") ||
     hasCronChannelRequester(scope) ||
-    scope.callerScopedCreation === true
+    scope.callerScopedCreation === true ||
+    Boolean(scope.personalProfileId)
   );
 }
 
@@ -156,17 +160,20 @@ export function mintCronCreatorAuthorityGrant(
   // Remote admission can prove the requester, never materialize fresh runtime authority.
   if (
     !management &&
-    scope.managementEntitlement &&
+    (scope.managementEntitlement || (scope.personalProfileId && !scope.callerScopedCreation)) &&
     scope.callerOrigin.kind === "unknown" &&
-    !(capture === "requester" && scope.callerScopedCreation)
+    !(capture === "requester" && (scope.callerScopedCreation || scope.personalProfileId))
   ) {
     throw new TypeError(
       "Automation creation is not granted to this turn. Use the Automations page to create an automation.",
     );
   }
   if (
-    capture === "requester" &&
-    (!hasCronAuthenticatedRequester(scope) || runtimeAuthority || management)
+    (capture === "requester" || scope.personalEditsOnly) &&
+    (capture !== "requester" ||
+      !hasCronAuthenticatedRequester(scope) ||
+      runtimeAuthority ||
+      management)
   ) {
     throw new TypeError("requester-only cron authority requires authenticated creator facts");
   }
@@ -189,7 +196,7 @@ export function mintCronCreatorAuthorityGrant(
   const entry: CronCreatorAuthorityGrantEntry = {
     scope,
     capturesRuntimeAuthority: capture === "runtime",
-    ...(creatorProfileId ? { creatorProfileId } : {}),
+    creatorProfileId: scope.personalProfileId ?? creatorProfileId,
     ...(isCurrent ? { isCurrent } : {}),
     operationSignal,
     ...(normalizedRuntimeAuthority ? { runtimeAuthority: normalizedRuntimeAuthority } : {}),
@@ -214,6 +221,8 @@ export function resolveCronCreatorAuthorityGrantProvenance(
   | {
       capturesRuntimeAuthority: boolean;
       callerScopedCreation?: true;
+      personalProfileId?: string;
+      personalEditsOnly?: true;
       /** Host-captured causal human; never permission or model input. */
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
@@ -240,6 +249,8 @@ export function resolveCronCreatorAuthorityGrantProvenance(
   return {
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
+    ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
+    ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||
     scope.callerOrigin.kind === "local" ||
@@ -270,11 +281,14 @@ export function hasCronCreatorGrantProvenance(
     runId,
   );
   return Boolean(
-    provenance?.callerOrigin || provenance?.channelRequester || provenance?.callerScopedCreation,
+    provenance?.callerOrigin ||
+    provenance?.channelRequester ||
+    provenance?.callerScopedCreation ||
+    provenance?.personalProfileId,
   );
 }
 
-function revokeCronCreatorAuthorityGrant(token: string): void {
+export function revokeCronCreatorAuthorityGrant(token: string): void {
   const entry = grantsByToken.get(token);
   if (!entry) {
     return;

@@ -1,4 +1,5 @@
 import type { webhook } from "@line/bot-sdk";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -19,7 +20,11 @@ let recordLineSentMessages: typeof import("./outbound-message-log.js").recordLin
 
 beforeEach(async () => {
   const { setLineRuntime } = await import("./runtime.js");
-  setLineRuntime(createPluginRuntimeMock());
+  setLineRuntime(
+    createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    }),
+  );
 });
 
 beforeAll(async () => {

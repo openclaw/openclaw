@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
 import type { ProviderStreamOptions } from "../llm/types.js";
-import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -566,17 +565,12 @@ describe("image runtime cancellation and retries", () => {
       };
       resolveModelAsyncMock.mockResolvedValue(resolved);
       if (stage === "admission") {
-        acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(() =>
-          delay({
-            snapshot: {
-              agentDir: "/tmp/openclaw-agent",
-              config: {},
-              metadataSnapshot: createEmptyPluginMetadataSnapshot(),
-              createStores: () => ({ authStorage: preparedAuthStorage, modelRegistry: {} }),
-            },
-            run: <T>(run: () => T): T => run(),
-            [Symbol.asyncDispose]: releasePreparedModelRuntimeMock,
-          }),
+        const acquire = expectDefined(
+          acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
+          "prepared image runtime",
+        );
+        acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (...args) =>
+          delay(await acquire(...args)),
         );
       } else if (stage === "model") {
         resolveModelAsyncMock.mockImplementationOnce(() => delay(resolved));

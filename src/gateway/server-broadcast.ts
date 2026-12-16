@@ -11,6 +11,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
@@ -19,7 +20,7 @@ import {
   type PreparePresenceProjection,
   type PresenceDelivery,
 } from "./presence-delivery.js";
-import { questionForClient } from "./question-client-presentation.js";
+import { questionForClient, supportsQuestionRequester } from "./question-client-presentation.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import {
   createGatewayLiveTextDelivery,
@@ -126,6 +127,7 @@ type PreparedFrames = {
   fields?: FrameFields;
   snapshot?: FrameBase;
   healthSummary?: FrameBase;
+  shutdownWithoutUpdate?: FrameBase;
   inlineQuestion?: FrameBase;
   toolNarration?: FrameBase;
   delta?: FrameBase;
@@ -182,6 +184,34 @@ export function createGatewayBroadcaster(params: {
     params.onSessionDeliveryLost?.(client);
   };
   const delivery = createGatewayLiveTextDelivery(params);
+  const beginFrameWrite = (
+    client: GatewayWsClient,
+    state: ReturnType<typeof delivery.deliveryFor>,
+    event: string,
+  ) => {
+    state.inFlight += 1;
+    let finished = false;
+    return (err?: Error) => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      state.inFlight -= 1;
+      if (state.retired) {
+        return;
+      }
+      if (err) {
+        deliveryLost(client);
+        delivery.retireDelivery(state);
+        log.error(`broadcast send failed conn=${client.connId}: ${formatErrorMessage(err)}`, {
+          event,
+        });
+        state.socket.terminate();
+      } else {
+        delivery.drain(state);
+      }
+    };
+  };
   const narration = createGatewayNarrationDelivery({
     ...params,
     send: (event, payload, connIds, opts) => broadcastInternal(event, payload, opts, connIds),
@@ -265,6 +295,8 @@ export function createGatewayBroadcaster(params: {
       payload.state === "status" &&
       payload.phase === "waiting_for_model";
     const toolNarrationPayload = narration.prepareToolPayload(event, payload);
+    const isUpdateShutdown =
+      event === "shutdown" && isPlainEventPayload(payload) && Object.hasOwn(payload, "updateRunId");
     let sessionReadContext: boolean | undefined;
     const hasSessionReadContext = () =>
       (sessionReadContext ??=
@@ -312,6 +344,7 @@ export function createGatewayBroadcaster(params: {
       // Closing nodes remain discoverable until their owner drains admitted lifecycle work.
       if (
         !params.clients.has(c) ||
+        opts?.excludeConnIds?.has(c.connId) ||
         c.invalidated === true ||
         c.socket.readyState !== WEBSOCKET_OPEN_READY_STATE ||
         (modelWaitStatus &&
@@ -534,15 +567,31 @@ export function createGatewayBroadcaster(params: {
       // detector at once — a synchronized reconnect storm with no evidence.
       const useDelta = delivery.canSendDelta(state, live, publication);
       const projection = live?.projection;
+      let requesterQuestionFrame: FrameBase | undefined;
       const getDeliveryFrameBase = () => {
         if (
-          event === "question.requested" &&
-          !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)
+          isUpdateShutdown &&
+          (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.SHUTDOWN_UPDATE_RUN_ID) ||
+            !hasEventScope(c, GATEWAY_EVENT_UPDATE_RUN_CHANGED))
         ) {
-          return (frames.inlineQuestion ??= frameBaseFor(
-            // SAFETY: Only Gateway question producers publish question.requested, using a QuestionRecord.
-            questionForClient(payload as QuestionRecord),
-          ));
+          // Keep the ordinary transport notice compatible and the ID admin-only.
+          if (!frames.shutdownWithoutUpdate) {
+            const { updateRunId: _updateRunId, ...notice } = payload;
+            frames.shutdownWithoutUpdate = frameBaseFor(notice);
+          }
+          return frames.shutdownWithoutUpdate;
+        }
+        if (event === "question.requested") {
+          // SAFETY: Only Gateway question producers publish question.requested, using a QuestionRecord.
+          const question = payload as QuestionRecord;
+          if (opts?.questionRequesterSessionKey && supportsQuestionRequester(c.connect.caps)) {
+            return (requesterQuestionFrame ??= frameBaseFor(
+              questionForClient(question, c.connect.caps, opts.questionRequesterSessionKey(c)),
+            ));
+          }
+          if (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
+            return (frames.inlineQuestion ??= frameBaseFor(questionForClient(question)));
+          }
         }
         return toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)
           ? (frames.toolNarration ??= frameBaseFor(toolNarrationPayload()))
@@ -665,29 +714,7 @@ export function createGatewayBroadcaster(params: {
       }
       state.lastEventSeq = nextSeq;
       delivery.recordReceipt(state, sessionKeys, live, publication);
-      state.inFlight += 1;
-      let finished = false;
-      const sent = (err?: Error) => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        state.inFlight -= 1;
-        // Settle each queued write callback, but retire this delivery generation only once.
-        if (state.retired) {
-          return;
-        }
-        if (err) {
-          deliveryLost(c);
-          delivery.retireDelivery(state);
-          log.error(`broadcast send failed conn=${c.connId}: ${formatErrorMessage(err)}`, {
-            event,
-          });
-          state.socket.terminate();
-        } else {
-          delivery.drain(state);
-        }
-      };
+      const sent = beginFrameWrite(c, state, event);
       try {
         // Publish the baseline before send can reenter; failures retire this transport.
         delivered?.(c);

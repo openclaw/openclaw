@@ -105,7 +105,7 @@ it.each(["lookup", "hook", "allowed"] as const)(
         model: "gpt-primary",
         trigger: "budget",
         abortSignal: controller.signal,
-        config: { agents: { defaults: { compaction: { model: "openai/gpt-primary" } } } },
+        config: {},
       }),
     );
     expect(getApiKeyForModelMock).toHaveBeenCalled();
@@ -197,16 +197,14 @@ it.each(["direct", "queued"] as const)(
     vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
     const params = {
       ...baseParams,
-      provider: "openai",
-      model: "gpt-primary",
+      provider: "summary",
+      model: "compact-model",
       trigger: "budget" as const,
       forcePreflight: true,
-      preflightRequired: true,
       config: {
         agents: {
           defaults: {
-            model: { primary: "openai/gpt-primary", fallbacks: ["openai/gpt-fallback"] },
-            compaction: { model: "summary/compact-model" },
+            model: { primary: "summary/compact-model", fallbacks: ["openai/gpt-fallback"] },
           },
         },
       },
@@ -292,9 +290,6 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
       authProfileIdSource: sessionPin ? "user" : undefined,
       runtimeAuthPlan,
       trigger: "budget",
-      forcePreflight: true,
-      preflightRequired: true,
-      preflightCompactionTrigger: "transcript_bytes",
       config: {
         agents: {
           defaults: {

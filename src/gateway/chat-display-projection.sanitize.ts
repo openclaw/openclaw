@@ -522,8 +522,16 @@ export function sanitizeChatHistoryMessage(
       typeof modelChange?.from === "string" && typeof modelChange.to === "string"
         ? { from: modelChange.from, to: modelChange.to }
         : undefined;
+    const projectName =
+      entry.role === "custom" && entry.customType === "openclaw.project-move"
+        ? readRecord(entry.details)?.projectName
+        : undefined;
     const projectedDetails =
-      conflictDetails ?? toolResultDetails?.details ?? runFailureDetails ?? modelChangeDetails;
+      conflictDetails ??
+      toolResultDetails?.details ??
+      runFailureDetails ??
+      modelChangeDetails ??
+      (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;
     } else {

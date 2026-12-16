@@ -91,10 +91,12 @@ vi.mock("../runtime/session-meta.js", () => ({
   upsertAcpSessionMetaForControl: mockAcpSessionMetaUpsert,
 }));
 
-vi.mock("../runtime/registry.js", () => ({
+vi.mock("../runtime/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime/registry.js")>()),
   getAcpRuntimeBackend: (backendId?: string) => hoistedMocks.getAcpRuntimeBackendMock(backendId),
   requireAcpRuntimeBackend: (backendId?: string) =>
     hoistedMocks.requireAcpRuntimeBackendMock(backendId),
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 
 export const hoisted = hoistedMocks;

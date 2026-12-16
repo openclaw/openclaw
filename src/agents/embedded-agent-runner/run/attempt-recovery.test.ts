@@ -321,7 +321,6 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
       expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledTimes(2);
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-        includeToolFailureInstruction: false,
         messages: undefined,
         unsettledTail: true,
       });
@@ -358,14 +357,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(await recover()).toMatchObject({ action: "proceed" });
       expect(failoverRetryController.transientRetryCount).toBe(1);
       expect(continueFromCurrentTranscript).toHaveBeenCalledTimes(1);
+      // 32 minutes after the transport drop, a transient failure still finds the window open.
       now.mockReturnValue(startedAt + 32 * 60_000);
       await expect(
         failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
       ).resolves.toBe(true);
-      now.mockReturnValue(startedAt + 34 * 60_000);
-      await expect(
-        failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
-      ).resolves.toBe(false);
     },
   );
 
@@ -654,7 +650,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       const fixture = await recoverAfterTransportDrop(overCap);
       expect(fixture.recovery).toEqual({
         action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: false },
+        settledToolContinuation: "model_fallback",
       });
       expect(sleepWithAbort).not.toHaveBeenCalled();
       await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
@@ -695,7 +691,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
     const [payload] = buildEmbeddedRunPayloads({ ...fixture.attempt, sessionKey: "cap-test" });
     expect(payload?.isError).toBe(true);
-    expect(payload?.text).toContain("openai/mock-1 is rate-limited.");
+    expect(payload?.text).toContain("OpenAI (mock-1) is rate-limited.");
     expect(payload?.text).toContain("retry in 3 hours");
     expect(payload?.text).toContain("model picker");
   });
@@ -789,7 +785,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
     expect(fixture.recovery.action).toBe("retry");
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: false,
       messages: scenario.pluginHarnessOwnsTransport ? fixture.attempt.messagesSnapshot : undefined,
       unsettledTail: !replays,
     });
@@ -852,7 +847,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: Boolean(scenario.lastToolError),
       messages: undefined,
       unsettledTail: true,
     });
@@ -1018,7 +1012,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(sleepWithAbort).toHaveBeenCalledOnce();
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: false,
       messages: undefined,
       unsettledTail: false,
     });

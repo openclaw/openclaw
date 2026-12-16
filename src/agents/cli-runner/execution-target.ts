@@ -36,6 +36,7 @@ export function attachCliReplyBackend(
     runId: params.runId,
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     terminalReplyExpectation: resolveReplyExpectation(params),
+    supportsUserReplyPromotion: true,
     // Admission compares these against the arriving message: a handle that
     // omits them rejects message-tool-only and gateway task-suggestion turns,
     // which then wait for the turn to end instead of joining it.

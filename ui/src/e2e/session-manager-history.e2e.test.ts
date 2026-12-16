@@ -58,23 +58,21 @@ suite.define(() =>
       await page.goto(`${suite.server.baseUrl}sessions`);
       const row = (label: string) =>
         page
-          .locator(".session-data-row")
+          .locator(".session-row")
           .filter({ has: page.getByRole("link", { name: label, exact: true }) });
       const mainRow = row(main.label);
       const researchRow = row(research.label);
       await mainRow.waitFor({ state: "visible", timeout: 10_000 });
       await researchRow.waitFor({ state: "visible", timeout: 10_000 });
 
-      await ui.button(page, "Filters").click();
-      const filters = page.locator(".sessions-filter-popover:popover-open");
-      const rosterFilter = filters.getByRole("searchbox");
+      const rosterFilter = page.getByRole("searchbox", { name: "Search sessions…" });
       await rosterFilter.fill("Research");
       await gateway.waitForRequest("sessions.list", { match: { search: "Research" } });
       await expect
         .poll(() =>
-          page.locator(".session-data-row").evaluateAll((rows) =>
+          page.locator(".session-row").evaluateAll((rows) =>
             rows.map((element) => ({
-              label: element.querySelector(".session-key-cell__primary .session-link")?.textContent,
+              label: element.querySelector(".session-row__title")?.textContent,
               visible: element.checkVisibility({ visibilityProperty: true }),
             })),
           ),

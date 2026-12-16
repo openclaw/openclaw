@@ -198,6 +198,7 @@ export function writePlacementEnvironmentFixture(
               state: environment.state,
               owner_epoch: environment.ownerEpoch,
               attached_session_ids_json: JSON.stringify(environment.attachedSessionIds),
+              destroy_requested_at_ms: values.destroy_requested_at_ms,
               ...(environment.providerId !== undefined
                 ? { provider_id: environment.providerId }
                 : {}),

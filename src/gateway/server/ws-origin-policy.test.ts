@@ -5,7 +5,11 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setDisplayName } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { captureGatewayAuthPolicy, isGatewayAuthGrantCurrent } from "../auth-policy.js";
+import {
+  captureGatewayAuthPolicy,
+  captureGatewayCredentialAuthPolicy,
+  isGatewayAuthGrantCurrent,
+} from "../auth-policy.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
@@ -50,6 +54,9 @@ describe("committed browser origin policy", () => {
       browserOrigin: { origin: ingress.publicOrigin, remoteControlUiIngress: ingress },
     });
     expect(isGatewayAuthGrantCurrent(policy, config)).toBe(true);
+    expect(() => captureGatewayCredentialAuthPolicy(policy)).toThrow(
+      "Contextual ingress cannot issue a durable device credential",
+    );
     current = false;
     expect(isGatewayAuthGrantCurrent(policy, config)).toBe(false);
   });

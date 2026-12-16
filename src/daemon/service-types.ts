@@ -483,6 +483,7 @@ export type GatewayServiceState = {
 
 export type GatewayServiceStartRepairIssue = {
   message: string;
+  missingEntrypoint?: string;
 };
 
 export type GatewayServiceStartResult =

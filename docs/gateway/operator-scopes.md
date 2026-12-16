@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
@@ -488,10 +487,13 @@ Set `sessions.invitedTools` to replace the participant tool defaults, or
 Configuring both fields is an error, even if either
 list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
-`sessions_yield`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
+`sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
-`progress_card`. `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps
-the defaults.
+`progress_card`. A participant who already has automation access can also find and
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
+`invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
 
@@ -638,10 +640,11 @@ described under [Method scope is only the first gate](#method-scope-is-only-the-
 omitting the field keeps that behavior unchanged, and callers with
 `operator.write` already reach every project. A granted project appears in
 `projects.list` and can be opened with `sessions.create`, native background
-spawns, and inherited child checkouts. When the grant is the only reason a
+spawns, inherited child checkouts, and [conversation moves](/tools/session-project). When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
-worktree, even if the request asks for the current checkout. Grants do not
-extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
+worktree, even if the request asks for the current checkout. A `projectGitUrl`
+that names a granted project opens it like its `projectId`. Grants do not extend
+folder browsing, `cwd`, cloning by URL, or `projects.searchRemote`.
 A grant admits local checkouts and projects whose origin is not on GitHub as
 before. For a private GitHub repository, the grant admits only people whose own
 GitHub account can read it: the person needs a verified GitHub account on their
@@ -713,8 +716,17 @@ role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
 Approving a profile's first membership does the same when the newly enforced role
 reduces its access, even if the saved role name is unchanged.
-An individual request already admitted may finish. Automations and other fresh
-starts recheck their saved source before running. Owner-device authority is unchanged.
+An individual request already admitted may finish, including a pending history
+or file read. An open history stream can receive later canonical messages, and a
+previously issued connection-bound file ticket may start a later HTTP read within
+its resource, ingress, visibility, and expiry limits. A session membership change
+stops selected work only in the original agent, physical session store, and session
+incarnation; the same person may keep working in another conversation. General
+config reloads and role-policy edits apply to the next request. An admitted request
+may issue an assistant-media ticket after credential rotation, or replace a newer
+Gateway authentication credential using the current config revision. Fresh requests
+must authenticate again and satisfy their method scopes. Automations and other fresh starts
+recheck their saved source before running. Owner-device authority is unchanged.
 
 Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
 `admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
@@ -995,8 +1007,8 @@ file tools, an unavailable sandbox backend or failed provisioning is an error,
 not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
 configured host targets do not bypass that exec-tool policy. Direct messages and
 side questions keep the session's requirement when their sandbox mode is
-classified under a per-sender key, the chat bash command (`!`, `/bash`) is
-refused, and automation scripts of a child of a required session do not run.
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
 This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
@@ -1165,8 +1177,11 @@ dispatch so authorization failures have one standard structured response:
   `operator.admin`.
   For non-admin callers, the handler limits `cwd` to configured agent
   workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
-  `projectGitUrl` (clone or reuse a repository by URL with the Gateway's GitHub
-  identity) requires `operator.write`.
+  Cloning or reusing a repository by `projectGitUrl` with the Gateway's GitHub
+  identity requires `operator.write`. Without it, a `projectGitUrl` that names a
+  registered project the caller can open continues as that `projectId`; any
+  other URL is refused with the same error, whether or not it is registered, and
+  nothing is cloned or fetched.
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry
@@ -1240,7 +1255,7 @@ Project RPCs use these scopes:
 | `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
 | `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
 | `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
-| `projects.searchRemote`                | `operator.read`.                                                                                                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
 
 `repositoryIdentity` describes only an already discoverable project, not a clone
 URL or permission to read private repository content. Origins outside the
@@ -1346,6 +1361,10 @@ has `operator.admin`: a non-admin caller sees only its own pairing entries, and
 can approve, reject, rotate, revoke, or remove only its own device entry. This
 holds on every transport: a device token used as the bearer on a Gateway HTTP
 plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
+The `/pair pending` and `/pair approve` commands use these same manual-pairing
+rules and lifecycle. A verified channel command owner can still approve a node;
+that channel authority grants only the `operator.pairing` ceiling for operator
+scopes.
 
 ## Node pairing approvals
 

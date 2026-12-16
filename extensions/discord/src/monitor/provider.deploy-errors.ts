@@ -189,11 +189,13 @@ export function formatDiscordDeployErrorDetails(err: unknown): string {
     deployRequestBody: requestBody,
   } = err as DiscordDeployErrorLike;
   const details: string[] = [];
-  if (typeof status === "number") {
-    details.push(`status=${status}`);
-  }
-  if (typeof discordCode === "number" || typeof discordCode === "string") {
-    details.push(`code=${discordCode}`);
+  if (!(err instanceof DiscordError && err.isInvalidFormBody)) {
+    if (typeof status === "number") {
+      details.push(`status=${status}`);
+    }
+    if (typeof discordCode === "number" || typeof discordCode === "string") {
+      details.push(`code=${discordCode}`);
+    }
   }
   if (rawBody !== undefined && !isRedundantDiscordDeployBody(rawBody)) {
     const bodyText = stringifyDiscordDeployField(rawBody, 3);

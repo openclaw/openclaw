@@ -119,6 +119,11 @@ export function classifyProviderRuntimeFailureKind(
   const failoverReason =
     failoverClassification?.kind === "reason" ? failoverClassification.reason : undefined;
   switch (failoverReason) {
+    case "format":
+      if (normalizedSignal.code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
+        return "schema" as const;
+      }
+      break;
     case "tls_certificate":
     case "rate_limit":
     case "model_not_found":

@@ -55,12 +55,12 @@ import {
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
   resolveFollowupReplyExpectation,
@@ -132,7 +132,10 @@ export async function resolveFollowupDeliveryDecision(params: {
         turn.queued.queuedFollowupReplyDisposition?.kind === "deliver",
       ));
   const deliveryContext = resolveFollowupPayloadContext(turn);
-  const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
+  const preparePayloads = createFollowupPayloadPreparer({
+    ...deliveryContext,
+    hasRepliedRef: opts?.hasRepliedRef,
+  });
   if (execution.outcome.kind === "aborted") {
     // The one recovery run for a stalled turn stalled too: the notice is the last resort.
     // Like the dispatch-owned notice it replaces, it bypasses message-tool-only suppression.
@@ -557,12 +560,8 @@ export async function deliverFollowupDecision(params: {
     }
   };
   let deliveredCrossChannelOrigin = false;
-  const provider = resolveOriginMessageProvider({
-    provider: turn.queued.run.messageProvider,
-  });
-  const origin = resolveOriginMessageProvider({ originatingChannel });
-  const sameChannelOrigin = Boolean(origin && origin === provider);
-  const crossChannelOrigin = Boolean(origin && provider && origin !== provider);
+  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
+    resolveFollowupReplyOrigin(turn.queued);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
   // Queued sends follow the chat by key; a deleted chat drops them.
   const sessionGeneration: ChatRef | undefined =
@@ -642,7 +641,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId,
+        currentMessageId: transportCurrentMessageId,
         implicitReply: answerReply,
         cfg: turn.config,
         mirror:

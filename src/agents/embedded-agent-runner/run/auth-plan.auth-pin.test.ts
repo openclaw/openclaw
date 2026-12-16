@@ -12,7 +12,7 @@ import {
 import { clearRuntimeAuthProfileStoreSnapshot, type OAuthCredential } from "../../auth-profiles.js";
 import { clearAuthProfileMigrationDiagnostics } from "../../auth-profiles/legacy-source-diagnostic.js";
 import { writePersistedAuthProfileStoreRaw } from "../../auth-profiles/sqlite.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarness, AgentHarnessImplementation } from "../../harness/types.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import * as modelRuntime from "../model.js";
 import { prepareEmbeddedRunAuthPlan } from "./auth-plan.js";
@@ -71,7 +71,7 @@ async function prepare(
   resolveModel: (cfg?: OpenClawConfig) => Model = () => initialModel,
 ) {
   let model = initialModel;
-  let harness = openClawHarness;
+  let harness: AgentHarnessImplementation = openClawHarness;
   // Mock discovery only; store loading and auth preparation retain their real owners.
   vi.spyOn(modelRuntime, "resolveModelAsync").mockImplementation(
     async (provider, id, _dir, cfg) => ({

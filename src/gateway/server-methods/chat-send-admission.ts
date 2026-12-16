@@ -18,6 +18,7 @@ import {
   clearAgentRunContext,
   resolveProjectedAgentRunProgressState,
 } from "../../infra/agent-run-registry.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
   isProgressCardRefreshInputProvenance,
   progressCardRefreshRunProjection,
@@ -209,6 +210,7 @@ export async function admitChatSend(
   let assertAcceptedInputAuthority: (() => void) | undefined;
   const sessionTarget = captureSessionTarget({
     storeScope: storePath,
+    physicalStorePath: session.sessionTarget.readSource?.path,
     sessionKey,
     aliases: [rawSessionKey, session.sessionTarget.storeKey],
     agentId,
@@ -653,6 +655,9 @@ export async function admitChatSend(
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
       admittedSessionSettings,
+      senderTimeZone: params.sessionMutationAuthorization?.hasInvitedSessionWriter
+        ? (resolveReportedTimeZone(request.clientInfo?.timeZone) ?? null)
+        : undefined,
       admittedSessionId,
       expectedActiveReplyOperation: replyTargets?.expectedActiveReplyOperation,
       sourceRef,

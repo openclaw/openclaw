@@ -359,8 +359,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(JSON.stringify([panel.id, tab.id]))}`,
           contentId,
           label: tab.label,
-          labelTooltip: tab.label,
-          title: tab.title,
+          title: tab.title || tab.label,
           hostedTab: tab,
           statusLabel: tab.statusLabel,
           badge: tab.badge,
@@ -396,7 +395,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(panel.id)}`,
           contentId,
           label: tab.label,
-          labelTooltip: activatesExpansion
+          title: activatesExpansion
             ? t(
                 props.layout.expanded &&
                   props.layout.expandedSide &&

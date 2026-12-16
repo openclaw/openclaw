@@ -8,10 +8,12 @@ import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
 import {
   coercePersistedAuthProfileStore,
-  loadPersistedAuthProfileStore,
-  loadPersistedSharedAuthProfileStore,
+  mergePersistedAuthProfileState,
 } from "../agents/auth-profiles/persisted.js";
-import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
+import {
+  readPersistedAuthProfileRows,
+  resolveAuthProfileDatabasePath,
+} from "../agents/auth-profiles/sqlite.js";
 import { saveAuthProfileStoreIfPersistenceSnapshotMatches } from "../agents/auth-profiles/store-runtime.js";
 import {
   captureAuthProfileStorePersistenceSnapshot,
@@ -19,8 +21,17 @@ import {
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
-import { coerceSecretRef, type SecretProviderConfig } from "../config/types.secrets.js";
+import {
+  collectEnvSecretRefIds,
+  copyConfigResolutionFactsThroughRewrite,
+} from "../config/resolution-facts.js";
+import {
+  coerceSecretRef,
+  resolveSecretInputRef,
+  type SecretProviderConfig,
+} from "../config/types.secrets.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import {
   findPluginConfigEntry,
   hasPluginConfigId,
@@ -39,6 +50,7 @@ import {
   resolveValidatedPlanTarget,
 } from "./plan.js";
 import { listKnownSecretEnvVarNames } from "./provider-env-vars.js";
+import { resolveSecretProviderIntegrationConfig } from "./provider-integrations.js";
 import { resolveSecretRefValue } from "./resolve.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 import { assertExpectedResolvedSecretValue } from "./secret-value.js";
@@ -51,16 +63,12 @@ type FileSnapshot = {
   mode: number;
 };
 
-type AuthStoreSnapshot = {
-  target: AuthProfileStoreTarget;
+type AuthStoreSnapshot = Pick<ProjectedAuthStore, "target" | "store"> & {
   persistence: ReturnType<typeof captureAuthProfileStorePersistenceSnapshot>;
   owned?: ReturnType<typeof captureAuthProfileStorePersistenceSnapshot>;
 };
 
-type ProjectedAuthStore = {
-  target: AuthProfileStoreTarget;
-  store: Record<string, unknown>;
-};
+type ProjectedAuthStore = ReturnType<typeof loadProjectedAuthStore>;
 
 type ResolvedPlanTargetEntry = {
   target: SecretsPlanTarget;
@@ -291,20 +299,13 @@ async function projectPlanState(params: {
   if (options.scrubAuthProfilesForProviderTargets && providerTargets.size > 0) {
     for (const target of listAuthProfileStoreTargets(nextConfig, stateDir, params.env)) {
       const authStorePath = target.path;
-      const existing = authStores.get(authStorePath)?.store;
+      const existing = authStores.get(authStorePath);
       if (!existing && !fs.existsSync(authStorePath)) {
         continue;
       }
-      const parsed =
-        existing ??
-        (target.kind === "shared"
-          ? loadPersistedSharedAuthProfileStore(target.env)
-          : loadPersistedAuthProfileStore(target.agentDir));
-      if (!parsed || !isRecord(parsed.profiles)) {
-        continue;
-      }
+      const projected = existing ?? loadProjectedAuthStore(target);
       let mutated = false;
-      for (const profile of iterateAuthProfileCredentials(parsed.profiles)) {
+      for (const profile of iterateAuthProfileCredentials(projected.store.profiles)) {
         const provider = normalizeProviderId(profile.provider);
         if (!providerTargets.has(provider)) {
           continue;
@@ -335,7 +336,7 @@ async function projectPlanState(params: {
         }
       }
       if (mutated) {
-        authStores.set(authStorePath, { store: parsed, target });
+        authStores.set(authStorePath, { ...projected, target });
         changedFiles.add(authStorePath);
       }
     }
@@ -343,7 +344,62 @@ async function projectPlanState(params: {
 
   const envRawByPath = new Map<string, string>();
   if (options.scrubEnv && scrubbedValues.size > 0) {
+    copyConfigResolutionFactsThroughRewrite(snapshot.config, nextConfig);
+    const retainedEnvKeys = collectEnvSecretRefIds(nextConfig);
+    const effectiveAuthStoreTargets = [
+      ...listAuthProfileStoreTargets(nextConfig, stateDir, params.env).filter(
+        (target) => !authStores.has(target.path),
+      ),
+      ...Array.from(authStores.values(), ({ target }) => target),
+    ];
+    for (const target of effectiveAuthStoreTargets) {
+      const projected = authStores.get(target.path);
+      if (!projected && !fs.existsSync(target.path)) {
+        continue;
+      }
+      const { store } = projected ?? loadProjectedAuthStore(target);
+      for (const profile of iterateAuthProfileCredentials(store.profiles)) {
+        if (profile.kind === "oauth") {
+          continue;
+        }
+        const { ref } = resolveSecretInputRef({
+          value: profile.value,
+          refValue: profile.refValue,
+          defaults: nextConfig.secrets?.defaults,
+        });
+        if (ref?.source === "env") {
+          retainedEnvKeys.add(ref.id);
+        }
+      }
+    }
+    let manifestRegistry: ReturnType<typeof loadPluginManifestRegistryCore> | undefined;
+    for (const [providerAlias, provider] of Object.entries(nextConfig.secrets?.providers ?? {})) {
+      if (provider.source !== "exec") {
+        continue;
+      }
+      const resolved =
+        "pluginIntegration" in provider
+          ? resolveSecretProviderIntegrationConfig({
+              manifestRegistry: (manifestRegistry ??= loadPluginManifestRegistryCore({
+                config: nextConfig,
+                env: params.env,
+              })),
+              providerAlias,
+              providerConfig: provider,
+              config: nextConfig,
+              env: params.env,
+            })
+          : { ok: true as const, providerConfig: provider };
+      if (resolved.ok) {
+        for (const key of resolved.providerConfig.passEnv ?? []) {
+          retainedEnvKeys.add(key);
+        }
+      }
+    }
     const knownSecretEnvVars = new Set(listKnownSecretEnvVarNames());
+    for (const key of retainedEnvKeys) {
+      knownSecretEnvVars.delete(key);
+    }
     for (const envPath of listSecretsDotEnvPaths({ configPath, stateDir })) {
       if (!fs.existsSync(envPath)) {
         continue;
@@ -439,6 +495,20 @@ async function projectPlanState(params: {
   };
 }
 
+function loadProjectedAuthStore(target: AuthProfileStoreTarget) {
+  const rows =
+    target.kind === "shared"
+      ? readPersistedAuthProfileRows(undefined, target.env)
+      : readPersistedAuthProfileRows(target.agentDir);
+  const credentialsRaw = rows.store.status === "readable" ? rows.store.raw : null;
+  const stateRaw = rows.state.status === "readable" ? rows.state.raw : null;
+  const store = mergePersistedAuthProfileState(credentialsRaw, () => stateRaw) ?? {
+    version: AUTH_STORE_VERSION,
+    profiles: {},
+  };
+  return { target, credentialsRaw, stateRaw, store };
+}
+
 function resolveAuthStoreForTarget(params: {
   target: SecretsPlanTarget;
   nextConfig: OpenClawConfig;
@@ -462,16 +532,9 @@ function resolveAuthStoreForTarget(params: {
     path: resolveAuthProfileDatabasePath(agentDir),
   };
   const authStorePath = authStoreTarget.path;
-  const existing = params.authStores.get(authStorePath)?.store;
-  const loaded = existing ?? loadPersistedAuthProfileStore(authStoreTarget.agentDir);
-  const next: Record<string, unknown> = isRecord(loaded) ? loaded : {};
-  const profiles = isRecord(next.profiles) ? next.profiles : {};
-  if (typeof next.version !== "number" || !Number.isFinite(next.version)) {
-    next.version = AUTH_STORE_VERSION;
-  }
-  const store = { ...next, profiles };
-  params.authStores.set(authStorePath, { store, target: authStoreTarget });
-  return { path: authStorePath, store };
+  const projected = params.authStores.get(authStorePath) ?? loadProjectedAuthStore(authStoreTarget);
+  params.authStores.set(authStorePath, projected);
+  return { path: authStorePath, store: projected.store };
 }
 
 function ensureAuthProfileContainer(params: {
@@ -613,7 +676,7 @@ export async function runSecretsApply(params: {
 
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
-  const authStoreSnapshots = new Map<string, AuthStoreSnapshot>();
+  const authStoreSnapshots: AuthStoreSnapshot[] = [];
   const capture = (pathname: string) => {
     if (!snapshots.has(pathname)) {
       snapshots.set(pathname, captureFileSnapshot(pathname));
@@ -623,14 +686,20 @@ export async function runSecretsApply(params: {
   for (const pathname of projected.envRawByPath.keys()) {
     capture(pathname);
   }
-  for (const [pathname, { target }] of projected.authStores) {
-    authStoreSnapshots.set(pathname, {
-      target,
-      persistence: captureAuthProfileStorePersistenceSnapshot(
-        target.kind === "agent" ? target.agentDir : undefined,
-        { env: target.kind === "shared" ? target.env : projected.authStoreEnv },
-      ),
-    });
+  for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
+    const persistence = captureAuthProfileStorePersistenceSnapshot(
+      target.kind === "agent" ? target.agentDir : undefined,
+      { env: target.kind === "shared" ? target.env : projected.authStoreEnv },
+    );
+    if (
+      !isDeepStrictEqual(credentialsRaw, persistence.credentialsRaw) ||
+      !isDeepStrictEqual(stateRaw, persistence.stateRaw)
+    ) {
+      throw new Error(
+        "Saved account data changed while OpenClaw checked the plan. Run the same command again.",
+      );
+    }
+    authStoreSnapshots.push({ target, store, persistence });
   }
 
   try {
@@ -644,13 +713,10 @@ export async function runSecretsApply(params: {
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
-    for (const [pathname, { store: value, target }] of projected.authStores) {
-      const store = coercePersistedAuthProfileStore(value);
+    for (const snapshot of authStoreSnapshots) {
+      const { target } = snapshot;
+      const store = coercePersistedAuthProfileStore(snapshot.store);
       if (store) {
-        const snapshot = authStoreSnapshots.get(pathname);
-        if (!snapshot) {
-          throw new Error(`missing captured auth profile store for ${pathname}`);
-        }
         const committed = saveAuthProfileStoreIfPersistenceSnapshotMatches({
           store,
           snapshot: snapshot.persistence,
@@ -661,7 +727,7 @@ export async function runSecretsApply(params: {
         // ownership first so a publication failure can still roll them back.
         snapshot.owned = committed.owned;
         if (!committed.publishRuntimeSnapshots()) {
-          throw new Error(`auth profile runtime publication failed for ${pathname}`);
+          throw new Error(`auth profile runtime publication failed for ${target.path}`);
         }
       }
     }
@@ -675,7 +741,7 @@ export async function runSecretsApply(params: {
         // Best effort only; preserve original error.
       }
     }
-    for (const snapshot of authStoreSnapshots.values()) {
+    for (const snapshot of authStoreSnapshots) {
       if (!snapshot.owned) {
         continue;
       }

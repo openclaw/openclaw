@@ -6,14 +6,19 @@ const CRON_STORE_OWNER_MISMATCH =
  * "recreate from a chat that still has access" misreads a cross-agent owner/store mismatch,
  * because the run is refused before any chat can repair it.
  */
-export function buildCronRunAdmissionError(cause: string): string {
+export function buildCronRunAdmissionError(
+  cause: string,
+  options: { recreateHint?: boolean } = {},
+): string {
   const detail = cause.trim();
   const introduction = `This automation's access could not be admitted (${detail}), so the run did not start.`;
   const mismatch = CRON_STORE_OWNER_MISMATCH.exec(detail);
   const storeAgentId = mismatch?.[1]?.trim();
   const requestedAgentId = mismatch?.[2]?.trim();
   if (!storeAgentId || !requestedAgentId || storeAgentId === requestedAgentId) {
-    return `${introduction} Recreate the automation from a chat that still has access.`;
+    return options.recreateHint === false
+      ? introduction
+      : `${introduction} Recreate the automation from a chat that still has access.`;
   }
   return (
     `${introduction} It runs as agent ${storeAgentId}, but its recorded owner session belongs ` +

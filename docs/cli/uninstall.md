@@ -50,6 +50,10 @@ Uninstall reports each requested scope and exits nonzero if any requested cleanu
   refuses and asks you to stop it first.
 - `--state` preserves configured workspace directories unless `--workspace` is
   also selected.
+- `--state` has no separate cleanup target for update recovery captures. In the
+  default layout they stay in `<stateDir>.update-captures/`, beside the selected
+  state directory. See
+  [Secrets on disk](/gateway/security/secrets-and-storage#secrets-on-disk).
 - Before deleting completion caches, `--state` removes their literal source
   registrations from supported shell profiles, including both Bash startup
   files and both Windows PowerShell profile directories. It preserves other

@@ -21,10 +21,12 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { readSessionRowEntry as readStoredSessionRowEntry } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
+import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 
 /** Inodes can be reused after deletion; aliases share only the same file generation. */
 function findStoreGeneration(
@@ -132,6 +134,8 @@ export function createSessionRowMembershipReadAccess(params: {
   prepareRowFacts: () => Promise<void>;
 }) {
   const { membership } = params;
+  const hasMembership = (storePath: string, key: string, identity: string) =>
+    readSessionMemberProfile(identity, membership.membership(storePath, key)).present;
   const needsMembershipPreparation = () =>
     params.isActive() &&
     (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
@@ -144,24 +148,29 @@ export function createSessionRowMembershipReadAccess(params: {
       await params.runInOwner(() => membership.prepare());
     }
   }
-  const sharingTarget = (query: records.Lookup) => {
+  const sharingTarget = (
+    query: records.Lookup,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null => {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
       return null;
     }
-    const row = params.lookup(query);
-    const entry = row?.sharingEntry;
-    return row && entry
+    return toSharingTarget(params.lookup(query));
+  };
+  const toSharingTarget = (
+    row: records.Row | undefined,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null =>
+    row?.sharingEntry
       ? {
           agentId: row.agentId,
           generation: row.generation,
           canonicalKey: row.key,
-          entry,
+          entry: row.sharingEntry,
           storeKey: row.key,
           storeKeys: [row.key],
           storePath: row.storeTarget.storePath,
+          hasMembership,
         }
       : null;
-  };
   return {
     onMembershipChange: membership.onMembershipChange,
     readMembership(query: records.Lookup) {
@@ -219,39 +228,21 @@ export function createSessionRowMembershipReadAccess(params: {
       if (params.topologyDirty()) {
         return { status: "pending" as const };
       }
-      const target = sharingTarget(query);
+      const row = params.lookup(query);
+      const target = toSharingTarget(row);
       if (!target) {
         return { status: "missing" as const };
       }
-      if (
-        params.lookup(query)?.unresolvedDatabaseFacts === "category" ||
+      return row?.unresolvedDatabaseFacts === "category" ||
         !membership.ready(target.storePath, target.storeKey)
-      ) {
-        return { status: "pending" as const };
-      }
-      return { status: "ready" as const, target };
+        ? { status: "pending" as const }
+        : { status: "ready" as const, target };
     },
-    memberAccess: membership.access,
-    hasMembership: (storePath: string, key: string, identity: string) =>
-      membership.membership(storePath, key)?.includes(identity) ?? false,
-    needsExactMembershipPreparation(
-      this: void,
-      queries: (config: OpenClawConfig) => readonly records.Lookup[],
-    ) {
-      if (params.topologyDirty()) {
-        return true;
-      }
-      if (!membership.needsPreparation) {
-        return false;
-      }
-      return queries(params.owner().state.cfg).some((query) => {
-        if (isIncognitoSessionKey(query.key)) {
-          return false;
-        }
-        const row = params.lookup(query);
-        return row !== undefined && !membership.ready(row.storeTarget.storePath, row.key);
-      });
-    },
+    memberAccess: (storePath: string, key: string, identity: string) =>
+      readSessionMemberProfile(identity, membership.membership(storePath, key), (id) =>
+        membership.access(storePath, key, id),
+      ).access,
+    hasMembership,
   };
 }
 

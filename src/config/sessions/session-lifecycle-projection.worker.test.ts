@@ -587,7 +587,7 @@ for (const identityKind of [
       });
       await expect(operation).rejects.toBeInstanceOf(SqliteSessionMutationConflictError);
       await expect(operation).rejects.toThrow(
-        "SQLite session state changed while preparing session maintenance",
+        "Session state changed while preparing session maintenance",
       );
       expect([f.read(), f.read(f.siblingKey), f.read(f.createdKey)]).toEqual(before);
     } finally {

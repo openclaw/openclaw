@@ -8,23 +8,12 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getOrCreateClientManager } from "./client-manager-registry.js";
+import { resolveTwitchGroupAccess } from "./config.js";
 import { twitchRoleIdentity, twitchUserIdentity } from "./ingress-identity.js";
 import { getTwitchRuntime } from "./runtime.js";
 import { sendMessageTwitchInternal } from "./send.js";
 import { createTwitchIngress } from "./twitch-ingress.js";
 import type { TwitchAccountConfig, TwitchChatMessage } from "./types.js";
-
-type TwitchPolicyKind = "open" | "allowFrom" | "role";
-
-function resolveTwitchPolicyKind(account: TwitchAccountConfig): TwitchPolicyKind {
-  if (account.allowFrom !== undefined) {
-    return "allowFrom";
-  }
-  if (account.allowedRoles && account.allowedRoles.length > 0) {
-    return "role";
-  }
-  return "open";
-}
 
 function twitchSubject(message: TwitchChatMessage): ChannelIngressIdentitySubjectInput {
   return {
@@ -99,12 +88,12 @@ export async function monitorTwitchProvider(options: {
       }
 
       const checkAccess = (contextBinding?: ChannelIngressContextBinding) => {
-        const policyKind = resolveTwitchPolicyKind(account);
+        const { usesRoles, allowFrom } = resolveTwitchGroupAccess(account);
         return core.channel.inbound.ingress
           .createResolver({
             channelId: "twitch",
             accountId,
-            identity: policyKind === "role" ? twitchRoleIdentity : twitchUserIdentity,
+            identity: usesRoles ? twitchRoleIdentity : twitchUserIdentity,
           })
           .message({
             subject: twitchSubject(message),
@@ -119,7 +108,7 @@ export async function monitorTwitchProvider(options: {
               wasMentioned: mentionsBot(message.message, account.username),
             },
             dmPolicy: "open",
-            groupPolicy: policyKind === "open" ? "open" : "allowlist",
+            groupPolicy: allowFrom === undefined ? "open" : "allowlist",
             policy: {
               activation: {
                 requireMention: account.requireMention ?? true,
@@ -128,12 +117,7 @@ export async function monitorTwitchProvider(options: {
               },
             },
             // Canonical wildcard input keeps admission and participant evidence aligned.
-            groupAllowFrom:
-              policyKind === "allowFrom"
-                ? account.allowFrom
-                : policyKind === "role"
-                  ? account.allowedRoles?.map((role) => (role === "all" ? "*" : role))
-                  : undefined,
+            groupAllowFrom: allowFrom,
           });
       };
       const access = await checkAccess();

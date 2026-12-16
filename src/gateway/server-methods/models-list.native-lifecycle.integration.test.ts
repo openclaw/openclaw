@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
@@ -10,6 +11,7 @@ import {
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import * as tmpDirOwner from "../../infra/tmp-openclaw-dir.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
   catalogAgents,
@@ -304,6 +306,26 @@ it.for([false, true])(
           failedProviderCatalog = false;
           await refresh();
           expect((await list()).models).toContainEqual(model("provider-account"));
+          const ref = `${provider}/static-model`;
+          const alias = "renamed";
+          const config = await client.request<{ hash: string }>("config.get", {});
+          await client.request("config.patch", {
+            baseHash: config.hash,
+            raw: JSON.stringify({ agents: { defaults: { models: { [ref]: { alias } } } } }),
+          });
+          await expect
+            .poll(
+              () =>
+                preparedModelCatalog.getPreparedModelCatalogOwnerSnapshot({ agentId: "main" })
+                  ?.config.agents?.defaults?.models?.[ref]?.alias,
+            )
+            .toBe(alias);
+          const renamed = await preparedList();
+          expect(renamed.models).toContainEqual(
+            expect.objectContaining({ id: "static-model", alias }),
+          );
+          expect(renamed.models).toContainEqual(model("provider-account"));
+          expect(renamed.models).toContainEqual(model(nativeModelId));
           const beforeOpaqueReload = requests.length;
           nativeReleased = createDeferred();
           nativeRequested = createDeferred();
@@ -453,4 +475,113 @@ it("models.list discovers credential-free providers at startup and explicitly re
   expect(requests).toBe(2);
   expect((await list()).models).toContainEqual(modelRow(provider, "public-model-2"));
   expect(requests).toBe(2);
+}, 120_000);
+
+it("keeps the warm acpx menu on alias reload but not plugin disablement", async ({ signal }) => {
+  await using state = await createModelsTestState("acpx-alias", {
+    layout: "state-only",
+    env: {
+      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: resolve("extensions"),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    },
+  });
+  const provider = "acp-antigravity";
+  const ref = `${provider}/selected`;
+  const token = "acpx-alias-test";
+  const cfg = modelsTestConfig(state, token, {
+    agents: catalogAgents(state, {
+      modelPolicy: { allow: [`${provider}/*`] },
+    }),
+    plugins: {
+      allow: ["acpx"],
+      slots: { memory: "none" },
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            cwd: state.workspaceDir,
+            stateDir: state.statePath("acpx"),
+            nativeAgents: {
+              opencode: false,
+              qwen: false,
+              pi: false,
+              kilocode: false,
+              copilot: false,
+              "grok-build": false,
+              qoder: false,
+              antigravity: true,
+            },
+            agents: {
+              antigravity: {
+                command: resolveTestNodeExecPath(state.env),
+                args: [
+                  resolve("test/fixtures/acp/owner-agent.mjs"),
+                  state.workspaceDir,
+                  "--model-controls",
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  await state.writeConfig(cfg);
+  await using gateway = await startModelsGateway(state, cfg, token, {
+    hotReloadRecovery: () => {
+      throw new Error("Unexpected Gateway restart");
+    },
+  });
+  await gateway.server.startupSettled;
+  const list = (preparedOnly: boolean) =>
+    gateway.client.request<ModelsListResult>("models.list", {
+      agentId: "main",
+      view: "all",
+      preparedOnly,
+    });
+  const patch = async (value: unknown) => {
+    const { hash } = await gateway.client.request<{ hash: string }>("config.get", {});
+    await gateway.client.request("config.patch", { baseHash: hash, raw: JSON.stringify(value) });
+  };
+  const current = () =>
+    preparedModelCatalog.getPreparedModelCatalogOwnerSnapshot({ agentId: "main" })?.config;
+  await waitForCatalogPublication({
+    signal,
+    read: () => list(false),
+    ready: (r) => r.models.some((row) => row.provider === provider && row.id === "selected"),
+  });
+  expect(current()?.agents?.defaults?.models).toBeUndefined();
+  await patch({ agents: { defaults: { models: { [ref]: { alias: "after" } } } } });
+  await expect.poll(() => current()?.agents?.defaults?.models?.[ref]?.alias).toBe("after");
+  const first = await list(true);
+  expect(first.models).toContainEqual(
+    expect.objectContaining({ provider, id: "selected", alias: "after" }),
+  );
+  expect(first.models).toContainEqual(modelRow(provider, "initial"));
+  await patch({ agents: { defaults: { models: { [ref]: null } } } });
+  await expect
+    .poll(() => {
+      const publishedConfig = current();
+      return (
+        publishedConfig !== undefined &&
+        publishedConfig.agents?.defaults?.models?.[ref] === undefined
+      );
+    })
+    .toBe(true);
+  const cleared = await list(true);
+  expect(cleared.models).toContainEqual(modelRow(provider, "selected"));
+  expect(
+    cleared.models.find((row) => row.provider === provider && row.id === "selected")?.alias,
+  ).toBeUndefined();
+  expect(cleared.models).toContainEqual(modelRow(provider, "initial"));
+  await patch({ logging: { level: "debug" } });
+  await expect.poll(() => current()?.logging?.level).toBe("debug");
+  expect((await list(true)).models).toContainEqual(modelRow(provider, "selected"));
+  await patch({ plugins: { entries: { acpx: { enabled: false } } } });
+  await expect
+    .poll(() => current()?.plugins?.entries?.acpx?.enabled, { timeout: 15_000 })
+    .toBe(false);
+  expect((await list(true)).models).not.toContainEqual(modelRow(provider, "selected"));
 }, 120_000);

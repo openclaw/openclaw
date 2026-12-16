@@ -163,6 +163,7 @@ describe("discoverSkillCandidates", () => {
 
   it.each([
     ["direct root hides nested fixtures", ["", "skills/examples/fixture"], ["direct-root"], 300],
+    ["direct root wins over skills/SKILL.md", ["", "skills"], ["direct-root"], 300],
     [
       "nested roots survive a full cap",
       ["00-valid", "skills/examples/fixture"],

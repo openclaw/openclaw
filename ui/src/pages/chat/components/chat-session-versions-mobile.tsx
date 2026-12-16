@@ -5,12 +5,12 @@ import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { nextRadio } from "../../../components/solid/radio-navigation.ts";
 import { RadioMark } from "../../../components/solid/radio.tsx";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import "./chat-session-versions-mobile.css";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 export type ChatSessionVersionsMobileProps = {
   /** Connection/agent/session identity. Change it when the authoritative branch scope changes. */

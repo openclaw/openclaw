@@ -1,4 +1,4 @@
-import { Show, createMemo } from "solid-js";
+import { Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Popover } from "../../components/solid/popover.tsx";
 import "../../components/tooltip.ts";
@@ -129,7 +129,7 @@ export function DraftWelcomeHint(props: {
   open: boolean;
   setOpen: (open: boolean) => void;
 }) {
-  const hint = createMemo(() => props.page.welcomeHint());
+  const hint = () => props.page.welcomeHint();
   return (
     <Show when={!catalog.isTarget(props.page.data)} fallback={hint()}>
       <Show when={hint() || props.page.submission.visibility === "incognito"}>

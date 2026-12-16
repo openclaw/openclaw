@@ -266,12 +266,14 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   clickDialog(false);
   await cancel;
   const pending = action.run();
-  connection.canWrite = false;
-  clickDialog(true);
-  await vi.advanceTimersByTimeAsync(0);
-  expectError("Connect with write access");
-  expect(deleteCalls()).toHaveLength(0);
-  connection.canWrite = true;
+  for (const prerequisite of ["connected", "canWrite"] as const) {
+    connection[prerequisite] = false;
+    clickDialog(true);
+    await tick();
+    expectError("Couldn’t delete this board. Connect to the Gateway with write access.");
+    expect(deleteCalls()).toHaveLength(0);
+    connection[prerequisite] = true;
+  }
   clickDialog(true);
   await vi.advanceTimersByTimeAsync(0);
   expectError("board still has cards");

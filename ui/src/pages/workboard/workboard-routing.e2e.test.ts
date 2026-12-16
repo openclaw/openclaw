@@ -202,6 +202,18 @@ suite.define(() => {
       expect(page.url()).toBe(unavailableUrl);
     });
   });
+
+  it("keeps the board editable when a linked card is missing", async () => {
+    await withPage(async (page) => {
+      await installWorkboard(page);
+      await page.goto(suite.server.baseUrl + "workboard/ops?p.cardId=missing");
+      await page.getByText("Card unavailable", { exact: true }).waitFor();
+      await page.locator(".workboard-page-title").hover();
+      await button(page, "Edit board").click();
+      await page.getByRole("dialog", { name: "Edit board", exact: true }).waitFor();
+    });
+  });
+
   it("renders board appearance and preserves scope on an unavailable board alias", async () => {
     await withPage(async (page) => {
       await installWorkboard(page);

@@ -43,7 +43,10 @@ import {
   type PersistRecordResult,
   type PersistWorkerRecordResult,
 } from "./session-manager-persistence-entry.js";
-import { SessionManagerActorCommittedError } from "./session-manager-persistence-error.js";
+import {
+  SessionEntryCommittedError,
+  SessionManagerActorCommittedError,
+} from "./session-manager-persistence-error.js";
 import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
 import { SessionManagerSuffixPersistence } from "./session-manager-suffix-persistence.js";
 import type {
@@ -119,6 +122,9 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           ? resolveSessionTranscriptReadFence(this.persistenceTarget)?.entryId
           : undefined;
         const target = this.getSessionTarget();
+        if (!target) {
+          throw new Error("Session writer worker requires a persistent session");
+        }
         const sessionId = this.getSessionId();
         const assertNavigation = this.captureTranscriptNavigationAssertion();
         const message =
@@ -183,14 +189,21 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             // A replay refusal has no newly committed transcript row to recover.
             throw cause;
           }
-          const error = new Error(
-            "Session entry committed, but its view could not be adopted; do not replay the append",
-            { cause },
-          );
-          error.name =
+          const error =
             canonical.type === "message"
-              ? "SessionMessageCommittedError"
-              : "SessionEntryCommittedError";
+              ? Object.assign(
+                  new Error(
+                    "Session entry committed, but its view could not be adopted; do not replay the append",
+                    { cause },
+                  ),
+                  { name: "SessionMessageCommittedError" },
+                )
+              : new SessionEntryCommittedError(
+                  canonical.id,
+                  target,
+                  committed.committedVersion,
+                  cause,
+                );
           recordModelFallbackStop(error);
           this.invalidateTranscriptView(error);
           throw error;

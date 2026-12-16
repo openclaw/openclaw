@@ -43,6 +43,7 @@ registerEnglishCatalog(registerLogsEnglish);
 
 // Matches the phone rules in logs.css.
 const PHONE_WIDTH_QUERY = "(max-width: 640px)";
+const estimateDesktopRowSize = () => 20;
 const STREAM_PADDING_PX = 8;
 // A reader this far above the end has left the live tail; a row of wheel jitter has not.
 const FOLLOW_RELEASE_PX = 24;
@@ -262,11 +263,13 @@ export function LogsView(props: LogsProps) {
       instance.setOptions({ ...instance.options, scrollEndThreshold });
     }
   };
+  // The virtualizer asks once per unmeasured row; the viewport mode changes independently.
+  const estimateRowSize = createMemo(() => (phone() ? () => 44 : estimateDesktopRowSize));
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: () => stream,
     initialOffset: () => stream.scrollTop,
-    estimateSize: () => (phone() ? 44 : 20),
+    estimateSize: estimateDesktopRowSize,
     paddingStart: STREAM_PADDING_PX,
     paddingEnd: STREAM_PADDING_PX,
     observeElementRect,
@@ -403,6 +406,7 @@ export function LogsView(props: LogsProps) {
       indexOfKey: filtered().indexOfKey,
       filter: filtered().filter,
       getItemKey: filtered().getItemKey,
+      estimateSize: estimateRowSize(),
       autoFollow: props.autoFollow,
     }),
     (next) => {
@@ -425,6 +429,7 @@ export function LogsView(props: LogsProps) {
         ...virtualizer.options,
         count: next.count,
         getItemKey: next.getItemKey,
+        estimateSize: next.estimateSize,
         followOnAppend: next.autoFollow,
       });
       publish();

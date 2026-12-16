@@ -69,7 +69,8 @@ it.each([
       clearSelection: () => {},
       presentWizard: async (pending) => await pending,
       retire: () => {},
-      presentWhatsApp: async (pending) => await pending,
+      startWhatsApp: (force, accountId) => channels.startWhatsApp(force, accountId),
+      openChat: () => {},
     });
   });
   try {
@@ -90,9 +91,7 @@ it.each([
 
     const current = outcome === "current";
     expect(refresh.mock.calls).toEqual(current ? [[true]] : []);
-    expect(startWhatsApp.mock.calls).toEqual(
-      current ? [[false, "completed-account", expect.any(Function)]] : [],
-    );
+    expect(startWhatsApp.mock.calls).toEqual(current ? [[false, "completed-account"]] : []);
     expect(host.whatsappAccountId()).toBe(current ? "completed-account" : undefined);
   } finally {
     operation.resolve();

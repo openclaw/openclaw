@@ -1,8 +1,7 @@
 /** Test-only helpers for exercising plugin hook behavior. */
-import type { HookFailurePolicy } from "./hook-failure-policy.js";
 import { createHookRunner } from "./hooks.js";
 import { addTestHook, createMockPluginRegistry } from "./hooks.test-helpers.js";
-import type { PluginHookAgentContext, PluginHookAgentTrigger } from "./types.js";
+import type { PluginHookAgentContext } from "./types.js";
 
 export { addTestHook, createMockPluginRegistry };
 export type { PluginHookReplyDispatchResult } from "./hook-types.js";
@@ -20,17 +19,7 @@ export const TEST_PLUGIN_AGENT_CTX: PluginHookAgentContext = {
 };
 
 export function createHookRunnerWithRegistry(
-  hooks: Array<{
-    hookName: string;
-    handler: (...args: unknown[]) => unknown;
-    pluginId?: string;
-    priority?: number;
-    timeoutMs?: number;
-    failurePolicy?: HookFailurePolicy;
-    eligibleTriggers?: readonly PluginHookAgentTrigger[];
-    requiresToolAuthority?: true;
-    conversationAccessAllowed?: true;
-  }>,
+  hooks: Parameters<typeof createMockPluginRegistry>[0],
   options?: Parameters<typeof createHookRunner>[1],
 ) {
   const registry = createMockPluginRegistry(hooks);

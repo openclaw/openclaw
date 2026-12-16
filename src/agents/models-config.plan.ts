@@ -243,6 +243,7 @@ async function resolveProvidersForModelsJson(params: {
   const { agentDir, env } = context;
   const explicitProviders = stripBlankProviderBaseUrls(
     materializeConfiguredProviderCatalogModels(context.cfg.models?.providers, {
+      useListing: context.cfg.models?.mode !== "replace",
       manifestPlugins: context.pluginMetadataSnapshot,
     }) ?? {},
   );

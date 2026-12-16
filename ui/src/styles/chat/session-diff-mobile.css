@@ -277,6 +277,7 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   height: 14px;
 }
 
+.session-diff--desktop > .callout,
 .session-diff--mobile > .callout {
   margin: 12px;
 }

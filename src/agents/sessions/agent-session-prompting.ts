@@ -31,11 +31,6 @@ import { stripFrontmatter } from "../utils/frontmatter.js";
 import { AgentSessionBase } from "./agent-session-base.js";
 import type { PromptOptions } from "./agent-session-types.js";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.js";
-import {
-  createCompactionRequestBudget,
-  takePromptCompactionRequestBudget,
-  withCompactionQueuedContext,
-} from "./compaction/request-budget.js";
 import type { CustomMessage } from "./messages.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import type { ResourceLoader } from "./resource-loader.js";
@@ -213,10 +208,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       this.retryCount = 0;
     }
 
-    if (await this.checkCompaction(msg)) {
-      return "continue";
-    }
-
     // Messages queued by agent_end handlers arrive after the loop's final queue drain.
     // A failed request stays unanswered for the run owner to retry, so queued input
     // must not continue past it; a steer's caller re-queues it when this run settles.
@@ -254,7 +245,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
    * @throws Error if no model selected or no API key available (when not streaming)
    */
   async prompt(text: string, options?: PromptOptions): Promise<void> {
-    const preparedCompactionBudget = takePromptCompactionRequestBudget(options);
     const expandPromptTemplates = options?.expandPromptTemplates ?? true;
     const preflightResult = options?.preflightResult;
     let steeringAccepted = false;
@@ -330,40 +320,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
       }
 
-      // Check if we need to compact before sending (catches aborted responses).
-      // The pending user prompt below starts the next run; no intermediate continuation is needed.
       const persistedUserIdempotencyKey = options?.persistedUserIdempotencyKey;
-      const contextWindow = this.model.contextWindow;
-      const lastAssistant = this.findLastAssistantMessage();
-      if (lastAssistant) {
-        const pendingQueuedContextMessages = resolvePendingRuntimeContextReplay({
-          messages: this.agent.state.messages,
-          pendingContextMessages: this.pendingNextTurnMessages,
-          persistedUserIdempotencyKey,
-        }).pendingContextMessages;
-        await this.checkCompaction(
-          lastAssistant,
-          false,
-          preparedCompactionBudget
-            ? withCompactionQueuedContext(preparedCompactionBudget, pendingQueuedContextMessages)
-            : typeof contextWindow === "number" &&
-                Number.isFinite(contextWindow) &&
-                contextWindow > 0
-              ? createCompactionRequestBudget({
-                  contextWindow,
-                  reserveTokens: this.settingsManager.getCompactionSettings().reserveTokens,
-                  systemPrompt: this.agent.state.systemPrompt,
-                  tools: this.agent.state.tools,
-                  pendingPrompt: expandedText,
-                  pendingImageCount: currentImages?.length,
-                  pendingQueuedContextMessages,
-                  pendingUserIdempotencyKey: persistedUserIdempotencyKey,
-                })
-              : undefined,
-        );
-      }
-
-      // Re-read after compaction: indices and queued context may have changed.
       const { persistedUserIndex, replayPersistedCarrier, pendingContextMessages } =
         resolvePendingRuntimeContextReplay({
           messages: this.agent.state.messages,

@@ -5,9 +5,9 @@ import { join, posix, resolve } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import noForcedProcessExit from "../../scripts/lib/no-forced-process-exit.mjs";
 import {
-  ACCESS_RECHECK_FILES,
   ADMISSION_FILES,
   MINT_FILES,
+  TOOL_OWNER_READ_FILES,
 } from "../../scripts/lib/no-operator-permission-read.mjs";
 import { REFUSAL_FILES } from "../../scripts/lib/no-operator-refusal-construction.mjs";
 import noRecursiveReaddir from "../../scripts/lib/no-recursive-readdir.mjs";
@@ -38,11 +38,20 @@ const cases = [
   ["no-raw-window-open-call", "boundary-calls.test-harness.tsx", 0],
   ["no-register-http-handler-call", "boundary-calls.test-harness.tsx", 0],
   ["no-widen-then-assert", "widen-then-assert-violation.test.ts", 3, [3, 7, 13]],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/finalize.ts", 2, [3, 4]],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/fallback.ts", 2, [3, 4]],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/injected.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-support.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-helpers.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-harness.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.e2e.ts", 0],
   ["no-operator-permission-read", "operator-permission-recheck-violation.ts", 4, [1, 4, 6, 8]],
   // A started run re-checks access (line 8) and mints its own authority (lines 1, 4 and 9).
   ["no-operator-permission-read", "run-authority-mint-violation.ts", 4, [1, 4, 8, 9]],
   // The stop-on-access-loss module reads admission (lines 1, 6) and a role (lines 2, 6).
   ["no-operator-permission-read", "stop-work-authority-read-violation.ts", 4, [1, 2, 6, 6]],
+  // A tool reads the sender bit (lines 4, 9); its grant read (line 8) is fine.
+  ["no-operator-permission-read", "tool-owner-read-violation.ts", 2, [4, 9]],
   // A refusal built at tool time (line 4) and a subclass (line 7); instanceof reads are fine.
   ["no-operator-refusal-construction", "operator-refusal-construction-violation.ts", 2, [4, 7]],
   // Planted divergence: a resumed turn reads its start kind; owner status comes from
@@ -63,7 +72,7 @@ const cases = [
 const allowlists = [
   ["no-operator-permission-read", "Permission read:", ADMISSION_FILES, 58],
   ["no-operator-permission-read", "Run authority minted:", MINT_FILES, 6],
-  ["no-operator-permission-read", "Access re-check:", ACCESS_RECHECK_FILES, 2],
+  ["no-operator-permission-read", "Tool owner check:", TOOL_OWNER_READ_FILES, 13],
   ["no-operator-refusal-construction", "", REFUSAL_FILES, 9],
   ["no-turn-authority-derivation", "Turn-kind flag:", TURN_FLAG_FILES, 18],
   ["no-turn-authority-derivation", "Owner status:", OWNER_PRODUCER_FILES, 12],

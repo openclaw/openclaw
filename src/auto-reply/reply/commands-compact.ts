@@ -406,7 +406,7 @@ export async function handleCompactCommand(
             tokensAfterCompaction === undefined
               ? "Compaction finished (resulting context unknown)"
               : result.result?.tokensBefore != null
-                ? `${result.compactionKind === "server-endpoint" ? "Server-side compaction" : "Compacted"} (${runtime.formatTokenCount(result.result.tokensBefore)} → ${runtime.formatTokenCount(tokensAfterCompaction)})`
+                ? `Compacted (${runtime.formatTokenCount(result.result.tokensBefore)} → ${runtime.formatTokenCount(tokensAfterCompaction)})`
                 : "Compacted";
           const compactionCount = await runtime.incrementCompactionCount({
             agentId: sessionAgentId,

@@ -12,6 +12,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { hasNativeBrowserBridge } from "./native-browser-host.ts";
 import { webKitHostWindow, type WebKitHostMessages } from "./native-webkit-bridge.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 type NativeLinkPoster = (message: WebKitHostMessages["openclawLink"]) => void;
 
@@ -166,7 +167,9 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
     closeMenu();
     const request = menuRequest;
     const path = event.composedPath();
-    const { mountNativeLinkMenu } = await import("../components/native-link-menu.runtime.ts");
+    const { mountNativeLinkMenu } = await retryControlUiImport(
+      () => import("../components/native-link-menu.runtime.ts"),
+    );
     if (disposed || options.signal?.aborted || request !== menuRequest || !anchor.isConnected) {
       return;
     }

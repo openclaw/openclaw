@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import {
   createPromotedPlainTextToolCallEvents,
   normalizePlainTextToolCallStreamEvents,
@@ -56,7 +55,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
           .find(Boolean))
       : undefined;
     if (scrubbed) {
-      stripCompactionReplayCheckpointInPlace(scrubbed.message);
       return { kind: "scrubbed", ...scrubbed };
     }
     if (!params.allowPromotion) {
@@ -89,9 +87,6 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       resolveProtectedRanges,
       resolveToolName: (name) => resolveToolCallName(name, allowedToolNames, undefined, true),
     });
-    if (promoted) {
-      stripCompactionReplayCheckpointInPlace(promoted.message);
-    }
     return promoted ? { kind: "promoted", ...promoted } : undefined;
   };
 

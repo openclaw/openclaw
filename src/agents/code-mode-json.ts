@@ -1,5 +1,5 @@
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
-import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { createJsonPrefixFitter } from "./code-mode-json-fit.js";
 import {
   fitCodeModeResultReference,
@@ -46,7 +46,7 @@ export function stringifyCodeModeJsonSafe(value: unknown): string {
 
 export type CodeModeJsonSource =
   | { kind: "complete"; json: string }
-  | { kind: "prefix"; json: string; originalBytes: number };
+  | { kind: "prefix"; json: string; tail: string; originalBytes: number };
 
 export type CodeModeOutputSource = { count: number; source: CodeModeJsonSource };
 
@@ -59,10 +59,24 @@ function sourceBytes(source: CodeModeJsonSource): number {
   return source.kind === "prefix" ? source.originalBytes : Buffer.byteLength(source.json, "utf8");
 }
 
-function retainSource(json: string, originalBytes: number, maxBytes: number): CodeModeJsonSource {
+function retainSource(
+  json: string,
+  originalBytes: number,
+  maxBytes: number,
+  tail = json,
+): CodeModeJsonSource {
   return originalBytes <= maxBytes
     ? { kind: "complete", json }
-    : { kind: "prefix", json: truncateUtf8Prefix(json, maxBytes), originalBytes };
+    : {
+        kind: "prefix",
+        json: truncateUtf8Prefix(json, maxBytes),
+        tail: truncateUtf8Suffix(tail, Math.floor(maxBytes / 2)),
+        originalBytes,
+      };
+}
+
+function reverseCodePoints(text: string): string {
+  return Array.from(text).toReversed().join("");
 }
 
 /** Capture after guest conversion, before any public projection discards source facts. */
@@ -108,6 +122,25 @@ function retainedMarker(reference: CodeModeResultReference, maxBytes: number) {
   return fitted ? { truncated: true, reference: fitted, guidance: RETAINED_GUIDANCE } : undefined;
 }
 
+type RetainedMarker = NonNullable<ReturnType<typeof retainedMarker>>;
+const retainedValues = new WeakMap<object, { marker: RetainedMarker; json: string }>();
+
+export function takeRetainedCodeModeValue(value: unknown) {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const retained = retainedValues.get(value);
+  retainedValues.delete(value);
+  return retained;
+}
+
+type TruncationMarker = { guidance: string; prefix: string; omittedBytes: number; suffix: string };
+const truncationMarkers = new WeakSet<object>();
+
+export function isCodeModeTruncationMarker(value: unknown): value is TruncationMarker {
+  return typeof value === "object" && value !== null && truncationMarkers.has(value);
+}
+
 function createTruncationMarker(
   source: CodeModeJsonSource,
   maxBytes: number,
@@ -116,43 +149,51 @@ function createTruncationMarker(
   const originalBytes = sourceBytes(source);
   const marker = {
     truncated: true,
-    omittedBytes: originalBytes,
     guidance,
     prefix: "",
+    omittedBytes: originalBytes,
+    suffix: "",
   };
   const originalDigits = String(originalBytes).length;
-  const digitBoundary = 10 ** (originalDigits - 1);
-  const fixedBytes = jsonUtf8Bytes(marker) - 2 - originalDigits;
+  const fixedBytes = jsonUtf8Bytes(marker) - 4 - originalDigits;
   let fixedBudget: ReturnType<typeof jsonBudget> | undefined;
-  const fit = createJsonPrefixFitter(source.json, maxBytes, (prefixBytes) => {
-    // Prefix probes need only the width, not a decimal string for every byte.
-    let digits = originalDigits;
-    for (
-      let boundary = digitBoundary;
-      boundary > 1 && originalBytes - prefixBytes < boundary;
-      boundary /= 10
-    ) {
-      digits--;
-    }
-    return fixedBytes + digits;
-  });
+  const fitHead = createJsonPrefixFitter(source.json, maxBytes, () => 0);
+  const fitTail = createJsonPrefixFitter(
+    reverseCodePoints(source.kind === "prefix" ? source.tail : source.json.slice(-maxBytes - 1)),
+    maxBytes,
+    () => 0,
+  );
   return (limit: number) => {
-    const prefix = fit(limit);
-    const omittedBytes = originalBytes - prefix.bytes;
+    const available = Math.min(limit - fixedBytes - originalDigits, originalBytes + 4);
+    const suffix = fitTail(Math.floor(available / 2));
+    const prefix = fitHead(available - suffix.jsonBytes);
+    const omittedBytes = originalBytes - prefix.bytes - suffix.bytes;
     return {
       marker() {
-        return { ...marker, omittedBytes, prefix: prefix.text };
+        const fitted = {
+          ...marker,
+          omittedBytes,
+          prefix: prefix.text,
+          suffix: reverseCodePoints(suffix.text),
+        };
+        truncationMarkers.add(fitted);
+        return fitted;
       },
       budget() {
         const fixed = (fixedBudget ??= jsonBudget(JSON.stringify(marker)));
-        const digits = String(omittedBytes).length - String(originalBytes).length;
+        const digits = String(omittedBytes).length - originalDigits;
         return {
-          chars: fixed.chars - 2 + digits + prefix.budget.chars,
-          contextChars: fixed.contextChars - 4 + digits * 2 + prefix.budget.contextChars,
+          chars: fixed.chars - 4 + digits + prefix.budget.chars + suffix.budget.chars,
+          contextChars:
+            fixed.contextChars -
+            8 +
+            digits * 2 +
+            prefix.budget.contextChars +
+            suffix.budget.contextChars,
         };
       },
-      prefixBytes: prefix.bytes,
-      jsonBytes: fixedBytes + String(omittedBytes).length + prefix.jsonBytes,
+      retainedBytes: prefix.bytes + suffix.bytes,
+      jsonBytes: fixedBytes + String(omittedBytes).length + prefix.jsonBytes + suffix.jsonBytes,
     };
   };
 }
@@ -185,7 +226,7 @@ export function boundCodeModeError(error: string, maxBytes: number): string {
 
 type DeliveryReceipt =
   | { kind: "entries"; count: number }
-  | { kind: "summary"; originalBytes: number; prefixBytes: number };
+  | { kind: "summary"; originalBytes: number; retainedBytes: number };
 export type CodeModeValueRetention =
   | { reference: CodeModeResultReference; release: () => void }
   | { reason: string };
@@ -223,9 +264,15 @@ export class CodeModeOutputState {
       previous.kind === "prefix"
         ? previous.json
         : previous.json.slice(0, -1) + "," + leg.source.json.slice(1);
+    const tail =
+      leg.source.kind === "prefix"
+        ? leg.source.tail
+        : (previous.kind === "prefix" ? previous.tail : previous.json).slice(0, -1) +
+          "," +
+          leg.source.json.slice(1);
     this.source = {
       count: this.source.count + leg.count,
-      source: retainSource(json, originalBytes, this.maxBytes),
+      source: retainSource(json, originalBytes, this.maxBytes, tail),
     };
   }
 
@@ -355,7 +402,7 @@ export class CodeModeOutputState {
         ? channels.output.slice(prior.kind === "entries" ? prior.count : 0)
         : prior.kind === "summary" &&
             prior.originalBytes === receipt.originalBytes &&
-            prior.prefixBytes === receipt.prefixBytes
+            prior.retainedBytes === receipt.retainedBytes
           ? []
           : channels.output;
     return { ...metadata, ...channels, output };
@@ -483,7 +530,11 @@ export class CodeModeOutputState {
       }
       return {
         receipt: fittedOutput
-          ? { kind: "summary", originalBytes: outputBytes, prefixBytes: fittedOutput.prefixBytes }
+          ? {
+              kind: "summary",
+              originalBytes: outputBytes,
+              retainedBytes: fittedOutput.retainedBytes,
+            }
           : { kind: "entries", count },
         valueTruncated,
         referenceUsed: saved !== undefined,
@@ -494,7 +545,7 @@ export class CodeModeOutputState {
           ...(value === undefined
             ? {}
             : saved
-              ? { value: saved }
+              ? { value: (retainedValues.set(saved, { marker: saved, json: value.json }), saved) }
               : fittedValue
                 ? { value: fittedValue.marker() }
                 : (completeValue ??= { value: JSON.parse(value.json) as unknown })),

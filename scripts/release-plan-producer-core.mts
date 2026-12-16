@@ -33,7 +33,7 @@ import {
   type ReleaseValidationIntent,
 } from "./release-validation-intent.mjs";
 
-type ReleasePlanIntent = "publish" | "diagnostic" | "postpublish-confidence" | "main-qualification";
+type ReleasePlanIntent = "publish" | "postpublish-confidence" | "main-qualification";
 type MainQualificationValidationIntent = Extract<
   ReleaseValidationIntent,
   "main-daily" | "main-weekly"
@@ -273,9 +273,7 @@ export function deriveReleasePlanPolicy(
     throw new Error("validation intent is only valid for main-qualification");
   }
   const purpose: ReleasePlanPurpose | undefined =
-    intent === "main-qualification" ||
-    intent === "diagnostic" ||
-    intent === "postpublish-confidence"
+    intent === "main-qualification" || intent === "postpublish-confidence"
       ? intent
       : intent === "publish"
         ? parsed.channel === "stable"
@@ -285,7 +283,7 @@ export function deriveReleasePlanPolicy(
   if (!purpose) {
     throw new Error("unsupported release plan intent");
   }
-  const tag = intent === "main-qualification" || intent === "diagnostic" ? null : `v${version}`;
+  const tag = intent === "main-qualification" ? null : `v${version}`;
   return {
     ...resolveReleaseValidationIntent(releaseValidationIntentForPurpose(purpose, validationIntent)),
     purpose,
@@ -630,11 +628,7 @@ function produceVerifiedReleaseInventory(
 function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRuntime): ReleasePlan {
   const source = resolveSource(params);
   const { candidateSha, repoRoot, toolingFullRef, toolingSha, verifiedTooling } = source;
-  if (
-    params.intent !== "diagnostic" &&
-    params.intent !== "main-qualification" &&
-    verifiedTooling.route !== "protected-tag"
-  ) {
+  if (params.intent !== "main-qualification" && verifiedTooling.route !== "protected-tag") {
     throw new Error(`${params.intent} tooling must use a release-publish tag bound to its SHA`);
   }
   const candidate = collectVerifiedInventory(source, runtime);
@@ -642,9 +636,7 @@ function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRunti
   // ReleasePlan binds the candidate bytes. A branch used only to make the FRV
   // workflow reachable is dispatch state and must not become plan authority.
   const expectedCandidateRef =
-    params.intent === "diagnostic" || params.intent === "main-qualification"
-      ? candidateSha
-      : `refs/tags/v${candidate.version}`;
+    params.intent === "main-qualification" ? candidateSha : `refs/tags/v${candidate.version}`;
   if (params.candidateRef !== expectedCandidateRef) {
     throw new Error(`${params.intent} candidate ref must be ${expectedCandidateRef}`);
   }

@@ -10,6 +10,11 @@ import {
   createPluginStateKeyedStore,
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
@@ -48,6 +53,7 @@ import { createRepositoryPublicationFixture } from "./github-repository-publicat
 import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "./operator-scopes.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   REQUEST,
   seedActivePlacement,
@@ -540,6 +546,21 @@ async function prepareVisitorPublicationFixture(f: {
     senderIsOwner: true,
     assertInvocationCurrent: f.maintainer.assertCurrent,
   };
+  const context = createContext([], () => config);
+  context.resolveGatewayContext = () => context;
+  const resources = new LegacyPluginSdkResourceHost();
+  bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, resources);
+  onTestFinished(() => resources.close());
+  const subagent: PluginRuntime["subagent"] = {
+    complete: unexpected,
+    forkSession: unexpected,
+    runForkedTurn: unexpected,
+    run: unexpected,
+    waitForRun: unexpected,
+    getSessionMessages: unexpected,
+    deleteSession: unexpected,
+  };
+  bindGatewayContextResolver(subagent, context.resolveGatewayContext);
   const register = async () => {
     const registry = await loader.loadAndActivateRootPluginRegistry({
       config,
@@ -551,15 +572,7 @@ async function prepareVisitorPublicationFixture(f: {
       runtimeOptions: {
         gateway,
         // Service node setup reads this host facet even when Visitor never invokes nodes.
-        subagent: {
-          complete: unexpected,
-          forkSession: unexpected,
-          runForkedTurn: unexpected,
-          run: unexpected,
-          waitForRun: unexpected,
-          getSessionMessages: unexpected,
-          deleteSession: unexpected,
-        },
+        subagent,
       },
     });
     const loaded = registry.plugins.find(({ id }) => id === "visitor-access");

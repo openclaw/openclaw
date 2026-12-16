@@ -27,6 +27,7 @@ import {
 } from "./embedded-agent-messaging-evidence.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
+import { isMessageToolConversationCreateActionName } from "./embedded-agent-messaging.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { markFinalSourceReplyResult } from "./tool-source-reply-completion.js";
 
@@ -43,10 +44,26 @@ export function readDeliveredMessageText(result: unknown): string | undefined {
 
 const sentPostKey = Symbol.for("openclaw.messageAction.sentPost");
 
-function confirmedSendPost(
-  result: Extract<MessageActionResult, { kind: "send" }>,
+function confirmedMessagePost(
+  result: Extract<MessageActionResult, { kind: "send" | "action" }>,
   delivery: EmbeddedMessageDeliveryFact,
+  requestedText?: string,
 ) {
+  if (result.kind === "action") {
+    const receipt = asOptionalRecord(asOptionalRecord(result.payload)?.receipt);
+    const channelId =
+      delivery.deliveredTargets?.length === 1 ? delivery.deliveredTargets[0] : undefined;
+    const messageIds = receipt?.platformMessageIds;
+    if (
+      !channelId ||
+      !Array.isArray(messageIds) ||
+      messageIds.length === 0 ||
+      !messageIds.every((id): id is string => typeof id === "string")
+    ) {
+      return undefined;
+    }
+    return { channelId, messageIds, text: requestedText ?? "" };
+  }
   if (result.handledBy === "plugin") {
     const native = result.toolResult;
     const post =
@@ -98,6 +115,7 @@ export type EmbeddedMessageDeliveryFact = {
 export function recordSourceReplySettlement({
   result,
   delivery,
+  requestedText,
   currentSourceReply,
   final,
   operation,
@@ -105,6 +123,7 @@ export function recordSourceReplySettlement({
 }: {
   result: MessageActionResult;
   delivery: (EmbeddedMessageDeliveryFact & MessagingToolEvidence) | undefined;
+  requestedText?: string;
   currentSourceReply: boolean;
   final: boolean | undefined;
   operation: ReplyOperation | undefined;
@@ -125,21 +144,24 @@ export function recordSourceReplySettlement({
   if (!currentSourceReply || delivery?.status !== "settled" || delivery.partialDelivery) {
     return;
   }
-  if (final !== false) {
+  const createsConversation = isMessageToolConversationCreateActionName(result.action);
+  if (!createsConversation && final !== false) {
     // A later stall cannot erase a final answer that the transport already confirmed.
     delivery.sourceReplyDelivered = true;
     operation?.markSourceReplyDelivered();
   }
-  if (result.kind !== "send") {
+  if (result.kind !== "send" && (result.kind !== "action" || !createsConversation)) {
     return;
   }
-  const confirmed = confirmedSendPost(result, delivery);
+  const confirmed = confirmedMessagePost(result, delivery, requestedText);
   if (!confirmed) {
     return;
   }
   // Empty means no whole text was proven; callers must not fall back to the requested text.
-  delivery[deliveredMessageTextKey] = confirmed.text;
-  if (!posts || final !== false || !confirmed.text) {
+  if (!createsConversation) {
+    delivery[deliveredMessageTextKey] = confirmed.text;
+  }
+  if (!posts || (!createsConversation && final !== false) || !confirmed.text) {
     return;
   }
   const text = readSourceReplyProgress(operation) === posts ? confirmed.text : "";
@@ -460,7 +482,12 @@ export function projectEmbeddedMessageDeliveryFact(
     ? undefined
     : projectPluginMessageDeliveryFact(result.payload);
   const partialDelivery = payloadDelivery?.partialDelivery ? payloadDelivery : undefined;
-  if (currentSourceReply && result.handledBy === "plugin") {
+  if (
+    result.handledBy === "plugin" &&
+    (currentSourceReply ||
+      (isMessageToolConversationCreateActionName(result.action) &&
+        payloadDelivery?.primaryPlatformMessageId))
+  ) {
     return result.dryRun ? { status: "dryRun", ...EMPTY_DELIVERY_FACT } : payloadDelivery;
   }
   if (result.kind === "send") {

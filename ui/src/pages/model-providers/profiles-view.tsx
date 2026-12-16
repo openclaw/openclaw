@@ -6,7 +6,6 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -196,9 +195,6 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
           </Show>
         </div>
         {meta() ? <span>{meta()}</span> : undefined}
-        {isAccessTokenExpiry(props.profile) ? (
-          <span>{t("modelProviders.accessTokenExpiryHelp")}</span>
-        ) : undefined}
       </div>
     </>
   );

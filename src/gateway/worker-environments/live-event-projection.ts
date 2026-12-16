@@ -19,6 +19,7 @@ export function prepareWorkerLiveEventData(
   }
   const toolName = normalizeToolPolicyName(event.payload.name);
   const payload: Record<string, unknown> = { ...event.payload, name: toolName };
+  delete payload.parentToolCallId;
   if (event.payload.phase === "update") {
     const partialResult = sanitizeToolResult(event.payload.partialResult);
     payload.partialResult = toolName === "exec" ? capLiveExecResult(partialResult) : partialResult;

@@ -8,6 +8,8 @@ import type { GatewayTemplateAddApplyResult } from "../templates/gateway-add-res
 
 /** Host-only capability; never serialized into model arguments or an MCP server. */
 export type SystemAgentTemplateGateway = {
+  /** Host-prepared consent for exact-plan acknowledgements, not execution authority. */
+  sessionFullAccessConsent?: true;
   review: (params: TemplatesAddPlanParams) => Promise<TemplateLifecyclePlanResult>;
   install: (
     params: TemplatesAddApplyParams,

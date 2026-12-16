@@ -73,6 +73,9 @@ export function dispatchAgentRunWithMedia(
       requesterContext: {
         ...caller,
         SenderId: runContext?.senderId ?? caller?.SenderId,
+        SenderName: runContext?.senderName ?? caller?.SenderName,
+        SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
+        SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
         GroupChannel: runContext?.groupChannel ?? ingressOpts.groupChannel ?? caller?.GroupChannel,
         GroupSpace: runContext?.groupSpace ?? ingressOpts.groupSpace ?? caller?.GroupSpace,
         Provider: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Provider,

@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import { llamaCppProviderDiscovery } from "../../provider-discovery.js";
 import { LLAMA_APP_SERVER } from "./defaults.js";
 import { discoverLlamaServer } from "./discovery.js";
+import { modelConfig } from "./external-server.test-support.js";
 import {
   detectLlamaServerSetup,
   prepareLlamaServerSetup,
@@ -188,6 +189,29 @@ async function refresh(config: ProviderCatalogContext["config"]) {
   }
   return catalog.provider.models;
 }
+
+it("keeps existing configured thinking defaults and transport when a switch is discovered", async () => {
+  const models = [false, true].map((reasoning) =>
+    modelConfig({ id: String(reasoning), reasoning }),
+  );
+  await withDiscovery(
+    ({ url }) =>
+      url === "/models"
+        ? { data: models.map(({ id }) => ({ id })) }
+        : {
+            chat_template: "{% if enable_thinking %}<think>{% endif %}",
+          },
+    async (baseUrl) => {
+      const rows = await refresh({ models: { providers: { "llama-cpp": { baseUrl, models } } } });
+      expect(rows.map(({ reasoning }) => reasoning)).toEqual([false, true]);
+      for (const { compat } of rows) {
+        expect(compat).not.toHaveProperty("defaultThinkingLevel");
+        expect(compat).not.toHaveProperty("thinkingLevels");
+        expect(compat).not.toHaveProperty("thinkingFormat");
+      }
+    },
+  );
+});
 
 const facts = (contextWindow: number, supportsTools: boolean, contextTokens = contextWindow) => ({
   contextWindow,

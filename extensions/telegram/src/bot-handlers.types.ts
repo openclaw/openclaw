@@ -88,7 +88,6 @@ export type RegisterTelegramHandlerParams = {
   accountId: string;
   ownerAgentId: string;
   bot: Bot;
-  mediaMaxBytes: number;
   opts: TelegramBotOptions;
   telegramTransport?: TelegramTransport;
   runtime: RuntimeEnv;

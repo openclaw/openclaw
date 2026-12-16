@@ -74,7 +74,10 @@ function directiveParams(
 }
 
 async function runRuntimePolicyDirective(
-  params: Pick<HandleDirectiveOnlyParams, "cfg" | "agentId" | "sessionKey" | "ctx">,
+  params: Pick<
+    HandleDirectiveOnlyParams,
+    "cfg" | "agentId" | "sessionKey" | "runtimePolicySessionKey"
+  >,
   expectedRuntime: Partial<ReturnType<typeof sandboxRuntime.resolveSandboxRuntimeStatus>>,
 ) {
   const { handleDirectiveOnly } = await vi.importActual<
@@ -245,16 +248,9 @@ describe("applyInlineDirectiveOverrides", () => {
               },
           agentId: "target",
           sessionKey: independent ? "agent:target:main" : "global",
-          ctx: buildTestCtx(
-            independent
-              ? { RuntimePolicySessionKey: "agent:main:group" }
-              : {
-                  Provider: "telegram",
-                  ChatType: "direct",
-                  SenderId: "sender",
-                  AccountId: "default",
-                },
-          ),
+          runtimePolicySessionKey: independent
+            ? "agent:main:group"
+            : "agent:target:telegram:default:direct:sender",
         },
         {
           agentId: "target",

@@ -42,7 +42,6 @@ import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   completeDoctorMigrationBackups,
   recordDoctorMigrationBackups,
@@ -52,6 +51,10 @@ import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.
 import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 import { cleanupCompletedUpdateRecovery } from "./update-automatic-cleanup.js";
+import {
+  cleanupUpdateCleanupTestState,
+  prepareUpdateCleanupTestState,
+} from "./update-cleanup.test-support.js";
 import { createMissingConfigRecoveryManifest } from "./update-recovery-manifest.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -60,31 +63,13 @@ let env: NodeJS.ProcessEnv;
 let stateDir: string;
 let now: number;
 beforeEach(() => {
-  const home = fs.realpathSync(dirs.make("automatic-recovery-cleanup-"));
-  stateDir = path.join(home, "state");
-  fs.mkdirSync(stateDir);
-  for (const [key, value] of Object.entries({
-    HOME: home,
-    OPENCLAW_HOME: "",
-    OPENCLAW_PROFILE: "",
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-  })) {
-    vi.stubEnv(key, value);
-  }
-  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{}\n");
-  env = { ...process.env };
+  ({ stateDir, env } = prepareUpdateCleanupTestState(dirs.make("automatic-recovery-cleanup-")));
   now = Date.now();
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
-afterEach(async () => {
-  await cleanupSessionStateForTest();
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(cleanupUpdateCleanupTestState);
 
 function capture(runId: string, doctor = false, age = 0) {
   const directory = path.join(resolveUpdateCaptureRoot(stateDir), runId);

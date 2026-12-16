@@ -476,6 +476,11 @@ function printSnapshot(snapshot: PublicationWatchSnapshot, json: boolean): void 
       `pending approval: run=${approval.runId} environment=${approval.environment} canApprove=${approval.canApprove ?? "unknown"} https://github.com/${snapshot.repository}/actions/runs/${approval.runId}`,
     );
   }
+  if (snapshot.pendingApprovals.length > 0) {
+    console.log(
+      "next: approve pending gates now with pnpm release:approve or the pending_deployments API; only a fast-track publish run's initial npm-release gate waits for a human release manager.",
+    );
+  }
   for (const run of snapshot.failedRuns) {
     console.log(
       `failed publication run: ${run.workflow} run=${run.id} conclusion=${run.conclusion} ${run.url}`,

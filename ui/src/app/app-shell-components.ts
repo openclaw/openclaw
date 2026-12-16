@@ -2,6 +2,7 @@ import {
   COMMAND_PALETTE_OPEN_EVENT,
   type CommandPaletteElement,
 } from "../components/command-palette-contract.ts";
+import type { ExecApprovalElement } from "../components/exec-approval-solid.tsx";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
   CUSTODIAN_PANEL_TOGGLE_EVENT,
@@ -31,7 +32,7 @@ export type ShellComponent = keyof typeof SHELL_COMPONENT_TAGS;
 
 export interface ShellOwnedElements {
   commandPalette?: CommandPaletteElement;
-  approvalOverlay?: HTMLElement & { show(): void; dialogOpen?: boolean };
+  approvalOverlay?: HTMLElement & Pick<ExecApprovalElement, "show"> & { dialogOpen?: boolean };
   debugOverlay?: DebugOverlayElement;
   pendingDebugOverlayFrame?: HTMLElement;
   keyboardShortcuts?: KeyboardShortcutsDialogElement;

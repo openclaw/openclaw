@@ -9,6 +9,80 @@ import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
   sessionRow(`agent:main:${key}`, { sessionId: `${key}-session`, ...extra });
+it("refreshes Snoozed membership when an off-page session wakes", () => {
+  const held = row("held", { updatedAt: 20, snoozedUntil: 100 });
+  const waking = row("waking", { updatedAt: 10, snoozedUntil: 0 });
+  expect(
+    canApplySessionListSnapshot(
+      { ...sessionsResult([held], 30), hasMore: true, nextOffset: 1, totalCount: 2 },
+      { reason: "patch", sessionKey: waking.key, session: waking, ancestorSessions: [] },
+      { archivedFilter: "snoozed", limit: 1 },
+    ),
+  ).toBe(false);
+});
+
+it("skips certified unrelated child changes while revalidating working and finished membership", () => {
+  const parent = "agent:main:parent";
+  const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
+  const window = { ...sessionsResult([held], 20), hasMore: true, nextOffset: 1, totalCount: 22 };
+  const incoming = row("subagent:outside", { updatedAt: 23 });
+  const event = (owners: string[]) => ({
+    reason: "run-end",
+    sessionKey: incoming.key,
+    session: { ...incoming, childOwnerSessionKeys: owners },
+    ancestorSessions: [],
+  });
+  for (const subagentView of ["working", "finished"] as const) {
+    const query = { spawnedBy: parent, subagentView, limit: 1 };
+    const anotherParent = "agent:main:other";
+    const prior = { ...incoming, childOwnerSessionKeys: [anotherParent] };
+    expect(
+      canApplySessionListSnapshot(window, event([anotherParent]), query, "updatedAt", (key) =>
+        key === prior.key ? prior : undefined,
+      ),
+    ).toBe(true);
+    expect(canApplySessionListSnapshot(window, event([parent]), query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(window, { ...event([]), ancestorSessions: undefined }, query),
+    ).toBe(false);
+  }
+});
+
+it.each(["archive", "move"] as const)(
+  "refreshes a partial child window when an off-page member can leave on %s",
+  (change) => {
+    const parent = row("parent");
+    const other = "agent:main:other-parent";
+    const held = Array.from({ length: 10 }, (_, i) =>
+      row(`subagent:held-${i}`, { spawnedBy: parent.key, childOwnerSessionKeys: [parent.key] }),
+    );
+    const offPage = row("subagent:off-page", {
+      spawnedBy: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      status: "done",
+      archived: false,
+    });
+    const next =
+      change === "archive"
+        ? { ...offPage, archived: true }
+        : { ...offPage, spawnedBy: other, childOwnerSessionKeys: [other] };
+    const event = {
+      reason: "patch",
+      sessionKey: offPage.key,
+      session: next,
+      ancestorSessions: [{ ...parent, childSessions: held.map((r) => r.key) }],
+    };
+    const query = { spawnedBy: parent.key, subagentView: "finished" as const, limit: 10 };
+    const result = { ...sessionsResult(held), hasMore: true, nextOffset: 10, totalCount: 11 };
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === offPage.key ? offPage : undefined,
+      ),
+    ).toBe(false);
+    expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  },
+);
+
 it.each([
   [200, 60, true],
   [200, 59, false],
@@ -53,16 +127,21 @@ it.each([
   ["excludeSystem", "system:maintenance", { excludeSystem: true }],
   ["dock-inclusive", "board-agent", { excludeDock: false }],
   ["title-only", "metadata-only", { search: "needle", searchTitlesOnly: true }],
+  ["snoozed", "awake", { archivedFilter: "snoozed" }],
 ] as const)("keeps list and subscription membership scoped for %s", async (name, key, filter) => {
-  const ordinary = row("ordinary", { agentId: "main" });
+  const ordinary = row("ordinary", {
+    agentId: "main",
+    ...(name === "snoozed" ? { snoozedUntil: Date.now() + 60_000 } : {}),
+  });
   const dock = name === "dock-inclusive";
   const excluded = row(key, { isDock: dock });
   const primary = name === "unfiltered";
   let primaryRows = dock ? [ordinary] : [ordinary, excluded];
   const expectedRows = primary ? primaryRows : dock ? [ordinary, excluded] : [ordinary];
   let issued = 0;
+  const wireFilter = name === "snoozed" ? { snoozedOnly: true } : filter;
   const read = (params?: unknown) => {
-    const scoped = Object.entries(filter).every(
+    const scoped = Object.entries(wireFilter).every(
       ([field, value]) => asOptionalRecord(params)?.[field] === value,
     );
     return sessionsResult(!primary && scoped ? expectedRows : primaryRows, ++issued);

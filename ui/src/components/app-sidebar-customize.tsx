@@ -6,7 +6,6 @@ import {
   Errored,
   For,
   Loading,
-  onSettled,
   Show,
   useContext,
 } from "solid-js";
@@ -94,17 +93,16 @@ function SidebarPluginArt(props: { plugin: PluginCatalogEntry }) {
     onUrlsChange: (urls) => setIconUrl(urls[props.plugin.id]),
     onUnavailable: () => setUnavailable(true),
   });
-  onSettled(() => {
-    if (props.plugin.hasIcon) {
-      icons.load(props.plugin.id);
-    }
+  const loadIcon = () => {
+    icons.load(props.plugin.id);
     return () => {
       mounted = false;
       icons.reset();
     };
-  });
+  };
   return (
     <PluginArtTile
+      registerIcon={props.plugin.hasIcon ? loadIcon : undefined}
       slug={props.plugin.id}
       // One initial reads at row size; the detail page shows the full monogram.
       name={Array.from(props.plugin.name.trim())[0] ?? ""}

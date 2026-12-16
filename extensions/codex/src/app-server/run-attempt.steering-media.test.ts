@@ -7,6 +7,7 @@ import {
   runAgentHarnessGatewayQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  createWorkspaceAttachmentPreparer,
   registerAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
@@ -20,8 +21,10 @@ import {
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import type { CodexUserInput } from "./protocol.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   createParams,
   createStartedThreadHarness,
@@ -550,6 +553,70 @@ describe("Codex active-run steering media", () => {
       }
     },
   );
+
+  it("retains required remote paths when native steering exceeds the text limit", async () => {
+    const fixture = await createMediaFixture("resolved", true);
+    const prompt = "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - 16);
+    fixture.message.content = prompt;
+    fixture.recorder.message = fixture.message;
+    const staged = new Map<string, Buffer>();
+    const prepare = createWorkspaceAttachmentPreparer({
+      remoteRoot: "/remote/workspace",
+      createBridge: () => ({
+        readFile: async ({ filePath }) => {
+          const bytes = staged.get(filePath);
+          if (!bytes) {
+            throw new Error("Remote fixture file is missing");
+          }
+          return bytes;
+        },
+        stat: async ({ filePath }) => {
+          const bytes = staged.get(filePath);
+          return bytes ? { type: "file", size: bytes.length, mtimeMs: 1 } : null;
+        },
+        createFileExclusive: async ({ filePath, data }) => {
+          if (staged.has(filePath)) {
+            return "exists";
+          }
+          staged.set(filePath, Buffer.from(data));
+          return "created";
+        },
+      }),
+    });
+    const release = registerSteeringWorkspace(fixture, prepare);
+    let wireText = "";
+    const harness = createStartedThreadHarness(
+      async (method, params) => {
+        if (method === "turn/steer") {
+          const first = (params as SteerRequest).input[0];
+          wireText = first?.type === "text" ? first.text : "";
+          if (wireText.length > CODEX_TURN_START_TEXT_INPUT_MAX_CHARS) {
+            throw new CodexAppServerRpcError({ code: -32602, message: "input too large" }, method);
+          }
+        }
+      },
+      { persistedThreads: [] },
+    );
+    const run = runCodexAppServerAttempt(fixture.params);
+    try {
+      await run.waitForTurnAccepted();
+      const accepted = createDeferred<boolean>();
+      queueAgentHarnessMessage(fixture.params.sessionId, prompt, {
+        ...fixture.options,
+        userTurnTranscriptRecorder: fixture.recorder,
+        onQueueAccepted: accepted.resolve,
+      });
+      expect(await accepted.promise).toBe(false);
+      const files = [...staged.keys()].filter((file) => !file.endsWith("/.gitignore"));
+      expect(files).toHaveLength(4);
+      expect(files.every((file) => wireText.includes(`/remote/workspace/${file}`))).toBe(true);
+    } finally {
+      release();
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      harness.close();
+    }
+  });
 
   it.each(["replaced", "host-closed"] as const)(
     "rejects %s workspace attachment preparation before native steering",

@@ -9,6 +9,7 @@ import {
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
+import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -301,6 +302,17 @@ describe("shared chat history transient recovery", () => {
     }
     reply((joined ? obsolete : reads()[2]!).id, [joined ? "current" : "fresh"]);
     await expect(replacement).resolves.toEqual({ messages: [joined ? "current" : "fresh"] });
+  });
+
+  it("keeps an older-page deadline retryable when it expires during backoff", async () => {
+    const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
+    const state = makeChatHost({ requestHandlers: { "chat.history": request } });
+    const read = loadOlderChatHistoryPage(state, { cursor: "older-80" }).catch(
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(isRetryableChatReadError(await read, "chat.history")).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("expires staggered readers before a long server hint", async () => {

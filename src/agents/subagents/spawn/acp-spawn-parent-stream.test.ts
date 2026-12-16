@@ -5,6 +5,7 @@ import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
   enqueueSessionEventMock: vi.fn((_text: string, _options: Record<string, unknown>) => ({
+    cancel: () => false,
     settled: Promise.resolve({ status: "completed" }),
   })),
 }));
@@ -110,9 +111,8 @@ describe("startAcpSpawnParentStreamRelay", () => {
     ]);
     expect(enqueueSessionEventMock.mock.calls.map(([, options]) => options)).toEqual(
       [
-        // S-87: the assistant progress key carries its finite category suffix; start/done stay plain.
         "acp-spawn:run:start",
-        "acp-spawn:run:progress:assistant:unknown",
+        "acp-spawn:run:progress",
         "acp-spawn:run:done",
       ].map((contextKey) =>
         expect.objectContaining({

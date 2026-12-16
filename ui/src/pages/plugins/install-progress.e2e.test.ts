@@ -9,6 +9,7 @@ import {
   enabledWorkboardCapabilities,
   initialInventory,
   inventory,
+  mobileViewport,
   pluginMethods,
   server,
   setupPluginPage,
@@ -102,13 +103,70 @@ describeControlUiE2e("plugin install button progress", () => {
   });
 
   it.each([
+    { name: "desktop", viewport: undefined },
+    { name: "mobile", viewport: mobileViewport },
+  ])(
+    "offers Sign in on an installed catalog card until its account connects on $name",
+    async ({ name, viewport }) => {
+      const evidence = createControlUiE2eArtifactDir(`plugin-card-sign-in-${name}`);
+      const featuredCalendar = {
+        ...calendarDiscoveryPlugin,
+        catalog: { ...calendarDiscoveryPlugin.catalog, featured: true },
+      };
+      const { page, gateway } = await setupPluginPage(
+        {
+          "plugins.catalog.browse": { items: [featuredCalendar] },
+          "mcp.authLogin": { done: true, status: "done" },
+        },
+        { featureMethods: [...pluginMethods, "mcp.authLogin"] },
+        viewport,
+      );
+      await page.emulateMedia({ colorScheme: "dark" });
+      const installed = (state: "requires-authorization" | "authorized") => ({
+        ...calendarPlugin,
+        catalogId: calendarDiscoveryPlugin.id,
+        mcpAuth: [{ serverName: "calendar-plus", state }],
+      });
+      const listed = (state: Parameters<typeof installed>[0]) =>
+        inventory([...initialInventory.plugins, installed(state)], 1);
+      await page.goto(`${server.baseUrl}plugins`);
+      const cards = page.locator(
+        `.plugin-catalog-card[data-plugin-id="${calendarDiscoveryPlugin.id}"]`,
+      );
+      const signIn = cards.getByRole("button", { name: "Sign in to calendar-plus", exact: true });
+      const status = cards.locator(".plugin-catalog-card__status");
+      await gateway.deferNext("plugins.install");
+      await cards.first().getByRole("button", { name: "Install Calendar Plus" }).click();
+      await gateway.waitForRequest("plugins.install");
+      await gateway.setMethodResponse("plugins.list", listed("requires-authorization"));
+      await gateway.resolveDeferred("plugins.install", {
+        ok: true,
+        plugin: installed("requires-authorization"),
+        restartRequired: false,
+      });
+      await expect.poll(() => cards.locator(".plugin-install-action__button").count()).toBe(0);
+      if (captureUiProof) {
+        await page.screenshot({ path: `${evidence}/after-install.png` });
+      }
+      // An installed plugin without its account is not ready: no card may read as Installed.
+      await expect.poll(() => signIn.count()).toBe(await cards.count());
+      expect(await status.count()).toBe(0);
+
+      await gateway.setMethodResponse("plugins.list", listed("authorized"));
+      await signIn.first().click();
+      await gateway.waitForRequest("mcp.authLogin", { match: { serverName: "calendar-plus" } });
+      await expect.poll(() => status.count()).toBe(await cards.count());
+      expect(await signIn.count()).toBe(0);
+      expect(await status.first().getAttribute("data-plugin-state")).toBe("enabled");
+      if (captureUiProof) {
+        await page.screenshot({ path: `${evidence}/after-sign-in.png` });
+      }
+    },
+  );
+
+  it.each([
     ["success", "", "", 0],
-    [
-      "failure",
-      "Download failed",
-      "Couldn’t install dependencies. Check the installation details.",
-      4,
-    ],
+    ["failure", "Download failed", "Couldn’t install the packages this plugin needs.", 4],
     [
       "runtime-failure",
       "Startup failed",
@@ -306,11 +364,11 @@ describeControlUiE2e("plugin install button progress", () => {
         if (outcome === "failure") {
           await expectText(card, "Plugin not installed");
           expect(await card.textContent()).not.toContain(
-            "Resolve the reported issue, then select Retry install.",
+            "Another plugin or settings change is in progress.",
           );
           await expectText(
             page.locator('.plugins-row-message[role="alert"]'),
-            "This attempt did not install the plugin.",
+            "This attempt didn’t install the plugin. Check the reported problem before trying again.",
           );
           await card.getByText("Failure details", { exact: true }).click();
           await card.getByText(message, { exact: true }).waitFor();

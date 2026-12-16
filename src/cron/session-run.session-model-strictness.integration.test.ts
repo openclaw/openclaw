@@ -12,6 +12,7 @@ import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-m
 import { providerResponse } from "../agents/embedded-agent-runner.wire.test-support.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { checkpointText } from "../agents/sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -146,13 +147,13 @@ const providerUrls = {
 
 const namedSessionKey = "agent:main:scheduled-pin";
 
-function completedResponse(model: string): Response {
+function completedResponse(model: string, text = "answered"): Response {
   return providerResponse({
     api: "openai-responses",
     model,
     id: "resp_synthetic",
     messageId: "msg_synthetic",
-    text: "answered",
+    text,
     calls: [],
   }).response;
 }
@@ -336,7 +337,8 @@ describe("stored session model selections in scheduled session turns", () => {
         }
         const raw = await request.text();
         const body = JSON.parse(raw) as { model?: string };
-        if (params.preflightCompactionWatchdog && isCompactionSummaryRequest(raw)) {
+        const summary = isCompactionSummaryRequest(raw);
+        if (params.preflightCompactionWatchdog && summary) {
           summaryRequests++;
           await vi.advanceTimersByTimeAsync(60_001);
         }
@@ -364,7 +366,7 @@ describe("stored session model selections in scheduled session turns", () => {
             { status: 401 },
           );
         }
-        return completedResponse(body.model ?? "unknown");
+        return completedResponse(body.model ?? "unknown", summary ? checkpointText() : undefined);
       };
       vi.spyOn(globalThis, "fetch").mockImplementation(providerFetch);
       vi.spyOn(getAiTransportHost(), "buildModelFetch").mockReturnValue(providerFetch);

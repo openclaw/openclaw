@@ -367,6 +367,21 @@ export function executePluginStateCommand(
     );
   }
   try {
+    if (command.type === "pluginState.observe" && isPostgresSqlConnection(database.db)) {
+      // Observe has no postimage. Keep its authority checks and identity, while letting
+      // PostgreSQL read the committed row without taking the shared advisory writer lock.
+      admit("transaction");
+      return ok(
+        runSqliteReadSnapshotSync(database.db, () => {
+          const source = captureOpenClawStateDatabaseReadAdmission(database.path);
+          source.assertCurrent();
+          const result = observePluginStateEntry(database, command.input, source.identity.key);
+          source.assertCurrent();
+          admit("commit");
+          return result;
+        }),
+      );
+    }
     if (command.type === "pluginState.replaceEntry") {
       // Replacing an approval first revokes its predecessor, even if registration fails.
       admit("transaction");

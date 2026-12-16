@@ -377,7 +377,7 @@ describe("link reader document content", () => {
     expect(image.closest("a")?.href).toBe("https://example.com/build");
     image.dispatchEvent(new Event("error"));
     expect(image.hidden).toBe(true);
-    expect(container.textContent).toContain("Image unavailable: Build status");
+    expect(container.textContent).toContain("Couldn’t show this image here: Build status");
     const original = container.querySelector<HTMLAnchorElement>(
       ".lr-description a[data-link-reader-external]",
     );
@@ -385,7 +385,7 @@ describe("link reader document content", () => {
     expect(container.querySelector("a a")).toBeNull();
     update(container, { ...value, title: "Updated title" });
     expect(container.querySelector("img")).toBe(image);
-    expect(container.textContent).toContain("Image unavailable: Build status");
+    expect(container.textContent).toContain("Couldn’t show this image here: Build status");
   });
 
   it("keeps image requests with their Markdown view and ignores results after replacement or unmount", async () => {
@@ -469,7 +469,7 @@ describe("link reader document content", () => {
     expect(container.querySelector("code")?.textContent).toContain(
       '<img src="https://images.example/code.png">',
     );
-    expect(container.textContent).toContain("Image unavailable");
+    expect(container.textContent).toContain("Couldn’t show this image here");
   });
 
   it("renders plugin-projected comment anchors and context without deriving service semantics", () => {
@@ -599,7 +599,7 @@ describe("link reader document content", () => {
     expect(container.textContent).not.toContain("This view is incomplete");
     expect(container.textContent).toContain("Couldn’t show all comments.");
     expect(container.textContent).toContain("Couldn’t show all files.");
-    expect(container.textContent).toContain("No text diff available");
+    expect(container.textContent).toContain("This view doesn’t show a line-by-line comparison");
   });
 });
 

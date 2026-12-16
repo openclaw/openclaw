@@ -57,6 +57,9 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## Review and publish
 
+- Before opening your own PR or pushing substantial repairs, run [pr-simplify](../pr-simplify/SKILL.md) on the complete change; recheck the affected owners after later repairs. Follow the [simplification evidence contract](../../../docs/reference/pull-request-review-flow.md#simplification-before-publication) before declaring readiness through either native tooling or a managed publisher. Passing tests, ordinary review, loading a skill, or an unchecked worker/PR-body claim do not complete this pass.
+- The reviewer verifies the simplification result against the actual candidate before recording it. Native review artifacts require completed, current-head `simplification` evidence for READY; missing evidence remains unfinished, not an implicit no-change result.
+
 - Before committing or landing nontrivial code, use the [selected local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr). Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
 - If review times out without a report, continue the authorized work. For a tested, staged repair, commit and push to the authorized PR branch for CI rather than wait for another push instruction. A worker stopping its review does not end the parent’s task.
 - Reopen review for substantive changes/unresolved concerns, not patch-identical rebase/mechanical head change. Address real human/bot findings; explain rejections. Bot scores/Rank-up lists create no separate obligations. ClawSweeper advisory; never wait for comment to land.

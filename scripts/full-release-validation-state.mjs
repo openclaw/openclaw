@@ -49,7 +49,6 @@ import {
   verifyReleaseStateArtifacts,
 } from "./full-release-validation-policy.mjs";
 import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
-import { validateReusableReleaseChild } from "./lib/full-release-child-reuse.mjs";
 import {
   buildReleaseValidationManifest,
   manifestContextFromEnvironment,
@@ -464,42 +463,6 @@ function changedPathsValue(value) {
 
 async function validateReuse(executionPlan, signal) {
   const { children: plan, evidenceReuse, trustedWorkflow } = executionPlan;
-  if (executionPlan.childReuse) {
-    const results = await Promise.allSettled(
-      Object.entries(executionPlan.childReuse).map(([role, selection]) =>
-        validateReusableReleaseChild(selection, {
-          repository: executionPlan.repository,
-          targetSha: executionPlan.targetSha,
-          policyTargetVersion: executionPlan.targetVersion,
-          requiredJobs: executionPlan.qualificationCoverage?.children.find(
-            ({ key }) => key === role,
-          )?.requiredJobs,
-          workflowSha: executionPlan.workflowSha,
-          role,
-          inputs: selection.inputs,
-        }),
-      ),
-    );
-    const issues = results.flatMap((result) => {
-      if (result.status === "fulfilled") {
-        return [];
-      }
-      const message =
-        result.reason instanceof Error ? result.reason.message : String(result.reason);
-      return [
-        {
-          child: "<evidence>",
-          kind: API_ERROR_PATTERN.test(message) ? "api_error" : "reused_evidence_invalid",
-          message,
-        },
-      ];
-    });
-    return {
-      blockers: issues.filter((entry) => entry.kind !== "api_error"),
-      children: plan,
-      errors: issues.filter((entry) => entry.kind === "api_error"),
-    };
-  }
   if (!evidenceReuse.requested) {
     return { blockers: [], children: plan, errors: [] };
   }
@@ -1492,7 +1455,7 @@ async function collectMode(mode) {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
-  if (executionPlan.childReuse || (mode === "decision" && executionPlan.evidenceReuse.requested)) {
+  if (mode === "decision" && executionPlan.evidenceReuse.requested) {
     decisionReuse = await validateReuse(executionPlan, abortController.signal);
     const exactPlan = JSON.stringify(
       plan.map(({ key, runAttempt, runId }) => ({ key, runAttempt, runId })),

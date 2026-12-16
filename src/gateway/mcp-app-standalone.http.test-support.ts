@@ -4,16 +4,40 @@ import { Readable } from "node:stream";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, vi } from "vitest";
 import * as httpFixture from "../../test/helpers/gateway-integration-fixtures.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import type { McpServerConfig } from "../config/types.mcp.js";
 import {
   createStandaloneHostBrowserHarness,
   type StandaloneHostBrowserOptions,
 } from "./mcp-app-standalone.browser.test-support.js";
+import { appCatalog } from "./server-methods/mcp-app.test-support.js";
 import { makeMockHttpResponse } from "./test-http-response.js";
 
 const mocks = vi.hoisted(() => ({
   completeRetirement: vi.fn(),
   getMcpAppViewLease: vi.fn(),
   peekSessionMcpRuntime: vi.fn(),
+  loadSessionMcpConfig: vi.fn(),
+  getSessionRowProjection: vi.fn(),
+  resolveSessionResourceToolPolicy: vi.fn(),
+  requestMcpAppToolApproval: vi.fn(),
+}));
+
+vi.mock("../agents/agent-bundle-mcp-runtime-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-runtime-config.js")>()),
+  loadSessionMcpConfig: mocks.loadSessionMcpConfig,
+}));
+vi.mock("./session-row-projection-access.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-row-projection-access.js")>()),
+  getSessionRowProjection: mocks.getSessionRowProjection,
+}));
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
+  resolveSessionResourceToolPolicy: mocks.resolveSessionResourceToolPolicy,
+}));
+vi.mock("./mcp-app-tool-approval.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mcp-app-tool-approval.js")>()),
+  requestMcpAppToolApproval: mocks.requestMcpAppToolApproval,
 }));
 
 vi.mock("../agents/agent-bundle-mcp-manager-api.js", () => ({
@@ -52,14 +76,19 @@ export function issueTicket(
 
 export let nowMs = 1_800_000_000_000;
 afterEach(() => vi.restoreAllMocks());
-const ports = { gatewayPort: 18_789, sandboxPort: 18_790 };
+const policyConfig = { mcp: { apps: { enabled: true } } };
+/** Ticket requests carry no requester; the Gateway context supplies their current policy. */
+export const policyContext = { getRuntimeConfig: () => policyConfig };
+export const policyEntry: SessionEntry = { sessionId: "runtime-session", updatedAt: 1 };
+export const policyServer: McpServerConfig = { command: "demo" };
+const ports = { gatewayPort: 18_789, sandboxPort: 18_790, policyContext };
 const viewPath = "/__openclaw__/mcp-app/view";
-const catalogTools = () => [
-  { serverName: "demo", toolName: "shared" },
-  { serverName: "demo", toolName: "app-only", uiVisibility: ["app"] },
-  { serverName: "demo", toolName: "model-only", uiVisibility: ["model"] },
+const catalog = appCatalog("demo", [
+  { toolName: "shared" },
+  { toolName: "app-only", uiVisibility: ["app"] },
+  { toolName: "model-only", uiVisibility: ["model"] },
   { serverName: "other", toolName: "cross-only", uiVisibility: ["app"] },
-];
+]);
 const viewDefaults = () => ({
   allowedAppToolNames: new Set(["shared", "app-only"]),
   authorizeAppInteraction: undefined as (() => boolean | Promise<boolean>) | undefined,
@@ -72,15 +101,18 @@ const viewDefaults = () => ({
 export const releaseRuntimeLease = vi.fn();
 export const runtime = {
   sessionId: "runtime-session",
+  sessionKey: "agent:main:main",
+  workspaceDir: "/workspace",
   mcpAppsEnabled: true,
   markUsed: vi.fn(),
   acquireLease: vi.fn(() => releaseRuntimeLease),
-  getCatalog: vi.fn(async () => ({ tools: catalogTools() })),
+  getCatalog: vi.fn(async () => catalog),
+  peekCatalog: vi.fn(() => catalog),
   callTool: vi.fn(async (serverName: string, toolName: string) => ({
     content: [{ type: "text", text: `${serverName}:${toolName}` }],
   })),
   listTools: vi.fn(async () => ({
-    tools: catalogTools()
+    tools: catalog.tools
       .filter(({ serverName }) => serverName === "demo")
       .map(({ toolName, uiVisibility }) =>
         Object.assign(
@@ -120,6 +152,7 @@ export async function request(params: {
   body?: unknown;
   beforeBody?: () => void;
   socket?: EventEmitter;
+  options?: Parameters<typeof handleMcpAppStandaloneHttpRequest>[2];
 }) {
   const { res, end } = makeMockHttpResponse();
   Object.assign(res, { socket: null });
@@ -140,7 +173,10 @@ export async function request(params: {
     socket: params.socket ?? new EventEmitter(),
   }) as IncomingMessage;
   vi.spyOn(Date, "now").mockImplementation(params.clock ?? (() => params.now ?? nowMs));
-  const handled = await handleMcpAppStandaloneHttpRequest(req, res, ports);
+  const handled = await handleMcpAppStandaloneHttpRequest(req, res, {
+    ...ports,
+    ...params.options,
+  });
   return { handled, res, end };
 }
 
@@ -175,6 +211,12 @@ export function resetStandaloneMcpAppTestState() {
   Object.assign(view, viewDefaults(), { readOnly: undefined });
   mocks.peekSessionMcpRuntime.mockReturnValue(runtime);
   mocks.getMcpAppViewLease.mockReturnValue(view);
+  policyEntry.toolOverrides = undefined;
+  policyServer.codex = { defaultToolsApprovalMode: "approve" };
+  mocks.loadSessionMcpConfig.mockReturnValue({ loaded: { mcpServers: { demo: policyServer } } });
+  mocks.getSessionRowProjection.mockReturnValue({
+    sharingTarget: () => ({ agentId: "main", canonicalKey: "agent:main:main", entry: policyEntry }),
+  });
 }
 
 export {

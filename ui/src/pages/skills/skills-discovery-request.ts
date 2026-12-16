@@ -8,7 +8,7 @@ import type { SkillsState } from "../../lib/skills/index.ts";
 
 /** Retire debounce, transport, and cursor together when the discovery selection changes. */
 export function createSkillsDiscoveryRequest(data: SkillsState) {
-  const [nextCursor, setNextCursor] = createSignal<string | null>(null);
+  const [nextPage, setNextPage] = createSignal<{ cursor: string; initial: boolean } | null>(null);
   const [searchCompletion, setSearchCompletion] = createSignal<Promise<PageReadResult> | null>(
     null,
   );
@@ -30,7 +30,11 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
       data.clawhubSearchResults = cursor
         ? [...(data.clawhubSearchResults ?? []), ...page.results]
         : page.results;
-      setNextCursor(page.nextCursor ?? null);
+      setNextPage(
+        page.nextCursor && page.nextCursor !== cursor
+          ? { cursor: page.nextCursor, initial: !cursor }
+          : null,
+      );
     },
     onError: () => {},
   });
@@ -47,19 +51,19 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
   function reset() {
     searchRequest.reset();
     setSearchCompletion(null);
-    setNextCursor(null);
+    setNextPage(null);
   }
   return {
     reset,
     read: readClawHubSearch,
-    nextCursor,
+    nextPage,
     run(client: GatewayBrowserClient, params: SkillsSearchParams, debounce: boolean) {
       if (params.cursor && searchRequest.pending) {
         return;
       }
       if (!params.cursor) {
         data.clawhubSearchResults = null;
-        setNextCursor(null);
+        setNextPage(null);
       }
       void searchRequest.run({ client, params, debounce });
       void setSearchCompletion(searchRequest.read);

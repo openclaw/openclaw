@@ -56,7 +56,7 @@ import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/
 import { emitSessionsChanged } from "./session-change-event.js";
 import {
   prepareSessionLifecycleDrain,
-  SessionLifecycleWorkspaceRecoveryError,
+  SessionLifecycleDrainError,
   type SessionLifecycleDrain,
 } from "./sessions-lifecycle-drain.js";
 import { isAgentMainSessionKey, requireSessionKey, sessionLog } from "./sessions-shared.js";
@@ -81,7 +81,10 @@ type DeleteGatewaySessionResult =
   | { ok: true; result: SessionsDeleteResult }
   | { ok: false; error: ErrorShape };
 
-/** Shared lifecycle owner for operator deletion and automatic Incognito expiry. */
+/**
+ * Shared lifecycle owner for operator deletion, automatic Incognito expiry, and
+ * rollback of unstarted spawn children.
+ */
 export async function deleteGatewaySession(
   options: DeleteGatewaySessionOptions,
 ): Promise<DeleteGatewaySessionResult> {
@@ -432,7 +435,7 @@ async function deleteGatewaySessionInScope(
           if (error instanceof SessionDeletionError) {
             throw error;
           }
-          if (error instanceof SessionLifecycleWorkspaceRecoveryError) {
+          if (error instanceof SessionLifecycleDrainError) {
             throw new SessionDeletionError(error.error);
           }
           throw new SessionDeletionError(

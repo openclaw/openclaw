@@ -1,3 +1,5 @@
+import { setImmediate } from "node:timers/promises";
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 // Agent Core tests cover agent loop behavior.
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
@@ -5,10 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.js";
 import {
+  captureAgent,
   captureAgentLoop,
   collectEvents,
   config,
   createTurnSequenceStream,
+  finishMessageStream,
   makeAssistantMessage,
   makeCall,
   makeTool,
@@ -985,5 +989,195 @@ describe("agentLoop tool termination", () => {
       "agent_end",
     ]);
     expect(events.at(-1)).toMatchObject({ type: "agent_end" });
+  });
+});
+
+describe("steering waiting before a parallel batch", () => {
+  const names = ["first", "second", "third"];
+  const steer = { role: "user" as const, content: "wait", timestamp: 2 };
+  const systemUpdate = {
+    role: "custom" as const,
+    customType: "openclaw.system-update",
+    content: "runtime fact",
+    display: false,
+    timestamp: 2,
+  };
+  // The second call starting before the first ends shows the batch ran in parallel.
+  const parallelStart = ["first:start", "second:start"];
+  const expectedResults = (ran: string[]) =>
+    names.map((id) =>
+      ran.includes(id)
+        ? { toolCallId: id, isError: false }
+        : {
+            toolCallId: id,
+            isError: true,
+            details: { status: "skipped", deniedReason: "steering" },
+          },
+    );
+
+  function trackedTools(log: string[]) {
+    return names.map((name) => ({
+      ...makeTool(name),
+      execute: async () => {
+        log.push(`${name}:start`);
+        await Promise.resolve();
+        log.push(`${name}:end`);
+        return { content: [{ type: "text" as const, text: `${name} result` }], details: {} };
+      },
+    }));
+  }
+
+  it.each([
+    { when: "during the model response", input: steer, ran: ["first"], last: steer },
+    { when: "after the batch launched", input: steer, ran: names, last: steer },
+    {
+      // Context-only updates never preempt a plan; they ride along with the next request.
+      when: "as a system update only",
+      input: systemUpdate,
+      ran: names,
+      last: { role: "toolResult", toolCallId: "third" },
+    },
+  ])("runs the right calls when input arrives $when", async ({ when, input, ran, last }) => {
+    const log: string[] = [];
+    const steerDuringTool = when === "after the batch launched";
+    const tools = trackedTools(log);
+    const requests: Message[][] = [];
+    const { agent } = captureAgent(tools, {
+      streamFn: createTurnSequenceStream(
+        [names.map((name) => makeCall(name)), [{ type: "text", text: "ok" }]],
+        requests,
+        (_context, turn) => {
+          if (turn === 1 && !steerDuringTool) {
+            agent.steer(input);
+          }
+        },
+      ),
+    });
+    const [first] = tools;
+    if (first && steerDuringTool) {
+      const execute = first.execute;
+      first.execute = async (...args) => {
+        agent.steer(input);
+        return execute(...args);
+      };
+    }
+    await agent.prompt("read three files");
+
+    // A waiting steer runs the plan sequentially: only the first call, alone.
+    expect(log.slice(0, 2)).toEqual(
+      ran.length === 1 ? ["first:start", "first:end"] : parallelStart,
+    );
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(ran),
+    );
+    expect(requests[1]?.at(-1)).toMatchObject(last);
+  });
+
+  it.each([
+    { name: "alone", queued: [] },
+    { name: "with a later queued steer", queued: [steer] },
+  ])("keeps a plan parallel after a live response took the steer $name", async ({ queued }) => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "seen live", timestamp: 1 };
+    const turns = [names.map((name) => makeCall(name)), [{ type: "text" as const, text: "ok" }]];
+    const { agent } = captureAgent(trackedTools(log), {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        const content = turns.shift() ?? [];
+        void Promise.resolve().then(async () => {
+          if (content.length === names.length) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+            agent.steer(live);
+            // Let the live forwarder reserve its one batch before later input arrives.
+            await Promise.resolve();
+            await Promise.resolve();
+            queued.forEach((message) => agent.steer(message));
+          }
+          finishMessageStream(stream, makeAssistantMessage(content));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(parallelStart);
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(names),
+    );
+  });
+
+  it.each([
+    // A live response already took the held steer, so the later steer cannot reach the next checkpoint.
+    { held: "a live-taken steer", liveTaken: true, ran: names },
+    // An undelivered held steer is what the next checkpoint delivers, so the tail yields to it.
+    { held: "an undelivered steer", liveTaken: false, ran: [] as string[] },
+  ])("decides a later batch from $held held by an async checkpoint", async ({ liveTaken, ran }) => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "held steer", timestamp: 1 };
+    const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
+    const early = { ...makeCall("early"), async: true as const };
+    const calls = [early, ...names.map((name) => makeCall(name))];
+    const earlySettled = createDeferred();
+    const turns = [
+      [{ type: "text" as const, text: "ok" }],
+      [{ type: "text" as const, text: "done" }],
+    ];
+    const requests: Message[][] = [];
+    const { agent } = captureAgent([makeTool("early"), ...trackedTools(log)], {
+      streamFn: (_model, context, options) => {
+        requests.push(context.messages.slice());
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          finishMessageStream(stream, makeAssistantMessage(turns.shift() ?? []));
+          return stream;
+        }
+        void Promise.resolve().then(async () => {
+          if (liveTaken) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+          }
+          agent.steer(live);
+          await Promise.resolve();
+          await Promise.resolve();
+          stream.push({ type: "start", partial: makeAssistantMessage([]) });
+          stream.push({
+            type: "toolcall_end",
+            contentIndex: 0,
+            toolCall: early,
+            partial: makeAssistantMessage([early]),
+          });
+          // The early batch's settle checkpoint drains and holds the live steer.
+          await earlySettled.promise;
+          await setImmediate();
+          agent.steer(later);
+          finishMessageStream(stream, makeAssistantMessage(calls));
+        });
+        return stream;
+      },
+    });
+    agent.subscribe((event) => {
+      if (
+        event.type === "message_end" &&
+        event.message.role === "toolResult" &&
+        event.message.toolCallId === "early"
+      ) {
+        earlySettled.resolve();
+      }
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(liveTaken ? parallelStart : []);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results.slice(1)).toMatchObject(expectedResults(ran));
+    // The held steer follows the batch; the later steer still reaches a later request.
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.at(-1)).toMatchObject({ content: "held steer" });
+    expect(requests[2]?.at(-1)).toMatchObject({ content: "arrived later" });
   });
 });

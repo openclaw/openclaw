@@ -24,8 +24,8 @@ For terminal-based setup, see [Onboarding overview](/start/onboarding-overview).
 
 Open the app. The welcome screen introduces OpenClaw and asks where it runs:
 
-1. Choose **Use this Mac**. The app prepares its runtime and starts a local
-   Gateway, showing each step as it runs.
+1. Leave **On this Mac** selected and choose **Next**. The app prepares its
+   runtime and starts a local Gateway, showing each step as it runs.
 2. Connect your AI. OpenClaw checks the connection with a live AI test.
 3. When the test passes, setup closes and the dashboard opens.
 
@@ -99,7 +99,7 @@ These rules apply to automatic setup too.
 
 The welcome screen shows this notice with the choice of where OpenClaw runs:
 
-- **On this Mac** (selected by default): choose **Use this Mac** to set up
+- **On this Mac** (selected by default): choose **Next** to set up
   authentication, save credentials on this Mac, and start preparing the runtime.
 - **On another computer:** connect to a Gateway that already has credentials
   on its host. The app does not configure local authentication. Its remote token
@@ -146,6 +146,11 @@ card also links to Ollama and LM Studio downloads, with **Check again** for
 after you install one. **Choose another AI** returns to the list. **More
 providers** lists the other supported sign-in options. OpenClaw runs a live AI
 test and finishes setup automatically once the connection is verified.
+
+For ChatGPT, finish sign-in and approve the connection in your browser. The Mac
+app picks up the result without another click. If the browser cannot return to
+OpenClaw automatically, paste the final browser address into the ChatGPT card
+for that same sign-in attempt. If the attempt has expired, start a new one.
 
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.

@@ -36,6 +36,7 @@ import {
 } from "./deliver-queue-state.js";
 import {
   areOutboundPayloadsIntentionallySuppressed,
+  hasMissingDeliveryIdentity,
   isOutboundDeliveryError,
   OutboundDeliveryError,
   isOutboundDeliveryAdmissionClosedError,
@@ -50,6 +51,7 @@ import {
 } from "./delivery-commit-hooks.js";
 import {
   completeDurableDelivery,
+  resolveConfirmedDeliveryEvidence,
   markDurableDeliveryQueued,
   settleDurableDelivery,
 } from "./delivery-completion.js";
@@ -98,7 +100,11 @@ import {
   failedOutboundAuditTerminals,
   uniformOutboundAuditTerminals,
 } from "./outbound-audit.js";
-import { acceptedPreparedOutboundEntries, preparedOutboundPayloads } from "./prepared-batch.js";
+import {
+  acceptedPreparedOutboundEntries,
+  preparedOutboundPayloads,
+  preparedOutboundSuppressionOutcomes,
+} from "./prepared-batch.js";
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
@@ -554,6 +560,36 @@ async function drainQueuedEntry(
     if (reconciliation?.status === "sent") {
       try {
         const result = buildReconciledSentResult(entry, reconciliation);
+        const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
+        const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
+        const batch = entry.cronRunReceipt
+          ? {
+              results: [result],
+              payloadCount: entry.preparedBatch.sourcePayloadCount,
+              payloadOutcomes: [
+                ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
+                ...(acceptedEntry
+                  ? [
+                      {
+                        index: acceptedEntry.sourceIndex,
+                        status: "sent" as const,
+                        results: [result],
+                      },
+                    ]
+                  : []),
+              ],
+            }
+          : undefined;
+        const proof = batch && resolveConfirmedDeliveryEvidence(batch, entry);
+        if (batch && !proof) {
+          const error =
+            "Reconciliation did not confirm the complete queued delivery at its destination";
+          opts.log.warn(`Delivery entry ${entry.id} ${error}`);
+          opts.onFailed?.(entry, error);
+          return attemptBudgetExhausted
+            ? settleQueuedFailure({ ...opts, error }, stateContext)
+            : recordRecoveryFailure(owner, error);
+        }
         if (entry.deliveryCompletion) {
           await completeDurableDelivery(
             entry.deliveryCompletion,
@@ -561,15 +597,14 @@ async function drainQueuedEntry(
             opts.stateDir,
             stateContext,
             undefined,
-            {
+            batch ?? {
               results: [result],
               payloadCount: entry.preparedBatch.sourcePayloadCount,
-              // Reconciliation supplies no per-payload completion outcomes.
               payloadOutcomes: [{ index: 0, status: "sent", results: [result] }],
             },
           );
         }
-        await owner.ack();
+        await owner.ack(proof ? { confirmedDelivery: proof } : undefined);
         await commitRecoveredVisibleMessages(opts, stateContext);
         emitRecoveredTerminalEvents(entry, { result });
         await runReconciledSentCommitHooks({
@@ -581,7 +616,7 @@ async function drainQueuedEntry(
         });
         emitQueuedDeliveryResults(entry, [result]);
         opts.onRecovered?.(entry);
-        opts.onDelivered?.([result], []);
+        opts.onDelivered?.([result], batch?.payloadOutcomes ?? []);
         opts.log.info(`Delivery entry ${entry.id} reconciled unknown_after_send as already sent`);
         return "recovered";
       } catch (ackErr) {
@@ -631,9 +666,17 @@ async function drainQueuedEntry(
   let attemptError: OutboundDeliveryError | undefined;
   let deliveredResults: OutboundDeliveryResult[] = [];
   let commitHooksRun = false;
+  const observedOutcomes = new Set<OutboundPayloadDeliveryOutcome>();
   const collectPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
-    if (!payloadOutcomes.includes(outcome)) {
-      payloadOutcomes.push(outcome);
+    if (!observedOutcomes.has(outcome)) {
+      observedOutcomes.add(outcome);
+      payloadOutcomes.push(
+        entry.cronRunReceipt
+          ? outcome.status === "sent"
+            ? { ...outcome, results: [...outcome.results] }
+            : { ...outcome }
+          : outcome,
+      );
     }
   };
   const recordAttemptError = (error: unknown): void => {
@@ -686,7 +729,7 @@ async function drainQueuedEntry(
         retainSpoolArtifacts: true,
         onPostSendMarkerError: (error) => {
           opts.log.warn(
-            `Delivery entry ${entry.id} failed to persist post-send state; falling back to direct ack: ${formatErrorMessage(error)}`,
+            `Delivery entry ${entry.id} failed to persist post-send state${producerClaimId ? "" : "; falling back to direct ack"}: ${formatErrorMessage(error)}`,
           );
         },
       },
@@ -774,12 +817,20 @@ async function drainQueuedEntry(
     });
     const results = isOutboundDeliveryResultArray(result) ? result : [];
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
-    const adapterReturnedNoIdentity = payloadOutcomes.some(
-      (outcome) =>
-        outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity",
-    );
+    const confirmedBatch =
+      Boolean(entry.cronRunReceipt) &&
+      failedOutcomes.length === 0 &&
+      results.length > 0 &&
+      resolveConfirmedDeliveryEvidence(
+        { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
+        entry,
+      );
     if (
-      adapterReturnedNoIdentity ||
+      payloadOutcomes.some(hasMissingDeliveryIdentity) ||
+      (entry.cronRunReceipt &&
+        results.length > 0 &&
+        failedOutcomes.length === 0 &&
+        !confirmedBatch) ||
       (results.length === 0 &&
         // Reported failures carry dispatch evidence and own retry classification.
         // Adapter handoff alone cannot override a proven pre-send failure.
@@ -845,9 +896,13 @@ async function drainQueuedEntry(
     }
     if (postSendState !== "acked") {
       try {
-        await (results.length === 0 && typeof entry.completionRetention === "object"
-          ? owner.ack({ suppressCompletionReceipt: true })
-          : owner.ack());
+        await owner.ack(
+          results.length === 0 && typeof entry.completionRetention === "object"
+            ? { suppressCompletionReceipt: true }
+            : entry.cronRunReceipt && confirmedBatch
+              ? { confirmedDelivery: confirmedBatch }
+              : undefined,
+        );
         postSendState = "acked";
       } catch (ackErr) {
         const ackError = `failed to ack recovered delivery: ${formatErrorMessage(ackErr)}`;

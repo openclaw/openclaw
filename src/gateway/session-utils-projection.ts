@@ -314,6 +314,7 @@ export function resolveGatewaySessionRuntimeProjection(params: {
         preparedEnvironment: params.rowContext
           ? (params.rowContext.workerPlacementEnvironment ??= captureRuntimeStateEnvironment())
           : undefined,
+        readPreparedAuthStore: runtimeResolution?.readAuthStore,
       }),
     };
   }

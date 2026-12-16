@@ -298,7 +298,7 @@ describe("mutable update execution", () => {
             result: { status: "error", reason: "database-migration-owner-live" },
           });
           expect(JSON.stringify(execution?.result)).toContain(
-            `${external} (schema 18 -> 19), which needs exclusive access to the state, but a Gateway (PID 4242)`,
+            `A Gateway (PID 4242) owns the state`,
           );
         } else {
           expect(execution).toMatchObject({ mutationStarted: true, result: { status: "ok" } });
@@ -347,7 +347,7 @@ describe("mutable update execution", () => {
             result: { status: "error", reason: "database-migration-owner-live" },
           });
           expect(JSON.stringify(execution?.result)).toContain(
-            `needs exclusive access to ${path.join(state, "state", "openclaw.sqlite")}, but the node host service (PID 5151) keeps it open`,
+            `Node host (PID 5151) keeps the state open`,
           );
         } else {
           expect(execution).toMatchObject({ mutationStarted: true, result: { status: "ok" } });

@@ -420,6 +420,15 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
 
       await page.getByRole("button", { name: "Plugin settings", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/plugins");
+      await catalog.waitFor({ state: "detached" });
+      const browseCount = (await gateway.getRequests("plugins.catalog.browse")).length;
+      const inventoryCount = (await gateway.getRequests("plugins.list")).length;
+      await page.goBack();
+      await availableCard.waitFor();
+      expect(
+        (await gateway.getRequests("plugins.catalog.browse")).slice(browseCount),
+      ).toMatchObject([{ params: { intent: "all", pageSize: 100 } }]);
+      expect(await gateway.getRequests("plugins.list")).toHaveLength(inventoryCount + 1);
     } finally {
       await context.close();
     }
@@ -781,6 +790,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const held = await headingTops();
     const shifts = await observeLayoutShifts(page);
     const stages = [];
+    const refilled = {
+      channels: ["Matrix", "Mattermost", "Zulip", "Signal", "IRC", "Slack", "LINE", "Nextcloud"],
+      models,
+    };
     // No user action: the overview stays readable while its continuation requests are held.
     for (const [category, remainder] of [
       ["channels", channelItems.slice(2)],
@@ -793,7 +806,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       await gateway.resolveDeferred(method, { items: remainder }, { match: params });
       await expect
         .poll(() => cardNames(category))
-        .toEqual((category === "channels" ? channels : models).slice(0, visibleCount));
+        .toEqual(refilled[category].slice(0, visibleCount));
       await waitForControlUiFrameLayout([explore]);
       stages.push(await headingTops());
     }

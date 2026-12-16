@@ -1,4 +1,16 @@
-import { createMemo, createSignal, Errored, For, Loading, onSettled, Repeat, Show } from "solid-js";
+import {
+  createContext,
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  Loading,
+  onSettled,
+  Repeat,
+  Show,
+  useContext,
+} from "solid-js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
@@ -48,7 +60,12 @@ type TemplateCatalog = {
   entries: TemplateCatalogEntry[];
   featured: TemplateCatalogEntry[];
   sections: TemplateSection[];
+  readAt?: number;
 };
+
+/** A single handoff when returning from a card, never a response cache for another visit. */
+export type TemplateOverviewHandoff = { take?: () => TemplateCatalog | undefined };
+export const TemplateOverviewReturn = createContext<TemplateOverviewHandoff | null>(null);
 
 function firstScreenArtwork(catalog: TemplateCatalog): string[] {
   const entries = [
@@ -205,6 +222,7 @@ export function TemplatesExplore(
   },
 ) {
   const context = useApplication();
+  const back = useContext(TemplateOverviewReturn);
   const [request, setRequest] = createSignal<{
     scope: GatewayConnectionScope;
     query: string;
@@ -332,6 +350,31 @@ export function TemplatesExplore(
                   const overview = !current.query.trim() && !current.category;
                   // Count read and artwork time too; a delayed response does not renew the shelf.
                   const startedAt = Date.now();
+                  const previous = overview ? back?.take?.() : undefined;
+                  if (back) {
+                    back.take = undefined;
+                  }
+                  const restoredArtwork = previous && firstScreenArtwork(previous);
+                  const restoredReady = restoredArtwork && preloadTemplateArtwork(restoredArtwork);
+                  const { client } = current.scope;
+                  const generation = client.connectionGeneration;
+                  const identity = gatewayPresentationScope(context.gateway).key;
+                  const openOverviewCard = (entry: TemplateCatalogEntry) => {
+                    if (back && current.isCurrent()) {
+                      const catalog = result();
+                      back.take = () => {
+                        const age = Date.now() - (catalog.readAt ?? 0);
+                        return age >= 0 &&
+                          age < OVERVIEW_FRESH_MS &&
+                          client === context.gateway.snapshot.client &&
+                          generation === client.connectionGeneration &&
+                          identity === gatewayPresentationScope(context.gateway).key
+                          ? catalog
+                          : undefined;
+                      };
+                    }
+                    props.onSelect?.(entry);
+                  };
                   const readCatalog = async (): Promise<TemplateCatalog> => {
                     if (current.ready) {
                       await current.ready;
@@ -357,6 +400,7 @@ export function TemplatesExplore(
                     if (catalog) {
                       return {
                         entries: [],
+                        readAt: startedAt,
                         featured: catalog.featured,
                         sections: templateCategories.slice(1).flatMap((category) => {
                           const section = catalog.sections.find(
@@ -380,6 +424,7 @@ export function TemplatesExplore(
                     return {
                       entries: [],
                       featured,
+                      readAt: startedAt,
                       sections: sections.filter((section) => section.entries.length > 0),
                     };
                   };
@@ -387,15 +432,31 @@ export function TemplatesExplore(
                     if (current.expandedEntries) {
                       return { entries: current.expandedEntries, featured: [], sections: [] };
                     }
-                    return readCatalog().then(async (catalog) => {
+                    const fresh = readCatalog().then(async (catalog) => {
                       // Category cards reserve their icon space. Reveal the complete list as soon
                       // as it arrives; the browser loads the visible icons rather than blocking
                       // every card on a second batch of up to 24 artwork decodes.
                       if (!current.category || current.query.trim()) {
-                        await preloadTemplateArtwork(firstScreenArtwork(catalog));
+                        const urls = firstScreenArtwork(catalog);
+                        const sameArtwork =
+                          restoredArtwork?.length === urls.length &&
+                          urls.every((url, index) => url === restoredArtwork[index]);
+                        await (sameArtwork ? restoredReady : preloadTemplateArtwork(urls));
                       }
                       return catalog;
                     });
+                    if (!previous || !restoredReady) {
+                      return fresh;
+                    }
+                    // Restore the prior shelf while the normal no-store read reconciles it.
+                    // A faster fresh shelf must not wait behind the previous artwork.
+                    return (async function* () {
+                      const first = await Promise.race([fresh, restoredReady.then(() => previous)]);
+                      yield first;
+                      if (first === previous) {
+                        yield await fresh;
+                      }
+                    })();
                   });
                   return (
                     <Errored
@@ -436,7 +497,7 @@ export function TemplatesExplore(
                                 {(entry) => (
                                   <TemplateCard
                                     entry={entry()}
-                                    onSelect={props.onSelect}
+                                    onSelect={openOverviewCard}
                                     onAdd={props.onAdd}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
@@ -455,7 +516,7 @@ export function TemplatesExplore(
                                 title={t(section().category[1])}
                                 onViewAll={() => {
                                   const { category, entries, additionalEntries } = section();
-                                  const age = Date.now() - startedAt;
+                                  const age = Date.now() - (result().readAt ?? 0);
                                   const canExpand =
                                     additionalEntries &&
                                     current.isCurrent() &&
@@ -479,7 +540,7 @@ export function TemplatesExplore(
                                     {(entry) => (
                                       <TemplateCard
                                         entry={entry()}
-                                        onSelect={props.onSelect}
+                                        onSelect={openOverviewCard}
                                         onAdd={props.onAdd}
                                         addingPackageName={props.addingPackageName}
                                         addDisabled={props.addDisabled}

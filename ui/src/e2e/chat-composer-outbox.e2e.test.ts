@@ -522,10 +522,13 @@ suite.define(() => {
       };
       await gateway.setMethodResponse("chat.history", historyResponses(stoppedHistory));
       await gateway.setMethodResponse("chat.startup", stoppedHistory);
-      await gateway.setMethodResponse("chat.abort", { aborted: true, runIds: [stopRunId] });
+      await gateway.setMethodResponse("sessions.abort", {
+        status: "aborted",
+        abortedRunId: stopRunId,
+      });
       await stop.click();
-      const stopped = await gateway.waitForRequest("chat.abort");
-      expect(stopped.params).toMatchObject({ sessionKey, runId: stopRunId });
+      const stopped = await gateway.waitForRequest("sessions.abort");
+      expect(stopped.params).toMatchObject({ key: sessionKey, userInitiated: true });
       await stop.waitFor({ state: "detached" });
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey,

@@ -147,7 +147,9 @@ describe("worker session tool topology", () => {
       ).toEqual(policy.allow);
       expect(placements.isWorkerTurnToolAuthorized(sourceClaim, "github_publish")).toBe(false);
       await runtime.close();
-      expect(() => runtime.getAdditionalInheritedToolNames()).toThrow("Worker tool surface closed");
+      expect(() => runtime.getInheritedToolNames(() => false)).toThrow(
+        "Worker tool surface closed",
+      );
     },
   );
 

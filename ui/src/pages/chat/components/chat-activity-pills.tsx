@@ -17,6 +17,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
 import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
@@ -139,73 +140,85 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
 }
 
 function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): PillView {
+  const { pane, card } = input;
+  const session = pane.selectedSession;
+  const runtime = projectProgressCardRuntime(session, pane, card.updatedAt, pane.connected);
   const view = progressCardPresentation(
-    input.card,
-    input.sessionStatus,
-    input.startedAt,
-    input.endedAt,
+    card,
+    session?.status,
+    session?.startedAt,
+    session?.endedAt,
     input.hasActiveRun,
-    input.runtime,
+    runtime,
   );
-  let badge: Badge;
+  let status: Badge;
   if (input.refresh === "pending") {
-    badge = { icon: "spinner", tone: "normal", label: t("chat.activityPills.progress.updating") };
+    status = { icon: "spinner", tone: "normal", label: t("chat.activityPills.progress.updating") };
   } else if (input.refresh === "failed" || input.refresh === "timeout") {
-    badge = {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t("chat.activityPills.progress.updateUnavailable"),
     };
-  } else if (input.runtime?.connected === false || input.runtime?.known === false) {
-    badge = {
+  } else if (runtime.connected === false || runtime.known === false) {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t(
-        input.runtime.connected === false
+        runtime.connected === false
           ? "sessionProgressCard.runtime.offline"
           : "sessionProgressCard.runtime.unknown",
       ),
     };
-  } else if (input.runtime?.children?.failed) {
-    badge = {
+  } else if (runtime.children?.failed) {
+    status = {
       icon: "x",
       tone: "danger",
       label: t("sessionProgressCard.runtime.failed", {
-        count: String(input.runtime.children.failed),
+        count: String(runtime.children.failed),
       }),
     };
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
   } else if (view.hasCurrentRunActivity) {
-    badge = { icon: "spinner", tone: "normal", label: t("common.running") };
+    status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
-    badge = { icon: "check", tone: "ok", label: t("common.completed") };
+    status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
-    badge = {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t("chat.activityPills.progress.timedOut"),
     };
   } else if (view.terminalOutcome === "failed") {
-    badge = { icon: "x", tone: "danger", label: t("chat.activityPills.progress.failed") };
+    status = { icon: "x", tone: "danger", label: t("chat.activityPills.progress.failed") };
   } else if (view.terminalOutcome === "stopped") {
-    badge = { icon: "filledStop", tone: "danger", label: t("chat.activityPills.progress.stopped") };
+    status = {
+      icon: "filledStop",
+      tone: "danger",
+      label: t("chat.activityPills.progress.stopped"),
+    };
   } else if (view.presentedCurrentStatus === "paused") {
-    badge = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
+    status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
-    badge = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
+    status = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
   }
   if (!view.counts) {
     return {
       label: t("sessionProgressCard.composerTitle"),
-      icon: "listChecks",
-      badge,
+      icon: status.icon,
+      tone: status.tone,
+      description: t("chat.activityPills.withBadge", {
+        label: t("sessionProgressCard.composerTitle"),
+        badge: status.label,
+      }),
       attention: input.refresh === "failed" || input.refresh === "timeout",
     };
   }
   return {
     label: view.stepLabel,
-    icon: "listChecks",
+    icon: status.icon,
+    tone: status.tone,
     count: t("chat.activityPills.progress.count", {
       completed: String(view.counts.completed),
       total: String(view.counts.total),
@@ -214,9 +227,8 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       step: view.stepLabel,
       completed: String(view.counts.completed),
       total: String(view.counts.total),
-      status: badge.label,
+      status: status.label,
     }),
-    badge,
     attention:
       input.refresh === "failed" ||
       input.refresh === "timeout" ||

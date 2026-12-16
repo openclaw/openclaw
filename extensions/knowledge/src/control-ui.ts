@@ -109,7 +109,9 @@ export default defineControlUiPlugin({
         nav.append(recentTab, browseTab, scribesTab);
         const banner = el("p", "", "knowledge-notice"),
           toolbar = el("div", undefined, "knowledge-toolbar"),
-          content = el("div", undefined, "knowledge-content");
+          content = el("section", undefined, "knowledge-content");
+        content.setAttribute("aria-label", t("knowledge.common.knowledge"));
+        content.tabIndex = -1;
         banner.hidden = true;
         header.append(title, nav, actions);
         const body = el("div", undefined, "knowledge-page-body");
@@ -594,7 +596,11 @@ export default defineControlUiPlugin({
                 status.textContent = t("knowledge.page.refreshFailed");
                 status.hidden = false;
               } else {
+                const restorePaneFocus = document.activeElement === content;
                 showLoadingFailure(ui, error, () => {
+                  if (restorePaneFocus) {
+                    content.focus();
+                  }
                   void load();
                 });
               }

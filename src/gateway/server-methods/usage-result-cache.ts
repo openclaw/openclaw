@@ -26,6 +26,7 @@ import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
+import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import { mergeUsageCacheStatus, runUsageAgentTasks } from "./usage-session-loading.js";
 import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-selection.js";
 
@@ -37,8 +38,11 @@ export type SessionsUsageSnapshot = Pick<
   sources: UsageSessionSelection[];
   /** Overview projections keep folded usage packed; rows reference it by agent and key. */
   overviewUsage?: UsageOverviewUsage;
+  /** Unfiltered overviews summed in SQL; `sessions` then holds only the page candidates. */
+  summed?: UsageOverviewSqlSummary;
   accessRevision: number;
   sessionRevision: number;
+  visibilityRevision?: object;
 };
 const sessionsUsageCache = new Map<string, UsageCacheEntry<SessionsUsageSnapshot>>();
 
@@ -70,6 +74,8 @@ type SessionsUsageCacheKeyParams = {
   /** Overview rows fold quarter summaries; detail rows carry per-quarter arrays. */
   projection: "overview" | "detail";
   includeAllContext: boolean;
+  /** The summed overview's page order and end; per-session snapshots read every row. */
+  summedPage?: string;
 };
 
 // Revisions replace the value for a stable query instead of retaining every rollup.
@@ -86,12 +92,15 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     params.creatorKey,
     params.projection,
     params.includeAllContext,
+    params.summedPage,
     ...(params.visibilityIdentity ? [params.visibilityIdentity] : []),
   ]);
 }
 
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
+    visibilityRevision?: object;
+    membershipScoped: boolean;
     load: () => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
@@ -104,6 +113,9 @@ export async function loadSessionsUsageSnapshotCached(
     revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionRowChangeRevision()}:${readSessionTranscriptUpdateVersion()}:${readGatewayAccessRevision()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}`,
     revisionOnly: true,
     load: params.load,
+    canReuse: (result) =>
+      (!result.summed && !params.membershipScoped) ||
+      result.visibilityRevision === params.visibilityRevision,
     // Incomplete snapshots must be retried even when no revision changes.
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });

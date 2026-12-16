@@ -494,7 +494,7 @@ export function runWorkspaceFilesystemComputation<Command extends WorkspaceFiles
 export async function runWorkspaceFilesystemComputation(
   command: WorkspaceFilesystemCommand,
   options: WorkspaceFilesystemAuthority = {},
-): Promise<void | string | null> {
+): Promise<void | string | string[] | null> {
   const source = await prepareSessionSourceEffect(
     composeSessionSourceAssertion([options.assertCurrent, options.workerAuthority?.assertCurrent]),
   );

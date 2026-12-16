@@ -227,8 +227,10 @@ export function createReadonlySessionHistoryReader(
         const { channel, accountId, target: address, threadId, nativeChannelId } = conversation;
         return { channel, accountId, target: address, threadId, nativeChannelId };
       }),
-    readTranscriptBinding: () =>
-      readSnapshot((projection) => readSessionTranscriptBindingFromProjection(projection)),
+    readTranscriptBinding: (ancestorOfSessionId?: string) =>
+      readSnapshot((projection) =>
+        readSessionTranscriptBindingFromProjection(projection, ancestorOfSessionId),
+      ),
     readTranscriptDisplayDelta: (limits: SessionTranscriptRawDeltaLimits) =>
       readSnapshot((projection) => readTranscriptDisplayDeltaFromProjection(projection, limits)),
     ...createSessionTranscriptReader({

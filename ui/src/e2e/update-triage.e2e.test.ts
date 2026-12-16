@@ -146,7 +146,10 @@ suite.define(() => {
           const updateRuns = () => traffic.filter(({ method }) => method === "update.run");
           expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
           await gateway.waitForRequest("update.status");
-          await page.getByRole("button", { name: "Update Gateway…", exact: true }).waitFor();
+          await page
+            .locator(".updates-timeline")
+            .getByRole("button", { name: "Update and restart", exact: true })
+            .waitFor();
           if (source === "automatic") {
             const now = Date.now();
             await gateway.emitGatewayEvent("update.available", {
@@ -161,9 +164,15 @@ suite.define(() => {
                 },
               },
             });
-            await page.getByText("Applying update…", { exact: true }).waitFor();
+            await page
+              .locator(".updates-timeline")
+              .getByText("Applying update…", { exact: true })
+              .waitFor();
           } else {
-            await page.getByRole("button", { name: "Update Gateway…", exact: true }).click();
+            await page
+              .locator(".updates-timeline")
+              .getByRole("button", { name: "Update and restart", exact: true })
+              .click();
             await page
               .locator("openclaw-modal-dialog")
               .getByRole("button", { name: "Update and restart", exact: true })
@@ -198,7 +207,9 @@ suite.define(() => {
               .getByRole("button", { name: "Close", exact: true })
               .click();
           }
-          const diagnose = page.getByRole("button", { name: "Diagnose update", exact: true });
+          const diagnose = page
+            .locator(".updates-timeline")
+            .getByRole("button", { name: "Ask OpenClaw", exact: true });
           await diagnose.waitFor();
           expect(await diagnose.isEnabled()).toBe(true);
           expect(await page.locator(".custodian__alert-card").count()).toBe(0);
@@ -218,7 +229,7 @@ suite.define(() => {
             // page must retain the cause and host-side guidance if the chunk is still absent.
             await replacementDocument;
             await gateway.waitForRequest("update.status");
-            const status = page.locator("#config-section-update .settings-status");
+            const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
             expect(await status.textContent()).toContain("ENOSPC");
             expect(questions()).toHaveLength(0);
@@ -250,7 +261,7 @@ suite.define(() => {
             // Loading the same retained failure never repeats the user's action.
             await page.reload();
             await gateway.waitForRequest("update.status");
-            const status = page.locator("#config-section-update .settings-status");
+            const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
             expect(await status.textContent()).toContain("ENOSPC");
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
@@ -343,10 +354,12 @@ suite.define(() => {
               await page.reload();
             }
             await gateway.waitForRequest("update.status");
-            const status = page.locator("#config-section-update .settings-status");
+            const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
             expect(await status.textContent()).toContain("ENOSPC");
-            const diagnose = page.getByRole("button", { name: "Diagnose update", exact: true });
+            const diagnose = page
+              .locator(".updates-timeline")
+              .getByRole("button", { name: "Ask OpenClaw", exact: true });
             await diagnose.waitFor();
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);

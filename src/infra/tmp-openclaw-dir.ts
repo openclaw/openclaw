@@ -62,6 +62,7 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
 function assertSafeTempAncestors(
   root: string,
   options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
 ): void {
   const platform = options.platform ?? process.platform;
   // fs-safe owns Windows ACL admission and Android's trusted system/app-group policy.
@@ -90,7 +91,7 @@ function assertSafeTempAncestors(
     const stat = lstat(directory);
     const trustedAncestor =
       options.purpose !== "worker" &&
-      getNodeTrustedWritableAncestors()?.includes(directory) &&
+      trustedWritableAncestors?.includes(directory) &&
       stat.isDirectory() &&
       !stat.isSymbolicLink();
     if (
@@ -116,6 +117,14 @@ function assertSafeTempAncestors(
 export function resolvePreferredOpenClawTmpDir(
   options: ResolvePreferredOpenClawTmpDirOptions = {},
 ): string {
+  return resolvePreferredOpenClawTmpDirWithPolicy(options, getNodeTrustedWritableAncestors());
+}
+
+/** Resolve a temp root with the node policy already admitted by the calling isolate. */
+export function resolvePreferredOpenClawTmpDirWithPolicy(
+  options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
+): string {
   const resolveRoot = loadResolveSecureTempRoot();
   const rootOptions = {
     ...options,
@@ -132,20 +141,24 @@ export function resolvePreferredOpenClawTmpDir(
   }
   let rejected: unknown;
   try {
-    assertSafeTempAncestors(root, options);
+    assertSafeTempAncestors(root, options, trustedWritableAncestors);
     return root;
   } catch (error) {
     rejected = error;
   }
   const stateDir = options.stateDir ?? resolveStateDir();
   try {
-    assertSafeTempAncestors(path.join(stateDir, "tmp", "openclaw"), options);
+    assertSafeTempAncestors(
+      path.join(stateDir, "tmp", "openclaw"),
+      options,
+      trustedWritableAncestors,
+    );
     const fallbackRoot = resolveRoot({
       ...rootOptions,
       preferredDir: undefined,
       tmpdir: () => path.join(stateDir, "tmp"),
     });
-    assertSafeTempAncestors(fallbackRoot, options);
+    assertSafeTempAncestors(fallbackRoot, options, trustedWritableAncestors);
     (options.warn ?? console.warn)(
       `[openclaw] ${String(rejected)} Using private state temp dir: ${fallbackRoot}`,
     );

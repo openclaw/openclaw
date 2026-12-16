@@ -22,8 +22,8 @@ export type PanelHostedTab = {
   label: string;
   /** Page URL used for hostname favicon lookup when no explicit favicon is available. */
   url?: string;
-  /** Explicit icon URL; takes precedence over hostname lookup and `icon`. */
-  favicon?: string;
+  /** A URL overrides the tab icon; null keeps the icon without a hostname lookup. */
+  favicon?: string | null;
   icon?: JSX.Element;
   title?: string | null;
   statusLabel?: string | null;

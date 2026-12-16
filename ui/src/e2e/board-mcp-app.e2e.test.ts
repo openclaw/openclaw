@@ -312,6 +312,67 @@ suite.define(() => {
     });
   });
 
+  it("keeps stale widget Retry focused through refusal and hands focus to the recovered widget", async () => {
+    const page = await newPage({ viewport: { width: 1280, height: 800 } });
+    const unavailable = { code: "UNAVAILABLE", message: "Pinned report temporarily unavailable" };
+    const method = "board.widget.appView";
+    const params = {
+      sessionKey,
+      agentId: "main",
+      name: "app-0",
+      revision: 1,
+      instanceId: "instance-0",
+    };
+    const gateway = await installApp(page, { __mockError: unavailable });
+    await suite.openDashboard(page, sessionKey);
+
+    const widget = page.locator('[data-widget-name="app-0"]');
+    const retry = widget.getByRole("button", { name: "Retry", exact: true });
+    const focused = (target: typeof retry) =>
+      target.evaluate((element) => element.matches(":focus"));
+    await retry.waitFor();
+    await widget.focus();
+    await page.keyboard.press("Tab");
+    await expect.poll(() => focused(retry)).toBe(true);
+
+    const startRetry = async () => {
+      const after = await gateway.deferNext(method, params);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest(method, { match: params, after })).params).toEqual(
+        params,
+      );
+      await expect.poll(() => retry.isDisabled()).toBe(true);
+      expect(await focused(retry)).toBe(true);
+    };
+
+    await startRetry();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    expect(await gateway.getRequests(method)).toHaveLength(2);
+    await gateway.rejectDeferred(method, unavailable, { match: params });
+    await expect.poll(() => retry.isEnabled()).toBe(true);
+    expect(await focused(retry)).toBe(true);
+
+    await startRetry();
+    await gateway.resolveDeferred(method, appLease("recovered-view"), { match: params });
+    await gateway.waitForRequest("mcp.app.view", {
+      match: { sessionKey, viewId: "recovered-view" },
+    });
+    const note = draftNote(page);
+    await note.waitFor();
+    const recovered = widget.getByRole("group", { name: "App 0", exact: true });
+    expect(await focused(recovered)).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() =>
+        note.evaluate(
+          (element) =>
+            element === element.ownerDocument.activeElement && element.ownerDocument.hasFocus(),
+        ),
+      )
+      .toBe(true);
+  });
+
   it("drops a pending app view across reconnect and mounts the current lease", async () => {
     const page = await newPage({ viewport: { width: 1280, height: 800 } });
     const gateway = await installApp(page, appLease("current-view"), {

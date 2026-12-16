@@ -84,6 +84,7 @@ export interface SessionListHost {
     | "visibleSessionLimits"
   >;
   readonly sessionsGrouping: SidebarSessionsGrouping;
+  readonly sessionsNestProjectGroups: boolean;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOrganizer: Pick<
     SessionOrganizer,
@@ -126,6 +127,8 @@ export interface SessionListHost {
     | "togglePositionedMenu"
   >;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionOwnerFilterPending: boolean;
+  readonly sessionOwnerSelfId: string | undefined;
   readonly sessionOwnerFilterActive: boolean;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionInvolvingMeFilterActive: boolean;

@@ -619,7 +619,12 @@ suite.define(() => {
         });
         expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
         expect(scroll.scrollTop).toBeGreaterThan(0);
-        expectVerticalBounds(await box(back), menuBox);
+        const backBox = await box(back);
+        expectVerticalBounds(backBox, menuBox);
+        if (pointer === "coarse") {
+          await page.touchscreen.tap(backBox.x + backBox.width / 2, backBox.y + backBox.height / 2);
+          await expect.poll(() => menuItem(page, "Move to group").isVisible()).toBe(true);
+        }
       });
     },
   );

@@ -61,6 +61,7 @@ it("routes the selected Gemini Decision model through the registered Google plug
             preferBuiltPluginArtifacts: false,
             pluginSdkResolution: "src",
           });
+          await harness.loadDecisionProviderRuntime(registry, "google", pluginRoot);
           await using prepared = await harness.prepareDecisionRuntime(
             config,
             "google",

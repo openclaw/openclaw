@@ -11,6 +11,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { findSystemdGatewayInstallation } from "../daemon/systemd-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnv } from "../test-utils/env.js";
+import { readControlPlaneUpdateSentinelMeta } from "./update-control-plane-sentinel.js";
 import { readDevUpdateTarget, type DevUpdateTarget } from "./update-dev-target.js";
 import {
   createManagedHandoffTempDirTracker,
@@ -93,7 +94,7 @@ async function startHandoffAndReadCommand(params: {
   argv1?: string;
   runtime?: "node" | "bun";
   runId?: string;
-  channel: "beta" | "extended-stable";
+  channel: "beta" | "extended-stable" | "dev";
   tag?: string;
   acceptCapabilities?: boolean;
   fullIntegrityCheck?: boolean;
@@ -601,6 +602,21 @@ describe("managed service update handoff command", () => {
       expect(result.command).not.toContain("--json");
     },
   );
+
+  it("keeps the exact legacy pin and restores the implicit cursor from the private handoff", async () => {
+    const sha = "a".repeat(40);
+    const cursor = { tip: "b".repeat(40), at: "c".repeat(40), replayFrom: "d".repeat(40) };
+    const { spawnEnv } = await startHandoffAndReadCommand({
+      channel: "dev",
+      runId: "970895bf-61e5-48e6-b0f6-468ce6f8e33a",
+      devTarget: { mode: "detached", ref: sha, cursor },
+    });
+    expect(spawnEnv?.OPENCLAW_UPDATE_DEV_TARGET_REF).toBe(sha);
+    expect((await readControlPlaneUpdateSentinelMeta(spawnEnv))?.historicalDev).toEqual({
+      sha,
+      cursor,
+    });
+  });
 
   it("merges a tracked target into the child environment without replacing caller fields", async () => {
     const runId = "970895bf-61e5-48e6-b0f6-468ce6f8e33a";

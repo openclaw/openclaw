@@ -99,8 +99,10 @@ export function holdEnqueueReply() {
 
 export function holdAcknowledgementReply(id: string) {
   return holdDeliveryQueueReply("deliveryQueue.ack", id, (value) =>
-    Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string")
-      ? value
+    isRecord(value) &&
+    Array.isArray(value.spoolPaths) &&
+    value.spoolPaths.every((entry): entry is string => typeof entry === "string")
+      ? value.spoolPaths
       : undefined,
   );
 }

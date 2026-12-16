@@ -37,7 +37,7 @@ import {
   withIsolatedBackupState as withOpenClawTestState,
 } from "./backup-create.test-support.js";
 import type { BackupProgressEvent } from "./backup-progress.js";
-import { classifyBackupSqliteSource } from "./backup-sqlite-snapshot.js";
+import { classifyBackupSqliteSource } from "./backup-sqlite-discovery.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import * as backupTarWalk from "./backup-tar-walk.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
@@ -270,9 +270,13 @@ describe("backup SQLite AppleDouble classification", () => {
         return open(pathname, flags, mode);
       });
       try {
-        expect(classifyBackupSqliteSource(filePath, createBackupClassificationInventory(dir))).toBe(
-          "sqlite",
-        );
+        expect(
+          classifyBackupSqliteSource(
+            filePath,
+            createBackupClassificationInventory(dir),
+            () => false,
+          ),
+        ).toBe("sqlite");
         expect(replaced).toBe(true);
       } finally {
         spy.mockRestore();
@@ -311,7 +315,11 @@ describe("backup SQLite AppleDouble classification", () => {
           : undefined;
         try {
           expect(
-            classifyBackupSqliteSource(filePath, createBackupClassificationInventory(dir)),
+            classifyBackupSqliteSource(
+              filePath,
+              createBackupClassificationInventory(dir),
+              () => false,
+            ),
           ).toBe(outcome === "signature" ? "excluded" : "sqlite");
         } finally {
           openSpy.mockRestore();

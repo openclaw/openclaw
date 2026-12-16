@@ -27,9 +27,10 @@ installGatewayTestHooks({
   cleanup: async () => harness?.close(),
 });
 
-test("unsubscribe acknowledgements and subscription switches preserve connection row baselines", async () => {
+test("unsubscribe preserves roster and other observers' baselines and retires exact-only history", async () => {
   const caps = ["session-scoped-events"];
-  const capable = await harness.openClient({ caps: [...caps, "session-row-deltas"] });
+  const deltaCaps = [...caps, "session-row-deltas"];
+  const capable = await harness.openClient({ caps: deltaCaps });
   const legacy = await harness.openClient({ caps });
   const unsubscribeMethod = "sessions.messages.unsubscribe";
   const sockets = [capable.ws, legacy.ws];
@@ -113,4 +114,21 @@ test("unsubscribe acknowledgements and subscription switches preserve connection
     await decoder.request(client, unsubscribeMethod, { key });
     await request(unsubscribeMethod, { key }, legacy.ws);
   }
+
+  const exact = await harness.openClient({ caps: deltaCaps });
+  const exactFrames = collectSessionRowFrames(exact.ws);
+  const publishExact = async () => {
+    await publish(keyA);
+    await request("sessions.list", { agentId: "main", rowMode: "sidebar" }, exact.ws);
+    return exactFrames.at(-1)?.payload;
+  };
+  const observer = { key: keyA, subscriptionId: "second-observer" };
+  await request("sessions.messages.subscribe", { key: keyA }, exact.ws);
+  await request("sessions.messages.subscribe", observer, exact.ws);
+  expect(await publishExact()).toHaveProperty("session.full");
+  await request(unsubscribeMethod, { key: keyA }, exact.ws);
+  expect(await publishExact()).toHaveProperty("session.base");
+  await request(unsubscribeMethod, observer, exact.ws);
+  await request("sessions.messages.subscribe", { key: keyA }, exact.ws);
+  expect(await publishExact()).toHaveProperty("session.full");
 });

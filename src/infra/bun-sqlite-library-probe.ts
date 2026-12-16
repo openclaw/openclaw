@@ -9,6 +9,12 @@ import { materializeRuntimeProcessScriptFile } from "./runtime-process-script-fi
 
 export type SqliteLibraryProbe = { version: string; extensionLoadingSupported: boolean };
 
+export function absoluteBunSqliteLibraryPath(candidate: string, cwd = process.cwd()): string {
+  return path.isAbsolute(candidate)
+    ? candidate
+    : path.format({ root: path.parse(cwd).root, dir: cwd, base: candidate });
+}
+
 /** Each candidate gets a fresh process because Bun's SQLite selection is one-shot. */
 export function probeBunSqliteLibrary(candidate: string): SqliteLibraryProbe {
   const script = materializeRuntimeProcessScriptFile({
@@ -34,7 +40,7 @@ export function probeBunSqliteLibrary(candidate: string): SqliteLibraryProbe {
         "--no-env-file",
         `--config=${configPath}`,
         scriptPath,
-        path.resolve(candidate),
+        absoluteBunSqliteLibraryPath(candidate),
       ],
       {
         cwd: directory,

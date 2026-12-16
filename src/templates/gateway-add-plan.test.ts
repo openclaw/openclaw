@@ -71,6 +71,21 @@ const buildPlan = (
 ) => buildGatewayTemplateAddPlan(source, { config, agentId, sourceMcpServers: {} });
 
 describe("Gateway Template Add plan", () => {
+  it("names the conflicting MCP server without including its local settings in the blocker", async () => {
+    const source = await readGatewayPackageFixture("incident-response");
+    const config = { agents: { entries: {} } };
+    const plan = await buildGatewayTemplateAddPlan(source, {
+      config,
+      sourceMcpServers: { statuspage: { command: "local-server" } },
+    });
+    expect(projectGatewayTemplateAddPlan(plan, source, trust, config).blockers).toContainEqual({
+      code: "mcp_server_collision",
+      path: "$.mcpServers.statuspage",
+      message:
+        'MCP server "statuspage" already exists. Use matching settings or a different server name in the Template.',
+    });
+  });
+
   it("does not load host MCP configuration for a Template with no MCP declarations", async () => {
     const source = await readGatewayPackageFixture();
     source.manifest = { ...source.manifest, mcpServers: {} };
@@ -216,6 +231,25 @@ describe("Gateway Template Add plan", () => {
       ]),
     });
     expect(projected.configuredAccess).toBeUndefined();
+  });
+
+  it("rejects a reserved system agent ID like agents add", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-templates-reserved-add-"));
+    const fixture = await readFixture();
+    const reserved = expect.objectContaining({ code: "reserved_agent_id" });
+
+    const declared = await buildPlan({
+      ...fixture,
+      manifest: { ...fixture.manifest, agent: { ...fixture.manifest.agent, id: "openclaw" } },
+    });
+    expect(declared.agent.finalId).toBe("openclaw");
+    expect(declared.blockers).toContainEqual(reserved);
+
+    const pinned = await buildPlan(fixture, undefined, "crestodian");
+    expect(pinned.blockers).toContainEqual(reserved);
+    expect(pinned.actions).toContainEqual(
+      expect.objectContaining({ kind: "agent", id: "crestodian", blocked: true }),
+    );
   });
 
   it("preflights plugin grants with the config that Add will install under", async () => {

@@ -140,6 +140,8 @@ export async function readBtwTranscriptMessages(params: {
             await readSessionEntrySummariesInWorker({
               agentId: marker.agentId,
               storePath: marker.storePath,
+              sessionId: marker.sessionId,
+              fields: [],
             })
           ).filter(({ entry }) => entry.sessionId === marker.sessionId)
         : [];

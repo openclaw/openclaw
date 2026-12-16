@@ -8,6 +8,19 @@ export function stripRedundantProviderPrefix(provider: string, model: string): s
   return hasRedundantProviderPrefix(provider, model) ? model.slice(model.indexOf("/") + 1) : model;
 }
 
+export function sameModelRoute(
+  left: { provider?: string; model?: string },
+  right: { provider?: string; model?: string } | undefined,
+): boolean {
+  return Boolean(
+    left.provider &&
+    left.model &&
+    right?.model &&
+    left.provider === right.provider &&
+    modelKey(left.provider, left.model) === modelKey(left.provider, right.model),
+  );
+}
+
 /** Join provider and model into the canonical provider/model key. */
 export function modelKey(provider: string, model: string): string {
   const providerId = provider.trim();

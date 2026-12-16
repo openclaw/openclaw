@@ -177,6 +177,7 @@ export async function installPackageDir<
   hasDeps: boolean;
   /** Resolve and validate the staging tree, then discard it without publication. */
   prepareOnly?: boolean;
+  publishDependenciesOnly?: boolean;
   omitOpenClawHostDependency?: boolean;
   sourceHardlinks?: InstallSourceHardlinks;
   depsLogMessage: string;
@@ -219,7 +220,9 @@ export async function installPackageDir<
   const installBaseDir = path.dirname(params.targetDir);
   let initialInstallBaseRealPath: string;
   try {
-    await fs.mkdir(installBaseDir, { recursive: true });
+    if (!params.publishDependenciesOnly) {
+      await fs.mkdir(installBaseDir, { recursive: true });
+    }
     initialInstallBaseRealPath = await fs.realpath(installBaseDir);
     await assertCanonicalPathWithinBase({
       baseDir: installBaseDir,
@@ -472,7 +475,10 @@ export async function installPackageDir<
       boundaryLabel: "install directory",
     });
     stageDir = await fs.mkdtemp(
-      path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`),
+      path.join(
+        params.publishDependenciesOnly ? path.dirname(installBaseRealPath) : installBaseRealPath,
+        `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`,
+      ),
     );
     if (params.sourceDir !== undefined) {
       await withInstallActivity(params.logger, "files", () =>
@@ -641,7 +647,10 @@ export async function installPackageDir<
     if (params.authorizeMutation) {
       await params.authorizeMutation();
     }
-    await movePackageRoot(stageDir, canonicalTargetDir, {
+    const publication = params.publishDependenciesOnly
+      ? path.join(stageDir, "node_modules")
+      : stageDir;
+    await movePackageRoot(publication, canonicalTargetDir, {
       operation: "plugin install",
       assertCaller: assertPersistentApply,
       onPublished: (receipt) => {
@@ -650,6 +659,9 @@ export async function installPackageDir<
       sourceHardlinks,
       warn,
     });
+    if (params.publishDependenciesOnly) {
+      await fs.rm(stageDir, { recursive: true, force: true });
+    }
     stageDir = null;
   } catch (err) {
     return await fail(`${params.copyErrorPrefix}: ${String(err)}`, err);

@@ -29,6 +29,7 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { buildNodeInvokeRequest } from "./node-invoke-request.js";
 import {
   listConnectedNodePluginTools,
@@ -841,6 +842,31 @@ describe("gateway/node-registry", () => {
         }),
       ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
     }
+    expect(frames).toEqual([]);
+  });
+
+  it("rejects an inspection after its node withdraws the negotiated capability", async () => {
+    const { registry, transport, frames } = privateFixture();
+    const declare = (supported: boolean) =>
+      publishRunner(registry, {
+        enabled: true,
+        capacity: { total: 1, available: 1 },
+        ...(supported ? { workspaceGitInspection: 1 } : {}),
+      });
+    declare(true);
+    const proof = expectDefined((await transport.listCurrentNodes())[0], "inspection proof");
+    expect(proof.workerHost.workspaceGitInspection).toBe(1);
+    declare(false);
+    await expect(
+      transport.invoke({
+        node: proof,
+        command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        params: {
+          argv: [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, "/node/workspace", "a".repeat(40), "head"],
+        },
+        isDispatchAuthorized: () => true,
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
     expect(frames).toEqual([]);
   });
 

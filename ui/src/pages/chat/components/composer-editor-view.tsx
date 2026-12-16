@@ -249,7 +249,9 @@ export function mountComposerEditor(
               return false;
             },
             blur(event) {
-              forward(event);
+              if (!destroyed) {
+                forward(event);
+              }
               return false;
             },
             mousedown(event) {

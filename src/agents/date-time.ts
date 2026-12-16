@@ -3,6 +3,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { resolveDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveReportedTimeZone } from "../infra/format-time/format-datetime.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 
 type ResolvedTimeFormat = "12" | "24";
 
@@ -65,17 +68,31 @@ export function formatDateStamp(nowMs: number, timeZone: string): string {
 
 export const TEMPORAL_CONTEXT_HEADING = "## Temporal Context";
 
-/** Build current turn context using the configured timezone or the canonical host fallback. */
+/** The sender's clock is fixed to the admitted message, including when replayed later. */
+export function readSenderArrival(message?: PersistedUserTurnMessage) {
+  const timezone = resolveReportedTimeZone(
+    asOptionalRecord(message?.["__openclaw"]?.transport)?.senderTimeZone,
+  );
+  return timezone && message ? { timezone, timestamp: message.timestamp } : undefined;
+}
+
+/** Build the current turn's calendar without changing the configured session clock. */
 export function buildTemporalContextText(params: {
   configuredTimezone?: string;
   sessionStatusAvailable: boolean;
+  userMessage?: PersistedUserTurnMessage;
 }): string {
-  const userTimezone = resolveUserTimezone(params.configuredTimezone);
+  const arrival = readSenderArrival(params.userMessage);
+  const userTimezone = arrival?.timezone ?? resolveUserTimezone(params.configuredTimezone);
+  const clock = arrival ? "live session clock" : "exact current time";
   return [
     TEMPORAL_CONTEXT_HEADING,
-    `Current date: ${formatDateStamp(Date.now(), userTimezone)}`,
+    `Current date: ${formatDateStamp(arrival?.timestamp ?? Date.now(), userTimezone)}`,
     `Time zone: ${userTimezone}`,
-    ...(params.sessionStatusAvailable ? ["For the exact current time, use `session_status`."] : []),
+    ...(arrival
+      ? ["This is the sender's date at message arrival. Interpret relative dates from this day."]
+      : []),
+    ...(params.sessionStatusAvailable ? [`For the ${clock}, use \`session_status\`.`] : []),
   ].join("\n");
 }
 

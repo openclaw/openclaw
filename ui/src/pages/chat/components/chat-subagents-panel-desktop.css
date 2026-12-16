@@ -25,6 +25,10 @@
   margin-top: 28px;
 }
 
+.subagents-desktop__group > [role="list"] {
+  display: grid;
+}
+
 .subagents-desktop__heading {
   display: flex;
   align-items: center;
@@ -283,6 +287,24 @@
 .subagents-desktop__row[data-group="done"] .subagents-desktop__open {
   min-height: 43px;
   padding: 9px 0;
+}
+
+.subagents-desktop__row[data-family] > .subagents-desktop__open {
+  min-height: 44px;
+  padding-block: 6px;
+}
+
+/* Keep the outer edges of a compact family aligned with standalone rows. */
+.subagents-desktop__row[data-family="first"] {
+  margin-block-start: 9px;
+}
+
+.subagents-desktop__row[data-family="last"] {
+  margin-block-end: 9px;
+
+  &::after {
+    inset-block-end: -9px;
+  }
 }
 
 .subagents-desktop__more {

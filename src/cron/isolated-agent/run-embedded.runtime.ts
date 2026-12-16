@@ -22,7 +22,7 @@ export async function runCronEmbeddedAgent(
     onDurableFact: () => {},
     refreshSessionEntry: () => {},
   });
-  const candidate = accounting.beginCandidate(params.abortSignal);
+  const candidate = accounting.beginCandidate();
   params.promptCacheKey = resolveIsolatedCronPromptCacheKey({
     job: context.job,
     agentId: context.agentId,

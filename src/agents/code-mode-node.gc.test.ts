@@ -118,7 +118,6 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     for (const observe of fixture.observers) {
       observe(samples);
     }
-    // Only the tagged reply fences earlier notifications; queued telemetry can arrive first.
     port.postMessage({ flush: true }, []);
     for await (const [record] of on(port, "message")) {
       if (record.flushed === true) {
@@ -127,7 +126,6 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     }
   };
   try {
-    // Queue real memory telemetry ahead of the storm notification on the shared port.
     memory.setTaskMetrics(true);
     await import("./code-mode-node.worker.js");
     const parked = await fixture.run!({

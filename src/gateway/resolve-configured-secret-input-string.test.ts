@@ -4,10 +4,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { withMockedWindowsAclVerificationUnavailable } from "../test-utils/vitest-spies.js";
 import {
   resolveCanonicalConfiguredSecretInputString,
@@ -308,4 +311,100 @@ describe("resolveCanonicalConfiguredSecretInputString target identity", () => {
       }
     },
   );
+});
+
+describe("store refs in a state database written by a newer build", () => {
+  const tempDirs = useStateDatabaseTempDirs();
+  const ref = { source: "store", provider: "default", id: "GATEWAY_TOKEN" } as const;
+  const config = { gateway: { auth: { token: ref } } } as OpenClawConfig;
+
+  async function newerSchemaEnv(): Promise<NodeJS.ProcessEnv> {
+    const stateDir = tempDirs.make("openclaw-gateway-secret-input-");
+    await fs.mkdir(path.join(stateDir, "state"));
+    using database = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+    database.exec(
+      "CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT NOT NULL);" +
+        "INSERT INTO schema_meta (meta_key, app_version) VALUES ('primary', '2099.1.1');" +
+        "PRAGMA user_version = 999;",
+    );
+    return { OPENCLAW_STATE_DIR: stateDir };
+  }
+
+  it("explains the refusal on a detailed Gateway path without reading fallback credentials", async () => {
+    const env = await newerSchemaEnv();
+    const readFallback = vi.fn(() => "fallback-secret-must-not-be-read");
+    const resolved = await resolveCanonicalConfiguredSecretInputWithFallback({
+      config,
+      env,
+      value: ref,
+      path: "gateway.auth.token",
+      unresolvedReasonStyle: "detailed",
+      readFallback,
+    });
+
+    expect(readFallback).not.toHaveBeenCalled();
+    expect(resolved).toEqual({
+      unresolvedRefReason: expect.stringContaining("newer schema version 999"),
+      secretRefConfigured: true,
+    });
+    expect(
+      await resolveCanonicalConfiguredSecretInputString({
+        config,
+        env,
+        value: ref,
+        path: "gateway.auth.token",
+        unresolvedReasonStyle: "detailed",
+      }),
+    ).toStrictEqual({
+      unresolvedRefReason: expect.stringContaining("newer schema version 999"),
+    });
+  });
+
+  it.each([
+    { path: "gateway.auth.token", style: "generic" },
+    { path: "plugins.entries.fixture.config.token", style: "detailed" },
+  ] as const)(
+    "keeps the $style reason for $path free of database details",
+    async ({ path: configPath, style }) => {
+      const resolved = await resolveCanonicalConfiguredSecretInputWithFallback({
+        config,
+        env: await newerSchemaEnv(),
+        value: ref,
+        path: configPath,
+        unresolvedReasonStyle: style,
+      });
+
+      expect(resolved).toEqual({
+        unresolvedRefReason: `${configPath} SecretRef is unresolved (store:default:GATEWAY_TOKEN).`,
+        secretRefConfigured: true,
+      });
+    },
+  );
+
+  it("rejects a required Gateway ref with the refusal in detailed mode and keeps generic mode unchanged", async () => {
+    const passwordConfig = { gateway: { auth: { password: ref } } } as OpenClawConfig;
+    const env = await newerSchemaEnv();
+
+    await expect(
+      resolveCanonicalRequiredConfiguredSecretRefInputString({
+        config: passwordConfig,
+        env,
+        value: ref,
+        path: "gateway.auth.password",
+        unresolvedReasonStyle: "detailed",
+      }),
+    ).rejects.toBeInstanceOf(SqliteSchemaVersionError);
+
+    const genericError = await resolveCanonicalRequiredConfiguredSecretRefInputString({
+      config: passwordConfig,
+      env,
+      value: ref,
+      path: "gateway.auth.password",
+    }).catch((caught: unknown) => caught);
+    expect(genericError).toBeInstanceOf(Error);
+    expect(genericError).not.toBeInstanceOf(SqliteSchemaVersionError);
+    expect((genericError as Error).message).toBe(
+      "gateway.auth.password SecretRef is unresolved (store:default:GATEWAY_TOKEN).",
+    );
+  });
 });

@@ -8,7 +8,9 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { createTestCronOperatorSource } from "../execution-context.test-support.js";
 import { retireActiveCronTaskRunTracking } from "./active-run-cancellation.js";
+import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { stop } from "./ops-lifecycle.js";
 import { update } from "./ops-mutations.js";
 import { run } from "./ops-run.js";
@@ -66,6 +68,38 @@ it.each([
         job.id,
         "ownerProfileId" in patch ? { ownerProfileId: owners.bob } : patch,
       );
+      if (enabled && "ownerProfileId" in patch) {
+        // Offering a still-running job does not cancel its current occurrence.
+        expect(signal?.aborted).toBe(false);
+        const offered = await readJob();
+        expect(offered).toMatchObject({
+          ownerProfileId: owners.alice,
+          pendingOwnerProfileId: owners.bob,
+          enabled: true,
+        });
+        if (!offered) {
+          throw new Error("offered job missing");
+        }
+        const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
+        await update(
+          state,
+          job.id,
+          { ownerProfileId: owners.bob },
+          {
+            expectedOfferedOwner: owners.bob,
+            operatorSourceCaptured: true,
+            operatorSource: {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "receiving-run",
+              snapshot: { ...snapshot, profileId: owners.bob },
+            },
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(offered),
+          },
+        );
+        expect(await readJob()).toMatchObject({ ownerProfileId: owners.bob, enabled: true });
+      }
       expect(signal?.aborted).toBe(true);
       expect(signal?.reason).toBe(reason);
       await running;

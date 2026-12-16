@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveGatewayPort } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
@@ -126,6 +127,7 @@ function formatStatusServiceValue(params: StatusManagedService): string {
 }
 
 export function buildStatusOverviewSurfaceRows(params: {
+  differentGatewayFolders?: { cli: string; gateway: string };
   cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database">;
   update: UpdateCheckResult;
   tailscaleMode: string;
@@ -244,6 +246,16 @@ export function buildStatusOverviewSurfaceRows(params: {
     { Item: "Update", Value: params.updateValue ?? updateSurface.updateLine },
     { Item: "Gateway", Value: gatewayValue },
   );
+  if (params.differentGatewayFolders) {
+    const { cli, gateway } = params.differentGatewayFolders;
+    rows.push(
+      {
+        Item: "Gateway check",
+        Value: "This Gateway belongs to another setup. Your model wasn't checked.",
+      },
+      { Item: "Folders", Value: terminalText`This command: ${cli}\nGateway: ${gateway}` },
+    );
+  }
   if (gatewayAuthWarning) {
     rows.push({ Item: "Gateway auth warning", Value: gatewayAuthWarning });
   }

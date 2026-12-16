@@ -18,6 +18,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
+import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
@@ -72,14 +73,7 @@ import {
 } from "./artifact-preserving-state-reads.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-schema-read.js";
-import {
-  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
-  getAgentMemberAccessMinReader,
-} from "./openclaw-agent-member-access-schema.js";
-import {
-  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
-  OPENCLAW_AGENT_SCHEMA_VERSION,
-} from "./openclaw-schema-versions.js";
+import { agentReaderFloor, OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
@@ -100,6 +94,7 @@ export type DatabaseTarget = {
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
+  registeredAgents: { agentId: string; path: string }[];
   legacySources?: boolean;
   stateAppVersion?: string;
 };
@@ -253,19 +248,19 @@ export async function discoverDatabases(
       await add("agent", target.path, target.agentId);
     }
   }
+  const inventory = { targets, metadataRows, stateAppVersion, registeredAgents };
   if (!targets.some((target) => target.version === 0)) {
-    return { targets, metadataRows, stateAppVersion };
+    return inventory;
   }
 
   // Fresh catalogs belong to bootstrap, not schema rollback. Only retained
   // legacy sources can make an import create them during this upgrade. Use
   // source owners here: the full detector needs already-migrated agent readers.
-  const legacySources = await hasLegacyStateSources(stateDir, config, env, targets);
+  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
   return {
+    ...inventory,
     targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
-    metadataRows,
     legacySources,
-    stateAppVersion,
   };
 }
 
@@ -274,7 +269,7 @@ export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  targets: readonly DatabaseTarget[],
+  { targets, registeredAgents }: StateUpgradeInventory,
 ): Promise<boolean> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
@@ -314,7 +309,13 @@ export async function hasLegacyStateSources(
           artifactPreservingReadOnly: true,
         })
       ).hasLegacy ||
-      (await detectLegacyWorkspaceState({ ...doctorSources, cfg: config })).hasLegacy ||
+      (
+        await detectLegacyWorkspaceState({
+          ...doctorSources,
+          cfg: config,
+          inspectSessions: (scope) => inspectWorkspaceMigrationSessions(scope, registeredAgents),
+        })
+      ).hasLegacy ||
       detectLegacyChannelPairingState({
         sourceDir: resolveOAuthDir(createConfigRuntimeEnv(config, env), stateDir),
         configuredChannelIds: Object.keys(config.channels ?? {}),
@@ -426,13 +427,11 @@ export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseT
 export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => {
     const supported = expectedVersion(target);
-    // v44 and v45 add only nullable columns. Revisit this range when a later step raises the floor.
-    const additive =
-      target.kind === "agent" &&
-      target.version >= AGENT_MEMBER_ACCESS_SCHEMA_VERSION - 1 &&
-      supported <= AGENT_ARCHIVE_UNDO_SCHEMA_VERSION &&
-      getAgentMemberAccessMinReader() < AGENT_MEMBER_ACCESS_SCHEMA_VERSION;
-    return target.version < supported && !additive && supported > target.minReader;
+    const floor =
+      target.kind === "agent"
+        ? agentReaderFloor({ version: target.version, minReader: target.minReader }, supported)
+        : supported;
+    return target.version < supported && floor > target.minReader;
   });
 }
 
@@ -461,7 +460,7 @@ export async function preflightStateUpgrade(
   const stateDir = path.resolve(resolveStateDir(env));
   const inventory: StateUpgradeInventory = fs.existsSync(stateDir)
     ? await discoverDatabases(stateDir, config, env)
-    : { targets: [], metadataRows: [] };
+    : { targets: [], metadataRows: [], registeredAgents: [] };
   for (const target of inventory.targets) {
     const supported = expectedVersion(target);
     if (target.minReader > supported) {

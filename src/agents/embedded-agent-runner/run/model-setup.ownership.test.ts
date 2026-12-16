@@ -1,7 +1,3 @@
-import {
-  applyOpenAIResponsesPayloadPolicy,
-  resolveOpenAIResponsesPayloadPolicy,
-} from "@openclaw/ai/transports";
 import { describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { withAgentTurnCompletion } from "../../../auto-reply/reply/agent-runner-completion.js";
@@ -29,11 +25,10 @@ import { withPreparedModelRuntimePluginGenerationScope } from "../../prepared-mo
 import { capturePreparedModelRuntimeCatalog } from "../../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.types.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../session-runtime-compat.js";
-import { resolveExtraParams } from "../extra-params.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
-  registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
+  registerTestEmbeddedRun as setActiveEmbeddedRun,
   steerTestSessionTurn,
 } from "../runs.test-support.js";
 import { createModelOwnershipFixture as createFixture } from "./model-setup.ownership.test-support.js";
@@ -440,58 +435,6 @@ describe("model chat and native model ownership", () => {
     }
   });
 
-  it("preserves authored Responses controls through the declared prepared-route fallback", async () => {
-    const fixture = await createFixture({
-      agents: {
-        defaults: {
-          models: {
-            "openai/fixture-model": {
-              params: { responsesServerCompaction: true, responsesCompactThreshold: 42_000 },
-            },
-          },
-        },
-      },
-    });
-    fixture.generation.resolveDynamicModel.mockReturnValue({
-      ...fixture.generation.resolveDynamicModel(),
-      contextWindow: 65_536,
-    });
-    await fixture.state.writeAuthProfiles({
-      version: 1,
-      profiles: { "openai:fixture": { type: "api_key", provider: "openai", key: "fixture-key" } },
-    });
-    await fixture.withRuntime(
-      {
-        authProfileId: "openai:fixture",
-        authProfileIdSource: "user",
-      },
-      (runtime) => {
-        const snapshot = runtime.snapshot();
-        expect(runtime.nativeModelOwned).toBe(false);
-        expect(snapshot.agentHarness.id).toBe("openclaw");
-        expect(snapshot.lastProfileId).toBe("openai:fixture");
-        expect(snapshot.contextTokenBudget).toBe(65_536);
-        expect(snapshot.modelContextWindow).toBe(65_536);
-        expect(snapshot.effectiveModel.baseUrl).toBe("https://api.openai.com/v1");
-        const payload: Record<string, unknown> = {};
-        applyOpenAIResponsesPayloadPolicy(
-          payload,
-          resolveOpenAIResponsesPayloadPolicy(snapshot.effectiveModel, {
-            enableServerCompaction: true,
-            extraParams: resolveExtraParams({
-              cfg: fixture.runParams.config,
-              provider: runtime.provider,
-              modelId: runtime.modelId,
-            }),
-          }),
-        );
-        expect(payload.context_management).toEqual([
-          { type: "compaction", compact_threshold: 42_000 },
-        ]);
-      },
-    );
-  });
-
   it.each(["openai", "anthropic"])(
     "keeps a supervised connection independent of outer %s model/auth config on both turns",
     async (provider) => {
@@ -500,10 +443,7 @@ describe("model chat and native model ownership", () => {
           defaults: {
             models: {
               [`${provider}/fixture-model`]: {
-                params: {
-                  responsesServerCompaction: true,
-                  responsesCompactThreshold: 42_000,
-                },
+                params: { fastMode: true },
               },
             },
           },

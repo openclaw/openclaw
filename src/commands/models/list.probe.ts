@@ -27,7 +27,7 @@ import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.j
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
-import { IsolatedCompletionError } from "../../agents/isolated-completion-output.js";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
@@ -490,7 +490,11 @@ export async function buildProbeTargets(params: {
         const view = target.recovery?.authStore ?? store;
         if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
           const reason =
-            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
+            resolveProfilesUnavailableReason({
+              store: view,
+              profileIds: [profileId],
+              forModel: profileModel.model,
+            }) ?? "unknown";
           results.push(
             buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
           );

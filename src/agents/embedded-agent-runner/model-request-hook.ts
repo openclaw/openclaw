@@ -1,5 +1,8 @@
-import { isResponsesCompactRequest } from "@openclaw/ai/internal/openai";
-import { sanitizeSurrogates } from "@openclaw/ai/internal/shared";
+import { getAiTransportHost } from "@openclaw/ai";
+import {
+  projectLegacyRuntimeContextMessage,
+  sanitizeSurrogates,
+} from "@openclaw/ai/internal/shared";
 import { getRuntimeContextDataRanges, getRuntimeContextDataText } from "@openclaw/llm-core/types";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
@@ -44,12 +47,14 @@ function readProtectedFields(payload: unknown): string {
 
 /** Preserve the producer's ranges through provider text sanitization. */
 function collectContextSpans(messages: Context["messages"]) {
+  const immutable = getAiTransportHost().immutableData;
   return messages.flatMap((message) => {
     if (message.role !== "user") {
       return [];
     }
-    const content = getRuntimeContextDataText(message);
-    const ranges = getRuntimeContextDataRanges(message);
+    const projected = projectLegacyRuntimeContextMessage(message, immutable);
+    const content = getRuntimeContextDataText(projected);
+    const ranges = getRuntimeContextDataRanges(projected);
     if (content === undefined || !ranges?.length) {
       return [];
     }
@@ -76,12 +81,7 @@ function createModelRequestTransformer(
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
 ) {
-  return async (
-    payload: unknown,
-    model: Model,
-    context: Context,
-    options: Parameters<StreamFn>[2],
-  ): Promise<unknown> => {
+  return async (payload: unknown, model: Model, context: Context): Promise<unknown> => {
     const hooks = getGlobalHookRunner();
     if (!hooks?.hasHooks("before_model_request")) {
       return payload;
@@ -92,7 +92,7 @@ function createModelRequestTransformer(
     const result = await hooks.runBeforeModelRequest(
       {
         runtime: "embedded",
-        requestKind: isResponsesCompactRequest(options) ? "compaction" : requestKind,
+        requestKind,
         payload,
         provider: model.provider,
         model: model.id,

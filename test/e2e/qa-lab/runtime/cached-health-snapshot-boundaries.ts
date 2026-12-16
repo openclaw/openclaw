@@ -27,9 +27,9 @@ type CachedHealthProof = {
   cacheHitSameTimestamp: boolean;
   cachedMeta: boolean;
   passiveRefreshBounded: boolean;
-  staleRefresh: boolean;
+  staleSnapshotServed: boolean;
   explicitProbeRefresh: boolean;
-  lifecycleMismatchRefresh: boolean;
+  lifecycleSnapshotServed: boolean;
   liveOverlayMerged: boolean;
   publicSensitiveOmitted: boolean;
   pluginLoaded: boolean;
@@ -114,12 +114,9 @@ export async function runHandlerBoundaryProof() {
     refresh: sharedRefresh,
     eventLoop: { status: "live" },
   });
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-
+  const staleCached = snapshot({ ts: cached.ts - 60_001 });
   const stale = await invokeHealthHandler({
-    cached: snapshot({ ts: Date.now() - 60_001 }),
+    cached: staleCached,
     fresh,
   });
   const probe = await invokeHealthHandler({
@@ -163,6 +160,8 @@ export async function runHandlerBoundaryProof() {
   });
 
   const firstResponse = first.responses[0];
+  const staleResponse = stale.responses[0];
+  const lifecycleResponse = lifecycle.responses[0];
   const publicRefreshCall = publicRefresh.refreshCalls[0];
   return {
     cacheHitSameTimestamp:
@@ -172,13 +171,19 @@ export async function runHandlerBoundaryProof() {
     cachedMeta: firstResponse?.meta?.cached === true,
     passiveRefreshBounded:
       sharedRefreshCalls.length === 1 && second.responses[0]?.meta?.cached === true,
-    staleRefresh: stale.refreshCalls.length === 1 && stale.responses[0]?.meta === undefined,
+    staleSnapshotServed:
+      stale.refreshCalls[0]?.probe === false &&
+      staleResponse?.meta?.cached === true &&
+      (staleResponse.payload as HealthSummary | undefined)?.ts === staleCached.ts,
     explicitProbeRefresh:
       probe.refreshCalls.length === 1 &&
       (probe.refreshCalls[0]?.probe ?? false) &&
       (probe.refreshCalls[0]?.includeSensitive ?? false),
-    lifecycleMismatchRefresh:
-      lifecycle.refreshCalls.length === 1 && lifecycle.responses[0]?.meta === undefined,
+    lifecycleSnapshotServed:
+      lifecycle.refreshCalls[0]?.probe === false &&
+      lifecycleResponse?.meta?.cached === true &&
+      (lifecycleResponse.payload as HealthSummary | undefined)?.channels["qa-channel"]
+        ?.connected === true,
     liveOverlayMerged:
       (firstResponse?.payload as { eventLoop?: { status?: unknown } } | undefined)?.eventLoop
         ?.status === "live",

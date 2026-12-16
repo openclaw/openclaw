@@ -72,7 +72,7 @@ export async function readEngineIdleState(page: Page) {
       ".sidebar-recent-session openclaw-elapsed-time",
       ".sidebar-recent-session .hover-marquee__text",
       ".activity-feed__session-row",
-      ".sessions-table .session-data-row",
+      ".session-list .session-row",
       ".usage-page .session-bar-row",
     ];
     return {

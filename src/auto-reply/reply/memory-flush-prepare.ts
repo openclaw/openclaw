@@ -69,6 +69,10 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
+  if (params.recoveryContextTokenBudget !== undefined) {
+    // Overflow recovery needs its smaller prompt, not the source's personal bootstrap or checkpoint.
+    maintenanceRun.sessionUserProfileId = undefined;
+  }
   if (isToolsMemoryFlushPlan(plan)) {
     const context = buildEmbeddedRunContext({
       run: maintenanceRun,

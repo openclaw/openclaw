@@ -16,6 +16,7 @@ import {
   modelPolicyWildcardMatches,
   parseModelPolicyWildcardRef,
 } from "../config/model-policy-ref.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasUtilityModelSeparationMigrationMarker } from "../config/utility-model-separation-migration.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -1169,7 +1170,11 @@ export function buildConfiguredModelCatalog(params: {
     if (!providerId) {
       continue;
     }
-    for (const model of provider.models ?? []) {
+    for (const model of projectOmlxModelDefaults(
+      providerId,
+      provider,
+      params.cfg.models?.mode !== "replace",
+    ).models ?? []) {
       const rawId = normalizeOptionalString(model?.id) ?? "";
       const id = rawId ? normalizeModelId(providerId, rawId) : "";
       if (!id) {

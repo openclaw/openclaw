@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { sql, type AliasableExpression } from "kysely";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -25,11 +25,12 @@ export function selectSessionEntryRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   projection: SessionEntryProjection,
   fullEntryKeys: readonly string[] = [],
+  entryJson?: AliasableExpression<string>,
 ) {
   return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .select("session_key")
-    .select("entry_json")
+    .select(entryJson?.as("entry_json") ?? "entry_json")
     .$if(projection !== "list" || fullEntryKeys.length > 0, (query) =>
       query.select(
         projection === "list"
@@ -75,11 +76,14 @@ export function parseSessionEntryJson(
   } & SqliteSessionOwnerRow &
     SessionEntrySnapshotRow,
   projection: SessionEntryProjection = "full",
+  deferSnapshots = false,
 ): SessionEntry | null {
   const record = parseCanonicalSqliteSessionEntry(row);
   if (!record) {
     return null;
   }
-  attachSessionEntrySnapshots(record, row, projection);
+  if (!deferSnapshots) {
+    attachSessionEntrySnapshots(record, row, projection);
+  }
   return projectSqliteSessionOwner(record, row);
 }

@@ -346,7 +346,7 @@ suite.define(() => {
                   };
                   const session = frame.payload?.session;
                   const historySession = frame.payload?.sessionInfo;
-                  const abortIndex = sent.findIndex((entry) => entry.method === "chat.abort");
+                  const abortIndex = sent.findIndex((entry) => entry.method === "sessions.abort");
                   const hasPreStopTerminalHistory =
                     withholdCompletionNotifications &&
                     request !== undefined &&
@@ -507,18 +507,21 @@ suite.define(() => {
             });
             await stop.click();
             await expect
-              .poll(() => sent.find((frame) => frame.method === "chat.abort"), {
+              .poll(() => sent.find((frame) => frame.method === "sessions.abort"), {
                 timeout: 10_000,
               })
               .toBeDefined();
-            const abort = sent.find((frame) => frame.method === "chat.abort");
+            const abort = sent.find((frame) => frame.method === "sessions.abort");
             if (!abort) {
-              throw new Error("UNQUALIFIED: Stop did not send chat.abort");
+              throw new Error("UNQUALIFIED: Stop did not send sessions.abort");
             }
-            expect(abort.params).toMatchObject({ sessionKey, runId });
+            expect(abort.params).toMatchObject({ key: sessionKey, userInitiated: true });
             await expect
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
-              .toMatchObject({ ok: true, payload: { ok: true, aborted: false, runIds: [] } });
+              .toMatchObject({
+                ok: true,
+                payload: { ok: true, status: "no-active-run", abortedRunId: null },
+              });
             expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
@@ -562,7 +565,7 @@ suite.define(() => {
             ).toBe("connected");
             expect(sockets).toBe(logins.length);
             expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(logins.length);
-            expect(sent.filter((frame) => frame.method === "chat.abort")).toHaveLength(1);
+            expect(sent.filter((frame) => frame.method === "sessions.abort")).toHaveLength(1);
             expect(await composer.inputValue()).toBe("Next draft");
             await page.screenshot({ path: path.join(artifactDir, "03-send-restored.png") });
           },

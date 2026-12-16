@@ -99,9 +99,7 @@ function user(content: string, runtimeContextCarrier = false): Message {
     role: "user",
     content,
     timestamp: Date.now(),
-    ...(runtimeContextCarrier
-      ? { runtimeContextCarrier, runtimeContextCarrierRetained: true }
-      : {}),
+    ...(runtimeContextCarrier ? { runtimeContextCarrier } : {}),
   };
 }
 

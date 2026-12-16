@@ -157,7 +157,11 @@ it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);
   await waitForFast(() =>
-    expect(store?.entries[0]).toMatchObject({ label: "Newer keys are in use for this claw" }),
+    expect(store?.entries[0]).toMatchObject({
+      label: "Newer keys are in use for this claw",
+      detail:
+        "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",
+    }),
   );
   store?.refreshOpenClawId();
   await waitForFast(() =>
@@ -248,14 +252,14 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
         meta: { status: "2d left to decide" },
         action: {
           kind: "navigate",
-          routeId: "plugin",
-          search: "?plugin=openclaw-id-access&id=access&p.request=member%3Aada",
+          routeId: "access",
+          search: "?request=member%3Aada",
         },
       },
       {
         kind: "openClawIdRequest",
         label: "Mac mini asked to join as a node",
-        action: { search: "?plugin=openclaw-id-access&id=access&p.request=node%3Amini" },
+        action: { search: "?request=node%3Amini" },
       },
     ]),
   );
@@ -287,8 +291,8 @@ it("prompts once per new request and clears when requests resolve or expire", as
   await waitForFast(() => expect(promptTitle()).toBe("Bo asked to join"));
   press("Review");
   await waitForFast(() =>
-    expect(navigate).toHaveBeenCalledWith("plugin", {
-      search: "?plugin=openclaw-id-access&id=access&p.request=member%3Abo",
+    expect(navigate).toHaveBeenCalledWith("access", {
+      search: "?request=member%3Abo",
     }),
   );
 
@@ -403,8 +407,8 @@ it("shows each recovery use with a literal time and dismisses only that use acro
     meta: { status: expect.stringMatching(/2027/) },
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `?plugin=openclaw-id-access&id=access&${new URLSearchParams({ "p.member": recoveryUse.accountId, "p.device": recoveryUse.peerKey })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ member: recoveryUse.accountId, device: recoveryUse.peerKey })}`,
     },
   });
   expect(entry.dismissal).toEqual({

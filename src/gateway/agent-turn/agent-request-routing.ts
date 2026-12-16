@@ -34,6 +34,7 @@ import type { AgentTurnContext } from "./types.js";
 type ExplicitRecipientSession = Awaited<ReturnType<typeof resolveAgentExplicitRecipientSession>>;
 
 export async function prepareAgentRequestRouting(params: {
+  admissionSignal?: AbortSignal;
   request: AgentRunRequest;
   cfg: OpenClawConfig;
   expectedSession?: ExpectedExistingSessionConstraint;
@@ -174,6 +175,7 @@ export async function prepareAgentRequestRouting(params: {
         await waitForAgentInputAdmission(agentId, {
           cfg: params.cfg,
           sessionKey: requestedSessionKey,
+          signal: params.admissionSignal,
           owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
         });
       }

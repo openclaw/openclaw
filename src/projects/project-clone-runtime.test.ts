@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -97,6 +98,38 @@ async function localCheckout(prepare = true) {
   }
   return { root, source, target };
 }
+
+it("clones current files and full history without downloading historical blobs", async () => {
+  const { source, target } = await localCheckout(false);
+  const command = promisify(execFile);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await command("git", ["-C", cwd, ...args])).stdout.trim();
+  await git(source, "config", "user.name", "Fixture");
+  await git(source, "config", "user.email", "fixture@example.invalid");
+  await git(source, "config", "uploadpack.allowFilter", "true");
+  await git(source, "config", "uploadpack.allowAnySHA1InWant", "true");
+  await fs.writeFile(path.join(source, "input.txt"), "old version\n");
+  await git(source, "add", "input.txt");
+  await git(source, "commit", "-m", "historical content");
+  const historicalCommit = await git(source, "rev-parse", "HEAD");
+  const historicalBlob = await git(source, "rev-parse", "HEAD:input.txt");
+  await git(source, "branch", "archived-content");
+  await fs.writeFile(path.join(source, "input.txt"), "current version\n");
+  await git(source, "commit", "-am", "current content");
+
+  await cloneProjectCheckout({ url: pathToFileURL(source).href, target });
+
+  await expectFile(path.join(target, "input.txt"), "current version\n");
+  expect(await git(target, "rev-list", "--count", "--all")).toBe("3");
+  expect(await git(target, "rev-parse", "refs/remotes/origin/archived-content")).toBe(
+    historicalCommit,
+  );
+  const objects = await git(target, "rev-list", "--objects", "--all", "--missing=print");
+  expect(objects.split("\n"), "historical content was downloaded during initial clone").toContain(
+    `?${historicalBlob}`,
+  );
+  expect(await git(target, "show", `${historicalCommit}:input.txt`)).toBe("old version");
+});
 
 it.each(["clone", "inventory", "publication"] as const)(
   "retains native Git diagnostics after %s failure",

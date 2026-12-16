@@ -28,8 +28,6 @@ afterEach(() => {
 });
 
 it.each([
-  "idle measurement",
-  "end-command measurement",
   "native end clamp",
   "pending end with wheel",
   "pending end without input",
@@ -73,19 +71,9 @@ it.each([
     }));
     state.client = createGatewayBrowserClientFixture({ request });
     state.connected = true;
-    state.chatMessages = Array.from({ length: pendingMovement ? 30 : 12 }, (_, index) => {
-      const message = nativeHistoryMessage(index + (pendingMovement ? 161 : 3));
-      // A remote image keeps the earlier row measurable for late intrinsic resize.
-      return index === 4
-        ? {
-            ...message,
-            content: [
-              ...message.content,
-              { type: "image", url: "https://images.example.test/history-resize.png" },
-            ],
-          }
-        : message;
-    });
+    state.chatMessages = Array.from({ length: pendingMovement ? 30 : 12 }, (_, index) =>
+      nativeHistoryMessage(index + (pendingMovement ? 161 : 3)),
+    );
     state.chatHistoryPagination = {
       hasMore: true,
       olderCursor: "older-2",
@@ -122,31 +110,6 @@ it.each([
         scrolling = event.scrolling;
       }
     });
-    let earlier: HTMLElement | undefined;
-    if (!pendingMovement && movement !== "native end clamp") {
-      // A focused control keeps a previously visited row measurable after
-      // Latest deliberately stops mounting speculative history neighbors.
-      transcript.scrollToOffset(480);
-      await vi.advanceTimersByTimeAsync(0);
-      vi.advanceTimersToNextFrame();
-      flush();
-      const row = expectDefined(
-        container.querySelector<HTMLElement>('[data-index="4"]'),
-        "visited row to retain through focus",
-      );
-      earlier = row;
-      const control = row.appendChild(document.createElement("button"));
-      control.textContent = "Retained history control";
-      control.focus({ preventScroll: true });
-      expect(document.activeElement).toBe(control);
-      // Establish the native baseline before shrinking; the image row's
-      // initial estimate can exceed the fixture's measured 120 px height.
-      expect(row.offsetHeight).toBe(120);
-      expect([...resizeObservers].some((observer) => observer.observes(row))).toBe(true);
-      for (const observer of resizeObservers) {
-        observer.emitTarget(row, 800, 120);
-      }
-    }
     // Establish a settled end command before exercising maintenance above it.
     flush();
     vi.advanceTimersToNextFrame();
@@ -205,30 +168,10 @@ it.each([
       return;
     }
 
-    if (movement === "native end clamp") {
-      // The browser clamps the current position as the scroll range shrinks,
-      // before viewport observation or any JavaScript scroll write.
-      maximum = 760;
-      container.scrollTop = maximum;
-    } else {
-      if (movement === "end-command measurement") {
-        maximum = 800;
-        expect(transcript.scrollToEnd({ behavior: "auto" })).toBe(true);
-        expect(container.scrollTop).toBe(800);
-      }
-      // TanStack compensates a remeasured row wholly above the viewport, also
-      // while an end command is waiting for its native completion notification.
-      const measured = expectDefined(earlier, "focused row above the viewport");
-      expect(measured.isConnected).toBe(true);
-      Object.defineProperty(measured, "offsetHeight", { configurable: true, value: 80 });
-      for (const observer of resizeObservers) {
-        observer.emitTarget(measured, 800, 80);
-      }
-      // Native observer receipts commit compensation on the next frame.
-      expect(container.scrollTop).toBe(800);
-      vi.advanceTimersToNextFrame();
-      flush();
-    }
+    // The browser clamps the current position as the scroll range shrinks,
+    // before viewport observation or any JavaScript scroll write.
+    maximum = 760;
+    container.scrollTop = maximum;
     expect(container.scrollTop).toBe(760);
     container.dispatchEvent(new Event("scroll"));
     await vi.advanceTimersByTimeAsync(0);

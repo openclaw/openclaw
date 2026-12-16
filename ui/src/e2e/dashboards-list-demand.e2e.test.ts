@@ -92,40 +92,46 @@ function requestCounts(requests: Array<{ params?: unknown }>) {
   return [requests.length - dashboard, dashboard, requests.length];
 }
 
-suite.define(() => {
-  it("shows failed dashboard refreshes beside retained rows and retries the same query", async () => {
-    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
-      const key = "agent:main:dashboard-12345678";
-      const gateway = await installList(
-        page,
-        dashboardResponse(sessionsResult(key, "Deploy monitor", 1)),
-      );
-      await page.goto(`${suite.server.baseUrl}dashboards`);
-      const dashboards = page.locator("openclaw-dashboards-page");
-      await dashboards.getByText("Deploy monitor", { exact: true }).waitFor();
-      await page.clock.install();
-      await pauseVirtualClock(page);
-      const before = await getDashboardRequests(gateway);
-      await gateway.deferNext(listMethod, { hasBoard: true });
-      await gateway.emitGatewayEvent("sessions.changed", changedSession(key, 2));
-      await page.clock.runFor(5_001);
-      await expect
-        .poll(async () => (await getDashboardRequests(gateway)).length)
-        .toBe(before.length + 1);
-      await gateway.rejectDeferred(listMethod, {
-        code: "UNAVAILABLE",
-        message: "Dashboard refresh unavailable",
-        retryable: true,
-      });
-      expect(await dashboards.getByText("Deploy monitor", { exact: true }).isVisible()).toBe(true);
-      expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
-      await expect.poll(() => dashboards.getByRole("alert").allTextContents()).toHaveLength(1);
-      const alert = dashboards.getByRole("alert");
-      const alertText = await alert.textContent();
-      expect(alertText).toContain("Dashboard refresh unavailable");
-      expect(alertText).toContain("Showing last known data");
-      expect(await alert.getByRole("button").count()).toBe(0);
+async function openFailedDashboardRefresh(page: Page) {
+  const key = "agent:main:dashboard-12345678";
+  const gateway = await installList(
+    page,
+    dashboardResponse(sessionsResult(key, "Deploy monitor", 1)),
+  );
+  await page.goto(`${suite.server.baseUrl}dashboards`);
+  const dashboards = page.locator("openclaw-dashboards-page");
+  await dashboards.getByText("Deploy monitor", { exact: true }).waitFor();
+  await page.clock.install();
+  await pauseVirtualClock(page);
+  const before = await getDashboardRequests(gateway);
+  await gateway.deferNext(listMethod, { hasBoard: true });
+  await gateway.emitGatewayEvent("sessions.changed", changedSession(key, 2));
+  await page.clock.runFor(5_001);
+  await expect
+    .poll(async () => (await getDashboardRequests(gateway)).length)
+    .toBe(before.length + 1);
+  await gateway.rejectDeferred(listMethod, {
+    code: "UNAVAILABLE",
+    message: "Dashboard refresh unavailable",
+    retryable: true,
+  });
+  expect(await dashboards.getByText("Deploy monitor", { exact: true }).isVisible()).toBe(true);
+  expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
+  await expect.poll(() => dashboards.getByRole("alert").allTextContents()).toHaveLength(1);
+  const alert = dashboards.getByRole("alert");
+  const alertText = await alert.textContent();
+  expect(alertText).toContain("Dashboard refresh unavailable");
+  expect(alertText).toContain("Showing last known data");
+  const retry = alert.getByRole("button", { name: "Retry", exact: true });
+  expect(await alert.getByRole("button").count()).toBe(1);
+  expect(await retry.count()).toBe(1);
+  return { before, dashboards, gateway, key, retry };
+}
 
+suite.define(() => {
+  it("recovers retained dashboard rows on Gateway resume without clicking Retry", async () => {
+    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+      const { before, dashboards, gateway, key } = await openFailedDashboardRefresh(page);
       await setList(gateway, sessionsResult(key, "Updated deploy monitor", 2));
       await resumeGateway(gateway);
       await page.clock.runFor(5_001);
@@ -135,6 +141,31 @@ suite.define(() => {
       const after = await getDashboardRequests(gateway);
       expect(after).toHaveLength(before.length + 2);
       expect(after.at(-1)?.params).toEqual(before.at(-1)?.params);
+    });
+  });
+
+  it("retries the failed agent-scoped dashboard query on click without dropping retained rows", async () => {
+    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+      const { before, dashboards, gateway, key, retry } = await openFailedDashboardRefresh(page);
+      const match = { hasBoard: true };
+      const failed = await gateway.waitForRequest(listMethod, { match, after: before.length });
+      expect(failed.params).toMatchObject({ agentId: "main", hasBoard: true });
+      const after = await gateway.deferNext(listMethod, match);
+      expect(after).toBe(before.length + 1);
+      await page.clock.resume();
+      await retry.click();
+      const retried = await gateway.waitForRequest(listMethod, { match, after });
+      expect(retried.method).toBe(failed.method);
+      expect(retried.params).toStrictEqual(failed.params);
+      expect(retried.params).toStrictEqual(before.at(-1)?.params);
+      expect(await dashboards.getByText("Deploy monitor", { exact: true }).isVisible()).toBe(true);
+      await gateway.resolveDeferred(listMethod, sessionsResult(key, "Updated deploy monitor", 2), {
+        match,
+      });
+      await dashboards.getByText("Updated deploy monitor", { exact: true }).waitFor();
+      expect(await dashboards.getByText("Deploy monitor", { exact: true }).count()).toBe(0);
+      expect(await dashboards.getByRole("alert").count()).toBe(0);
+      expect(await getDashboardRequests(gateway)).toHaveLength(after + 1);
     });
   });
 

@@ -650,7 +650,6 @@ describe("CLI message authority integration", () => {
           method,
           ...(params ? { params } : {}),
         }),
-        // Cold discovery builds the real catalog. Let Vitest own its deadline.
         signal: method === "tools/list" ? testSignal : AbortSignal.timeout(30_000),
       });
       const payload = (await response.json()) as McpResponse;
@@ -864,7 +863,11 @@ describe("CLI message authority integration", () => {
         release();
         expectDenied(
           await pending,
-          retire === "registration" ? /was reloaded during/i : /message turn has ended/i,
+          retire === "registration"
+            ? /was reloaded during/i
+            : retire === "abort"
+              ? /message turn has ended|operation was aborted/i
+              : /message turn has ended/i,
         );
         expect(acceptedChannelEdits).toBe(0);
         expect(requests.every((entry) => entry.method === "GET")).toBe(true);

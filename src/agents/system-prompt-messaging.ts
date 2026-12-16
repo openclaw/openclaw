@@ -102,10 +102,8 @@ export function buildMessagingSection(params: {
       : "- Current source visible reply unavailable; final text remains private."
     : `- Current-session final text normally routes to source.${messageToolAvailable ? " If turn says final private, visible output uses `message(action=send)`." : ""}`;
   const messageToolTargetInstruction = `- ${buildMessageToolTargetGuidance(params.requireExplicitMessageTarget === true)}`;
-  const routingGuidance = [
-    "- OpenClaw messaging: use messaging tools only—never shell/CLI/curl/RPC even if messaging tools are absent. External services (e.g. email) may use authorized CLI/API under normal approvals.",
-    "- Subagents return results via their accepted completion path; parents relay needed coordination without sending acks or duplicate completion reports.",
-  ];
+  const routingGuidance =
+    "- Use OpenClaw messaging tools to preserve sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
   if (params.isMinimal) {
     // Restricted delivery turns still need their sole visible-reply contract;
     // omitting it makes a private final silently disappear for the requester.
@@ -122,7 +120,7 @@ export function buildMessagingSection(params: {
       ...(messageToolOnly
         ? [visibleReplyInstruction, ...(messageToolAvailable ? [messageToolTargetInstruction] : [])]
         : []),
-      ...routingGuidance,
+      routingGuidance,
       "",
     ];
   }
@@ -140,14 +138,14 @@ export function buildMessagingSection(params: {
       ? ["- Cross-session: `sessions_send(sessionKey, message)`."]
       : []),
     completionEventGuidance,
-    ...routingGuidance,
+    routingGuidance,
     messageToolAvailable
       ? [
           "",
           "### message tool",
           "- Use `message` for proactive sends and channel actions (polls, reactions, etc.).",
           groupMessageToolOnly
-            ? "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private."
+            ? "- Group/channel: stale/joke/light ack/low-value chatter => a reaction may be enough. Needed text reply => `message(action=send)`; final text private."
             : "",
           messageToolOnly ? messageToolTargetInstruction : "- `send`: `target` + `message`.",
           params.messageChannelOptions
@@ -159,12 +157,8 @@ export function buildMessagingSection(params: {
               ? "- Private final => visible via `message(send)`; otherwise reply once normally."
               : `- After visible \`message(send)\`, reply ONLY exact uppercase ${SILENT_REPLY_TOKEN} (no punctuation/quotes; discards unsent text from this turn).`,
           "- A confirmed final message or final reaction to the current source completes the reply; never repeat it in text.",
-          showGenericInlineButtonHint
-            ? params.inlineButtonsEnabled
-              ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'
-              : params.runtimeChannel
-                ? `- Inline buttons OFF for ${params.runtimeChannel}; ask owner for ${params.runtimeChannel}.capabilities.inlineButtons=dm|group|all|allowlist.`
-                : ""
+          showGenericInlineButtonHint && params.inlineButtonsEnabled
+            ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'
             : "",
           ...(params.messageToolHints ?? []),
         ]

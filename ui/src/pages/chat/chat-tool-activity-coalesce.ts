@@ -9,6 +9,7 @@ import {
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
+import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
@@ -326,10 +327,19 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     const metadata = asRecord(message["__openclaw"]);
     // Durable placement owns both the call and its children. An earlier live echo
     // must not move a parent ahead of the narration in its persisted message.
-    const index = readTranscriptDisplayPosition(metadata?.transcriptPosition)
-      ? owner.source.index
-      : invocation.first;
     const result = invocation.result;
+    // Present a view-producing invocation at its result, not in the earlier batch of calls.
+    const viewSource =
+      result &&
+      result.block.isError !== true &&
+      readPluginInlineViewBlock(asRecord(result.block.details)?.pluginView)
+        ? result.source
+        : undefined;
+    const index =
+      viewSource?.index ??
+      (readTranscriptDisplayPosition(metadata?.transcriptPosition)
+        ? owner.source.index
+        : invocation.first);
     const resultReceived = result !== undefined && result.rank > 1;
     const itemEnded = invocation.live?.["__openclawToolStreamItemEnded"] === true;
     const completed = resultReceived || itemEnded;
@@ -368,7 +378,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       invocation.live?.["__openclawToolStreamReceivedAt"],
       (names.get(identity(owner))?.size ?? 0) > 1 ? owner.name : undefined,
     ]);
-    const bundleKey = `${owner.source.index}:${renderingKey}`;
+    const bundleKey = `${owner.source.index}:${viewSource?.index ?? ""}:${renderingKey}`;
     const inputs = [
       renderingKey,
       identity(owner),

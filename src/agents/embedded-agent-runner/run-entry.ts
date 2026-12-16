@@ -1,3 +1,4 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import {
@@ -12,7 +13,7 @@ import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
-import { resolveModelFallbackError } from "../failover-error.js";
+import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import {
@@ -49,7 +50,10 @@ import {
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
-import { persistModelFallbackTranscriptNotice } from "./model-fallback-transcript.js";
+import {
+  persistModelFallbackTranscriptNotice,
+  persistAccessProgramTranscriptNotice,
+} from "./model-fallback-transcript.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
@@ -266,7 +270,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         }
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
-  const recordedFallbackTargets = new Set<string>();
+  let recordedFallbackTarget: string | undefined;
   try {
     let capturedCyberRefusal:
       | { provider: string; model: string; authProfileId?: string }
@@ -282,6 +286,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       const resolveCandidateRuntime = runOptions.forceFallbackRetry
         ? () => "openclaw"
         : resolveRuntimeOverride;
+      let previousModel: string | undefined;
+      let transition = 0;
       return runWithModelFallback<RunEntryCandidate<T>>({
         ...selection,
         ...params.identity,
@@ -340,28 +346,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
-        onFallbackStep: async (step) => {
-          try {
-            await params.onFallbackStep?.(step);
-          } finally {
-            // An unavailable primary can be skipped before admission. Once a backup
-            // succeeds, the same writer can record its transition with admitted authority.
-            if (
-              step.fallbackStepFinalOutcome !== "succeeded" ||
-              !step.fallbackStepToModel ||
-              !recordedFallbackTargets.has(step.fallbackStepToModel)
-            ) {
-              const recorded = await persistModelFallbackTranscriptNotice(
-                params,
-                step,
-                assertCurrent,
-              );
-              if (recorded && step.fallbackStepToModel) {
-                recordedFallbackTargets.add(step.fallbackStepToModel);
-              }
-            }
-          }
-        },
+        onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
           ? {}
           : {
@@ -468,6 +453,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             return classified.value;
           };
+          let attempted:
+            | {
+                provider?: string;
+                model?: string;
+                requestedFastMode?: FastMode;
+                cyberAccessProgramFallback?: EmbeddedAgentMeta["cyberAccessProgramFallback"];
+              }
+            | undefined;
           try {
             const result = await params.runCandidate(provider, model, {
               resolvedModelSelection,
@@ -488,6 +481,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               ...(runOptions.forceFallbackRetry ? forceFallbackRetryOptionPatch(runOptions) : {}),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
+              releaseUnstartedProbe: options.releaseUnstartedProbe,
               isFinalFallbackAttempt: options.isFinalFallbackAttempt,
               isFallbackRetry,
               modelRoutingProvenance: runOptions.forceFallbackRetry
@@ -504,14 +498,68 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             });
             // Classification may run repeatedly and the selected result can be replaced.
             // Account physical work once, only after a candidate returns its usage.
+            attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
             return {
               result,
               classification: classifyResult(result),
               turnAttempt: contextEngineTurnCandidate,
             };
+          } catch (error) {
+            if (
+              isFailoverError(error) &&
+              (error.rawError || error.status || error.timeout?.providerStarted)
+            ) {
+              attempted = error;
+            }
+            throw error;
           } finally {
             clearObservedModel();
+            if (attempted?.provider && attempted.model) {
+              if (attempted.cyberAccessProgramFallback) {
+                await persistAccessProgramTranscriptNotice(
+                  params,
+                  {
+                    ...attempted.cyberAccessProgramFallback,
+                    provider: attempted.provider,
+                    model: attempted.model,
+                  },
+                  assertCurrent,
+                );
+              }
+              const actual = modelKey(attempted.provider, attempted.model);
+              const route = options.modelRoutingProvenance;
+              if (route.stage === "fallback" && !runOptions.forceFallbackRetry) {
+                // A skipped selection can be reported only when a hook could not have redirected it.
+                const from =
+                  previousModel ??
+                  (!hookSelection || hookOwnsFallbacks
+                    ? modelKey(selection.provider, selection.model)
+                    : undefined);
+                const planned = modelKey(provider, model);
+                const backup = previousModel === actual && planned !== actual ? planned : undefined;
+                if (
+                  from &&
+                  (from !== actual || backup) &&
+                  (await persistModelFallbackTranscriptNotice(
+                    params,
+                    {
+                      from,
+                      to: actual,
+                      backup,
+                      reason: route.fallbackReason,
+                      position: ++transition,
+                      requestedFastMode: attempted.requestedFastMode,
+                    },
+                    assertCurrent,
+                  )) &&
+                  !backup
+                ) {
+                  recordedFallbackTarget = actual;
+                }
+              }
+              previousModel = actual;
+            }
           }
         },
       });
@@ -642,10 +690,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             },
           } as T)
         : fallbackResult.result.result;
-    const winnerRef = modelKey(fallbackResult.provider, fallbackResult.model);
-    candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTargets.has(winnerRef)
-      ? winnerRef
-      : undefined;
+    candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();

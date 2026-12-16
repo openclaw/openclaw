@@ -163,13 +163,20 @@ export function createWhatsAppPluginBase() {
     // provider is torn down;
     // the broad `channels.whatsapp` noop prefix below otherwise swallows it as a
     // hot no-op and leaves the account connected until a full restart.
+    // Allowlists are read per message, so an account's list changes in place like the root one;
+    // linking a personal phone writes it right after the channel starts.
     reload: {
       configPrefixes: [
         "channels.whatsapp.enabled",
         "channels.whatsapp.accounts",
         "channels.whatsapp.selfChatMode",
       ],
-      noopPrefixes: ["channels.whatsapp", "messages.inbound", "messages.ackReactionScope"],
+      noopPrefixes: [
+        "channels.whatsapp",
+        "channels.whatsapp.accounts.*.allowFrom",
+        "messages.inbound",
+        "messages.ackReactionScope",
+      ],
     },
     gatewayMethodDescriptors: [{ name: "web.login.start" }, { name: "web.login.wait" }],
     configSchema: WhatsAppChannelConfigSchema,

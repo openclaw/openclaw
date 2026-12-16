@@ -46,6 +46,7 @@ import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runtime-pins.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { createUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
 import { repairOpenClawAgentDatabasePaths } from "./openclaw-agent-db-path-repair.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
@@ -792,11 +793,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const run = async (mode: "bootstrap" | "restart" | "migrate") => {
       const anchor = openNodeSqliteDatabase(pathname);
       admitSqliteSchema(anchor);
-      const url = resolveRuntimeWorkerUrl({
-        currentModuleUrl: import.meta.url,
-        sourceWorkerName: "openclaw-state-db.postgres.test-support",
-        distWorkerPath: "state/openclaw-state-db.postgres.test-support.js",
-      });
+      const url = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.postgresStateDatabase);
       const previous = getEnvironmentData("openclaw.test.state.connection");
       let worker: Worker;
       try {

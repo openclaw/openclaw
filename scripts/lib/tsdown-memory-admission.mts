@@ -8,6 +8,7 @@ import {
 } from "./tsdown-heap-budget.mts";
 
 const DEFAULT_WINDOWS_TSDOWN_MAX_OLD_SPACE_MB = 8192;
+const DOCKER_BUILD_ENV = "OPENCLAW_INTERNAL_DOCKER_BUILD";
 const DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB";
 const TSDOWN_CGROUP_MEMORY_HEADROOM_MB = 768;
 
@@ -20,9 +21,15 @@ export type ResolvedMemoryLimitParams = MemoryLimitParams & {
   resolvedMemoryBudget?: TsdownMemoryBudget;
 };
 
+function resolveHeapOverrideEnv(env: NodeJS.ProcessEnv) {
+  return env[DOCKER_BUILD_ENV] === "1"
+    ? DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV
+    : TSDOWN_MAX_OLD_SPACE_MB_ENV;
+}
+
 function readHeapOverride(env: NodeJS.ProcessEnv) {
   const value = env[TSDOWN_MAX_OLD_SPACE_MB_ENV]?.trim();
-  return value ? parsePositiveInt(value, TSDOWN_MAX_OLD_SPACE_MB_ENV) : null;
+  return value ? parsePositiveInt(value, resolveHeapOverrideEnv(env)) : null;
 }
 
 export function resolveTsdownMemoryBudget(
@@ -85,9 +92,7 @@ export function describeInsufficientTsdownHeap(
   }
   const env = params.env ?? process.env;
   const explicitHeapMb = readHeapOverride(env);
-  const heapOverrideEnv = Object.hasOwn(env, "OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS")
-    ? DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV
-    : TSDOWN_MAX_OLD_SPACE_MB_ENV;
+  const heapOverrideEnv = resolveHeapOverrideEnv(env);
   const fatal = explicitHeapMb === null;
   const outcome = fatal
     ? [

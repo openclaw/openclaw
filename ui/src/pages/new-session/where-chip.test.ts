@@ -325,7 +325,7 @@ describe("Where chip", () => {
     const container = await renderPicker(true, undefined, {
       environments: [device("macbook", "MacBook", { workerSlots: { total: 1, available: 1 } })],
       cloudProfiles: [],
-      deviceDisabledReason: "This runtime doesn’t support paired devices",
+      deviceDisabledReason: "This harness doesn’t support paired devices.",
     });
 
     const row = option(container, "device:macbook");
@@ -333,7 +333,7 @@ describe("Where chip", () => {
     expect(row?.querySelector(".session-menu__description")).toBeNull();
     // Unavailable cards show only the actionable reason.
     expect(capacityCaption(row)).toBeUndefined();
-    expect(hoverDetails(row)).toContain("This runtime doesn’t support paired devices");
+    expect(hoverDetails(row)).toContain("This harness doesn’t support paired devices.");
   });
 
   it.each<[DraftEnvironment["issues"], RegExp]>([

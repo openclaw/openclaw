@@ -173,7 +173,11 @@ test("restricted creators preview project skills only from public repositories",
   });
 });
 
-test("command catalogs distinguish manual-only skills from slash-only bundle templates", async () => {
+test.each([
+  ["claude", "commands"],
+  ["cursor", ".cursor/commands"],
+  ["cursor", "commands"],
+])("%s bundle commands in %s are slash-only", async (format, commandRoot) => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
     withSkillState(async (root) => {
       const workspace = path.join(root, "workspace");
@@ -184,13 +188,18 @@ test("command catalogs distinguish manual-only skills from slash-only bundle tem
         description: "Manual review",
         frontmatterExtra: "disable-model-invocation: true",
       });
-      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
-      await fs.mkdir(path.join(bundle, "commands"));
+      const manifestDir = path.join(bundle, `.${format}-plugin`);
+      const commandsDir = path.join(bundle, commandRoot);
+      await fs.mkdir(manifestDir, { recursive: true });
+      await fs.mkdir(commandsDir, { recursive: true });
       await fs.writeFile(
-        path.join(bundle, ".claude-plugin", "plugin.json"),
-        '{"name":"review-bundle"}',
+        path.join(manifestDir, "plugin.json"),
+        '{name: "review-bundle", commands: "actions",}',
       );
-      await fs.writeFile(path.join(bundle, "commands", "bundle-review.md"), "Review $ARGUMENTS");
+      await fs.mkdir(path.join(bundle, "actions"));
+      await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
+      await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
+      await fs.writeFile(path.join(commandsDir, "manual-review.md"), "Bundle review");
       const cfg = agentConfig(workspace);
       cfg.plugins = {
         allow: ["review-bundle"],
@@ -200,10 +209,16 @@ test("command catalogs distinguish manual-only skills from slash-only bundle tem
       const result = await listCommands(cfg, {});
       expect(result.ok).toBe(true);
       const commands = (result.payload as CommandsListResult).commands;
+      expect(commands.map((command) => command.name)).toContain("triage");
       expect(commands.find((command) => command.name === "manual_review")).toMatchObject({
         source: "skill",
         skillModelVisible: false,
         skillReferenceable: true,
+      });
+      expect(commands.find((command) => command.name === "manual_review_2")).toMatchObject({
+        description: "Bundle review",
+        skillDisplayName: "/manual_review_2",
+        skillReferenceable: false,
       });
       expect(commands.find((command) => command.name === "bundle_review")).toMatchObject({
         source: "skill",

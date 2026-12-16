@@ -75,6 +75,11 @@ export type CodexStartOrResumeThreadParams = Omit<
   reserveResumeThread?: (threadId: string) => { release: () => void };
   bindingStore: CodexAppServerBindingStore;
   params: AgentHarnessSessionRuntimeParamsV1;
+  /**
+   * This thread is not the session's thread: the lifecycle neither reads nor writes the saved
+   * binding, and starts an in-memory thread (no rollout) under the caller's admitted `authority`.
+   */
+  ephemeral?: true;
   authority?: CodexBindingAuthority;
   /** Caller liveness; durable lineage is owned by authority. */
   assertCurrent?: () => void;

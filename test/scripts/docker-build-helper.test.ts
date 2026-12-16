@@ -44,6 +44,7 @@ import {
   copySurvivorCaptureClosure,
   UPGRADE_SURVIVOR_DIAGNOSTICS_PATH,
 } from "../helpers/upgrade-survivor-diagnostics.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 import {
   readUpgradeSurvivorPaths,
   UPGRADE_SURVIVOR_PATHS_HELPER,
@@ -2193,9 +2194,6 @@ export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
   if [[ "$*" = "info --format {{.NCPU}}" ]]; then
-    if [[ "\${DOCKER_INFO_UNAVAILABLE:-0}" = 1 ]]; then
-      return 124
-    fi
     if [[ "\${CPU_PROBE_FAIL:-0}" = 1 ]]; then
       echo "CPU probe unavailable" >&2
       return 1
@@ -2215,10 +2213,8 @@ OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8 OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOC
 docker_e2e_docker_cmd run --memory 2g --cpus 3 --pids-limit 99 demo
 OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
 unset OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS
-nproc() { echo 4; }
-export -f nproc
+nproc() { echo 32; }
 docker_e2e_docker_cmd run demo
-DOCKER_INFO_UNAVAILABLE=1 docker_e2e_docker_cmd run demo
 
 [[ "$(sed -n '1p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 16 --pids-limit 2048 demo" ]]
 [[ "$(sed -n '2p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 4 --pids-limit 512 demo" ]]
@@ -2226,9 +2222,7 @@ DOCKER_INFO_UNAVAILABLE=1 docker_e2e_docker_cmd run demo
 [[ "$(sed -n '4p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 2g --cpus 3 --pids-limit 99 demo" ]]
 [[ "$(sed -n '5p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 demo" ]]
 [[ "$(sed -n '6p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 2 --pids-limit 2048 demo" ]]
-[[ "$(sed -n '7p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 4 --pids-limit 2048 demo" ]]
 
-nproc() { return 1; }
 CPU_PROBE_FAIL=1 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
 [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
 [[ "$(cat "$TMPDIR/probe-error")" = *"CPU probe unavailable"* ]]
@@ -3151,8 +3145,12 @@ process.exit(78);
 
   it.each([UPGRADE_SURVIVOR_RUN_SCRIPT, UPGRADE_SURVIVOR_DOCKER_E2E_PATH])(
     "scopes the passive preload to the original update invocation in %s",
-    (scriptPath) => {
+    async (scriptPath) => {
       const { workDir, artifacts, env } = survivorPostCoreFixture();
+      const candidate = await packUpgradeCandidate(workDir, "candidate.tgz", {
+        version: "2026.8.1",
+        buildId: "preload-build",
+      });
       const source = readFileSync(scriptPath, "utf8");
       const published = scriptPath === UPGRADE_SURVIVOR_RUN_SCRIPT;
       const artifactSetup = published
@@ -3163,7 +3161,7 @@ resolve_upgrade_survivor_paths`
         ? source.slice(
             source.indexOf("update_candidate() {"),
             source.indexOf("\nassert_root_managed_vps_cli_usable()"),
-          ) + "\nupdate_candidate\nlane_exit=$?"
+          ) + '\nupdate_candidate 0 "$OPENCLAW_CURRENT_PACKAGE_TGZ"\nlane_exit=$?'
         : extractUpgradeSurvivorPayload(source)
             .split('echo "Running package update against the mounted tarball..."')[1]!
             .split('if [ "$update_status" -ne 0 ]; then')[0]! + "\nlane_exit=$update_status";
@@ -3189,7 +3187,6 @@ process.exit(78);
 ${artifactSetup}
 openclaw_e2e_maybe_timeout() { shift; "$@"; }
 openclaw_e2e_print_log() { :; }
-candidate_update_spec() { printf "%s" "$OPENCLAW_CURRENT_PACKAGE_TGZ"; }
 COMMAND_TIMEOUT=900s
 command_timeout=900s
 ROOT_MANAGED_VPS=0
@@ -3213,7 +3210,7 @@ exit "$lane_exit"
             OPENCLAW_UPGRADE_SURVIVOR_SUMMARY_JSON: join(artifacts, "summary.json"),
             PATH: `${bin}:${process.env.PATH}`,
             OPENCLAW_UPDATE_POST_CORE: "",
-            OPENCLAW_CURRENT_PACKAGE_TGZ: join(workDir, "candidate.tgz"),
+            OPENCLAW_CURRENT_PACKAGE_TGZ: candidate,
           },
         },
       );
@@ -3252,8 +3249,10 @@ exit "$lane_exit"
 
   it.each(["pid-only", "request-only", "replaced"])(
     "requires an update-owned service replacement after consent recovery (%s)",
-    (mode) => {
+    async (mode) => {
       const workDir = tempDirs.make("openclaw-survivor-recovery-restart-");
+      const build = { version: "2026.8.1", buildId: "replacement-build" };
+      const candidate = await packUpgradeCandidate(workDir, "candidate.tgz", build);
       const artifacts = join(workDir, "artifacts");
       const bin = join(workDir, "bin");
       mkdirSync(artifacts);
@@ -3267,6 +3266,7 @@ exit "$lane_exit"
         systemctl: "#!/usr/bin/env bash\nexit 0\n",
         openclaw: `#!${process.execPath}
 const fs = require("node:fs");
+if (process.argv[2] === "gateway" && process.argv[3] === "status") { console.log(JSON.stringify({rpc:{ok:true,server:${JSON.stringify(build)}}}));process.exit(0); }
 if (process.argv[2] !== "update") throw new Error("expected updater invocation");
 fs.writeFileSync(${JSON.stringify(invocation)}, "update\\n");
 if (["pid-only", "replaced"].includes(process.env.RESTART_TEST_MODE)) fs.writeFileSync(process.env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "23456\\n");
@@ -3281,9 +3281,11 @@ console.log(JSON.stringify({status:"ok",after:{version:"2026.8.1"},steps:[{name:
       );
       const result = spawnDockerSnippet(
         `set -eu
+source scripts/lib/openclaw-e2e-instance.sh
 source ${shellQuote(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH)}
+${source.slice(source.indexOf("check_gateway_status() {"), source.indexOf("run_live_models() {"))}
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 openclaw_e2e_maybe_timeout() { shift; "$@"; }
-candidate_update_spec() { printf '%s' fixture.tgz; }
 read_installed_version() { printf '%s' 2026.8.1; }
 ARTIFACT_ROOT=${shellQuote(artifacts)}
 SYSTEMCTL_SHIM_PID_FILE=${shellQuote(pidFile)}
@@ -3299,7 +3301,7 @@ baseline_spec=openclaw@2026.4.15
 candidate_version=2026.8.1
 CANDIDATE_KIND=tarball
 ${update}
-update_candidate 1
+update_candidate 1 ${shellQuote(`file:${candidate}`)}
 `,
         {
           encoding: "utf8",

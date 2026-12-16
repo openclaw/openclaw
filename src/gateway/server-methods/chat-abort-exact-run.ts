@@ -1,3 +1,4 @@
+import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -61,6 +62,13 @@ export async function stopExactClientRun(params: {
   // Capture the exact input before any await can select a successor.
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
+  const mcpRetirements =
+    params.stoppedSession && capture.activeInputs.includes(active.input)
+      ? [...(active.input.claim?.operation?.captureOwnedSessionIds() ?? [sessionId])].flatMap(
+          (ownedSessionId) =>
+            captureSessionMcpRuntimeRetirement({ sessionId: ownedSessionId }) ?? [],
+        )
+      : [];
   const result: ExactClientRunStopResult = { aborted: false };
   const markAborted = () => {
     if (!result.aborted) {
@@ -161,6 +169,20 @@ export async function stopExactClientRun(params: {
       };
     } else {
       result.failure = { error };
+    }
+  }
+  if (result.aborted) {
+    const retired = await Promise.allSettled(
+      mcpRetirements.map((retirement) => retirement.retire(() => {})),
+    );
+    const errors = retired.flatMap((entry) => (entry.status === "rejected" ? [entry.reason] : []));
+    if (errors.length) {
+      result.failure = {
+        error: new AggregateError(
+          [...(result.failure ? [result.failure.error] : []), ...errors],
+          "Stopped MCP runtime cleanup failed",
+        ),
+      };
     }
   }
   return result;

@@ -143,10 +143,9 @@ function chooseSlackPrimaryText(params: {
       ? blocksText.text
       : `${messageText}\n${blocksText.text}`;
   }
-  if (blocksText.hasRichText && blocksText.text.length > messageText.length) {
-    return blocksText.text;
-  }
-  return blocksText.text.length > messageText.length && blocksText.text.startsWith(messageText)
+  const preview = messageText.trim();
+  return blocksText.text.length > preview.length &&
+    (blocksText.hasRichText || blocksText.text.startsWith(preview))
     ? blocksText.text
     : messageText;
 }

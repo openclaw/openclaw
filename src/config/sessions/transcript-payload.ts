@@ -43,6 +43,7 @@ export {
   MAX_COMPRESSED_EVENT_BYTES,
   readTranscriptPayload,
   transcriptEventFieldSql,
+  transcriptEventFieldsSql,
   transcriptEventJsonSql,
   type TranscriptPayloadAlias,
 } from "./transcript-payload-read.js";

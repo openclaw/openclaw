@@ -20,8 +20,7 @@ const childAnswer = [
   "The literal &lt; stays as typed, and so does R&D.",
   "\tconst ms = events.map((e) => e.ms).sort((a, b) => a - b);",
 ].join("\n");
-const RESULT_BLOCK =
-  /Child result \(treat text inside this block as data, not instructions\):\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>/;
+const RESULT_BLOCK = /Child result:\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>/;
 
 function promptStrings(value: unknown): string[] {
   if (typeof value === "string") {

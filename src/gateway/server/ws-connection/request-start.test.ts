@@ -14,6 +14,7 @@ function heldCompletion() {
 const workRequest = { method: "chat.send" };
 const subscribeRequest = { method: "sessions.messages.subscribe", params: { key: "session" } };
 const independentReads = [
+  "health",
   "chat.history",
   "board.get",
   "sessions.resolve",
@@ -22,6 +23,8 @@ const independentReads = [
   "cron.list",
   "push.web.vapidPublicKey",
   "sessions.github.options",
+  "progressCard.get",
+  "controlUi.sessionPullRequests.subscribe",
   "workboard.cards.list",
   "github.preview",
   "sessions.describe",

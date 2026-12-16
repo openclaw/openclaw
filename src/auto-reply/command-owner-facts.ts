@@ -2,6 +2,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { normalizeAnyChannelId, normalizeChatChannelId } from "../channels/registry.js";
+import { resolveCommandOwnerEntryForAccount } from "../config/command-owner-selectors.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   prepareChannelOperatorAdmin,
@@ -32,7 +33,14 @@ export function resolveOwnerAllowFromList(
     return [];
   }
   const filtered: string[] = [];
-  for (const trimmed of normalizeStringEntries(raw.map((entry) => entry ?? ""))) {
+  for (const entry of normalizeStringEntries(raw.map((value) => value ?? ""))) {
+    const trimmed = resolveCommandOwnerEntryForAccount(entry, {
+      channelId: params.providerId,
+      accountId: params.accountId ?? params.plugin?.config.defaultAccountId?.(params.cfg),
+    });
+    if (!trimmed) {
+      continue;
+    }
     const separatorIndex = trimmed.indexOf(":");
     const prefix = trimmed.slice(0, separatorIndex);
     // Bundled channel metadata names the prefix when its plugin is not loaded in this process.

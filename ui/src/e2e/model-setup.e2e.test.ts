@@ -78,7 +78,7 @@ suite.define(() => {
         } else {
           const alert = page.getByRole("alert");
           const reload = alert.getByRole("button", { name: "Reload", exact: true });
-          await expectText(alert, "Couldn’t load this step. Reload the page to start over.");
+          await expectText(alert, "Couldn’t load this step. Select Reload.");
           await Promise.all([page.waitForEvent("load"), reload.click()]);
           await openModelSetup(page);
           await button(

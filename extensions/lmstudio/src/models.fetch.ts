@@ -22,6 +22,7 @@ import { buildLmstudioAuthHeaders } from "./runtime.js";
 
 const log = createSubsystemLogger("extensions/lmstudio/models");
 const LMSTUDIO_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
+const LMSTUDIO_INVALID_MODEL_LIST_MESSAGE = "LM Studio model list: malformed JSON response";
 
 function redactLmstudioLoadError(value: string, headers: Record<string, string> | undefined) {
   return redactProviderResponseErrorText(
@@ -109,7 +110,7 @@ async function fetchLmstudioEndpoint(params: {
   };
 }
 
-/** Fetches /api/v1/models and reports transport reachability separately from HTTP status. */
+/** Reports transport reachability separately from HTTP and model-list validation failures. */
 export async function fetchLmstudioModels(params: {
   baseUrl?: string;
   apiKey?: string;
@@ -122,6 +123,7 @@ export async function fetchLmstudioModels(params: {
   reachable: boolean;
   status?: number;
   models: LmstudioModelWire[];
+  invalidModelList?: boolean;
   error?: unknown;
 }> {
   const baseUrl = resolveLmstudioServerBase(params.baseUrl);
@@ -154,14 +156,33 @@ export async function fetchLmstudioModels(params: {
         "LM Studio model list",
         "models",
       );
-      const validModels = models.filter(isRecord);
+      const validModels = models.filter(
+        (row): row is Record<string, unknown> =>
+          isRecord(row) &&
+          typeof row.key === "string" &&
+          row.key.trim().length > 0 &&
+          (row.display_name == null || typeof row.display_name === "string") &&
+          (row.loaded_instances == null || Array.isArray(row.loaded_instances)),
+      );
       if (models.length > 0 && validModels.length === 0) {
-        throw new Error("LM Studio model list: malformed JSON response");
+        throw new Error(LMSTUDIO_INVALID_MODEL_LIST_MESSAGE);
       }
       return {
         reachable: true,
         status: response.status,
         models: validModels,
+      };
+    } catch (error) {
+      // The shared reader also throws on body transport failures, which stay unreachable.
+      if (!(error instanceof Error) || error.message !== LMSTUDIO_INVALID_MODEL_LIST_MESSAGE) {
+        throw error;
+      }
+      return {
+        reachable: true,
+        status: response.status,
+        models: [],
+        invalidModelList: true,
+        error,
       };
     } finally {
       await release();
@@ -191,9 +212,13 @@ export async function discoverLmstudioModels(params: {
     fetchImpl: params.fetchImpl,
   });
   const quiet = params.quiet;
-  if (!fetched.reachable || (fetched.status !== undefined && fetched.status >= 400)) {
+  if (
+    !fetched.reachable ||
+    fetched.invalidModelList ||
+    (fetched.status !== undefined && fetched.status >= 400)
+  ) {
     const error =
-      fetched.status === undefined
+      fetched.status === undefined || fetched.invalidModelList
         ? fetched.error
         : new LiveModelCatalogHttpError("lmstudio", fetched.status);
     if (params.discoveryMode === "strict") {
@@ -252,7 +277,7 @@ export async function prepareLmstudioModelForInference(
     fetchImpl: params.fetchImpl,
   });
   params.signal?.throwIfAborted();
-  if (!preflight.reachable) {
+  if (!preflight.reachable || preflight.invalidModelList) {
     throw new Error(`LM Studio model discovery failed: ${String(preflight.error)}`);
   }
   if (preflight.status !== undefined && preflight.status >= 400) {

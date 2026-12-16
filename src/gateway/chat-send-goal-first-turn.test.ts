@@ -8,22 +8,33 @@ import {
   readRequestText,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
+import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-it("runs a goal started as the first message of a new session, like one started after a turn", async () => {
+it("starts goals in new, completed-turn, and interrupted sessions without losing history", async ({
+  signal,
+}) => {
   const state = await createOpenClawTestState({
     label: "chat-send-goal-first-turn",
     env: createPluginEnabledGatewayTestEnv(),
   });
+  const providerStarted = createDeferred();
+  const requests: string[] = [];
   const endpoint = createServer((request, response) => {
     void (async () => {
-      await readRequestText(request);
+      requests.push(await readRequestText(request));
+      if (requests.length === 1) {
+        providerStarted.resolve();
+        return;
+      }
       writeOpenAiResponsesText(response, {
         text: "ok",
         messageId: `msg_${randomUUID()}`,
@@ -75,6 +86,14 @@ it("runs a goal started as the first message of a new session, like one started 
     });
     // An active Goal keeps queueing hidden continuation turns after each turn it runs.
     const goals: Array<{ sessionKey: string; goalId: string }> = [];
+    const settleChat = async (sessionKey: string) => {
+      const session = await loadSessionEntryAsync(sessionKey);
+      await captureSessionControllerSettlement({
+        scope: session.storePath,
+        identities: [sessionKey, session.entry!.sessionId],
+      });
+      return loadSessionEntryAsync(sessionKey);
+    };
     const startGoal = async (sessionKey: string) => {
       const accepted = await client.request<{ runId: string; status: string }>("chat.send", {
         sessionKey,
@@ -101,8 +120,36 @@ it("runs a goal started as the first message of a new session, like one started 
     };
     try {
       await server.startupSettled;
+      const interruptedKey = `agent:main:goal-after-stop-${randomUUID()}`;
+      const previousMessage = "Keep the rendering investigation in this conversation.";
+      const running = await client.request<{ runId: string }>("chat.send", {
+        sessionKey: interruptedKey,
+        message: previousMessage,
+        deliver: false,
+        idempotencyKey: randomUUID(),
+      });
+      await withinTest(providerStarted.promise, signal);
+      await client.request("sessions.abort", { key: interruptedKey, runId: running.runId });
+      await client.request(
+        "agent.wait",
+        { runId: running.runId, timeoutMs: 20_000 },
+        { timeoutMs: 25_000 },
+      );
+      const stopped = await settleChat(interruptedKey);
+      expect(stopped.entry?.abortedLastRun).toBe(true);
+      await expect(startGoal(interruptedKey)).resolves.toMatchObject({
+        status: "done",
+        goal: "active",
+      });
+      expect((await loadSessionEntryAsync(interruptedKey)).entry?.sessionId).toBe(
+        stopped.entry?.sessionId,
+      );
+      expect(requests[1]).toContain(previousMessage);
+      expect(requests[1]).toContain("Reply with ok.");
+
       const afterTurn = `agent:main:goal-after-turn-${randomUUID()}`;
       await sendChatAndWait(client, afterTurn, "Say ok.");
+      await settleChat(afterTurn);
       const expected = await startGoal(afterTurn);
       expect(expected).toMatchObject({ status: "done", goal: "active" });
 

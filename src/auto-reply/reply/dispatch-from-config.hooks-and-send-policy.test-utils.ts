@@ -1266,32 +1266,31 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
   });
 
-  it("keeps eligibility when a beforeDeliver hook cancels the queued fallback", async () => {
-    setNoAbort();
-    // The fallback's own admission can still be cancelled by a beforeDeliver
-    // hook; the delivered flag must follow settlement so channel recovery stays
-    // eligible.
-    const deliver = vi.fn(async () => {});
-    const dispatcher = createReplyDispatcher({
-      deliver,
-      beforeDeliver: async () => null,
-    });
-    const replyResolver = vi.fn(async () => undefined);
-    const ctx = createMentionedGroupContext();
+  it.each([undefined, "Working"])(
+    "keeps eligibility when a hook cancels the queued fallback after status %s",
+    async (status) => {
+      setNoAbort();
+      const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+      const dispatcher = createReplyDispatcher({
+        deliver,
+        beforeDeliver: async (payload) =>
+          payload.text === NO_VISIBLE_REPLY_FALLBACK_TEXT ? null : payload,
+      });
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: groupSilenceConfig("disallow"),
-      dispatcher,
-      replyResolver,
-    });
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
+      const result = await dispatchReplyFromConfig({
+        ctx: createMentionedGroupContext(),
+        cfg: groupSilenceConfig("disallow"),
+        dispatcher,
+        replyResolver: async () => (status ? { text: status, isStatusNotice: true } : undefined),
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
 
-    expect(deliver).not.toHaveBeenCalled();
-    expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-    expect(result.noVisibleReplyFallbackEligible).toBe(true);
-  });
+      expect(deliver.mock.calls.map(([payload]) => payload.text)).toEqual(status ? [status] : []);
+      expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
+      expect(result.noVisibleReplyFallbackEligible).toBe(true);
+    },
+  );
 
   it("delivers fallback when a beforeDeliver hook cancels the model final", async () => {
     setNoAbort();

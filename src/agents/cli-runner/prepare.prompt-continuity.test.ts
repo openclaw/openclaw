@@ -110,6 +110,7 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
       toolAuthorityFingerprint: "turn-authority",
       activeToolNames: [],
       assertHostActive: expect.any(Function),
+      projectMemoryBudget: expect.any(Object),
     },
   );
 });

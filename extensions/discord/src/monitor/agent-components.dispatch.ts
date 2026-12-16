@@ -1,6 +1,5 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   resolveEnvelopeFormatOptions,
@@ -187,7 +186,7 @@ export async function dispatchDiscordComponentEvent(params: {
         allowTextCommands: false,
         hasControlCommand: false,
       });
-  const ctxPayload = (ctx.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = ctx.channelRuntime.inbound.buildContext({
     channel: "discord",
     channelIngress,
     accountId,

@@ -74,6 +74,8 @@ export type PreparedSessionSharingRead = {
   predicate?: PreparedSessionEntryPredicate;
   pending: Set<object>;
   facts: CommittedSessionSharingFacts | undefined;
+  lastPublishedEntry?: SessionSharingEntry;
+  pendingEntries?: Map<object, SessionSharingEntry>;
   acquisition?: SessionSharingAcquisition;
   generation?: {
     initiallyAbsent?: true;

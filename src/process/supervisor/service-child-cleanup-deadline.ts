@@ -10,7 +10,7 @@ import { getProcessCleanupBudget, type ProcessCleanupBudget } from "./cleanup-bu
 export function createServiceChildCleanupDeadline(params: {
   enabled: () => boolean;
   expire: () => void;
-  force: () => void;
+  force: (hard: boolean) => void;
 }) {
   let deadline: number | undefined;
   let grace: StallTolerantGrace | undefined;
@@ -19,13 +19,43 @@ export function createServiceChildCleanupDeadline(params: {
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryPoll: NodeJS.Immediate | undefined;
   let escalationTimer: NodeJS.Timeout | undefined;
-  const clear = () => {
+  let escalationPoll: NodeJS.Immediate | undefined;
+  let forceAt = Infinity;
+  let phase: 0 | 1 | 2 = 0;
+  const scheduleHard = () => {
+    if (phase === 2 || !budget || deadline === undefined) {
+      return;
+    }
+    phase = 2;
+    escalationTimer = setTimeout(
+      () => {
+        escalationPoll = setImmediate(params.force, true);
+      },
+      Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, Math.max(0, deadline - performance.now()) / 2),
+    );
+  };
+  const scheduleForce = (delay: number) => {
+    if (phase) {
+      scheduleHard();
+      return;
+    }
+    const at = performance.now() + delay;
+    if (at >= forceAt) {
+      return;
+    }
+    clearTimeout(escalationTimer);
+    forceAt = at;
+    escalationTimer = setTimeout(() => {
+      phase = 1;
+      scheduleHard();
+      params.force(false);
+    }, delay);
+  };
+  const clearExpiry = () => {
     clearTimeout(expiryTimer);
     expiryTimer = undefined;
     clearImmediate(expiryPoll);
     expiryPoll = undefined;
-    clearTimeout(escalationTimer);
-    escalationTimer = undefined;
   };
   const begin = (shutdownBudget?: ProcessCleanupBudget) => {
     // Shutdown may adopt cleanup already started by a receipt. Accept that
@@ -33,7 +63,7 @@ export function createServiceChildCleanupDeadline(params: {
     if (!params.enabled() || (deadline !== undefined && (!shutdownBudget || budget))) {
       return;
     }
-    clear();
+    clearExpiry();
     const now = performance.now();
     startedAt ??= now;
     budget = shutdownBudget;
@@ -55,10 +85,7 @@ export function createServiceChildCleanupDeadline(params: {
     });
     if (budget) {
       // Leave time to observe native exit after escalation on a short stop budget.
-      escalationTimer = setTimeout(
-        params.force,
-        Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2),
-      );
+      scheduleForce(Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2));
     }
     // A busy host can have native completion queued behind this timer.
     // Timers truncate fractional delays; round up so expiry cannot run early.
@@ -103,13 +130,24 @@ export function createServiceChildCleanupDeadline(params: {
       return budget ? GRACEFUL_CANCEL_TIMEOUT_MS : undefined;
     },
     begin,
-    cancel(signal: "SIGTERM" | "SIGKILL") {
+    cancel(signal: "SIGTERM" | "SIGKILL", forceKillAfterDelay?: number) {
+      if (signal === "SIGTERM" && forceKillAfterDelay !== undefined && params.enabled()) {
+        scheduleForce(forceKillAfterDelay);
+      }
       const shutdownBudget = getProcessCleanupBudget();
       if (shutdownBudget || signal === "SIGKILL") {
         begin(shutdownBudget);
       }
     },
-    clear,
+    clear() {
+      clearExpiry();
+      clearTimeout(escalationTimer);
+      escalationTimer = undefined;
+      clearImmediate(escalationPoll);
+      escalationPoll = undefined;
+      forceAt = Infinity;
+      phase = 0;
+    },
   };
 }
 

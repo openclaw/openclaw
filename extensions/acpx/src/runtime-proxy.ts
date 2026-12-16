@@ -14,12 +14,16 @@ export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
  */
 export type CompleteAcpRuntime = Omit<
   AcpRuntime,
-  "startTurn" | "getStatus" | "prepareFreshSession"
+  "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
 > &
-  Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "setConfigOption" | "doctor">> & {
+  Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "doctor">> & {
     startTurn(input: AcpRuntimeTurnInput): CompleteAcpRuntimeTurn;
     getStatus: UpstreamRuntime["getStatus"];
     setModel: UpstreamRuntime["setModel"];
+    setConfigOption(
+      input: Parameters<NonNullable<AcpRuntime["setConfigOption"]>>[0] &
+        Parameters<UpstreamRuntime["setConfigOption"]>[0],
+    ): ReturnType<NonNullable<AcpRuntime["setConfigOption"]>>;
     prepareFreshSession(
       input:
         | Parameters<NonNullable<AcpRuntime["prepareFreshSession"]>>[0]

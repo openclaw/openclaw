@@ -65,7 +65,7 @@ it.each([
   } else {
     expectPresent(".chat-group.workspace-conflict");
     const card = requireElement(".chat-workspace-conflict-event", HTMLDivElement);
-    expect(card.textContent).toContain("Cloud result applied with 7 conflicts");
+    expect(card.textContent).toContain("7 cloud workspace conflicts");
     expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(5);
     expect(card.textContent).toContain("+2 more paths");
     expect(card.textContent).toContain(stagedResultRef);
@@ -614,7 +614,7 @@ describe("grouped chat rendering", () => {
     expect(notices[1]?.classList.contains("callout")).toBe(true);
     expect(notices[1]?.classList.contains("danger")).toBe(true);
     expect(notices[1]?.getAttribute("role")).toBe("alert");
-    expect(notices[1]?.textContent).toContain("Guardian denied");
+    expect(notices[1]?.textContent).toContain("Guardian review ended without approval");
     expect(notices[1]?.textContent).toContain("curl https://example.invalid · risk: high");
     expect(notices[1]?.textContent).toContain("Command reaches the network.");
     expect(notices[2]?.textContent).toContain("Guardian warning");

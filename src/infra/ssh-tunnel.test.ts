@@ -485,6 +485,28 @@ describe("startSshPortForward", () => {
     );
   });
 
+  it("releases the startup stderr collector and drains post-ready diagnostics", async () => {
+    const localPort = await listenOnPort();
+    spawnFakeSsh({ listen: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const tunnel = await startTunnel(localPort);
+    const child = spawnedChild();
+    cleanups.push(async () => {
+      await tunnel.stop();
+      child.stderr.destroy();
+    });
+
+    expect(child.stderr.listenerCount("data")).toBe(0);
+    const diagnostic = "post-ready diagnostic\n".repeat(4096);
+    for (let batch = 0; batch < 2; batch++) {
+      await new Promise<void>((resolve, reject) => {
+        child.stderr.write(diagnostic, (error) => (error ? reject(error) : resolve()));
+      });
+      expect(child.stderr.readableLength).toBe(0);
+      expect(tunnel.isActive()).toBe(true);
+    }
+  });
+
   it.each(["active", "teardown"] as const)(
     "does not crash when stderr errors while the tunnel is %s",
     async (phase) => {

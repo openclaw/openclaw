@@ -48,6 +48,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   job: CronStoredJob;
   text?: string;
+  runSessionKey?: string;
   suppressionReason?: NormalizeReplySkipReason;
   diagnostics?: CronRunDiagnostics;
   runStartedAtMs?: number;
@@ -143,7 +144,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         cfg,
         agentId,
         jobId: params.job.id,
-        target: resolved,
+        target: { ...resolved, sessionKey: params.runSessionKey },
         transcriptRoute: resolved.sessionRoute,
         onTranscriptDiagnostic: (message) => {
           diagnostics = mergeCronRunDiagnostics(
@@ -164,8 +165,8 @@ export async function finalizeCronCompletionAnnouncement(params: {
               },
             }),
         onDeliveryReceipt: (receipt) => (delivery.receipts ??= []).push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (result.status !== "sent") {
@@ -189,6 +190,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         }
         return finish(true);
       }
+      diagnostics = mergeCronRunDiagnostics(diagnostics, result.diagnostics);
       deliveryState.status = "delivered";
       deliveryState.delivered = true;
       return finish(true);

@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 @testable import OpenClawKit
@@ -259,6 +261,58 @@ struct ChatViewModelReactionsTests {
         #expect(access.methods?.contains("session.reactions.set") == true)
     }
 
+    @Test func `reaction events only invalidate readers of the changed message`() async throws {
+        let initial = self.summary("👍", identity: "someone")
+        let fixture = ReactionViewModelFixture(transport: .init(initial: [initial]))
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let prompt = try #require(model.messages.first)
+        let reply = try #require(model.messages.last)
+        #expect(model.messageReactions(for: prompt) == [initial])
+        #expect(model.messageReactions(for: reply).isEmpty)
+
+        let changed = Mutex(0)
+        let unrelated = Mutex(0)
+        withObservationTracking {
+            _ = model.messageReactions(for: prompt)
+        } onChange: {
+            changed.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            unrelated.withLock { $0 += 1 }
+        }
+        let newer = self.summary("🎉", identity: "someone")
+        model.handleTransportEvent(.sessionReaction(self.event(reactions: [newer])))
+        let changedInvalidations = changed.withLock { $0 }
+        let unrelatedInvalidations = unrelated.withLock { $0 }
+        #expect(changedInvalidations == 1)
+        #expect(unrelatedInvalidations == 0)
+        #expect(model.messageReactions(for: prompt) == [newer])
+        #expect(model.messageReactions(for: reply).isEmpty)
+
+        let first = Mutex(0)
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            first.withLock { $0 += 1 }
+        }
+        model.handleTransportEvent(.sessionReaction(self.event(messageID: "reply", reactions: [initial])))
+        #expect(first.withLock { $0 } == 1)
+        #expect(model.messageReactions(for: reply) == [initial])
+
+        let unchanged = Mutex(0)
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            unchanged.withLock { $0 += 1 }
+        }
+        model.handleTransportEvent(.sessionReaction(self.event(messageID: "reply", reactions: [initial])))
+        #expect(unchanged.withLock { $0 } == 0)
+    }
+
     @Test func `list snapshots preserve later events and ignore other session identities`() async throws {
         let gate = ReactionRequestGate()
         let old = self.summary("👍", identity: "someone")
@@ -457,9 +511,11 @@ struct ChatViewModelReactionsTests {
             sessionId: "replacement-transcript",
             messages: original.messages,
             thinkingLevel: "off")
-        #expect(fixture.model.applyHistoryPayload(
-            replacement, for: fixture.model.beginHistoryRequest(), preservingOptimisticLocalMessages: false,
-            decodedMessages: await OpenClawChatViewModel.decodeMessages(
+        #expect(await fixture.model.applyHistoryPayload(
+            replacement,
+            for: fixture.model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: OpenClawChatViewModel.decodeMessages(
                 replacement.messages ?? [], activity: replacement.activity)))
         #expect(fixture.model.messageReactions(for: prompt).isEmpty)
         #expect(!fixture.model.canReact(to: prompt))
@@ -596,8 +652,10 @@ struct ChatViewModelReactionsTests {
         sessionKey: String = "agent:main:a",
         agentID: String = "main",
         sessionID: String = "session-agent:main:a",
+        messageID: String = "saved",
         reactions: [OpenClawChatReactionSummary]) -> OpenClawChatReactionEvent
     {
-        .init(sessionKey: sessionKey, agentID: agentID, sessionID: sessionID, messageID: "saved", reactions: reactions)
+        .init(
+            sessionKey: sessionKey, agentID: agentID, sessionID: sessionID, messageID: messageID, reactions: reactions)
     }
 }

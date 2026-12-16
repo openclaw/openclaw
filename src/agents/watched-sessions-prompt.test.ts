@@ -209,8 +209,11 @@ it("rejects title database replacement during a worker read", async () => {
 it("renders the per-turn harness context block", async () => {
   await watchGroup();
 
-  expect(harnessContext({ ...promptInput, toolNames: ["sessions_history"] })).toBe(
-    `## Watched Sessions\nGroup/topic sessions this session ambiently watches. Readable now (read-only) via sessions_history.\n- ${groupKey()}`,
-  );
+  const context = harnessContext({ ...promptInput, toolNames: ["sessions_history"] });
+  expect(context?.split("\n")).toEqual([
+    "## Watched Sessions",
+    expect.stringContaining("sessions_history"),
+    `- ${groupKey()}`,
+  ]);
   expect(harnessContext({ sessionKey: mainSessionKey, toolNames: [] })).toBeUndefined();
 });

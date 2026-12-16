@@ -424,7 +424,7 @@ suite.define(() => {
       await importer.locator("button.primary").click();
       await expect
         .poll(async () => (await importer.getByRole("alert").textContent())?.trim())
-        .toBe("Couldn’t import the theme. Check the link and try again.tweakcn returned HTTP 503.");
+        .toBe("There was a problem importing the theme.tweakcn returned HTTP 503.");
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
 
       await gateway.setMethodResponse(

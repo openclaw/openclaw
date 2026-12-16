@@ -295,8 +295,31 @@ describe("managed attachment SQLite visibility", () => {
         }),
       );
     }
+    const env = process.env;
+    const probe = "OPENCLAW_TEST_MANAGED_MEDIA_UNRELATED_ENV";
+    const saved = captureEnv([probe]);
+    setTestEnvValue(probe, "synthetic");
+    onTestFinished(() => saved.restore());
+    let unrelatedEnvReads = 0;
+    const observedEnv = new Proxy(env, {
+      get(target, key) {
+        if (key === probe) {
+          unrelatedEnvReads++;
+        }
+        return Reflect.get(target, key);
+      },
+    });
+    const readSession = managedSessionRead.withManagedImageSessionRead;
     const reads = vi.spyOn(managedSessionRead, "withManagedImageSessionRead");
     onTestFinished(() => reads.mockRestore());
+    reads.mockImplementation(async (...args) => {
+      process.env = observedEnv;
+      try {
+        return await readSession(...args);
+      } finally {
+        process.env = env;
+      }
+    });
 
     await cleanup();
 
@@ -308,6 +331,7 @@ describe("managed attachment SQLite visibility", () => {
       expect(fs.existsSync(orphan.originalPath)).toBe(false);
     }
     expect(reads).toHaveBeenCalledTimes(3);
+    expect(unrelatedEnvReads).toBe(0);
   });
 
   it.each(["sqlite", "archive"] as const)(

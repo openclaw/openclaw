@@ -1,11 +1,11 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { SessionControllerMailboxClaim } from "../../sessions/session-controller.mailbox.js";
 import { createPreparationRun as createRun } from "./reply-agent-turn-preparation.test-support.js";
 
 const state = vi.hoisted(() => ({
   admit: vi.fn(),
-  preflight: vi.fn(),
   resolveConfig: vi.fn(async (config: unknown) => config),
 }));
 
@@ -23,10 +23,6 @@ vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
 vi.mock("./reply-turn-admission.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-turn-admission.js")>()),
   admitReplyTurn: state.admit,
-}));
-vi.mock("./agent-runner-memory.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./agent-runner-memory.js")>()),
-  runSessionCompactionIfNeeded: state.preflight,
 }));
 
 const { prepareReplyAgentTurn } = await import("./reply-agent-turn-preparation.js");
@@ -50,7 +46,6 @@ beforeEach(() => {
     status: "owned",
     operation: createOperation().operation,
   }));
-  state.preflight.mockResolvedValue(undefined);
 });
 
 type Turn = Parameters<typeof prepareReplyAgentTurn>[0];
@@ -80,7 +75,30 @@ it("gives consecutive unbound queued turns distinct execution identities", async
     expect(result.turn.runId).not.toBe(opts.runId);
   }
   expect(runIds[0]).not.toBe(runIds[1]);
-  expect(state.preflight.mock.calls.map(([params]) => params.opts.runId)).toEqual(runIds);
+});
+
+it("captures the queued candidate at the admission writer fence", async () => {
+  const original = prepareCandidateModelProfile({
+    provider: "provider",
+    modelId: "model",
+    runtime: "openclaw",
+  });
+  const selected = prepareCandidateModelProfile({
+    provider: "provider",
+    modelId: "new-model",
+    runtime: "openclaw",
+  });
+  const queued = { ...createRun(), run: { ...createRun().run, preparedModelProfile: original } };
+  state.admit.mockImplementation(async ({ captureRunSelection }) => {
+    queued.run.model = "new-model";
+    queued.run.preparedModelProfile = selected;
+    captureRunSelection();
+    return { status: "owned", operation: createOperation().operation };
+  });
+  const result = await prepare({ queued });
+  assert(result.kind === "admitted");
+  expect(result.turn.queued.run.preparedModelProfile).toBe(selected);
+  expect(result.turn.queued.run.model).toBe("new-model");
 });
 
 it.each(["visible", "queued_followup"] as const)(
@@ -96,7 +114,6 @@ it.each(["visible", "queued_followup"] as const)(
       const result = await prepare({ queued, opts: { runId: "immediate" }, kind, signalRunStart });
       expect(result).toMatchObject({ kind: "admitted", turn: { runId: "protocol-turn" } });
       expect(signalRunStart).toHaveBeenCalledOnce();
-      expect(state.preflight.mock.calls[0]?.[0].opts.runId).toBe("protocol-turn");
     } finally {
       retireSessionControllerInput(input);
     }
@@ -129,6 +146,5 @@ it.each([null, "aborted_by_user", "aborted_for_restart"] as const)(
     } else {
       expect(spies.fail).toHaveBeenCalledExactlyOnceWith("run_failed", failure);
     }
-    expect(state.preflight).not.toHaveBeenCalled();
   },
 );

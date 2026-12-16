@@ -236,7 +236,10 @@ export async function proveOversizedWorkspaceRecovery({
   await fs.writeFile(source, sourceText);
   await resumed!.checkpoint();
   expect(sourceFailure).toBeInstanceOf(Error);
-  expect(String(sourceFailure)).toBe("Error: Cloud workspace result is too large: source.txt");
+  expect(String(sourceFailure)).toContain("Cloud workspace result is too large: source.txt");
+  expect(String(sourceFailure)).toContain("The file limit is 64 MiB");
+  expect(String(sourceFailure)).toContain("Move this file outside the workspace");
+  expect(String(sourceFailure)).not.toContain("openclaw sandbox recover");
   for (const failure of failures) {
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).toContain(guidance);

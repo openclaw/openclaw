@@ -223,7 +223,11 @@ export type MemoryIndexIdentityState =
     }
   | ({ status: "mismatched"; reason: string } & (
       | {
-          code: "provenance_version" | "chunking_version" | "embedding_input_format";
+          code:
+            | "provenance_version"
+            | "chunking_version"
+            | "embedding_input_format"
+            | "embedding_weights";
           owner: "openclaw";
           // Older-chunking corpus marker: set only when every configuration-owned
           // constraint (sources, scope hash, chunk settings, FTS tokenizer) still
@@ -285,7 +289,8 @@ export function resolveMemoryIndexIdentityDiagnostic(
     identity.owner === "openclaw" &&
     (identity.code === "provenance_version" ||
       identity.code === "chunking_version" ||
-      identity.code === "embedding_input_format")
+      identity.code === "embedding_input_format" ||
+      identity.code === "embedding_weights")
   ) {
     return {
       status: "mismatched",

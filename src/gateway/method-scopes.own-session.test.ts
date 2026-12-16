@@ -166,13 +166,6 @@ describe("method scope resolution and authorization", () => {
       WRITE,
       OWN_WRITE,
     ],
-    // URL clones reuse or register repositories with the Gateway's GitHub identity.
-    [
-      "sessions.create",
-      { projectGitUrl: "https://github.com/openclaw/openclaworg.git" },
-      WRITE,
-      OWN_WRITE,
-    ],
     ["projects.searchRemote", { query: "openclaw" }, WRITE, READ],
     ["worktrees.list", {}, WRITE, READ],
     ["sessions.create", { agentId: "main", incognito: true }, ADMIN, WRITE],
@@ -364,6 +357,8 @@ describe("session-scoped method admission", () => {
 
   it.each([
     ["chat.send", { ...ownSession, message: "hello" }, WRITE],
+    // The handler opens only registered projects by URL without operator.write.
+    ["sessions.create", { projectGitUrl: "https://github.com/openclaw/openclaworg.git" }, WRITE],
     ["question.resolve", {}, QUESTIONS],
   ] as const)("requires the narrow write grant for %s", (method, params, broad) => {
     admission(method, [OWN_WRITE], params).toEqual({ allowed: true, sessionScope: OWN_WRITE });
@@ -437,6 +432,17 @@ describe("session-only dictation admission", () => {
     ],
     ["talk.session.appendAudio", { sessionId: "recording", audioBase64: "AAA=" }],
     ["talk.session.close", { sessionId: "recording" }],
+    [
+      "talk.session.create",
+      {
+        sessionKey,
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+        recoverDraft: true,
+      },
+    ],
+    ["talk.dictation.recovery", { sessionKey, recordingId: "recording" }],
   ])("admits %s through the session scope", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(true);
   });
@@ -448,6 +454,11 @@ describe("session-only dictation admission", () => {
     ["talk.session.create", { sessionKey, mode: "realtime" }],
     ["talk.session.create", { sessionKey, mode: "transcription", provider: "other" }],
     ["talk.session.create", { sessionKey, mode: "transcription", model: "other" }],
+    ["talk.dictation.recovery", {}],
+    ["talk.dictation.recovery", { sessionKey }],
+    ["talk.dictation.recovery", { sessionKey: " ", recordingId: "recording" }],
+    ["talk.dictation.recovery", { sessionKey, recordingId: " " }],
+    ["talk.dictation.recovery", { sessionKey, recordingId: "recording", recoveryScope: "other" }],
     ["talk.config", {}],
   ])("does not grant broad access via %s", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(false);

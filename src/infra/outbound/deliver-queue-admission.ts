@@ -74,6 +74,7 @@ export function restoreQueuedDeliveryCustody(
     ...custody,
     payloads,
     sessionGeneration: entry.sessionGeneration,
+    cronRunReceipt: entry.cronRunReceipt,
   };
 }
 
@@ -168,6 +169,7 @@ export async function stageAndEnqueueOutboundDelivery(
       reply: normalizeOutboundReplyFacts(params),
       sessionGeneration: params.sessionGeneration,
       completionRetention: params.completionRetention,
+      cronRunReceipt: params.cronRunReceipt,
       maxRetries: params.maxRetries,
       deliveryCompletion: params.deliveryCompletion,
     };

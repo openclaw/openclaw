@@ -12,7 +12,8 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
 import { admitEventOccurrence } from "../event-occurrence-admission.js";
 import { admitScheduledOccurrence } from "../execution-context-admission.js";
-import { unadmittedScheduledOccurrence } from "../scheduled-occurrence.js";
+import { admitCronOccurrence } from "../service/occurrence-admission.js";
+import type { CronServiceState } from "../service/state.js";
 import type { CronJob } from "../types.js";
 import {
   prepareAuthorityConfig,
@@ -220,14 +221,16 @@ it.each(
   const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
   const config = await prepareAuthorityConfig({ session: { store: storePath } });
   resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath }));
+  const job = {
+    ...hookShapedJob(),
+    createdActor: { type: "human" as const, source: "profile" as const, id: cell.creator },
+  };
   const result = await runCronIsolatedAgentTurn({
     cfg: config,
     deps: {},
-    occurrence: unadmittedScheduledOccurrence("automation has no effective agent"),
-    job: {
-      ...hookShapedJob(),
-      createdActor: { type: "human", source: "profile", id: cell.creator },
-    },
+    // No effective agent: admission refuses before it reads the service state.
+    occurrence: await admitCronOccurrence({} as CronServiceState, job, undefined),
+    job,
     trigger: cell.trigger,
     deliveryAttemptFence: null,
     message: "Summarize the webhook payload",
@@ -236,9 +239,8 @@ it.each(
   });
   expect(result).toMatchObject({
     status: "error",
-    error: expect.stringContaining(
-      "(automation has no effective agent), so the run did not start. Recreate the automation",
-    ),
+    error:
+      "This automation's access could not be admitted (automation has no effective agent. Choose an agent for this automation.), so the run did not start.",
   });
   expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
   expect(gatewayDispatches).toEqual([]);

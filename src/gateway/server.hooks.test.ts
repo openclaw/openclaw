@@ -3,6 +3,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { resolveMainSessionKeyFromConfig as resolveMainKey } from "../config/sessions.js";
+import {
+  loadSessionEntryReadOnly,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import type { HooksConfig, HookMappingConfig } from "../config/types.hooks.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import {
@@ -231,8 +235,35 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
   await withHooksServer(async (post, reject) => {
     await post("wake", { text: "Ping" }, { status: 401, token: null });
 
-    await post("wake", { text: "Ping", mode: "next-heartbeat" });
-    expect(peekSystemEvents(resolveMainKey()).join("\n")).toContain("Ping");
+    const handoff = await import("../auto-reply/reply/session-event-handoff.js");
+    const capture = handoff.captureSessionEventTargetForHost;
+    using _ = vi
+      .spyOn(handoff, "captureSessionEventTargetForHost")
+      .mockImplementationOnce(async (...args) => {
+        const target = await capture(...args);
+        expect(target.sessionId).toBe("");
+        replaceSessionEntrySync(
+          { agentId: "hooks", sessionKey: HOOKS_MAIN_SESSION_KEY, storePath: target.storePath },
+          { sessionId: "independent-main", updatedAt: Date.now() },
+        );
+        return target;
+      });
+    const refused = await post(
+      "wake",
+      { text: "Keep the captured destination", agentId: "hooks", mode: "next-heartbeat" },
+      { status: 503 },
+    );
+    await expect(refused.json()).resolves.toMatchObject({
+      error: expect.stringContaining("main conversation opened"),
+    });
+    expect(peekSystemEvents(HOOKS_MAIN_SESSION_KEY)).toEqual([]);
+
+    const wake = () => post("wake", { text: "Ping", mode: "next-heartbeat" });
+    await Promise.all([wake(), wake()]);
+    expect(peekSystemEvents(resolveMainKey())).toEqual(["Ping"]);
+    expect(
+      loadSessionEntryReadOnly({ agentId: "main", sessionKey: resolveMainKey() })?.sessionId,
+    ).toBeTruthy();
     drainSystemEvents(resolveMainKey());
 
     for (const sessionKey of [null, 42, false, {}, [], "", "   "]) {
@@ -265,6 +296,7 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
         delivery: { accountId: "work" },
       },
     });
+    expect(call.job.deleteAfterRun).toBe(true);
     expect(call.executionIdentity).toEqual({
       ingress: { kind: "webhook", boundary: "gateway.hooks.agent", state: "present" },
     });
@@ -485,6 +517,7 @@ test("enforces templated vs static mapping session keys on /hooks/<mapping>", as
         payload: { externalContentSource: "gmail" },
       },
     });
+    expect(staticCall.job.deleteAfterRun).toBe(false);
     drainSystemEvents(resolveMainKey());
   });
 });
@@ -722,10 +755,18 @@ test.for([false, true])(
 test.each([
   {
     scope: "session-mode",
-    config: { allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["hook:"] },
+    config: { allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["hook:", "cron:"] },
     payload: { sessionKey: "hook:mode:42" },
-    variants: [{ sessionMode: "isolated" }, { sessionMode: "persistent" }],
-    jobs: [{ sessionTarget: "isolated" }, { sessionTarget: "session:hook:mode:42" }],
+    variants: [
+      { sessionMode: "isolated" },
+      { sessionMode: "persistent" },
+      { sessionKey: "cron:stored-job" },
+    ],
+    jobs: [
+      { sessionTarget: "isolated", deleteAfterRun: true },
+      { sessionTarget: "session:hook:mode:42", deleteAfterRun: false },
+      { sessionTarget: "isolated", deleteAfterRun: false },
+    ],
   },
   {
     scope: "account-id",
@@ -747,7 +788,7 @@ test.each([
       for (const variant of variants) {
         await post("agent", { message: "Do it", ...payload, ...variant }, { headers });
       }
-      await waitForCronIsolatedRuns(2);
+      await waitForCronIsolatedRuns(jobs.length);
       jobs.forEach((job, index) => expect(cronRunCall(index).job).toMatchObject(job));
     });
   },

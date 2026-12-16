@@ -31,8 +31,10 @@ import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.
 import {
   resolveGatewaySessionThinkingProjectionInternal,
   resolveGatewaySessionUnconfiguredThinkingProjection,
+  resolveGatewaySessionUnconfiguredRuntimeProjection,
   resolveSessionDisplayModelIdentityRefCached,
 } from "./session-utils-model.js";
+import { resolveGatewaySessionRuntimeProjection } from "./session-utils-projection.js";
 import type { SessionListModelCatalog } from "./session-utils.types.js";
 
 /** A conservative vocabulary of admitted identities; never reconstruct thinking facts to reject a query. */
@@ -287,8 +289,7 @@ export function prepareSessionRowModelSearch(
 
 const NO_ROW_MODEL_IDENTITY: { provider?: string; model?: string } = {};
 
-/** Search and row presentation share model policy without preparing unrelated row fields. */
-export function readSessionRowModelFacts(params: {
+type SessionRowModelInputs = {
   cfg: OpenClawConfig;
   key: string;
   agentId: string;
@@ -302,7 +303,32 @@ export function readSessionRowModelFacts(params: {
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   lightweightListRow?: boolean;
   runtimeResolution?: SessionRuntimeResolution;
-}) {
+};
+
+type SessionRowModelFacts = {
+  selectedModel: ReturnType<typeof resolveSessionSelectedModelRef>;
+  rowModelIdentity: typeof NO_ROW_MODEL_IDENTITY;
+  thinkingProjection: ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal>;
+  catalogEntry: ModelCatalogEntry | undefined;
+};
+
+export type SessionRowSearchModelFacts = Pick<
+  SessionRowModelFacts,
+  "selectedModel" | "rowModelIdentity"
+> & {
+  thinkingProjection: Pick<SessionRowModelFacts["thinkingProjection"], "acpMeta" | "agentRuntime">;
+};
+
+/** Search needs selected/display model identities and the runtime, without thinking or capacity. */
+export function readSessionRowModelFacts(
+  params: SessionRowModelInputs,
+  purpose: "search",
+): SessionRowSearchModelFacts;
+export function readSessionRowModelFacts(params: SessionRowModelInputs): SessionRowModelFacts;
+export function readSessionRowModelFacts(
+  params: SessionRowModelInputs,
+  purpose?: "search",
+): SessionRowModelFacts | SessionRowSearchModelFacts {
   const { cfg, key, agentId, source, rowContext } = params;
   const lightweight = params.lightweightListRow === true;
   const preparedCatalog =
@@ -320,17 +346,21 @@ export function readSessionRowModelFacts(params: {
     allowPluginNormalization: !lightweight,
     manifestPlugins: metadataSnapshot === null ? [] : metadataSnapshot,
   });
+  const runtimeInput = {
+    cfg,
+    agentId,
+    sessionKey: key,
+    entry: params.entry,
+    preparedAcpMeta: params.preparedAcpMeta,
+  };
   if (!selectedModel) {
     return {
-      selectedModel: undefined,
+      selectedModel,
       rowModelIdentity: NO_ROW_MODEL_IDENTITY,
-      thinkingProjection: resolveGatewaySessionUnconfiguredThinkingProjection({
-        cfg,
-        agentId,
-        sessionKey: key,
-        entry: params.entry,
-        preparedAcpMeta: params.preparedAcpMeta,
-      }),
+      thinkingProjection:
+        purpose === "search"
+          ? resolveGatewaySessionUnconfiguredRuntimeProjection(runtimeInput)
+          : resolveGatewaySessionUnconfiguredThinkingProjection(runtimeInput),
       catalogEntry: undefined,
     };
   }
@@ -342,24 +372,30 @@ export function readSessionRowModelFacts(params: {
     metadataSnapshot,
     rowContext,
   });
+  const projection = {
+    ...runtimeInput,
+    provider,
+    model,
+    runtimeResolution: params.runtimeResolution,
+    metadataSnapshot,
+    rowContext,
+  };
+  if (purpose === "search") {
+    return {
+      selectedModel,
+      rowModelIdentity,
+      thinkingProjection: resolveGatewaySessionRuntimeProjection(projection),
+    };
+  }
   // Entries and provider policy stay bound to the same prepared agent owner.
   const rowModelCatalog =
     params.modelCatalog instanceof Map ? preparedCatalog?.entries : params.modelCatalog;
   // Prepared and lightweight projections never discover missing provider policy.
   const thinkingProjection = resolveGatewaySessionThinkingProjectionInternal({
-    cfg,
-    agentId,
-    provider,
-    model,
-    sessionKey: key,
-    entry: params.entry,
-    preparedAcpMeta: params.preparedAcpMeta,
-    runtimeResolution: params.runtimeResolution,
+    ...projection,
     modelCatalog:
       rowModelCatalog ?? (lightweight || metadataSnapshot !== undefined ? [] : undefined),
     modelCatalogRouteVariants: preparedCatalog?.routeVariants,
-    metadataSnapshot,
-    rowContext,
     providerPolicySource:
       preparedCatalog?.pluginRegistry ??
       (lightweight || metadataSnapshot !== undefined ? "active" : undefined),

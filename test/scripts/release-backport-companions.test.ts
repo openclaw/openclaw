@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -10,21 +9,27 @@ const repositorySeeds = useAutoCleanupTempDirTracker(afterAll);
 let seed: ReturnType<typeof buildFixture> | undefined;
 const script = join(process.cwd(), "scripts/release-backport-companions.mjs");
 
-function git(root: string, args: string[]): string {
+function git(root: string, args: string[], commitDate = "2026-01-01T00:00:00Z"): string {
   return execFileSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], {
     cwd: root,
+    env: { ...process.env, GIT_AUTHOR_DATE: commitDate, GIT_COMMITTER_DATE: commitDate },
     encoding: "utf8",
   }).trim();
 }
 
-function commit(root: string, message: string, files: Record<string, string>): string {
+function commit(
+  root: string,
+  message: string,
+  files: Record<string, string>,
+  commitDate?: string,
+): string {
   for (const [path, value] of Object.entries(files)) {
     const target = join(root, path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, value, "utf8");
   }
   git(root, ["add", "."]);
-  git(root, ["commit", "-qm", message]);
+  git(root, ["commit", "-qm", message], commitDate);
   return git(root, ["rev-parse", "HEAD"]);
 }
 
@@ -37,7 +42,7 @@ function audit(root: string, bounds: Record<string, string> = {}, ...flags: stri
 }
 
 function fixture() {
-  // Keep every ref/object private while the suite retains the completed graph.
+  // Keep every ref/object private while the suite retains the completed five-commit graph.
   seed ??= buildFixture(repositorySeeds.make("release-backport-companions-seed-"));
   const root = tempDirs.make("release-backport-companions-");
   cpSync(seed.root, root, { recursive: true, mode: constants.COPYFILE_FICLONE });
@@ -48,9 +53,6 @@ function buildFixture(root: string) {
   git(root, ["init", "-q", "--initial-branch=main"]);
   git(root, ["config", "user.name", "Release Test"]);
   git(root, ["config", "user.email", "release-test@example.com"]);
-  for (const step of [1, 2, 3, 4]) {
-    commit(root, "earlier history " + step, { "README.md": "earlier history " + step + "\n" });
-  }
   const baseline = commit(root, "baseline", {
     "src/metrics.ts": "baseline\n",
     "scripts/registry.mjs": "baseline\n",
@@ -153,16 +155,23 @@ describe("release-backport-companions", () => {
     git(repo.root, ["switch", "-qc", "line", repo.baseline]);
     git(repo.root, ["cherry-pick", "-x", repo.selected]);
     git(repo.root, ["switch", "-q", "main"]);
+    const followUpDate = "2026-01-01T00:01:00Z";
     const reference = commit(
       repo.root,
       `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
       {
         [file]: "refactored\n",
       },
+      followUpDate,
     );
-    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
-      [file]: "corrected\n",
-    });
+    const correction = commit(
+      repo.root,
+      "fix: reject broken output\n\nIntroduced by #101.",
+      {
+        [file]: "corrected\n",
+      },
+      followUpDate,
+    );
     git(repo.root, ["switch", "-q", "line"]);
     commit(
       repo.root,
@@ -179,72 +188,6 @@ describe("release-backport-companions", () => {
       ),
     );
   });
-
-  it.skipIf(process.platform === "win32")(
-    "reports a correction after deepening a depth-one checkout",
-    () => {
-      const repo = fixture();
-      git(repo.root, ["switch", "-q", "main"]);
-      const correction = commit(repo.root, "fix: correct the #101 producer", {
-        "src/metrics.ts": "corrected\n",
-      });
-      git(repo.root, ["switch", "-qc", "line", repo.baseline]);
-      git(repo.root, ["cherry-pick", "-x", repo.selected]);
-      const candidate = commit(
-        repo.root,
-        "audit\n\nBackport-companion: " +
-          repo.selected +
-          " " +
-          correction +
-          " missing needs review",
-        { notes: "reviewed" },
-      );
-      const root = tempDirs.make("shallow-companion-publisher-");
-      git(root, ["clone", "-q", "--depth=1", "--branch=line", pathToFileURL(repo.root).href, "."]);
-      git(root, ["fetch", "-q", "--depth=1", "origin", "main:refs/remotes/origin/main"]);
-      const shallow = audit(root, { candidate, "scan-end": "origin/main" });
-      expect(shallow.status).toBe(1);
-      expect(shallow.stderr).toContain("git merge-base failed");
-      const bin = join(root, "bin");
-      mkdirSync(bin);
-      const comparison = JSON.stringify({
-        ahead_by: 4,
-        behind_by: 2,
-        merge_base_commit: { sha: repo.baseline },
-      });
-      writeFileSync(join(bin, "gh"), "#!/bin/sh\nprintf '%s\\n' '" + comparison + "'\n", {
-        mode: 0o755,
-      });
-      const result = spawnSync(
-        process.execPath,
-        [
-          script,
-          "--candidate",
-          candidate,
-          "--scan-end",
-          "origin/main",
-          "--fetch-history",
-          "--json",
-        ],
-        {
-          cwd: root,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: bin + ":" + process.env.PATH,
-            GITHUB_REPOSITORY: "example/project",
-          },
-        },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout, result.stderr).not.toBe("");
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        pickCount: 1,
-        followUps: expect.arrayContaining([expect.objectContaining({ sha: correction })]),
-      });
-      expect(git(root, ["rev-parse", "--is-shallow-repository"])).toBe("true");
-    },
-  );
 
   it("rejects a selected commit already included in the pinned baseline", () => {
     const repo = fixture();

@@ -11,6 +11,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { requireTranscriptEventAppendSnapshot } from "./session-accessor.sqlite-transcript-append-result.js";
 import { resolveTranscriptMessageAppendParent } from "./session-accessor.sqlite-transcript-parent.js";
+import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { assertLockedTranscriptWriteAllowed } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { appendTranscriptEventSnapshotSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import type {
@@ -23,6 +24,7 @@ import type {
   CompactionBoundaryOperations,
   InitialSessionEntryCommit,
 } from "./session-manager-write-contract.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 import {
@@ -102,6 +104,17 @@ export function persistCompactionBoundaryWithSessionEntryInWorker(
           appendIntent: params.prepared.appendIntent,
         }),
       };
+      const expectedVersion = params.prepared.expectedVersion;
+      if (
+        expectedVersion &&
+        (readTranscriptContextVersionInTransaction(database, resolved.sessionId).generation !==
+          expectedVersion.generation ||
+          (params.prepared.appendIntent === "active-branch" &&
+            event.parentId !==
+              resolveTranscriptMessageAppendParent(database, resolved.sessionId, {})))
+      ) {
+        throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
+      }
       let projectionNeedsReconcile = false;
       const appended = appendTranscriptEventSnapshotSync(
         preparedScope,

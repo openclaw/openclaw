@@ -164,8 +164,6 @@ function send(
     entries: [],
     historyBoundaryCount: live.compactions ?? 0,
     tools: compacted.tools,
-    // The production default for a fixed listing: a later turn never extends the pin.
-    admitNewTools: false,
   });
   return Object.assign(sent, { built: compacted.tools });
 }

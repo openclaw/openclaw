@@ -28,7 +28,6 @@ import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
 } from "./chat-application-context.test-support.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-sessions.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
@@ -483,7 +482,7 @@ it.each(["attachments", "mentions"] as const)(
           : "chat.sessionSuggestions.attachmentsUnsupported",
       ),
     );
-    expect(state.lastErrorDetail).toBe(EXPECTED_CHAT_REFUSAL);
+    expect(state.lastErrorDetail).toBeUndefined();
     expect(state.chatMessage).toBe("@Alex text only");
   },
 );

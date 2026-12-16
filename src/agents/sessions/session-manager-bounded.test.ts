@@ -500,7 +500,7 @@ it.each(["assistant", "toolResult"] as const)(
                 timestamp: 4,
               };
         expect(() => fenced.appendMessage(reply)).toThrow(
-          "SQLite transcript changed while preparing rewrite",
+          "Transcript changed while preparing rewrite",
         );
       },
     );

@@ -299,7 +299,6 @@ it.each([
 it.each([
   ["subagent_settle", "persistent"],
   ["sessions_send", "persistent"],
-  ["sessions_send", "turn"],
   ["subagent_announce", "turn"],
   ["sessions_send", "span"],
 ])("keeps %s instructions in their %s scope", async (sourceTool, placement) => {
@@ -312,7 +311,6 @@ it.each([
         extraSystemPrompt: prompt,
         inputProvenance: { kind: "inter_session", sourceTool },
         runContext: { messageChannel: "webchat" },
-        replyExpectation: completion && sourceTool === "sessions_send" ? "optional" : undefined,
         privateCompletion: completion && sourceTool === "subagent_announce" ? true : undefined,
         extraSystemPromptTurnContext:
           placement === "span" ? { start: 0, text: "Turn instructions." } : undefined,
@@ -346,7 +344,7 @@ it.each([
   async (channel, chatType, privateCompletion, returned) => {
     const sessionKey = "agent:main:conversation";
     const shared = chatType === "channel";
-    const sourceTool = returned ? "sessions_send" : "subagent_settle";
+    const sourceTool = returned ? "subagent_announce" : "subagent_settle";
     const guidance = returned ? "Consume this returned result once." : undefined;
     const ctx: TemplateContext = {
       Provider: channel,

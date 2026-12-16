@@ -182,7 +182,10 @@ export async function handleUserProfileAvatarHttpRequest(
       return true;
     }
     res.setHeader("Access-Control-Allow-Methods", "GET, HEAD");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     res.setHeader("Access-Control-Max-Age", "600");
     res.writeHead(204);
     res.end();

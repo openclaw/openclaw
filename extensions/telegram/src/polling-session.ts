@@ -63,7 +63,7 @@ type TelegramPollingSessionOpts = {
   accountId: string;
   ownerAgentId?: string;
   runtime: Parameters<typeof createTelegramBot>[0]["runtime"];
-  buildContext?: Parameters<typeof createTelegramBot>[0]["buildContext"];
+  buildContext: Parameters<typeof createTelegramBot>[0]["buildContext"];
   dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"];
   proxyFetch: Parameters<typeof createTelegramBot>[0]["proxyFetch"];
   botInfo?: Parameters<typeof createTelegramBot>[0]["botInfo"];
@@ -301,6 +301,10 @@ export class TelegramPollingSession {
     } catch (err) {
       abortMedia();
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
+    }
+    if (this.opts.abortSignal?.aborted) {
+      abortMedia();
+      return "exit";
     }
     // A pre-probed or cached bot may already be initialized; admission and replay
     // must share grammY's actual capability snapshot instead of a second source.

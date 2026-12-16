@@ -451,6 +451,11 @@ export type OpenClawPluginServiceContext = {
     measure: <T>(name: string, run: () => T | Promise<T>) => Promise<T>;
   };
   internalDiagnostics?: {
+    /** Starts transport observation and returns a synchronous process-counter reader. */
+    collectOutboundHttpBodyMetrics?: () => {
+      read: typeof import("../infra/net/outbound-http-body-metrics.js").getOutboundHttpBodyMetrics;
+      stop: () => void;
+    };
     /** Synchronous WebSocket counters; arrays and attribution are borrowed until return. */
     onGatewayWsMetrics?: (
       listener: import("../infra/gateway-ws-metrics.js").GatewayWsMetricsListener,
@@ -493,6 +498,7 @@ export type OpenClawPluginServiceContext = {
 export type OpenClawPluginService = {
   apiVersion?: 1;
   id: string;
+  validateCronEventOptions?: (options: Readonly<Record<string, unknown>>) => undefined;
   /** Path within this plugin's config to its operator-selected catalog IDs. */
   catalogExports?: { allowlistPath: readonly string[] };
   /** Restart this service with committed config when one of these paths changes. */

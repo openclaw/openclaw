@@ -1,7 +1,6 @@
 import type { webhook } from "@line/bot-sdk";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
-  buildChannelInboundEventContext,
   formatInboundMediaUnavailableText,
   formatInboundEnvelope,
   formatLocationText,
@@ -45,6 +44,7 @@ import { normalizeLineAllowEntry } from "./bot-access.js";
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { resolveLineMentionStrippedText } from "./mentions.js";
 import { readLineQuoteToken, recordLineQuoteToken } from "./quote-tokens.js";
+import { getLineRuntime } from "./runtime.js";
 import { getLineGroupName, getUserProfile } from "./send.js";
 import type { ResolvedLineAccount } from "./types.js";
 
@@ -74,7 +74,6 @@ interface BuildLineMessageContextParams {
   ) => Promise<ResolvedChannelMessageIngress>;
   inboundHistory?: HistoryEntry[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }
 
 type LineSourceInfo = {
@@ -300,7 +299,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
   locationContext?: ReturnType<typeof toLocationContext>;
   inboundHistory?: Pick<HistoryEntry, "sender" | "body" | "timestamp">[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
   // Conversation bindings can replace the base route; bind only to the final route.
   const channelIngress = await params.resolveChannelIngress?.({
@@ -375,7 +373,7 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     envelope: envelopeOptions,
   });
 
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = getLineRuntime().channel.inbound.buildContext({
     channelIngress,
     channel: "line",
     accountId: params.route.accountId,
@@ -558,7 +556,6 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
     messageSid: messageId,
     commandAuthorized,
     resolveChannelIngress: params.resolveChannelIngress,
-    buildContext: params.buildContext,
     media: mediaFacts,
     locationContext,
     inboundHistory,
@@ -573,7 +570,6 @@ export async function buildLinePostbackContext(params: {
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
   const { event, cfg, account, commandAuthorized } = params;
 
@@ -618,7 +614,6 @@ export async function buildLinePostbackContext(params: {
     messageSid,
     commandAuthorized,
     resolveChannelIngress: params.resolveChannelIngress,
-    buildContext: params.buildContext,
     media: [],
   });
 }

@@ -1,7 +1,32 @@
 import { getSafeLocalStorage } from "../../../local-storage.ts";
 
 const KEY = "openclaw.control.modelProviderOrder.v1";
+const MODEL_ORDER_KEY = "openclaw.control.modelPickerModelOrder.v1";
 const FAVORITES_TAB_KEY = "openclaw.control.modelPickerFavoritesTab.v1";
+
+export function loadProviderModelOrder(): Map<string, string[]> {
+  try {
+    const value: unknown = JSON.parse(getSafeLocalStorage()?.getItem(MODEL_ORDER_KEY) ?? "null");
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return new Map();
+    }
+    return new Map(
+      Object.entries(value).flatMap(([provider, models]) =>
+        Array.isArray(models)
+          ? [[provider, models.filter((model): model is string => typeof model === "string")]]
+          : [],
+      ),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+export function saveProviderModelOrder(order: ReadonlyMap<string, string[]>): void {
+  try {
+    getSafeLocalStorage()?.setItem(MODEL_ORDER_KEY, JSON.stringify(Object.fromEntries(order)));
+  } catch {}
+}
 
 export function loadModelProviderOrder(): string[] {
   try {

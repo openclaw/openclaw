@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
 import {
   clearRuntimeConfigSnapshot,
@@ -387,6 +388,22 @@ suite.define(() => {
         );
       }
       expect(uiDocument.ready, uiDocument.ready ? "ready" : uiDocument.reason).toBe(true);
+      await expect
+        .poll(
+          async () => {
+            const { indexing, results } = await client.request<SessionsSearchResult>(
+              "sessions.search",
+              {
+                query: "recorded",
+                limit: 1,
+                scope,
+              },
+            );
+            return !indexing && results.length === 1;
+          },
+          { message: "seeded transcript index is ready for palette search" },
+        )
+        .toBe(true);
       const handoff = await owner.cli(["dashboard", "--json"]);
       const result = requireRecord(JSON.parse(handoff.stdout));
       expect(

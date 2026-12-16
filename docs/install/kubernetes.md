@@ -154,7 +154,12 @@ stores this installation owns before credential admission and Doctor's recovery
 capture, so a remount
 that widens them no longer blocks startup. The restore covers the client
 credential store, the daemon runtime pin store, their SQLite sidecars, and the
-sibling `<stateDir>.update-captures` directory.
+sibling `<stateDir>.update-captures` directory. It also restores `hosts.yml`
+and `config.yml` in managed GitHub profiles and the enrolled Codex worker’s
+`codex-runtime/{config.toml,version}`. Read-only files stay read-only. A cold
+worker restores those two fixed files before registering its commands. Only
+the Codex plugin repairs the configured helper, when the worker starts;
+Doctor and Gateway leave it alone.
 Ordinary state writes harden their own database and sidecars without repeating
 this startup repair across the other private stores.
 

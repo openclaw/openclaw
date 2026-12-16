@@ -175,7 +175,11 @@ it("recovers silent presence without replaying pre-activation messages", async (
   });
   const clock = createGatewaySchedulerClock(Date.now());
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-  const lifecycle = startBuzzGatewayAccount({ ...ctx, scheduler });
+  const lifecycle = startBuzzGatewayAccount({
+    channelRuntime: createPluginRuntimeMock().channel,
+    ...ctx,
+    scheduler,
+  });
   const stoppedBeforeReady = lifecycle.then(() => {
     throw new Error("Buzz account stopped before becoming ready");
   });

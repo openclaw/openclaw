@@ -34,6 +34,19 @@ import type {
 import { prepareUserPreferenceUpdate } from "./user-preferences.validation.js";
 import { fenceUserProfileMutationAuthority } from "./user-profile-events.js";
 
+async function readPreferenceValues(
+  context: ReturnType<typeof captureOpenClawStateReadWorkerContext>,
+  profileIds: readonly string[],
+  key: string,
+) {
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "userPreferences.values", profileIds, key },
+    { context, current: true },
+  );
+  return reply?.values ?? new Map<string, unknown>();
+}
+
 /** Read one preference for a canonical profile batch without opening SQLite on the caller. */
 export async function getUserPreferenceValues(
   profileIds: readonly string[],
@@ -46,12 +59,7 @@ export async function getUserPreferenceValues(
   const ids = [...new Set(profileIds)];
   const context = captureOpenClawStateReadWorkerContext(options);
   const isCurrent = await captureUserPreferenceRead(context.admission);
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    { type: "userPreferences.values", profileIds: ids, key },
-    { context, current: true },
-  );
-  return { values: reply?.values ?? new Map(), isCurrent };
+  return { values: await readPreferenceValues(context, ids, key), isCurrent };
 }
 
 /** An already-authorized profile lookup; cold reads select one profile and one preference key. */
@@ -60,12 +68,12 @@ export function readProfileSidebarOrder(
   aliases: ReadonlySet<string>,
   options: OpenClawStateDatabaseOptions = {},
 ) {
-  const { admission } = captureOpenClawStateReadWorkerContext(options);
-  return readPublishedSidebarOrder(admission, profileId, aliases, async () => {
-    const { values } = await getUserPreferenceValues(
+  const context = captureOpenClawStateReadWorkerContext(options);
+  return readPublishedSidebarOrder(context.admission, profileId, aliases, async () => {
+    const values = await readPreferenceValues(
+      context,
       [profileId],
       UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
-      options,
     );
     const raw = values.get(profileId);
     return [...personalSessionPinKeys(Array.isArray(raw) ? raw : [])];

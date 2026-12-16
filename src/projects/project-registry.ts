@@ -2,12 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { withProjectCheckoutLifecycle } from "./project-checkout.js";
+import { parseProjectGitUrl } from "./project-git-url.js";
 import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
@@ -79,6 +81,20 @@ export async function listProjectRegistry(
     { context, current: true },
   );
   return [...workspaces, ...(stored?.projects ?? [])].toSorted(compareProjects);
+}
+
+/** Registered projects whose origin is this canonical GitHub clone URL, in list order. */
+export async function findProjectsByCanonicalGitUrl(
+  cfg: OpenClawConfig,
+  canonicalUrl: string,
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
+): Promise<ProjectRegistryRecord[]> {
+  const githubHost = resolveConfiguredGitHubHost(cfg);
+  return (await listProjectRegistry(cfg, options)).filter(
+    (project) =>
+      project.originUrl !== undefined &&
+      parseProjectGitUrl(project.originUrl, githubHost)?.url === canonicalUrl,
+  );
 }
 
 export function resolveWorkspaceProject(

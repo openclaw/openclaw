@@ -41,6 +41,7 @@ function skipNamespaceEntry(id: string, name: string, installed: boolean) {
     // Tests create and remove fixture packages here while sibling compilers run.
     // Only checkout-root scratch is excluded; workspace and installed inputs still count.
     id === ".tmp" ||
+    id === ".openclaw/tmp" ||
     id === ".cache/openclaw-pnpm-store" ||
     id === ".cache/vitest" ||
     id === ".cache/openclaw-vitest-fs-cache" ||

@@ -46,6 +46,10 @@ import {
 import { createSessionActorCommittedOutcome } from "./session-actor-receipt.js";
 import type { SessionActorStorageReads } from "./session-actor-storage-contract.js";
 import {
+  matchesSessionEntryKey,
+  type SessionEntryKeySelection,
+} from "./session-entry-key-selection.js";
+import {
   attachSessionEntrySnapshots,
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
@@ -430,10 +434,18 @@ export function createMemorySessionActorOwner(
     listSessions(authority: SessionActorAuthority) {
       return [...sessions.keys()].flatMap((key) => readSession(key, authority) ?? []);
     },
-    listSessionEntries(authority: SessionActorAuthority, projection?: SessionEntryProjection) {
+    listSessionEntries(
+      authority: SessionActorAuthority,
+      projection?: SessionEntryProjection,
+      keySelection?: SessionEntryKeySelection,
+    ) {
       assertOpen();
       return [...sessions].flatMap(([sessionKey, record]) => {
-        if (record.closed || !record.state.hot.entry) {
+        if (
+          record.closed ||
+          !record.state.hot.entry ||
+          (keySelection && !matchesSessionEntryKey(sessionKey, keySelection))
+        ) {
           return [];
         }
         authority.authorize("commit", structuredClone(record.state.hot));

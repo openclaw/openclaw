@@ -9,6 +9,7 @@ const host = {
   version: "2026.11.1",
   commit: "a".repeat(40),
   builtAt: "2026-11-01T00:00:00.000Z",
+  modelCatalogUpdatedAt: "2026-10-30T00:00:00.000Z",
   buildId: "host-build",
 };
 const overrides = {
@@ -41,6 +42,7 @@ it("keeps source-only build synthesis when host metadata is absent", async ({ on
       version: "2026.11.20",
       commit: overrides.GIT_COMMIT,
       builtAt: overrides.OPENCLAW_BUILD_TIMESTAMP,
+      modelCatalogUpdatedAt: overrides.OPENCLAW_BUILD_TIMESTAMP,
       buildId: overrides.OPENCLAW_CONTROL_UI_BUILD_ID,
     });
   });
@@ -52,6 +54,7 @@ it.for([
   "[]",
   JSON.stringify({ ...host, commit: "short" }),
   JSON.stringify({ ...host, builtAt: "2026-02-30T00:00:00Z" }),
+  JSON.stringify({ ...host, modelCatalogUpdatedAt: undefined }),
   JSON.stringify({ ...host, buildId: "" }),
   JSON.stringify({ ...host, buildId: "invalid id" }),
   JSON.stringify({ ...host, version: undefined }),

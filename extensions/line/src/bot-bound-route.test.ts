@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -30,7 +31,11 @@ it.each([
   ["group", "allowlist"],
 ] as const)("routes %s with binding-first ownership (rejection=%s)", (kind, rejection) =>
   withTempHome(async () => {
-    setLineRuntime(createPluginRuntimeMock());
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
     const rejected = rejection !== "none";
     const disabled = rejection === "disabled";
     const account = lineAccount({

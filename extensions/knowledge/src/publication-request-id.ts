@@ -4,7 +4,7 @@ import type { RememberInput } from "./remember-contract.js";
 import { canonical } from "./storage-types.js";
 
 /** Derive a stable UUIDv8 for a Knowledge publication with a host-supplied identity. */
-function publicationRequestId(key: string): string {
+export function publicationRequestId(key: string): string {
   const bytes = createHash("sha256").update(key).digest().subarray(0, 16);
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;

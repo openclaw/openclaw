@@ -11,6 +11,8 @@ const enAssistantContext = {
     resize: en.assistantPanel.resize,
     dockBottom: en.assistantPanel.dockBottom,
     dockRight: en.assistantPanel.dockRight,
+    expand: en.assistantPanel.expand,
+    collapse: en.assistantPanel.collapse,
     context: "Working on: {context}",
     removeContext: "Remove work context",
     includeContext: "Include work context",

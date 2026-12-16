@@ -53,7 +53,11 @@ import {
   pruneStandaloneRuntime,
   standaloneResourceCategory,
 } from "./lib/bun-standalone-sidecar.mjs";
-import { copyStandaloneRuntime, STANDALONE_RUNTIME_ROOTS } from "./lib/bun-standalone-snapshot.mjs";
+import {
+  copyStandaloneRuntime,
+  createStandaloneStagingRoot,
+  STANDALONE_RUNTIME_ROOTS,
+} from "./lib/bun-standalone-snapshot.mjs";
 import { assertStandaloneSourceBoundaryPrepared } from "./lib/bun-standalone-source-boundary.mjs";
 import { writeStandaloneSourceDeclarations } from "./lib/bun-standalone-source-declarations.mjs";
 import { loadStandaloneSourceEntries } from "./lib/bun-standalone-source-entries.mjs";
@@ -127,8 +131,7 @@ const plugins = planStandalonePlugins(sourceRoot, options.pluginIds);
 if (options.source) {
   assertStandaloneSourceBoundaryPrepared(sourceRoot);
 }
-fs.mkdirSync(path.dirname(destinationRoot), { recursive: true });
-const outputRoot = fs.mkdtempSync(path.join(path.dirname(destinationRoot), ".standalone-build-"));
+const outputRoot = createStandaloneStagingRoot(destinationRoot);
 const runtimeRoot = path.join(outputRoot, "runtime");
 console.log(`Building ${mode} standalone in ${outputRoot}`);
 

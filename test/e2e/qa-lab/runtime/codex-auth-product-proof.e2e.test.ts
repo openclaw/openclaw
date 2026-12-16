@@ -351,6 +351,13 @@ describe("Codex auth product proof", () => {
     { timeout: 180_000 },
     async ({ signal }) => {
       instance = await createAuthGateway();
+      const sessionKey = "agent:main:cron:qa-codex-auth-product-proof";
+      const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
+      await instance.state.writeConfig({
+        ...config,
+        // Keep the transcript without changing the isolated hook execution path.
+        hooks: { ...config.hooks, defaultSessionKey: sessionKey },
+      });
 
       const requestLog = instance.state.path("codex-auth-app-server.jsonl");
       instance.env.OPENCLAW_QA_CODEX_AUTH_APP_SERVER_LOG = requestLog;
@@ -383,7 +390,7 @@ describe("Codex auth product proof", () => {
 
       await waitForRequest(appServerLog, requestLog, "turn/start", signal);
       expectRequestOrder(appServerLog.read(), "thread/start", "turn/start");
-      await waitForAssistantHistory(instance, PRODUCT_OUTPUT);
+      expect((await waitForAssistantHistory(instance, PRODUCT_OUTPUT)).sessionKey).toBe(sessionKey);
 
       const usageRequestLog = instance.state.path("codex-auth-usage-app-server.jsonl");
       const usageLog = createJsonlRequestTailer<AppServerLogEntry>(usageRequestLog);

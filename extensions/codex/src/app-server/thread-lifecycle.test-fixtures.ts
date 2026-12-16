@@ -89,6 +89,8 @@ export function nativeQuestionConfigFixture(enabled: boolean | undefined): Codex
   };
 }
 
+type NativeFixtureThreadResponse = JsonObject & { thread: JsonObject & { id: string } };
+
 type NativeFixtureThread = {
   response: Record<string, unknown>;
   thread: Record<string, unknown>;
@@ -110,7 +112,7 @@ export function readEmptyNativeConfig(method: string) {
 export function createCodexLifecycleHarness(options: {
   respond: (method: string, params?: unknown) => unknown;
   codexHome?: string;
-  persistedThreads?: Array<string | ReturnType<typeof nativeThreadStartResult>>;
+  persistedThreads?: Array<string | NativeFixtureThreadResponse>;
   unsubscribe?: (threadId: string) => unknown;
 }) {
   const threads = new Map<string, NativeFixtureThread>();

@@ -216,7 +216,7 @@ it.each(["", "synthetic-shared-token"])(
     expect(detectBrowserOpenSupport).not.toHaveBeenCalled();
     expect(openUrlPrivately).not.toHaveBeenCalled();
     expect(runtime.log).toHaveBeenCalledWith(
-      "One-time pairing URL not delivered. Run `openclaw dashboard --json` and open its `browserUrl` within ten minutes.",
+      "One-time pairing URL not delivered. Run `openclaw dashboard --json --browser-only` and open its `browserUrl` within ten minutes.",
     );
   },
 );

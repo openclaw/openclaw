@@ -14,9 +14,14 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import {
+  readCacheTtlCheckpoint,
+  type CacheTtlCheckpoint,
+} from "../embedded-agent-runner/cache-ttl-checkpoint.js";
 import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
+import { sessionManagerReadToolResultProjectionEntries } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
@@ -833,5 +838,49 @@ it("shows a fork a still-running tool call as pending without writing the source
         },
       ]);
     });
+  });
+});
+
+it("gives a fork the session's tool-result projection checkpoint", async () => {
+  await withHistory("fork-cache-ttl-checkpoint", async ({ source, workspaceDir }) => {
+    await source.appendMessageAsync(makeUserMessage("Read the file", 1));
+    appendCalls(source, "sent");
+    appendResult(source, "sent");
+    const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
+    await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+      prunedToolResults: [],
+      ambiguousToolResultBaseKeys: [],
+      frozenToolResults: [frozen],
+    });
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+    );
+    assert(anchor);
+    let checkpoint: CacheTtlCheckpoint | undefined;
+    runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+      assert(sessionManager);
+      // The fork's prompt build restores already-sent results from this checkpoint; without
+      // it the fork trims results the session's own turns keep, so its prefix diverges.
+      checkpoint = readCacheTtlCheckpoint(
+        sessionManager[sessionManagerReadToolResultProjectionEntries](),
+      );
+      return { meta: { durationMs: 1 } };
+    });
+    const outcome = await runSessionFork(
+      {
+        config: {},
+        source: anchor,
+        prompt: "Review",
+        tools: [],
+        runId: "checkpoint-fork",
+        owner: "core:test",
+        model: { provider: "openai", model: "gpt-test" },
+        workspaceDir,
+        timeoutMs: 1_000,
+      },
+      async (result) => result,
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    expect(checkpoint?.snapshot.frozenToolResults).toEqual([frozen]);
   });
 });

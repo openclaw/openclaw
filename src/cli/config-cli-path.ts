@@ -101,16 +101,23 @@ export function validatePathSegments(path: PathSegment[]): void {
 export function getAtPath(
   root: unknown,
   path: readonly PathSegment[],
-): { found: boolean; value?: unknown } {
+): {
+  found: boolean;
+  value?: unknown;
+  outOfRange?: { offset: number; index: number; length: number };
+} {
   let current: unknown = root;
-  for (const segment of path) {
+  for (const [offset, segment] of path.entries()) {
     if (!current || typeof current !== "object") {
       return { found: false };
     }
     if (Array.isArray(current)) {
       const index = parseConfigPathArrayIndex(segment);
-      if (index === undefined || index >= current.length) {
+      if (index === undefined) {
         return { found: false };
+      }
+      if (index >= current.length) {
+        return { found: false, outOfRange: { offset, index, length: current.length } };
       }
       current = current[index];
       continue;

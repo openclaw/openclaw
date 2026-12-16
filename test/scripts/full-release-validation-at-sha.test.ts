@@ -207,7 +207,7 @@ describe("full-release-validation-at-sha", () => {
     expect(reopened.status, reopened.stderr).toBe(0);
     expect(reopened.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(reopened.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(readFileSync(fixture.requestPath())).toEqual(before);
     expect(
@@ -217,7 +217,7 @@ describe("full-release-validation-at-sha", () => {
         .every((args) => ghApiMethod(args) === "GET"),
     ).toBe(true);
     const relabeled = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=postpublish-confidence"],
       true,
     );
     expect(relabeled.status).toBe(1);
@@ -1109,7 +1109,7 @@ describe("full-release-validation-at-sha", () => {
     expect(result.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(result.stdout).toContain("(dry run; not written)");
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(result.stdout).toContain(`Validation SHA fetchable by bare SHA: ${fixture.targetSha}`);
     expect(result.stdout).not.toContain("validation/target-");
@@ -1583,7 +1583,7 @@ describe("full-release-validation-at-sha", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`Trusted workflow ref: ${fixture.trustedWorkflowTag}`);
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(fixture.gitCalls()).toContainEqual([
       "ls-remote",
@@ -1611,7 +1611,7 @@ describe("full-release-validation-at-sha", () => {
     expect(fixture.calls().filter((args) => ghApiMethod(args) !== "GET")).toEqual([]);
   });
 
-  it.each(["publish", "diagnostic"])(
+  it.each(["publish", "main-qualification"])(
     "requires registry capability only for fresh publish requests: %s",
     (purpose) => {
       const fixture = createDispatchFixture({

@@ -104,6 +104,10 @@ type SessionTranscriptReadFence = Readonly<{
   beforeRawSeq: number;
 }>;
 
+export function hasSessionTranscriptReadFence(): boolean {
+  return transcriptReadFenceStorage.getStore() !== undefined;
+}
+
 export function runWithSessionTranscriptReadFence<T>(
   receipt: UserTurnTranscriptAdmissionReceipt | undefined,
   run: () => T,

@@ -319,6 +319,24 @@ describe("statusAllCommand report data", () => {
     );
   });
 
+  it("reports skill prerequisites on a node-only host only when its workspace exists", async () => {
+    const workspaceDir = path.join(tempDirs.make("status-node-"), "workspace");
+    const params = {
+      overview: { cfg: { agents: { defaults: { workspace: workspaceDir } } } },
+      nodeOnlyGateway: {
+        gatewayTarget: "remote",
+        gatewayValue: "node → remote",
+        connectionDetails: "",
+      },
+    };
+    mocks.buildWorkspaceSkillReadiness.mockReturnValue({ workspaceDir, eligible: 0, missing: 1 });
+    expect(await reportText(params)).not.toContain("Skills:");
+    await fs.mkdir(workspaceDir);
+    expect(await reportText(params)).toContain(
+      `! Skills: 0 eligible · 1 missing · ${workspaceDir}`,
+    );
+  });
+
   it("does not inspect the first workspace when an explicit fleet has no owner", async () => {
     await runStatusAllReport({
       overview: {

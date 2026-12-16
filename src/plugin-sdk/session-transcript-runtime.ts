@@ -84,6 +84,15 @@ import {
   isDeliveryMirrorAssistantMessage,
 } from "./session-transcript-mirror-correlation.js";
 
+export async function filterAnsweredChannelHistory(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").filterAnsweredChannelHistory
+  >[0],
+) {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.filterAnsweredChannelHistory(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,

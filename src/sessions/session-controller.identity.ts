@@ -74,12 +74,15 @@ export function getSessionControllerSourceIdentity(input: SessionControllerInput
   sessionId: string;
   sessionKey: string;
   agentId?: string;
+  storePath?: string;
 }> {
   const operation = input.claim?.operation;
+  const target = input.target ?? input.mailbox.owner.target;
   return {
     sessionId: operation?.sessionId ?? input.sourceSessionId ?? input.target?.incarnation ?? "",
     sessionKey: operation?.key ?? input.target?.sessionKey ?? input.mailbox.key,
     agentId: operation?.agentId ?? input.target?.agentId,
+    ...(target ? { storePath: target.physicalStorePath ?? target.storeScope } : {}),
   };
 }
 

@@ -19,7 +19,6 @@ import {
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
 } from "../../config/sessions/transcript-write-context.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Base64Url, sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -41,10 +40,7 @@ import type {
   WorkerTranscriptCommitStore,
 } from "./transcript-commit-ledger.js";
 import { isCommittedAgentMessage } from "./transcript-commit-policy.js";
-import type {
-  WorkerTranscriptCommitApplication,
-  WorkerTranscriptCommitterOptions,
-} from "./transcript-commit.js";
+import type { WorkerTranscriptCommitApplication } from "./transcript-commit.js";
 import type {
   ApplyTranscriptCommitResult,
   CommittedAgentMessage,
@@ -58,7 +54,6 @@ const moduleUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerTransc
 async function applyWorkerTranscriptCommit(params: {
   assertCurrent: () => undefined;
   assertOwned: ReturnType<typeof captureOwnedTranscriptWriteAssertion>;
-  config: OpenClawConfig;
   identity: WorkerConnectionIdentity;
   messages: readonly CommittedAgentMessage[];
   assistantItemIds: ReadonlyMap<string, string>;
@@ -258,7 +253,6 @@ async function publishWorkerTranscriptCommit(
 }
 
 export async function commitWorkerTranscript(
-  options: WorkerTranscriptCommitterOptions,
   store: WorkerTranscriptCommitStore | undefined,
   sessionId: string,
   params: Parameters<WorkerTranscriptCommitApplication>[0],
@@ -272,7 +266,6 @@ export async function commitWorkerTranscript(
       stableStringify({ baseLeafId: params.request.baseLeafId, messages: params.request.messages }),
     ),
   };
-  const config = options.getConfig();
   const target = withOwnedSessionTranscriptWriterFence({
     ...captureSessionTranscriptTargetBinding(params.sessionTarget),
     expectedLifecycleRevision: params.sessionTarget.expectedLifecycleRevision,
@@ -297,7 +290,6 @@ export async function commitWorkerTranscript(
   const application = {
     assertCurrent: params.assertCurrent,
     assertOwned,
-    config,
     identity: params.identity,
     messages,
     assistantItemIds,

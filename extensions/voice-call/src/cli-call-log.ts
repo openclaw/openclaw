@@ -239,7 +239,7 @@ export function registerVoiceCallLogs(params: {
       const file = options.file;
       const last = parseCliInteger(options.last, "--last", { min: 1 });
 
-      if (fs.existsSync(file) && path.basename(file) !== "calls.jsonl") {
+      if (path.basename(file) !== "calls.jsonl") {
         async function* readCalls() {
           for await (const line of readLogLines(file, last)) {
             try {
@@ -257,7 +257,14 @@ export function registerVoiceCallLogs(params: {
             }
           }
         }
-        await writeVoiceCallLatencySummary(readCalls());
+        try {
+          await writeVoiceCallLatencySummary(readCalls());
+        } catch (error) {
+          if (isRecord(error) && error.code === "ENOENT") {
+            throw new Error(`Voice-call log not found: ${file}`, { cause: error });
+          }
+          throw error;
+        }
       } else {
         params.ensureHistoryStateRuntime();
         await writeVoiceCallLatencySummary(await getCallHistoryFromStore(path.dirname(file), last));

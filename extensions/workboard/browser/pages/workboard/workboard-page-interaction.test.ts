@@ -6,8 +6,8 @@ import {
   createWorkboardCard,
 } from "../../lib/workboard/test/index-helpers.ts";
 import { afterWorkboardUpdate } from "../../test/settle.ts";
-import { openCardDetails } from "./view-card-details.tsx";
-import { mountPage, openSessionButton, visibleToast } from "./workboard-page.test-support.ts";
+import { setCardDetails } from "./view-card-details.tsx";
+import { mountPage, openSessionButton } from "./workboard-page.test-support.ts";
 
 const dockKey = "agent:main:dock-d";
 const dockCard = () =>
@@ -96,7 +96,7 @@ it("does not raise a page error when the dock conversation lookup fails", async 
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Dictated card"));
 
   // A failed fallback read is informational: no page error and no fallback UI.
-  expect(visibleToast(page.container)?.textContent ?? "").toBe("");
+  expect(page.activeNotices()).toEqual([]);
   expect(page.container.textContent).not.toContain("Dock sessions temporarily unavailable");
   expect(openSessionButton(page.container)).toBeUndefined();
   expect(page.container.querySelector(".session-run-spinner")).toBeNull();
@@ -116,7 +116,7 @@ it("does not raise a page error when the recorded dock session was deleted", asy
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Dictated card"));
 
   // A reference that resolved to nothing leaves no toast, no link, no marker, no line.
-  expect(visibleToast(page.container)?.textContent ?? "").toBe("");
+  expect(page.activeNotices()).toEqual([]);
   expect(openSessionButton(page.container)).toBeUndefined();
   const card = expectDefined(
     page.container.querySelector<HTMLElement>(".workboard-card--openable"),
@@ -214,7 +214,7 @@ it("shows the interaction name on the session tab of a card without an execution
   ]);
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Dictated card"));
 
-  openCardDetails(page.workboard.state, page.workboard.state.cards[0]!);
+  setCardDetails(page.workboard.state, page.workboard.state.cards[0]!.id);
   page.fixture.notify();
   await afterWorkboardUpdate(() => {
     const tabs = [...page.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(

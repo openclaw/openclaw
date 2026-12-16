@@ -3,11 +3,15 @@ import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import {
   AgentSelectionRequiredError,
   listAgentIds,
+  tryResolveDefaultAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
-import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import {
+  resolvePersistedSessionStoreOwner,
+  resolvePersistedSessionStoreOwnerForKey,
+} from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   classifySessionKeyShape,
@@ -124,6 +128,11 @@ export function tryResolveSessionCompatibilityOwnerAgentId(
   return persistedStoreOwner.kind === "retired"
     ? undefined
     : (tryResolveLegacyCompatibilityAgentId(cfg) ?? tryResolveSoleAgentId(cfg));
+}
+
+export function tryResolveRunLookupAgentId(cfg: OpenClawConfig): string | undefined {
+  const owner = resolvePersistedSessionStoreOwner(cfg);
+  return owner.kind === "configured" ? owner.agentId : tryResolveDefaultAgentId(cfg);
 }
 
 export function resolveRequestedSessionAgentInput(

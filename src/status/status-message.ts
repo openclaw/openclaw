@@ -14,7 +14,6 @@ import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
@@ -23,7 +22,7 @@ import {
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
-import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
+import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
 import type {
@@ -91,6 +90,7 @@ type QueueStatus = {
 
 type StatusArgs = StatusMessageUsageArgs & {
   preparedUsage?: ReturnType<typeof resolveStatusMessageUsage>;
+  preparedTextVerbosity?: OpenAITextVerbosity;
   estimatedCostUsd?: number;
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
@@ -561,19 +561,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
         ? "elevated"
         : `elevated:${elevatedLevel}`
       : null;
-  const textVerbosityProvider = activeProvider?.trim();
-  const textVerbosityModel = activeModel?.trim();
-  const textVerbosity =
-    textVerbosityProvider === "openai" && textVerbosityModel
-      ? resolveOpenAITextVerbosity(
-          resolveExtraParams({
-            cfg: args.config,
-            provider: textVerbosityProvider,
-            modelId: textVerbosityModel,
-            agentId: args.agentId,
-          }),
-        )
-      : undefined;
+  const textVerbosity = args.preparedTextVerbosity;
   const fastModeValue = formatFastModeStatusValue({
     mode: fastMode,
     fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,

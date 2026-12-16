@@ -6,6 +6,7 @@ import { scheduledDiscordReadAccount } from "../../channels/scheduled-discord-re
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
+import { hasExternalRouteParam } from "../../infra/outbound/internal-source-reply.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { projectMessageActionPartialDelivery } from "../../infra/outbound/message-action-execution.js";
 import { normalizeMessageActionInput } from "../../infra/outbound/message-action-normalization.js";
@@ -19,19 +20,34 @@ export async function prepareMessageActionAccount(input: {
   params: Record<string, unknown>;
   action: ChannelMessageActionName;
   requestedChannel?: string;
+  requestedAccountId?: string;
+  hasChannelTurnContext?: boolean;
+  sessionKey?: string;
   toolContext?: ChannelThreadingToolContext;
   agentId?: string;
 }): Promise<string | undefined> {
   const { grant, cfg, params, action, requestedChannel, toolContext, agentId } = input;
   let accountParams = params;
   const routedRead = action === "read" && grant?.discordReadAccountFor !== undefined;
-  if (routedRead || (action === "broadcast" && requestedChannel && requestedChannel !== "all")) {
+  const routedTurnAccount =
+    action !== "broadcast" &&
+    input.requestedAccountId &&
+    input.hasChannelTurnContext &&
+    hasExternalRouteParam(input, params);
+  if (
+    routedRead ||
+    routedTurnAccount ||
+    (action === "broadcast" && requestedChannel && requestedChannel !== "all")
+  ) {
+    // Account admission, secret resolution, and execution must select the same
+    // provider. Keep implicit current-source sends eligible for the private sink.
     const selection = await resolveMessageChannelSelection({
       cfg,
       channel: requestedChannel,
       fallbackChannel:
-        routedRead && requestedChannel ? undefined : toolContext?.currentChannelProvider,
-      ...(routedRead ? { agentId, accountResolution: "read_only" as const } : {}),
+        action === "read" && requestedChannel ? undefined : toolContext?.currentChannelProvider,
+      agentId,
+      ...(routedRead ? { accountResolution: "read_only" as const } : {}),
     });
     params.channel = selection.channel;
     if (routedRead && selection.channel === "discord") {

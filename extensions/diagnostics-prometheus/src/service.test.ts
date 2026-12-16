@@ -581,9 +581,11 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     const error = vi.fn();
     const exporter = createDiagnosticsPrometheusExporter();
     const unsubscribe = vi.fn();
+    const outbound = { family: "provider", bytes: 9, chunks: 2, requests: 1 } as const;
+    const stopOutbound = vi.fn();
 
     exporter.service.start({
-      config: {} as never,
+      config: { diagnostics: { enabled: true } },
       stateDir: "/tmp/openclaw-prometheus-test",
       logger: {
         info: vi.fn(),
@@ -592,6 +594,7 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
         debug: vi.fn(),
       },
       internalDiagnostics: {
+        collectOutboundHttpBodyMetrics: () => ({ read: () => [outbound], stop: stopOutbound }),
         emit: (event) => emitted.push(event),
         onEvent: (listener) => {
           listeners.push(listener);
@@ -639,6 +642,13 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
       'openclaw_model_tokens_total{agent="unknown",channel="unknown",model="gpt-5.4",provider="openai",token_type="input"} 12',
     );
     expect(scrapeMetrics(exporter.handler)).not.toContain("Agent:qa:otel-trace-smoke");
+    for (let scrape = 0; scrape < 2; scrape++) {
+      expectMetrics(
+        scrapeMetrics(exporter.handler),
+      )(`openclaw_outbound_http_requests_total{family="provider"} 1
+openclaw_outbound_http_body_bytes_total{family="provider"} 9
+openclaw_outbound_http_body_chunks_total{family="provider"} 2`);
+    }
 
     const prefix = "x".repeat(499);
     const usage = {} as Extract<DiagnosticEventPayload, { type: "model.usage" }>["usage"];
@@ -665,6 +675,7 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     exporter.service.stop?.();
 
     expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(stopOutbound).toHaveBeenCalledOnce();
     expect(emitted.at(-1)).toStrictEqual({
       type: "telemetry.exporter",
       exporter: "diagnostics-prometheus",

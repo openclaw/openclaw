@@ -1,6 +1,7 @@
 import type { APIChannel, APIGuildForumChannel, APIGuildMediaChannel } from "discord-api-types/v10";
 import { ChannelType } from "discord-api-types/v10";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import type { PollInput } from "openclaw/plugin-sdk/media-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -123,6 +124,11 @@ export async function sendMessageDiscord(
     const channel = await resolveDiscordChannel(rest, channelId);
     const deliveredResults: DiscordSendResult[] = [];
     let deliveryThreadId: string | undefined;
+    const deliveryReceipt = () =>
+      createDiscordSendReceiptFromResults({
+        results: deliveredResults,
+        threadId: deliveryThreadId,
+      });
     const reportResult: DiscordSendProgress = async (progressResult, kind, replyToId) => {
       const deliveredResult = createDiscordSendResult({
         result: progressResult,
@@ -155,6 +161,39 @@ export async function sendMessageDiscord(
       mediaReadFile: opts.mediaReadFile,
       maxBytes: mediaMaxBytes,
     };
+
+    async function sendMissingFileText(error: Error, chunks: readonly string[]): Promise<never> {
+      if (!textWithMentions.trim()) {
+        throw error;
+      }
+      const notice = "File not found. Send a working link or attach the file directly.";
+      const pending = [...chunks];
+      const last = pending.pop();
+      pending.push(last ? `${last}\n\n[${notice}]` : `[${notice}]`);
+      let cause: unknown = new Error(notice);
+      try {
+        for (const chunk of pending) {
+          await sendDiscordText({
+            ...textSendOptions,
+            channelId: deliveryThreadId ?? channelId,
+            reply: deliveryThreadId ? undefined : opts.reply,
+            text: chunk,
+          });
+        }
+      } catch (sendError) {
+        cause = sendError;
+      }
+      const receipt = deliveryReceipt();
+      if (!receipt.platformMessageIds.length) {
+        throw cause;
+      }
+      throw createChannelPartialDeliveryError(cause, {
+        messageIds: receipt.platformMessageIds,
+        threadId: receipt.threadId,
+        receipt,
+        visibleReplySent: true,
+      });
+    }
 
     async function sendWithError<T>(targetChannelId: string, send: () => Promise<T>): Promise<T> {
       try {
@@ -254,6 +293,7 @@ export async function sendMessageDiscord(
             channelId: threadId,
             text: mediaCaption ?? "",
             mediaUrl: opts.mediaUrl,
+            onMissingFile: (error) => sendMissingFileText(error, remainingChunks),
           });
           textChunks = afterMediaChunks;
         }
@@ -267,10 +307,7 @@ export async function sendMessageDiscord(
         accountId: accountInfo.accountId,
         direction: "outbound",
       });
-      return {
-        ...starterResult,
-        receipt: createDiscordSendReceiptFromResults({ results: deliveredResults, threadId }),
-      };
+      return { ...starterResult, receipt: deliveryReceipt() };
     }
 
     const result = await sendWithError(channelId, async () => {
@@ -283,7 +320,12 @@ export async function sendMessageDiscord(
         embeds: opts.embeds,
       };
       return opts.mediaUrl
-        ? await sendDiscordMedia({ ...message, ...mediaSendOptions, mediaUrl: opts.mediaUrl })
+        ? await sendDiscordMedia({
+            ...message,
+            ...mediaSendOptions,
+            mediaUrl: opts.mediaUrl,
+            onMissingFile: (error) => sendMissingFileText(error, [textWithMentions]),
+          })
         : await sendDiscordText(message);
     });
 
@@ -294,7 +336,7 @@ export async function sendMessageDiscord(
     });
     return {
       ...createDiscordSendResult({ result, fallbackChannelId: channelId, kind: "text" }),
-      receipt: createDiscordSendReceiptFromResults({ results: deliveredResults }),
+      receipt: deliveryReceipt(),
     };
   });
 }

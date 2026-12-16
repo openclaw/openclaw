@@ -52,6 +52,7 @@ function createRequest(params: Record<string, unknown>, cfg = mainConfig) {
   const respond = vi.fn();
   const publishPresence = vi.fn();
   const options = {
+    req: { type: "req", id: "test", method: "system-event" },
     params,
     respond,
     context: { publishPresence, getRuntimeConfig: () => cfg },
@@ -180,6 +181,7 @@ describe("system-event routing", () => {
       ).toMatchObject({ kind: "committed" });
       const respond = vi.fn();
       const request = {
+        req: { type: "req", id: "test", method: "system-event" },
         params: { text: "Synthetic memory wake", sessionKey, wake: true },
         respond,
         context: {

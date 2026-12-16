@@ -374,8 +374,7 @@ it("bounds the error text an adapter sends to the model", async () => {
   expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
   expect(failure.message).toContain("FIRST-LINE");
   expect(failure.message).toContain("LAST-LINE");
-  // The release and main truncation owners use different wording for the same omission.
-  expect(failure.message.match(/\[\.\.\. \d+ chars omitted\]|Incomplete result/gu)).toHaveLength(1);
+  expect(failure.message).toContain("Incomplete result");
 });
 
 function invokeTool(

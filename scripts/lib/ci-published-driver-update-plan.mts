@@ -9,12 +9,30 @@ const PUBLISHED_DRIVER_UPDATE_INPUTS = [
   "src/gateway/server-startup-trace.ts",
 ] as const;
 
+const SHELL_INSTALLER_INPUTS = [
+  ".github/workflows/ci-published-driver-update.yml",
+  ".github/workflows/ci.yml",
+  ".github/workflows/openclaw-cross-os-release-checks-reusable.yml",
+  "scripts/e2e/install-cli-stopped-systemd.sh",
+  "scripts/install-policy.sh",
+  "scripts/install.sh",
+  "scripts/lib/standalone-installers.mjs",
+  "src/cli/daemon-cli/**",
+  "src/commands/doctor-gateway*",
+  "src/daemon/**",
+] as const;
+
 export function shouldRunPublishedDriverUpdate(
   changedPaths: readonly string[] | null,
   workflowEventName = "",
 ): boolean {
   if (workflowEventName === "pull_request") {
-    return false;
+    return (
+      changedPaths?.some((changedPath) => {
+        const normalizedPath = changedPath.replaceAll("\\", "/");
+        return SHELL_INSTALLER_INPUTS.some((pattern) => matchesGlob(normalizedPath, pattern));
+      }) ?? false
+    );
   }
   // An unavailable diff must retain the cross-version boundary proof.
   if (!changedPaths?.length) {

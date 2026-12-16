@@ -15,6 +15,7 @@ export type AgentDatabasePreparedIntegrity = {
 export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
+  prioritize?: (sessionKey: string) => void;
   deferred?: ReadonlyMap<string, () => Promise<void>>;
 };
 

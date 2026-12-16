@@ -1,33 +1,14 @@
 import { zstdDecompressSync } from "node:zlib";
-import type {
-  Api,
-  AssistantMessage,
-  Context,
-  Model,
-  ProviderReplayState,
-  UserMessage,
-} from "@openclaw/llm-core";
-import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import type { Api, AssistantMessage, Context, Model, UserMessage } from "@openclaw/llm-core";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createZeroUsage } from "../usage.test-support.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata as replayMetadata,
-  captureOpenAIResponsesCompaction as captureCompaction,
-} from "./openai-responses-compaction-replay.js";
 import { OPENAI_RESPONSES_REASONING_REPLAY_META_KEY } from "./openai-responses-contracts.js";
+import { buildOpenAIResponsesReasoningReplayMetadata as replayMetadata } from "./provider-replay-context.js";
 
-export const SDK_FULL_HISTORY_PREFIX = "full history before compaction";
+const SDK_FULL_HISTORY_PREFIX = "full history";
 export const SDK_REASONING_CIPHERTEXT = "opaque-sdk-reasoning";
 export const createReplayModel = () =>
   createModel({ id: "gpt-5.6-luna", name: "GPT-5.6 Luna", contextWindow: 1_000_000 });
-export function createReplayState(
-  model: Model,
-  identity: { sessionId: string },
-  state: Pick<ProviderReplayState, "type" | "data"> & Partial<ProviderReplayState>,
-): ProviderReplayState {
-  const { source: _source, ...metadata } = replayMetadata(model, identity);
-  return { ...metadata, ...state };
-}
 
 export const responseUsage = { input_tokens: 5, output_tokens: 3, total_tokens: 8 };
 export const userMessage = <T extends UserMessage["content"]>(
@@ -100,59 +81,33 @@ export function completedSdkResponse(responseId: string, extra: Record<string, u
 }
 
 type ReplayIdentity = { sessionId: string };
-export const createCompactionContext = (
+/** A prior assistant turn, optionally carrying encrypted reasoning, followed by a new user turn. */
+export function createPriorTurnContext(
   model: Model,
   identity: ReplayIdentity,
-  reasoning = false,
-) => recoveryContext(model, identity, false, reasoning);
-export const createOrphanedToolOutputCompactionContext = (model: Model, identity: ReplayIdentity) =>
-  recoveryContext(model, identity, true);
-
-function recoveryContext(
-  model: Model,
-  identity: ReplayIdentity,
-  orphaned: boolean,
   includeReasoning = false,
 ): Context {
-  const callId = "call_compacted";
-  const content: AssistantMessage["content"] = orphaned
-    ? [{ type: "toolCall", id: callId, name: "lookup", arguments: {} }]
+  const content: AssistantMessage["content"] = includeReasoning
+    ? [
+        {
+          type: "thinking",
+          thinking: "prior reasoning",
+          thinkingSignature: JSON.stringify({
+            type: "reasoning",
+            id: "rs_sdk_retry",
+            encrypted_content: SDK_REASONING_CIPHERTEXT,
+            summary: [],
+            [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]: replayMetadata(model, identity),
+          }),
+        },
+      ]
     : [];
-  if (includeReasoning) {
-    content.push({
-      type: "thinking",
-      thinking: "prior reasoning",
-      thinkingSignature: JSON.stringify({
-        type: "reasoning",
-        id: "rs_sdk_retry",
-        encrypted_content: SDK_REASONING_CIPHERTEXT,
-        summary: [],
-        [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]: replayMetadata(model, identity),
-      }),
-    });
-  }
-  const prior = createAssistant(model, content, { timestamp: 1 });
-  captureCompaction(
-    prior,
-    {
-      type: "compaction",
-      id: orphaned ? "cmp_orphaned_output" : "cmp_azure_rejected",
-      encrypted_content: orphaned ? "opaque-compaction" : "opaque-azure-compaction",
-    },
-    orphaned ? 1 : 0,
-    model,
-    replayMetadata(model, identity),
-  );
-  const tail = orphaned ? [makeTextToolResult(callId, "lookup", "result", false, 2)] : [];
   return {
-    systemPrompt: orphaned
-      ? "PRIVATE-ORPHANED-OUTPUT-RECOVERY-PROMPT"
-      : "PRIVATE-AZURE-RECOVERY-PROMPT",
+    systemPrompt: "PRIVATE-PRIOR-TURN-PROMPT",
     messages: [
       userMessage(SDK_FULL_HISTORY_PREFIX, 0),
-      prior,
-      ...tail,
-      userMessage("continue", 2 + tail.length),
+      createAssistant(model, content, { timestamp: 1 }),
+      userMessage("continue", 2),
     ],
   };
 }

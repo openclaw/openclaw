@@ -7,6 +7,8 @@ import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-work
 import { clearCronJobActive } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
+import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
@@ -102,6 +104,9 @@ async function takeRunSlot(
       // Registered before asking, so a slot handed out in between still wakes this run.
       next = awaitCronRunQueueTurn(state, signal);
       const answer = await settle().catch((error: unknown) => {
+        if (pending.options.streamBatch !== undefined) {
+          throw error;
+        }
         state.deps.log.warn(
           { jobId: run.job.id, err: String(error) },
           "cron: run slot request failed; still waiting",
@@ -186,7 +191,7 @@ export async function launchCronRun(
       unavailable
         ? describeUnavailableCronAgent(entry.runReceipt.agentId)
         : !current
-          ? "cron: job removed before launch"
+          ? CRON_QUEUED_JOB_REMOVED
           : disabledBeforeLaunch
             ? "cron: job disabled before launch"
             : "cron: job became ineligible before launch",
@@ -225,6 +230,18 @@ export async function launchCronRun(
   }
   if (isImmediateCronRunMode(options.mode)) {
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
+  } else if (
+    executionJob.schedule.kind === "at" &&
+    executionJob.state.startupCatchupAtMs !== undefined
+  ) {
+    // Startup staggering changes the wake time, not the occurrence's delivery age.
+    // Re-enabling an attempted one-shot gives it a fresh occurrence at activation.
+    const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
+    const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;
+    executionJob.state.nextRunAtMs =
+      scheduledAtMs !== undefined && lastRunAtMs !== undefined && lastRunAtMs >= scheduledAtMs
+        ? Math.max(scheduledAtMs, scheduleActivatedAtMs ?? scheduledAtMs)
+        : scheduledAtMs;
   }
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)
@@ -259,6 +276,7 @@ export async function launchCronRun(
   try {
     result = await executeJobCoreWithTimeout(state, executionJob, {
       runId: taskRunId,
+      manualRun: options.manualRun,
       migrationPending: entry.migrationPending,
       activeJobMarker,
       streamBatch: options.streamBatch,

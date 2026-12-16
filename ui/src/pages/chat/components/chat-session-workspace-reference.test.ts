@@ -306,7 +306,9 @@ describe("session workspace file reference resolution", () => {
       if (content.kind !== "markdown" || !content.fileDownload) {
         throw new Error("expected oversized-file metadata with a download action");
       }
-      expect(content.rawText).toContain("This file is not previewable inline.");
+      expect(content.rawText).toContain(
+        "This file can’t be previewed here. Choose Download file to save a copy.",
+      );
       expect(content.rawText).toContain("307,200 bytes");
       expect(content.fileDownload).toMatchObject({ path: requestPath, name: "run.log" });
       await content.fileDownload.download(new AbortController().signal);

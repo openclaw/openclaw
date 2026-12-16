@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginChannelCatalogEntry } from "../../plugins/channel-catalog-registry.js";
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
-import { findBundledChannelCatalogMetadata } from "../bundled-channel-catalog-read.js";
-import { normalizeChatChannelId } from "../ids.js";
 
 const listChannelCatalogEntriesMock = vi.hoisted(() =>
   vi.fn<() => PluginChannelCatalogEntry[]>(() => []),
@@ -15,6 +13,20 @@ const listChannelCatalogEntriesMock = vi.hoisted(() =>
 vi.mock("../../plugins/channel-catalog-registry.js", () => ({
   listChannelCatalogEntries: listChannelCatalogEntriesMock,
 }));
+
+const runningPackageRoot = vi.hoisted(() => ({ current: undefined as string | undefined }));
+
+vi.mock("../../infra/openclaw-root.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/openclaw-root.js")>();
+  type PackageRootOptions = Parameters<typeof actual.resolveOpenClawPackageRootSync>[0];
+  return {
+    ...actual,
+    // Stands in for the running installation; every other hint keeps its real lookup.
+    resolveOpenClawPackageRootSync: (opts: PackageRootOptions) =>
+      (opts.moduleUrl ? runningPackageRoot.current : undefined) ??
+      actual.resolveOpenClawPackageRootSync(opts),
+  };
+});
 
 vi.mock("../../plugins/bundled-dir.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/bundled-dir.js")>()),
@@ -52,15 +64,24 @@ function catalogEntry(
   };
 }
 
-function generatedCatalog() {
+async function generatedCatalog() {
   const root = makeRoot();
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
-  vi.spyOn(process, "cwd").mockReturnValue(root);
-  return { root, catalogPath: path.join(root, "dist", "channel-catalog.json") };
+  runningPackageRoot.current = root;
+  // Shared setup loads the bundled catalog reader before this file's mocks; reload it behind them.
+  vi.resetModules();
+  const { findBundledChannelCatalogMetadata } = await import("../bundled-channel-catalog-read.js");
+  const { normalizeChatChannelId } = await import("../ids.js");
+  return {
+    root,
+    catalogPath: path.join(root, "dist", "channel-catalog.json"),
+    findBundledChannelCatalogMetadata,
+    normalizeChatChannelId,
+  };
 }
 
 beforeEach(() => {
   clearPluginMetadataLifecycleCaches();
+  runningPackageRoot.current = undefined;
   listChannelCatalogEntriesMock.mockReset().mockReturnValue([]);
 });
 
@@ -89,8 +110,8 @@ function writeChannelCatalog(
 }
 
 describe("channel plugin catalog", () => {
-  it("keeps catalog-only channel IDs in the selected metadata owner", () => {
-    const { catalogPath } = generatedCatalog();
+  it("keeps catalog-only channel IDs in the selected metadata owner", async () => {
+    const { catalogPath, normalizeChatChannelId } = await generatedCatalog();
     writeChannelCatalog(catalogPath, "catalog-original", "Original catalog");
     expect(normalizeChatChannelId("catalog-original")).toBe("catalog-original");
 
@@ -106,8 +127,8 @@ describe("channel plugin catalog", () => {
     expect(normalizeChatChannelId("catalog-original")).toBeNull();
   });
 
-  it("shares missing generated catalog facts across consumers until the owner changes", () => {
-    const { root, catalogPath } = generatedCatalog();
+  it("shares missing generated catalog facts across consumers until the owner changes", async () => {
+    const { root, catalogPath, findBundledChannelCatalogMetadata } = await generatedCatalog();
     const options = { catalogPaths: [path.join(root, "external.json")], env: {} };
     expect(getChannelPluginCatalogEntry("shared-catalog", options)?.meta.label).toBeUndefined();
 
@@ -126,6 +147,60 @@ describe("channel plugin catalog", () => {
       "Updated catalog",
     );
     expect(findBundledChannelCatalogMetadata("shared-catalog")?.label).toBe("Updated catalog");
+  });
+
+  it("ignores a generated catalog under a working directory named openclaw", async () => {
+    const checkout = makeRoot();
+    fs.writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: "openclaw" }));
+    writeChannelCatalog(
+      path.join(checkout, "dist", "channel-catalog.json"),
+      "checkout-catalog",
+      "Checkout catalog",
+    );
+    vi.spyOn(process, "cwd").mockReturnValue(checkout);
+    const { root, catalogPath, findBundledChannelCatalogMetadata, normalizeChatChannelId } =
+      await generatedCatalog();
+    writeChannelCatalog(catalogPath, "running-catalog", "Running catalog");
+    const options = { catalogPaths: [path.join(root, "external.json")], env: {} };
+
+    expect(getChannelPluginCatalogEntry("checkout-catalog", options)).toBeUndefined();
+    expect(findBundledChannelCatalogMetadata("checkout-catalog")).toBeUndefined();
+    expect(normalizeChatChannelId("checkout-catalog")).toBeNull();
+    expect(getChannelPluginCatalogEntry("running-catalog", options)?.meta.label).toBe(
+      "Running catalog",
+    );
+    expect(normalizeChatChannelId("running-catalog")).toBe("running-catalog");
+  });
+
+  it("prefers an exact generated channel id over an earlier alias", async () => {
+    const { catalogPath, findBundledChannelCatalogMetadata, normalizeChatChannelId } =
+      await generatedCatalog();
+    fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
+    fs.writeFileSync(
+      catalogPath,
+      JSON.stringify({
+        entries: [
+          {
+            name: "@example/alias-owner",
+            openclaw: {
+              channel: {
+                id: "alias-owner",
+                label: "Alias owner",
+                aliases: ["catalog-target", "catalog-short"],
+                order: -1000,
+              },
+            },
+          },
+          {
+            name: "@example/catalog-target",
+            openclaw: { channel: { id: "catalog-target", label: "Exact target" } },
+          },
+        ],
+      }),
+    );
+    expect(findBundledChannelCatalogMetadata("catalog-target")?.id).toBe("catalog-target");
+    expect(normalizeChatChannelId("catalog-target")).toBe("catalog-target");
+    expect(normalizeChatChannelId("catalog-short")).toBe("alias-owner");
   });
 
   it("preserves spaced selection docs prefixes", () => {

@@ -1,6 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { sql, type RawBuilder } from "kysely";
-import { jsonPathValue, jsonType } from "../../infra/database-engine/json-values.js";
+import {
+  jsonObjectValue,
+  jsonPathValue,
+  jsonType,
+} from "../../infra/database-engine/json-values.js";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
@@ -10,8 +14,10 @@ export const MAX_COMPRESSED_EVENT_BYTES = 4 * 1024 * 1024;
 export type TranscriptPayloadAlias = "transcript_events" | "event" | "te" | "parent";
 const DECODE_FUNCTION = "openclaw_transcript_payload_decode";
 const FIELD_FUNCTION = "openclaw_transcript_payload_field";
+const FIELDS_FUNCTION = "openclaw_transcript_payload_fields";
 const registeredDecoders = new WeakSet<DatabaseSync>();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+type TranscriptFieldProjection = { name: string; path: string; number?: boolean };
 
 function registerDecoder(database: DatabaseSync): void {
   if (registeredDecoders.has(database)) {
@@ -26,21 +32,27 @@ function registerDecoder(database: DatabaseSync): void {
     FIELD_FUNCTION,
     { deterministic: true, directOnly: true },
     (bytes: unknown, rawBytes: unknown, path: unknown, numberOnly: unknown) => {
-      let value: unknown = JSON.parse(decodeCompressedTranscriptPayload(bytes, rawBytes));
-      for (const step of parseFieldPath(String(path))) {
-        value = value !== null && typeof value === "object" ? Reflect.get(value, step) : undefined;
+      const event: unknown = JSON.parse(decodeCompressedTranscriptPayload(bytes, rawBytes));
+      return projectTranscriptField(event, String(path), numberOnly === 1);
+    },
+  );
+  database.function(
+    FIELDS_FUNCTION,
+    { deterministic: true, directOnly: true },
+    (bytes: unknown, rawBytes: unknown, projectionsJson: unknown) => {
+      const event: unknown = JSON.parse(decodeCompressedTranscriptPayload(bytes, rawBytes));
+      // SAFETY: this argument is serialized by transcriptEventFieldsSql from validated local projections.
+      const projections = JSON.parse(String(projectionsJson)) as TranscriptFieldProjection[];
+      const fields: Record<string, unknown> = {};
+      for (const projection of projections) {
+        fields[projection.name] = projectTranscriptField(
+          event,
+          projection.path,
+          projection.number === true,
+        );
       }
-      if (typeof value === "number") {
-        return value;
-      }
-      if (numberOnly === 1 || value === undefined || value === null) {
-        return null;
-      }
-      // json_extract results: TEXT for strings, 1/0 for booleans, JSON text for containers.
-      if (typeof value === "string") {
-        return value;
-      }
-      return typeof value === "boolean" ? Number(value) : JSON.stringify(value);
+      // Only selected scalars cross the SQLite UDF boundary; the decoded event stays in this call.
+      return JSON.stringify(fields);
     },
   );
   registeredDecoders.add(database);
@@ -53,6 +65,28 @@ function parseFieldPath(path: string): Array<string | number> {
     throw new Error(`Unsupported transcript field path: ${path}`);
   }
   return steps.map((step) => step[1] ?? Number(step[2]));
+}
+
+function projectTranscriptField(
+  event: unknown,
+  path: string,
+  numberOnly: boolean,
+): string | number | null {
+  let value = event;
+  for (const step of parseFieldPath(path)) {
+    value = value !== null && typeof value === "object" ? Reflect.get(value, step) : undefined;
+  }
+  if (typeof value === "number") {
+    return value;
+  }
+  if (numberOnly || value === undefined || value === null) {
+    return null;
+  }
+  // json_extract results: TEXT for strings, 1/0 for booleans, JSON text for containers.
+  if (typeof value === "string") {
+    return value;
+  }
+  return typeof value === "boolean" ? Number(value) : (JSON.stringify(value) ?? null);
 }
 
 function decodeCompressedTranscriptPayload(bytes: unknown, rawBytes: unknown): string {
@@ -161,4 +195,53 @@ export function transcriptEventFieldSql<T>(
     ? /* kysely-allow-raw: keep only JSON numbers, as the compressed reader does. */ sql`CASE WHEN ${jsonType(database, identity, jsonPath)} IN ('integer', 'real') THEN ${value} END`
     : value;
   return /* kysely-allow-raw: identity bodies stay in SQLite JSON; compressed bodies return one decoded field. */ sql<T | null>`CASE WHEN ${identity} IS NOT NULL THEN ${plain} ELSE ${sql.raw(FIELD_FUNCTION)}(${compressed}, ${bytes}, ${path}, ${options.number ? 1 : 0}) END`;
+}
+
+/** Project several scalar fields from one decoded compressed body; materialize its result per row. */
+export function transcriptEventFieldsSql(
+  database: DatabaseSync,
+  alias: TranscriptPayloadAlias,
+  projections: readonly TranscriptFieldProjection[],
+): RawBuilder<string | null> {
+  if (projections.length === 0) {
+    throw new Error("Transcript field projection must select at least one field");
+  }
+  registerDecoder(database);
+  for (const projection of projections) {
+    parseFieldPath(projection.path);
+  }
+  const identity =
+    /* kysely-allow-raw: closed transcript aliases select the canonical identity column. */ sql.ref(
+      `${alias}.event_json`,
+    );
+  const compressed =
+    /* kysely-allow-raw: closed transcript aliases select the canonical compressed column. */ sql.ref(
+      `${alias}.event_zstd`,
+    );
+  const bytes =
+    /* kysely-allow-raw: closed transcript aliases select recorded canonical byte counts. */ sql.ref(
+      `${alias}.event_utf8_bytes`,
+    );
+  const plainFields = jsonObjectValue(
+    database,
+    Object.fromEntries(
+      projections.map(({ name, path, number }) => {
+        const jsonPath = sql.val(path);
+        const value = jsonPathValue<unknown>(database, identity, jsonPath);
+        return [
+          name,
+          number
+            ? /* kysely-allow-raw: Keep only JSON numbers, as the compressed reader does. */ sql`CASE WHEN ${jsonType(database, identity, jsonPath)} IN ('integer', 'real') THEN ${value} END`
+            : value,
+        ];
+      }),
+    ),
+  );
+  const selectedFields = getNodeSqliteKysely<Record<string, never>>(database).fn<string>(
+    FIELDS_FUNCTION,
+    [compressed, bytes, sql.val(JSON.stringify(projections))],
+  );
+  return /* kysely-allow-raw: identity bodies stay in SQLite JSON; compressed bodies return only selected scalar fields. */ sql<
+    string | null
+  >`CASE WHEN ${identity} IS NOT NULL THEN ${plainFields} ELSE ${selectedFields} END`;
 }

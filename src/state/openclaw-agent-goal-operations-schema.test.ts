@@ -70,7 +70,10 @@ it.each(["missing", "drifted"] as const)("handles a %s goal receipt table", asyn
   closeOpenClawAgentDatabasesForTest();
 
   const olderReader = new DatabaseSync(pathname);
-  assertSqliteSchemaContains(olderReader, pathname, previousSchema);
+  // Readers admit additive nullable columns such as schema_meta.min_reader.
+  assertSqliteSchemaContains(olderReader, pathname, previousSchema, {
+    allowCompatibleAdditiveColumns: true,
+  });
   olderReader.exec("UPDATE schema_meta SET updated_at = updated_at WHERE meta_key = 'primary'");
   expect(schemaMetadata(olderReader)).toEqual(metadata);
   olderReader.close();

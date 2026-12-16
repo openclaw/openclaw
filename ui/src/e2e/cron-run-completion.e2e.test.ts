@@ -3,12 +3,13 @@ import { expect, it } from "vitest";
 import type { CronJob, CronRunsResult } from "../api/types.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { cronListResponseFixture, createCronRunsResult } from "../test-helpers/cron.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   cronSidebarFeatureMethods,
   openAutomation,
   openAutomationActivity,
+  singleJobRunHistoryResponses,
+  waitForAutomationRunHistory,
 } from "./cron-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -75,20 +76,11 @@ suite.define(() => {
         page.on("pageerror", (error) => pageErrors.push(error.message));
         const gateway = await installMockGateway(page, {
           featureMethods: cronSidebarFeatureMethods,
-          methodResponses: {
-            "cron.get": job,
-            "cron.list": cronListResponseFixture({
-              jobs: [job],
-              snapshotRevision: "synthetic-completion-report",
-              total: 1,
-              offset: 0,
-              limit: 50,
-              nextOffset: null,
-              hasMore: false,
-            }),
-            "cron.runs": createCronRunsResult(entries),
-            "cron.status": { enabled: true, triggersEnabled: true, jobs: 1 },
-          },
+          methodResponses: singleJobRunHistoryResponses(
+            job,
+            entries,
+            "synthetic-completion-report",
+          ),
         });
         const response = await page.goto(`${suite.server.baseUrl}cron`);
         expect(response?.status()).toBe(200);
@@ -100,17 +92,7 @@ suite.define(() => {
             await page.getByRole("button", { name: "Expand sidebar" }).click();
             await openAutomation(page, job.id);
           }
-          await expect
-            .poll(async () =>
-              (await gateway.getRequests("cron.runs")).some((request) => {
-                const params = request.params as { scope?: string; id?: string };
-                return params.scope === scope && (scope === "all" || params.id === job.id);
-              }),
-            )
-            .toBe(true);
-          const history = page.locator(scope === "all" ? ".cron-activity" : ".cron-history");
-          await history.waitFor({ state: "visible" });
-          const runs = history.locator(".cron-run-entry");
+          const { history, runs } = await waitForAutomationRunHistory(page, gateway, scope, job.id);
           await expect.poll(() => runs.count()).toBe(entries.length);
           await page.screenshot({ path: path.join(artifactDir, `${scope}-history.png`) });
           const titles = (await runs.locator(".cron-run-entry__title").allTextContents()).map(
@@ -118,7 +100,7 @@ suite.define(() => {
           );
           expect.soft(titles, `${scope} completion labels`).toEqual(
             // The automation's own history does not repeat its name on every run.
-            ["Completed · Error", "Completed · Unknown", "Completed"].map((label) =>
+            ["Not delivered", "Completed · Unknown", "Completed"].map((label) =>
               scope === "all" ? `${job.name} · ${label}` : label,
             ),
           );

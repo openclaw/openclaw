@@ -66,7 +66,7 @@ export function prepareCronRunAdmission(params: {
     // A scheduled run starts only with its admitted context; the run record and the
     // job's failure notice carry this refusal.
     const cause = result.status === "fail" ? result.error : `its conversation is ${result.reason}`;
-    throw new Error(buildCronRunAdmissionError(cause));
+    throw new Error(buildCronRunAdmissionError(cause, { recreateHint: result.status !== "fail" }));
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =

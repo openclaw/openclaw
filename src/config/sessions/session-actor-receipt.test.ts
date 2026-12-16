@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { runRetentionNodeScript } from "../../../test/helpers/run-node-script.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { captureSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-settlement.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -40,6 +42,21 @@ vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
 }));
 // mock-isolation: The fixture controls archival rather than launching disk-budget maintenance.
 vi.mock("./session-history-eviction.js", () => ({ kickSessionHistoryDiskBudgetMaintenance() {} }));
+
+it("keeps one copy of equal prompt strings per committed SQLite worker checkpoint", async ({
+  signal,
+}) => {
+  const result = await runRetentionNodeScript(
+    {
+      currentModuleUrl: import.meta.url,
+      sourceWorkerName: "session-actor-receipt.retention.test-support",
+      distWorkerPath: "config/sessions/session-actor-receipt.retention.test-support.js",
+    },
+    { cwd: fileURLToPath(new URL("../../../", import.meta.url)), signal },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+});
 
 async function append(f: Fixture, eventJson: string, expected?: SessionActorHotState["version"]) {
   const command: Mutation = {

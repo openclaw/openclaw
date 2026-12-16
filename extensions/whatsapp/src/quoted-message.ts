@@ -79,6 +79,18 @@ export function lookupInboundMessageMeta(
   return readCachedMessageMeta(makeCacheKey(accountId, remoteJid, messageId));
 }
 
+export function cacheInboundMessageEdit(
+  accountId: string,
+  remoteJid: string,
+  messageId: string,
+  edit: { body: string; participant?: string },
+): void {
+  cacheInboundMessageMeta(accountId, remoteJid, messageId, {
+    ...lookupInboundMessageMeta(accountId, remoteJid, messageId),
+    ...edit,
+  });
+}
+
 function readCachedMessageMeta(cacheKey: string): QuotedMeta | undefined {
   const cache = getCache();
   const entry = cache.get(cacheKey);

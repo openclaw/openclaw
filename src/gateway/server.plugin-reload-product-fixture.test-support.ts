@@ -12,11 +12,14 @@ import { writePrivateUpdateHandoffChildGuard } from "../../test/helpers/private-
 import { withRuntimePreload } from "../../test/helpers/runtime-preload.js";
 import { runVitestShutdownCommand } from "../../test/helpers/vitest-shutdown-command.js";
 import { assertTestHomeSelection } from "../../test/test-home-policy.mts";
+import { escapeRegExp } from "../shared/regexp.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 
 // Shared external-plugin fixture for the reload continuation product entries.
 export const PLUGIN = "send-continuation-proof";
 export const TOOL = "send_continuation_probe";
+export const RELOAD_PRODUCT_FIXTURE_URL = new URL(import.meta.url);
+export const RELOAD_SEND_CONTINUATION_SCENARIOS = ["resume", "followup", "failed-reload"] as const;
 
 export type InputItem = {
   type?: string;
@@ -88,6 +91,8 @@ export async function definePluginReloadProductTest(
     testFile: string;
     loadScenarios: () => Promise<unknown>;
     relayOutput?: boolean;
+    isolatedTestNames?: readonly string[];
+    timeoutMs?: number;
   },
   assertResult: (result: {
     code: number;
@@ -96,6 +101,7 @@ export async function definePluginReloadProductTest(
     binding: ReturnType<typeof createManagedHandoffTestBinding>;
     handoff: string;
     childPid: number | undefined;
+    childTestName?: string;
   }) => void,
 ) {
   const databasePath = process.env.OPENCLAW_TEST_PRIVATE_HANDOFF_PATH;
@@ -136,7 +142,7 @@ export async function definePluginReloadProductTest(
     await fixtureWorkers.dispose();
     throw error;
   }
-  it(options.name, async ({ signal }) =>
+  const runCase = (signal: AbortSignal, childTestName: string | undefined) =>
     lifetime.run(async () => {
       const root = lifetime.createTempDir(options.prefix);
       const handoff = path.join(root, "handoff");
@@ -190,6 +196,7 @@ export async function definePluginReloadProductTest(
           args: [
             "scripts/run-vitest.mjs",
             options.testFile,
+            ...(childTestName ? ["--testNamePattern", `^${escapeRegExp(childTestName)}$`] : []),
             "--reporter=json",
             "--outputFile=" + reportPath,
           ],
@@ -214,7 +221,18 @@ export async function definePluginReloadProductTest(
         }),
       );
       const report = JSON.parse(fsSync.readFileSync(reportPath, "utf8")) as JsonTestResults;
-      assertResult({ code, output: capturedOutput, report, binding, handoff, childPid });
-    }),
-  );
+      assertResult({
+        code,
+        output: capturedOutput,
+        report,
+        binding,
+        handoff,
+        childPid,
+        childTestName,
+      });
+    });
+  for (const childTestName of options.isolatedTestNames ?? [undefined]) {
+    const name = childTestName ? `${options.name}: ${childTestName}` : options.name;
+    it(name, { timeout: options.timeoutMs }, ({ signal }) => runCase(signal, childTestName));
+  }
 }

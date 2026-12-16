@@ -19,9 +19,11 @@ import type { SessionCreatedActor } from "../../config/sessions/session-entry-pr
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import type { CronServiceDeps } from "../../cron/service/state.js";
 import { loadCronStore } from "../../cron/store.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -67,7 +69,7 @@ export function installRequesterCronAuthorityTestHooks(
       { sessionKey: SESSION },
       {
         sessionId: SESSION_ID,
-        updatedAt: 1,
+        updatedAt: Date.now(),
         lifecycleRevision: "original",
         createdActor:
           typeof createdActor === "string"
@@ -136,9 +138,10 @@ export async function inRun<T>(
       runContext.getAdmittedRunDelegatedAuthority(admittedRun),
       "admitted run",
     );
-    registerAgentRunContext(runId, { agentId: "main", ...session });
+    const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
+    registerAgentRunContext(runId, { agentId, ...session });
     const caller = {
-      agentId: "main",
+      agentId,
       sessionKey: session.sessionKey,
       operationalRunInstance,
       requesterOrigin,
@@ -163,6 +166,7 @@ export async function inRun<T>(
         admitted.isCurrent,
         undefined,
         admitted.callerScopedCreation,
+        admitted,
       ),
       "admitted cron capability",
     );
@@ -179,6 +183,7 @@ export async function inRun<T>(
 export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
+  deps: Partial<Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent">> = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
   cron = new CronService({
@@ -191,6 +196,7 @@ export function createCronFixture(
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     listConfiguredChannels,
+    ...deps,
   });
   const context = createDirectChatContext({
     cron,
@@ -209,9 +215,8 @@ export type CreatorTransportTools = {
 };
 
 export async function createCreatorTransportTools(params: {
-  transport: "cli" | "embedded";
   session?: { sessionKey: string; sessionId: string };
-  signal?: AbortSignal;
+  transport: "cli" | "embedded";
   requesterOrigin?: RequesterOrigin;
   config: OpenClawConfig;
   admitted: runContext.AdmittedRunContext;
@@ -224,12 +229,14 @@ export async function createCreatorTransportTools(params: {
   trigger?: string;
   inputProvenance?: InputProvenance;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
+  signal?: AbortSignal;
 }): Promise<CreatorTransportTools> {
   const { transport, config, admitted, creator, senderIsOwner } = params;
   const workspaceDir = params.workspaceDir ?? stateDir;
   const { runId } = admitted.operationalRunInstance;
   const toolsAllow = expectDefined(config.tools?.allow, "fixture tool allowlist");
   const session = params.session ?? { sessionKey: SESSION, sessionId: SESSION_ID };
+  const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
   const toolContext = { ...session, runId, workspaceDir, agentAccountId: "default", senderIsOwner };
   const expectedTools = expect.arrayContaining(
     toolsAllow.map((name) => expect.objectContaining({ name })),
@@ -249,7 +256,7 @@ export async function createCreatorTransportTools(params: {
         cronCreatorCallerOrigin: creator?.callerOrigin,
       },
       config,
-      agentId: "main",
+      agentId,
       modelProvider: "anthropic",
       modelId: "creator-fixture",
       requireExplicitMessageTarget: true,
@@ -312,7 +319,7 @@ export async function createCreatorTransportTools(params: {
         cronCreatorAuthorityCapability: creator,
         agentAccountId: "default",
         admittedRunContext: admitted,
-        agentId: "main",
+        agentId,
         ...session,
         agentHarnessId: "openclaw",
         messageChannel: params.turnSourceChannel,
@@ -331,7 +338,7 @@ export async function createCreatorTransportTools(params: {
   const tools = await gatewayCaller.withGatewayToolCallerIdentity(callerIdentity, () =>
     createOpenClawCodingTools({
       config,
-      agentId: "main",
+      agentId,
       ...toolContext,
       trigger: params.trigger,
       inputProvenance: params.inputProvenance,

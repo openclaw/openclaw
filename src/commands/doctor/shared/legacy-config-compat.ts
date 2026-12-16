@@ -64,10 +64,7 @@ export type LegacyDoctorMigrationOptions = {
   /** Original include/env-resolved source, or explicitly unavailable. Never the normalized roster. */
   sourceConfigBeforeMigrations: unknown;
   context?: LegacyConfigMigrationContext;
-  // State-free previews skip plugin contracts; the committed result always uses a full run.
-  pluginContracts?: boolean;
-  pluginCompatibility?: ChannelDoctorCompatibilityOptions["pluginCompatibility"];
-};
+} & ChannelDoctorCompatibilityOptions;
 
 /** Apply all legacy doctor migrations to raw config, returning null when nothing changed. */
 export function applyLegacyDoctorMigrations(
@@ -97,10 +94,7 @@ export function applyLegacyDoctorMigrations(
   for (const migration of LEGACY_CONFIG_MIGRATIONS) {
     migration.apply(next, changes, options.context);
   }
-  const compat = applyChannelDoctorCompatibilityMigrations(next, {
-    pluginContracts: options.pluginContracts !== false,
-    pluginCompatibility: options.pluginCompatibility,
-  });
+  const compat = applyChannelDoctorCompatibilityMigrations(next, options);
   changes.push(...compat.changes);
   const legacyOwner = tryGetLegacyDefaultAgentId(next);
   if (legacyOwner && options.pluginContracts !== false) {

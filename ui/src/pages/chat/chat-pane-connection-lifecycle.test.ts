@@ -304,8 +304,8 @@ describe("chat pane connection lifecycle", () => {
           retryable: true,
           message:
             cause === "session change"
-              ? "This session changed before OpenClaw could finish checking for updates. Try again."
-              : "Couldn’t load the conversation in time. Try again.",
+              ? "The session changed while OpenClaw was connecting to live updates. Try again."
+              : "The request didn’t finish in time. Try again.",
         }),
       );
       expect(h.state.chatSessionMessageSubscription?.key).toBe(h.state.sessionKey);
@@ -330,7 +330,7 @@ describe("chat pane connection lifecycle", () => {
         h.pane.presented = true;
         h.pane.prepareRender();
       } else {
-        h.pane.render().layout!.primary.chat.onRefresh();
+        await h.pane.render().layout!.primary.chat.onRefresh();
       }
       await waitForSolid(() =>
         expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(before + 1),
@@ -363,6 +363,46 @@ describe("chat pane connection lifecycle", () => {
     h.pane.applyGatewaySnapshot(h.pane.context.gateway.snapshot);
     await expect(syncSelectedSessionMessageSubscription(h.state)).resolves.toBe(false);
     expect(h.state.chatSessionMessageSubscription).toBeNull();
+  });
+
+  it("uses bundled history when reconnecting during an ordinary refresh", async () => {
+    const interrupted = createDeferred<ChatHistoryResult>();
+    const acceptedHello = createDeferred();
+    const history = {
+      messages: [{ role: "assistant", content: "Saved reply" }],
+      sessionId: "retained",
+    };
+    const { pane, state, request } = reconnectPane(
+      { messages: [] },
+      {
+        "chat.history": interrupted.promise,
+        "sessions.messages.subscribe": ({
+          key,
+          initialHistory,
+        }: {
+          key: string;
+          initialHistory?: unknown;
+        }) =>
+          initialHistory
+            ? acceptedHello.promise.then(() => ({
+                key,
+                initialHistory: { ok: true, payload: history },
+              }))
+            : { key },
+      },
+    );
+    const connected = pane.context.gateway.snapshot;
+    const reading = loadChatHistory(state);
+    await waitForSolid(() => expect(requestCalls(request, "chat.history")).toHaveLength(1));
+    disconnect(pane);
+    interrupted.resolve({ messages: [] });
+    await reading;
+    pane.applyGatewaySnapshot(connected);
+    acceptedHello.resolve();
+    await waitForSolid(() => expect(state.chatMessages).toEqual(history.messages));
+    expect(requestCalls(request, "chat.history")).toHaveLength(1);
+    expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+    expect(state.chatLoading).toBe(false);
   });
 
   it("uses a snapshot hydrated during connect preparation for the pipelined delta", async () => {

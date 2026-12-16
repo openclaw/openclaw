@@ -372,12 +372,12 @@ export function buildLexicalIndex<T>(documents: ReadonlyArray<RankedDocument<T>>
 export function scoreLexical<T>(
   index: LexicalIndex<T>,
   queryTerms: readonly WeightedTerm[],
-): Array<{ value: T; score: number; matchedLiteral: boolean }> {
+): Array<{ value: T; score: number; literalMatches: number }> {
   if (queryTerms.length === 0 || index.documents.length === 0) {
     return [];
   }
   const total = index.documents.length;
-  const results: Array<{ value: T; score: number; matchedLiteral: boolean }> = [];
+  const results: Array<{ value: T; score: number; literalMatches: number }> = [];
   for (const { term, weight } of queryTerms) {
     const matches = index.postings.get(term);
     if (!matches) {
@@ -391,11 +391,11 @@ export function scoreLexical<T>(
       const document = index.documents[position]!;
       let result = results[position];
       if (!result) {
-        result = { value: document.value, score: 0, matchedLiteral: false };
+        result = { value: document.value, score: 0, literalMatches: 0 };
         results[position] = result;
       }
       if (weight >= 1) {
-        result.matchedLiteral = true;
+        result.literalMatches += 1;
       }
       const normalized = index.averageLength > 0 ? document.length / index.averageLength : 1;
       result.score +=

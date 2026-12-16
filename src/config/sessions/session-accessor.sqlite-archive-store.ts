@@ -180,6 +180,7 @@ export async function prunePublishedSessionArchivesByRetention(params: {
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">;
   assertCurrent?: () => void;
   source?: SessionArchivePruningSource;
+  signal?: AbortSignal;
 }): Promise<number> {
   const rules = new Map(
     params.rules
@@ -197,12 +198,14 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     toDatabaseOptions(params.scope),
     async (_reclaim, assertCurrent, _options, archives) => {
       const now = params.nowMs ?? Date.now();
+      // Bound SQL by the shortest rule; fetching young rows can walk archive_blob overflow pages.
+      const createdBefore = now - Math.min(...rules.values());
       const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(params.scope);
       let removed = 0;
       let offset = 0;
       // Drain bounded pages so an older retained prefix cannot starve later eligible rows.
       while (true) {
-        const candidates = await archives.readRetentionCandidates(offset);
+        const candidates = await archives.readRetentionCandidates({ offset, createdBefore });
         assertCurrent();
         if (candidates.length === 0) {
           break;
@@ -238,6 +241,7 @@ export async function prunePublishedSessionArchivesByRetention(params: {
         directories: [archiveDirectory],
         rules: params.rules,
         nowMs: now,
+        assertCurrent,
         removeFile: (filePath) =>
           archives.withWriter(async () => {
             assertCurrent();
@@ -252,5 +256,6 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     },
     params.assertCurrent,
     params.source,
+    params.signal,
   );
 }

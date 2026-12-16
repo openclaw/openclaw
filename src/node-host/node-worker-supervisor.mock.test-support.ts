@@ -70,9 +70,11 @@ vi.mock("./node-worker-container-lifecycle.js", () => ({
 vi.mock("./node-worker-workspace.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./node-worker-workspace.js")>();
   const { NodeWorkerWorkspaceProcesses } = await import("./node-worker-workspace-processes.js");
+  const { NodeWorkerGatewayUpstreams } = await import("./node-worker-gateway-proxy.js");
   return {
     ...actual,
     NodeWorkerWorkspaceRuntime: class {
+      gatewayUpstreams = new NodeWorkerGatewayUpstreams();
       acquirePreparedWorkspace = mocks.acquirePreparedWorkspace;
       applyRetainSnapshot = mocks.retain;
       quiescence = { hasActiveWork: () => false, close: mocks.quiescenceClose };

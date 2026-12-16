@@ -40,7 +40,6 @@ export type MemoryImportViewProps = {
   readScope: object;
   loading: boolean;
   error: string | null;
-  applyError: string | null;
   replaceExisting: boolean;
   selectedByProvider: Record<string, string[]>;
   applyingProviderId: string | null;
@@ -50,7 +49,6 @@ export type MemoryImportViewProps = {
   backfillFrom: string;
   backfillTo: string;
   backfillBusy: "preview" | "apply" | "rollback" | null;
-  backfillError: string | null;
   backfillProgress: SessionBackfillProgress | null;
   backfillRollbackResult: SessionBackfillRollbackResult | null;
   backfillRollbackPending: boolean;

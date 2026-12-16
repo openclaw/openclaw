@@ -23,7 +23,6 @@ export type TemplatesCatalogViewProps = {
   consentWarning: string | null;
   canAdd: boolean;
   preview?: {
-    kind: "instruction" | "skill";
     name: string;
     content: string | null;
     request: Promise<void>;

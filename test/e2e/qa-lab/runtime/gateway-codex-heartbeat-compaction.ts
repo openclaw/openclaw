@@ -394,7 +394,6 @@ async function runCase(params: {
               heartbeat: { every: "24h", session: sessionName, target: "last" },
               compaction: {
                 ...config.agents?.defaults?.compaction,
-                mode: "default",
                 maxActiveTranscriptBytes: "150kb",
                 memoryFlush: { enabled: false },
               },

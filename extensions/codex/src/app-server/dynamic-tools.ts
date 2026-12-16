@@ -57,7 +57,10 @@ import {
 } from "./computer-context.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
-import { finalizeCodexToolAvailability } from "./dynamic-tool-availability.js";
+import {
+  finalizeCodexToolAvailability,
+  isCodexDynamicToolCallable,
+} from "./dynamic-tool-availability.js";
 import {
   assertCodexDynamicToolInputMatchesSchema,
   createCodexDynamicToolSpecs,
@@ -118,6 +121,8 @@ type CodexToolResultHookContext = Pick<
 export type CodexDynamicToolBridge = {
   /** Final executable tools after schema projection and hook-wrapper quarantine. */
   availableTools: AnyAgentTool[];
+  /** Available tools this turn may call; a listed tool the turn refuses is left out. */
+  callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
   specs: CodexDynamicToolSpec[];
   resultContentSourceForTool: (toolName: string) => AnyAgentTool["resultContentSource"];
@@ -278,6 +283,9 @@ export function createCodexDynamicToolBridge(params: {
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
     availableTools: availableTools.map((entry) => entry.tool),
+    callableTools: availableTools
+      .map((entry) => entry.tool)
+      .filter((tool) => isCodexDynamicToolCallable(tool)),
     availableSpecs: inheritedSpecs
       ? inheritedSpecs.flatMap<CodexDynamicToolSpec>((spec) => {
           if (spec.type === "function") {

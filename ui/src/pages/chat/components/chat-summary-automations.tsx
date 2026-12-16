@@ -14,6 +14,7 @@ import type { CronCompactJob } from "../../../api/types.ts";
 import { pathForRoute } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Tooltip } from "../../../components/solid/tooltip.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
 import { sessionAutomationNextRun } from "../../../lib/cron/session-automation-schedule-non-cron.ts";
@@ -37,6 +38,7 @@ import {
 } from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 /** Readiness is separate from rows so refresh errors retain their DOM and focus. */
 export function SessionAutomationRead(props: {

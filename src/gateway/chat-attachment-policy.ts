@@ -7,6 +7,14 @@ import { resolveChatAttachmentFrameBudgetBytes } from "../shared/chat-attachment
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 const DEFAULT_CHAT_ATTACHMENT_MAX_MB = 20;
+export const MAX_CHAT_VIDEO_UPLOAD_BYTES = 40_000_000;
+
+// Match the largest message the native outbox can retain; never exceed an operator limit.
+export function chatVideoUploadLimit(config: OpenClawConfig) {
+  return config.agents?.defaults?.mediaMaxMb === undefined
+    ? MAX_CHAT_VIDEO_UPLOAD_BYTES
+    : Math.min(MAX_CHAT_VIDEO_UPLOAD_BYTES, resolveChatAttachmentMaxBytes(config));
+}
 
 const MAX_ADVERTISED_ATTACHMENT_BYTES = resolveChatAttachmentFrameBudgetBytes(MAX_PAYLOAD_BYTES);
 
@@ -26,7 +34,11 @@ export function resolveChatAttachmentMaxBytes(cfg: OpenClawConfig): number {
  * Connection-wide decoded-size ceilings; MIME and count limits depend on the
  * entrypoint and model. Images must also fit the agent-hydration cap.
  */
-export function resolveChatAttachmentPolicy(cfg: OpenClawConfig) {
+export function resolveChatAttachmentPolicy(cfg: OpenClawConfig, videoUploads = false) {
   const maxBytes = Math.min(resolveChatAttachmentMaxBytes(cfg), MAX_ADVERTISED_ATTACHMENT_BYTES);
-  return { maxBytes, maxImageBytes: Math.min(maxBytes, MAX_IMAGE_BYTES) };
+  return {
+    maxBytes,
+    maxImageBytes: Math.min(maxBytes, MAX_IMAGE_BYTES),
+    ...(videoUploads ? { maxVideoUploadBytes: chatVideoUploadLimit(cfg) } : {}),
+  };
 }

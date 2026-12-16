@@ -28,7 +28,7 @@ it.for([
   ["sessions.processes.list", false],
   ["sessions.describe", true],
 ] as const)(
-  "%s rebinds a catalog policy retired during row preparation (replacement retired=%s)",
+  "%s serves rows during catalog retirement and refreshes after publication (replacement retired=%s)",
   async ([method, retired], { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { agents: { entries: { main: {} } } };
@@ -110,19 +110,28 @@ it.for([
           signal,
           "RPC finished before retired policy read",
         );
-        release?.();
-        replacement.resolve();
         await withinTest(pending, signal);
         expect(respond).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+        expect(respond.mock.calls[0]?.[1]).toMatchObject(
+          method === "sessions.describe"
+            ? { session: { sessionId: "reload", thinkingDefault: "off" } }
+            : { sessionId: "reload", processes: [] },
+        );
+        release?.();
+        replacement.resolve();
+        await replacement.promise;
+        notifyPreparedModelRuntimePublication({ phase: "published" });
+        await projection.ensureMaterialized();
+        respond.mockClear();
+        await requestSessionRow(handler, context, method, { key }, respond, null);
+        expect(respond).toHaveBeenCalledOnce();
         if (retired) {
-          expect(respond.mock.calls[0]).toMatchObject([
-            false,
-            undefined,
-            {
-              code: "UNAVAILABLE",
-              message: expect.stringContaining("Session model catalog is unavailable"),
-            },
-          ]);
+          // Presentation never waits for the reload: the unavailable provider shows base levels.
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+          expect(respond.mock.calls[0]?.[1]).toMatchObject({
+            session: { sessionId: "reload", thinkingDefault: "off" },
+          });
           expect(JSON.stringify(respond.mock.calls)).not.toContain("current tools");
         } else {
           expect(respond.mock.calls[0]?.[0]).toBe(true);

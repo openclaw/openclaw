@@ -1,5 +1,4 @@
 import type { Context } from "@openclaw/llm-core";
-import OpenAI from "openai";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
@@ -85,18 +84,13 @@ const proxyModel = makeResponsesModel({
   baseUrl: "https://proxy.example.com/v1",
 });
 
-function recover(
-  create: ReturnType<typeof vi.fn>,
-  request: unknown,
-  onCompactionRejected?: () => void,
-) {
+function recover(create: ReturnType<typeof vi.fn>, request: unknown) {
   return testing.createResponsesStreamWithRecovery({
     client: { responses: { create } } as never,
     request: request as never,
     buildFullHistoryRequest: () => request as never,
     requestOptions: undefined,
     model: responsesModelFixture(),
-    onCompactionRejected,
   });
 }
 
@@ -104,13 +98,10 @@ const encryptedError = () =>
   Object.assign(new Error("invalid encrypted content"), {
     code: "invalid_encrypted_content",
   });
-const mixedRequest = () => ({
+const reasoningRequest = () => ({
   model: "gpt-5.5",
   stream: true,
-  input: [
-    { type: "reasoning", encrypted_content: "reasoning", summary: [] },
-    { type: "compaction", encrypted_content: "compaction" },
-  ],
+  input: [{ type: "reasoning", encrypted_content: "reasoning", summary: [] }],
 });
 const rejectedResponse = (error: Error) => ({ withResponse: vi.fn().mockRejectedValue(error) });
 
@@ -197,7 +188,7 @@ describe("openai transport stream", () => {
   });
 
   it("strips encrypted content recursively while retaining unrelated nested fields", async () => {
-    const original = mixedRequest();
+    const original = reasoningRequest();
     const request = {
       ...original,
       input: [
@@ -225,30 +216,6 @@ describe("openai transport stream", () => {
         nested: { keep: "value" },
       },
     ]);
-  });
-
-  it.each([
-    { name: "final recovery failure", attempts: 3, error: new Error("final recovery failed") },
-    {
-      name: "unrelated reasoning-free failure",
-      attempts: 2,
-      error: new OpenAI.RateLimitError(
-        429,
-        { code: "rate_limit_exceeded", message: "rate limited", type: "rate_limit_error" },
-        undefined,
-        new Headers(),
-      ),
-    },
-  ])("does not tombstone compaction or advance after $name", async ({ attempts, error }) => {
-    const create = vi.fn().mockReturnValueOnce(rejectedResponse(encryptedError()));
-    if (attempts === 3) {
-      create.mockReturnValueOnce(rejectedResponse(encryptedError()));
-    }
-    create.mockReturnValueOnce(rejectedResponse(error));
-    const onCompactionRejected = vi.fn();
-    await expect(recover(create, mixedRequest(), onCompactionRejected)).rejects.toBe(error);
-    expect(create).toHaveBeenCalledTimes(attempts);
-    expect(onCompactionRejected).not.toHaveBeenCalled();
   });
 
   it("does not retry encrypted-content failures emitted after stream creation", async () => {

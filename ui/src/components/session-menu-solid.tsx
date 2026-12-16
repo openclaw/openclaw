@@ -264,10 +264,7 @@ function SessionMenuContent(
       label={label()}
       items={items()}
       onSelect={select}
-      triggerAttributes={pointMenuTriggerAttributes({
-        x: Math.max(8, Math.min(anchor.x, window.innerWidth - 248)),
-        y: Math.max(8, Math.min(anchor.y, window.innerHeight - 468)),
-      })}
+      triggerAttributes={pointMenuTriggerAttributes(anchor)}
       ref={(handle) => {
         menu = handle;
         if (props.trigger) {

@@ -329,6 +329,7 @@ export function createInternalAgentTurnFacade(
                 { context, isWebchatConnect },
                 options.assertContextCurrent,
               ).startTurn({
+                admissionSignal: dispatchOptions.signal,
                 controllerInput: dispatchOptions.controllerInput,
                 preflight,
                 principal,
@@ -504,7 +505,19 @@ export function createInternalAgentTurnFacade(
                 entry?.assertOpen();
                 options.assertContextCurrent?.();
                 entry?.release();
-                const observation = await prepareExactAgentTurnWait(context, params).wait();
+                const prepared = prepareExactAgentTurnWait(context, params);
+                const pluginId = options.client.internal?.pluginRuntimeOwnerId;
+                if (!pluginId) {
+                  return (await prepared.wait()).result;
+                }
+                const observation = await prepared.wait(async (id, generation) => {
+                  const { createAgentWaitReadAccess } = await import("../server-methods/agent.js");
+                  return createAgentWaitReadAccess(
+                    context,
+                    options.client,
+                    pluginId,
+                  ).readRestartError(id, generation);
+                });
                 return observation.result;
               },
               {

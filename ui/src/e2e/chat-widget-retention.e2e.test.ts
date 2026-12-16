@@ -35,7 +35,7 @@ const userPrompt = (content: string, id: string, runId: string, at: number) => (
 suite.define(() => {
   const canvasView = useCanvasSandboxFixture();
 
-  it("hands an interactive widget from live tool output to its completed reply without reloading", () =>
+  it("retains an interactive widget before the completed reply without reloading", () =>
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const sessionKey = "agent:main:dashboard:widget-retention";
       const runId = "widget-run";
@@ -154,9 +154,18 @@ suite.define(() => {
       });
 
       await finalReply.getByText(finalText, { exact: true }).waitFor();
-      await page.locator(".chat-work-group").waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      // The successful inline widget is the result; it needs no separate activity receipt.
+      expect(await page.locator(".chat-work-group").count()).toBe(0);
       await expect.poll(() => widgets.count()).toBe(1);
-      await expect.poll(() => finalReply.locator("openclaw-canvas-widget-view").count()).toBe(1);
+      const summary = await finalReply.elementHandle();
+      expect(
+        await widgets.evaluate(
+          (widget, reply) =>
+            Boolean(widget.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING),
+          summary,
+        ),
+      ).toBe(true);
       expect(await outer.evaluate((frame, original) => frame === original, retainedFrame)).toBe(
         true,
       );

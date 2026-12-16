@@ -21,7 +21,9 @@ export function admitWorktreeRunLeaseInDatabase(
   params: WorktreeRunLeaseRowInput,
 ): void {
   if (params.observed) {
-    assertWorktreeRegistryPredicates(db, [{ kind: "binding", record: params.observed }]);
+    assertWorktreeRegistryPredicates(db, [
+      { kind: params.exclusive ? "binding" : "live-binding", record: params.observed },
+    ]);
   }
   const k = getNodeSqliteKysely<Pick<DB, "worktrees" | "state_leases">>(db);
   const scope = worktreeRunLeaseScope(params.worktreeId);

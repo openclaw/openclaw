@@ -20,6 +20,9 @@ suite.define(() => {
   it("fills the Canvas reader through expand and shrink without changing its frame contract", async () => {
     const sessionKey = "agent:main:canvas-reader";
     const docId = "canvas-reader-checklist";
+    // The reader is opened from a tool disclosure, not the suppressed receipt
+    // of a routine inline show_widget. Use the generic Canvas result contract.
+    const toolName = "render_canvas";
     const entryUrl = "/__openclaw__/canvas/documents/" + docId + "/index.html";
     const rawText = JSON.stringify({
       kind: "canvas",
@@ -43,7 +46,7 @@ suite.define(() => {
           {
             type: "toolCall",
             id: "canvas-proof",
-            name: "show_widget",
+            name: toolName,
             arguments: { title: "Reader layout checklist", html: "Synthetic stored document" },
           },
         ],
@@ -51,7 +54,7 @@ suite.define(() => {
       {
         role: "toolResult",
         toolCallId: "canvas-proof",
-        toolName: "show_widget",
+        toolName,
         content: [{ type: "text", text: rawText }],
       },
       { role: "assistant", content: "The checklist is ready for review." },
@@ -85,12 +88,6 @@ suite.define(() => {
           }),
         );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        for (const group of await page
-          .locator('.chat-activity-group__summary[aria-expanded="false"]')
-          .all()) {
-          await group.click();
-        }
-        await page.locator(".chat-tool-msg-summary").first().click();
         await page
           .locator(".chat-thread openclaw-canvas-widget-view iframe")
           .first()
@@ -98,6 +95,12 @@ suite.define(() => {
           .frameLocator("iframe")
           .getByRole("heading", { name: "Reader layout checklist" })
           .waitFor();
+        for (const group of await page
+          .locator('.chat-activity-group__summary[aria-expanded="false"]')
+          .all()) {
+          await group.click();
+        }
+        await page.locator(".chat-tool-msg-summary").click();
         await page
           .getByRole("button", { name: "Open tool details in side panel", exact: true })
           .click();

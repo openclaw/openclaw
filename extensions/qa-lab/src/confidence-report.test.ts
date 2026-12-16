@@ -655,7 +655,7 @@ describe("qa confidence report", () => {
       ),
       [[full, empty], "replay turns=1, drifted transcripts=0", true],
     ] as const) {
-      await writeJson("jsonl/qa-jsonl-replay-summary.json", { transcripts });
+      await writeJson("jsonl/qa-jsonl-replay-summary.json", { status: "executed", transcripts });
 
       const report = await buildLaneReport(
         lane("jsonl-expanded", "jsonl/qa-jsonl-replay-summary.json", {
@@ -694,8 +694,27 @@ describe("qa confidence report", () => {
     }
   });
 
+  it("does not accept legacy synthetic JSONL replay as runtime evidence", async () => {
+    const artifact = "jsonl/qa-jsonl-replay-summary.json";
+    const cell = { status: "pass", toolCalls: [], finalText: "Replayed curated turn 1." };
+    await writeJson(artifact, {
+      transcripts: [
+        { userTurnCount: 1, drift: ["none"], cells: { openclaw: [cell], codex: [cell] } },
+      ],
+    });
+
+    const report = await buildLaneReport(
+      lane("jsonl-expanded", artifact, { kind: "jsonl-replay-summary" }),
+      { strictGlobalPass: true },
+    );
+
+    expect(report.pass).toBe(false);
+    expect(report.lanes[0]?.status).toBe("unknown");
+  });
+
   it("accepts a classified failing lane without treating it as unknown", async () => {
     await writeJson("jsonl/qa-jsonl-replay-summary.json", {
+      status: "executed",
       transcripts: [
         {
           transcriptPath: "curated.jsonl",

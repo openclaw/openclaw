@@ -6,6 +6,7 @@ import type { WebChannelStatus } from "./auto-reply/types.js";
 const runtimeMocks = vi.hoisted(() => ({
   monitorWebChannel: vi.fn<typeof import("./auto-reply/monitor.js").monitorWebChannel>(),
   readWebAuthSnapshot: vi.fn(),
+  recordQrLinkedOwner: vi.fn(async () => {}),
 }));
 
 vi.mock("./channel-runtime-loader.js", () => ({
@@ -54,11 +55,15 @@ describe("WhatsApp channel status", () => {
     runtimeMocks.monitorWebChannel.mockImplementation(async (...args) => {
       const emit = (next: Partial<WebChannelStatus>) =>
         args[6]?.statusSink?.({ running: true, connected: true, reconnectAttempts: 0, ...next });
-      emit({ healthState: "healthy" });
+      emit({ healthState: "healthy", lastDirectDispatchAt: 2_000 });
       expect(ctx.getStatus()).toMatchObject({
         self: { e164: "+15555550100" },
         authAgeMs: 10_000,
       });
+      // Setup in the Control UI waits on this account field.
+      expect(
+        await status.buildAccountSnapshot?.({ ...accountParams, runtime: ctx.getStatus() }),
+      ).toMatchObject({ lastDirectDispatchAt: 2_000 });
       for (const authAgeMs of [60_000, 1000, null]) {
         emit({ authAgeMs });
         expect(ctx.getStatus()).toMatchObject({ authAgeMs });
@@ -71,6 +76,11 @@ describe("WhatsApp channel status", () => {
     await whatsappPlugin.gateway?.startAccount?.(ctx);
     expect(runtimeMocks.monitorWebChannel).toHaveBeenCalledOnce();
     expect(runtimeMocks.readWebAuthSnapshot).toHaveBeenCalledOnce();
+    expect(runtimeMocks.recordQrLinkedOwner).toHaveBeenCalledExactlyOnceWith({
+      cfg: ctx.cfg,
+      accountId: "default",
+      e164: "+15555550100",
+    });
   });
 
   it.each([

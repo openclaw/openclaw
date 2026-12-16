@@ -25,6 +25,7 @@ export type WorkerRetirementReason =
 
 export type ResourceOwningPool = {
   startCloseResources(key?: string): RetainedOperation<void>;
+  getAdmissionSnapshot(): { tasks: number; inputBytes: number };
 };
 
 export type WorkerTaskObservation = { started(): void; completed(): void };
@@ -59,6 +60,8 @@ export type WorkerTaskHost = {
   requiresReady?: true;
   /** A logical endpoint can stay warm without keeping a dedicated isolate alive. */
   isSharedWorker?(worker: WorkerLifecycle): boolean;
+  /** A serviceable reader whose physical cancellation would stop its co-tenants. */
+  sharedReader?(worker: WorkerLifecycle): RetainedNativeWorker | undefined;
   createWorker(
     url: URL,
     options: Omit<WorkerOptions, "eval">,
@@ -93,7 +96,7 @@ export type WorkerTaskHost = {
   ): RetainedOperation<void> | undefined;
   computeCapacity: WorkerComputeCapacity;
   pools: {
-    register<T extends ResourceOwningPool>(pool: T): T;
+    register<T extends ResourceOwningPool>(pool: T, url: URL): T;
     close(
       pool: ResourceOwningPool,
       closures: readonly Promise<void>[],

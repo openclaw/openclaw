@@ -2,7 +2,6 @@ import type { RetiredAuthProfileCleanupPlan } from "../commands/doctor-auth-lega
 import type { probeGatewayMemoryStatus } from "../commands/doctor-gateway-health.js";
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
-import type { CronBindingRenameProofs } from "../commands/doctor/cron/inference-binding-rename.js";
 import type { DoctorConfigReferenceSource } from "../commands/doctor/shared/config-flow-steps.js";
 import type { ProviderRename } from "../commands/doctor/shared/provider-rename.js";
 import type { ConfigWritePostCommitError } from "../config/io.write-errors.js";
@@ -54,8 +53,6 @@ type DoctorConfigResult = {
   blockedCodexModelIdentities?: readonly string[];
   /** Ephemeral doctor-only auth rename plan; never part of persisted config. */
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
-  /** Cron bindings proven current for an account before Doctor renamed it. */
-  cronBindingRenameProofs?: CronBindingRenameProofs;
   /** Transient pre-retirement alias/default interpretation; current config owns auth and routes. */
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   /** Matched source providers whose references must move before config publication. */

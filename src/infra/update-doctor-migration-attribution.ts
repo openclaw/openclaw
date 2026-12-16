@@ -184,32 +184,39 @@ function* updateSqliteMigrationSteps<T>(
   if (db.isTransaction) {
     throw new Error("Update migration exclusion must precede the source transaction.");
   }
-  const legacyLedger =
+  const sharedLedger =
     context.backup &&
     typeof expected === "string" &&
     !options?.retainExclusive &&
-    capture.legacyLedger?.path === key &&
-    !options?.companions?.some(
-      ({ path }) => capture.expected(resolveUpdateSqlitePath(path)) !== undefined,
-    )
-      ? capture.legacyLedger
+    capture.sharedLedger?.path === key
+      ? capture.sharedLedger
       : undefined;
   // Standalone Doctor backs destructive migrations up inside their own source write transaction.
   // It must not borrow an updater preimage or certify a postimage while another handle is open.
-  const runWithDoctorBackup = () => {
-    const value = captures.run(
-      { ...context, capture: undefined, source: undefined, companions: undefined },
-      operation,
-    );
-    if (isPromiseLike(value) || db.isTransaction) {
-      throw new Error("Update migration must finish its native transaction synchronously.");
-    }
-    assertCurrent();
-    options?.close?.();
-    return value;
+  const runWithDoctorBackup = function* (): Generator<MigrationObservationStep, T, void> {
+    const migrate = () => {
+      const value = captures.run(
+        { ...context, capture: undefined, source: undefined, companions: undefined },
+        operation,
+      );
+      if (isPromiseLike(value) || db.isTransaction) {
+        throw new Error("Update migration must finish its native transaction synchronously.");
+      }
+      assertCurrent();
+      options?.close?.();
+      return value;
+    };
+    const [companion, ...remaining] = options?.companions ?? [];
+    return companion
+      ? yield* updateSqliteMigrationSteps(companion.database, companion.path, migrate, {
+          created: companion.created,
+          retainExclusive: true,
+          companions: remaining,
+        })
+      : migrate();
   };
-  if (legacyLedger?.readerPinned) {
-    return runWithDoctorBackup();
+  if (sharedLedger?.readerPinned) {
+    return yield* runWithDoctorBackup();
   }
   const mode = db.prepare("PRAGMA locking_mode").get()?.locking_mode; // sqlite-allow-raw -- Preserve connection-local policy.
   let outcome: { value: T } | { error: unknown };
@@ -296,7 +303,7 @@ function* updateSqliteMigrationSteps<T>(
           throw error;
         }
         if (
-          legacyLedger &&
+          sharedLedger &&
           mode === "normal" &&
           // sqlite-allow-raw -- Only WAL permits a writer alongside the installed driver's idle reader.
           db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal"
@@ -308,8 +315,8 @@ function* updateSqliteMigrationSteps<T>(
           capture.refuse(
             "Another connection still has the shared database open. Doctor will use its own migration backups; automatic database restoration is unavailable for this update.",
           );
-          legacyLedger.readerPinned = true;
-          return runWithDoctorBackup();
+          sharedLedger.readerPinned = true;
+          return yield* runWithDoctorBackup();
         }
         throw new Error(
           `Update migration could not take exclusive access to ${pathname}: another connection still has it open.`,

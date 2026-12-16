@@ -9,12 +9,13 @@ import {
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
+import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
-import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
@@ -31,7 +32,6 @@ import {
   createSteeringParams,
   createSteeringRecorder,
 } from "./run-attempt.steering.test-support.js";
-import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
 
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
   const { createSteeringRuntimeMock } = await import("./run-attempt.steering.test-helpers.js");
@@ -250,136 +250,6 @@ it.each(["host tool", "local projection"] as const)(
       await pending;
       harness.close();
       await run;
-    }
-  },
-);
-
-it.each([
-  { incognito: true, interruptFails: false, terminationFails: false },
-  { incognito: false, interruptFails: true, terminationFails: false },
-  { incognito: false, interruptFails: false, terminationFails: true },
-])(
-  "joins permission-change cleanup without cancelling the enclosing run (incognito: $incognito, interrupt failure: $interruptFails, terminal failure: $terminationFails)",
-  async ({ incognito, interruptFails, terminationFails }) => {
-    const terminalCleanup = createDeferred<void>();
-    let terminalRunning = true;
-    const { requests, waitForMethod } = createStartedThreadHarness(async (method) => {
-      if (method === "turn/interrupt" && interruptFails) {
-        throw new Error("native interrupt unavailable");
-      }
-      if (method === "thread/backgroundTerminals/list") {
-        return { data: terminalRunning ? [{ processId: "42" }] : [], nextCursor: null };
-      }
-      if (method === "thread/backgroundTerminals/terminate") {
-        await terminalCleanup.promise;
-        if (terminationFails) {
-          throw new Error("native terminal cleanup unavailable");
-        }
-        terminalRunning = false;
-        return { terminated: true };
-      }
-      return undefined;
-    });
-    const params = createSteeringParams();
-    if (incognito) {
-      params.sessionKey = `agent:main:dashboard:incognito-${params.sessionId}`;
-    }
-    await seedRunSessionOwnerForTest(params.sessionId, params.sessionKey!);
-    const onAttemptAbort = vi.fn();
-    params.onAttemptAbort = onAttemptAbort;
-    const onAgentEvent = vi.fn();
-    params.onAgentEvent = onAgentEvent;
-    const application = createDeferred<boolean>();
-    const permissionChange = {
-      owner: {},
-      baseExecOverrides: {},
-      notice: "Permission change. Continue with updated permissions.",
-      request: vi.fn(() => application.promise),
-      applied: vi.fn(() => true),
-      recordApplied: vi.fn(),
-    };
-    params.permissionChange = permissionChange;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const run = runCodexAppServerAttempt(params);
-    const outcome = run.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    const settled = vi.fn();
-    void outcome.then(settled);
-    await run.waitForTurnAccepted();
-    expect(requests.find((request) => request.method === "turn/start")?.params).toMatchObject({
-      additionalContext: {
-        openclaw_permission_change: { kind: "application", value: permissionChange.notice },
-      },
-    });
-    const handle = registeredRun(params.sessionId);
-    expect(handle).toBeDefined();
-    try {
-      expect(handle?.applyPermissionMode).toBeTypeOf("function");
-      const revokeApprovals = vi.fn();
-      const applied = handle!.applyPermissionMode!("full", revokeApprovals);
-      const acknowledged = vi.fn();
-      void applied.then(acknowledged);
-      expect(revokeApprovals).toHaveBeenCalledOnce();
-      if (!interruptFails) {
-        await waitForMethod("thread/backgroundTerminals/terminate");
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-        expect(settled).not.toHaveBeenCalled();
-        expect(requests.some((request) => request.method === "thread/unsubscribe")).toBe(false);
-        terminalCleanup.resolve();
-      }
-      const error = await outcome;
-      if (interruptFails) {
-        expect(error).toMatchObject({
-          message: "Permission change could not confirm the previous Codex turn stopped.",
-        });
-        expect(requests.some((request) => request.method.includes("backgroundTerminals"))).toBe(
-          false,
-        );
-      } else if (terminationFails) {
-        expect(error).toMatchObject({
-          message:
-            "Codex background-terminal cleanup failed; inspect the thread's running terminals before starting more work.",
-        });
-      } else {
-        expect(error).toBeUndefined();
-        expect(terminalRunning).toBe(false);
-        expect(requests).toContainEqual({
-          method: "thread/backgroundTerminals/terminate",
-          params: { threadId: "thread-1", processId: "42" },
-        });
-      }
-      expect(acknowledged).not.toHaveBeenCalled();
-      expect(onAttemptAbort).not.toHaveBeenCalled();
-      expect(
-        onAgentEvent.mock.calls.some(
-          ([event]) =>
-            event.stream === "lifecycle" &&
-            ["end", "error", "finishing"].includes(event.data.phase),
-        ),
-      ).toBe(false);
-      expect(permissionChange.request).toHaveBeenCalledWith("full");
-      expect(requests).toContainEqual({
-        method: "turn/interrupt",
-        params: { threadId: "thread-1", turnId: "turn-1" },
-      });
-      expect(await readCodexAppServerBinding(params.sessionFile)).toMatchObject({
-        threadId: "thread-1",
-      });
-      if (incognito) {
-        expect(requests.some((request) => request.method === "thread/unsubscribe")).toBe(false);
-      }
-      const shouldApply = !interruptFails && !terminationFails;
-      application.resolve(shouldApply);
-      await expect(applied).resolves.toBe(shouldApply);
-    } finally {
-      terminalCleanup.resolve();
-      handle?.abort();
-      application.resolve(false);
-      await outcome;
     }
   },
 );
@@ -770,3 +640,103 @@ it.each(["cancellation fails", "keep pending question"] as const)(
     }
   },
 );
+
+it("sends the context edited during the final steering authority wait", async () => {
+  const received = createDeferred<string>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        const { input } = params as { input: Array<{ text: string }> };
+        received.resolve(input[0]!.text);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const context = { text: "Thursday" };
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const delivery = registeredRun(params.sessionId)!.messageInjectionV2!.queueMessageAsync!(
+      "Which day?",
+      { debounceMs: 0, currentInboundContext: context, waitForTranscriptCommit: false },
+      { assertCurrent() {}, prepareCurrent: gate.wait, compatAssertCurrent() {} },
+      "source-bound",
+    );
+    await gate.entered;
+    context.text = "Friday";
+    gate.release();
+    await delivery;
+    const requests = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(requests[0])));
+    expect(await received.promise).toBe("Friday\n\nWhich day?");
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});
+
+it("fits whole local notes for surviving steers after a final authority refusal", async () => {
+  const received = createDeferred<Array<{ text: string }>>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        received.resolve((params as { input: Array<{ text: string }> }).input);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const note = "Local file: delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
+  };
+  const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
+  const first = "🦞".repeat(64) + "a".repeat(half - 64);
+  const second = "b".repeat(half - note.length - 2);
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = registeredRun(params.sessionId)!;
+    const options = { debounceMs: 10, waitForTranscriptCommit: false };
+    const refused = handle.messageInjectionV2!.queueMessageAsync!(
+      "withdrawn",
+      options,
+      {
+        assertCurrent() {},
+        async prepareCurrent() {
+          await gate.wait();
+          throw new Error("steer withdrawn");
+        },
+        compatAssertCurrent() {},
+      },
+      "source-bound",
+    );
+    const rejection = expect(refused).rejects.toThrow("steer withdrawn");
+    const delivered = Promise.all([
+      handle.queueMessage(first, options),
+      handle.queueMessage(second, options),
+    ]);
+    await gate.entered;
+    gate.release();
+    await Promise.all([rejection, delivered]);
+    const [frame] = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(frame)));
+    const input = await received.promise;
+    expect(input.map(({ text }, i) => text.startsWith([first, second][i]!))).toEqual([true, true]);
+    expect(input.map(({ text }, index) => text.slice([first, second][index]!.length))).toEqual([
+      `\n\n${note}`,
+      "",
+    ]);
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});

@@ -391,11 +391,12 @@ function createMessageImagePresentation(props: MessageImageProps) {
     source = image.url,
     retry = false,
   ) {
+    const variant = managedImageInlineVariant(image);
     const resource = resolveManagedImageResource(
       source,
       subscriptionOptions,
       image.artifactId,
-      managedImageInlineVariant(image),
+      variant,
       retry,
       previewWidth,
     );
@@ -404,10 +405,9 @@ function createMessageImagePresentation(props: MessageImageProps) {
     if (!subscriptionOptions?.onMediaChange && resource.pending) {
       observeStandalonePreview(resource.pending);
     }
-    return {
-      previewUrl: resource.value || undefined,
-      reason: resource.value === null ? t("chat.imageLightbox.loadFailed") : undefined,
-    };
+    return resource.value === null
+      ? { reason: t("chat.imageLightbox.loadFailed"), previewUnavailable: variant === "thumbnail" }
+      : { previewUrl: resource.value };
   }
 
   function observeStandalonePreview(pending: Promise<unknown>) {

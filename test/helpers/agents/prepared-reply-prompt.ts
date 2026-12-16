@@ -4,6 +4,7 @@ import { parseInlineSessionDirectives } from "../../../src/auto-reply/reply/dire
 import { prepareReplyRunContext } from "../../../src/auto-reply/reply/get-reply-run-context.js";
 import { finalizeInboundContextForSdk } from "../../../src/auto-reply/reply/inbound-context.js";
 import { prepareReplyConversation } from "../../../src/auto-reply/reply/prompt-session-context.js";
+import { resolveRuntimePolicySessionKey } from "../../../src/auto-reply/reply/runtime-policy-session-key.js";
 import { createTypingController } from "../../../src/auto-reply/reply/typing.js";
 import type { TemplateContext } from "../../../src/auto-reply/templating.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
@@ -29,6 +30,11 @@ export async function preparePromptSnapshotReply(params: {
     agentDir: path.join(params.workspaceDir, "../agent"),
     agentCfg: {},
     sessionCfg: {},
+    runtimePolicySessionKey: resolveRuntimePolicySessionKey({
+      agentId: "main",
+      cfg,
+      ctx: sessionCtx,
+    }),
     commandAuthorized: true,
     command: buildCommandContext(
       {

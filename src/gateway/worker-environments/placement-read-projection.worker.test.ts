@@ -112,7 +112,7 @@ describe("worker placement authority retained boundaries", () => {
     const coordinator = createNodeWorkspaceRetainCoordinator({
       gatewayNamespace: "gateway-retention",
       placements,
-      environments: { list: () => [] },
+      environments: { listForNode: () => [] },
       warn,
       bundleRetention: {
         currentBuild: async () => {
@@ -443,7 +443,7 @@ describe("worker placement authority retained boundaries", () => {
     const coordinator = createNodeWorkspaceRetainCoordinator({
       gatewayNamespace: "gateway-retention",
       placements: store,
-      environments: { list: () => [nodeEnvironment] },
+      environments: { listForNode: () => [nodeEnvironment] },
       warn,
     });
     coordinator.bindTransport(

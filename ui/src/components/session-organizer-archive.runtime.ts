@@ -448,7 +448,7 @@ export async function archiveSessionsWithUndo(
     return;
   }
   if (await confirmRunningSessionsArchive(rows, scope)) {
-    archiveConfirmedSessionsWithUndo(host, rows, scope);
+    return archiveConfirmedSessionsWithUndo(host, rows, scope);
   }
 }
 

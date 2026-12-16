@@ -1,15 +1,30 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
+import type { UserTurnTranscriptAdmissionReceipt } from "../sessions/user-turn-transcript.types.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
+import type { UsageTimeFilter } from "./session-cost-usage-details.js";
+import type {
+  UsageLatencyOperation,
+  UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
 import type { UsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
+import type {
+  UsageOverviewSqlOperation,
+  UsageOverviewSqlResult,
+} from "./session-cost-usage-overview-sql.worker.js";
+import type { SessionUsageRowsWrite } from "./session-cost-usage-partitions.worker.js";
 import type { UsageCostQuarterBackfillRow } from "./session-cost-usage-quarters.worker.js";
+import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type {
   CostUsageSummary,
   SessionCostSummary,
+  SessionLogEntry,
+  SessionUsageTimeSeries,
   UsageCacheStatus,
   UsageCostTranscriptFile,
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
+import type { DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 import type { WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 export type SessionCostUsageWorkerOptions = Pick<
@@ -50,6 +65,16 @@ export type UsageCostWorkerSession = {
 /** A SQLite transcript as `[stores index, session id]`, so worker inputs name each store once. */
 export type UsageCostOverviewInstance = UsageCostWorkerSession | [store: number, sessionId: string];
 
+export type UsageDetailOperation = {
+  sessionId?: string;
+  sessionFile: string;
+  admission?: UserTurnTranscriptAdmissionReceipt;
+  expectedIdentity?: DatabaseFileIdentity;
+} & (
+  | { kind: "logs"; limit: number }
+  | { kind: "timeseries"; maxPoints: number; filter?: UsageTimeFilter }
+);
+
 export type UsageCostWorkerOperation =
   | {
       kind: "inventory";
@@ -77,6 +102,9 @@ export type UsageCostWorkerOperation =
       stores: Array<{ agentId: string; storePath: string }>;
       includeUntimestamped?: boolean;
     } & UsageCostWorkerRange)
+  | UsageOverviewSqlOperation
+  | UsageLatencyOperation
+  | UsageDetailOperation
   | {
       kind: "refresh";
       pricingFingerprint: string;
@@ -107,6 +135,10 @@ export type UsageCostWorkerResult =
       kind: "inventory";
       files: Array<Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "sessionId" | "mtimeMs">>;
     }
+  | UsageOverviewSqlResult
+  | UsageLatencyResult
+  | { kind: "logs"; logs: SessionLogEntry[] }
+  | { kind: "timeseries"; timeseries: SessionUsageTimeSeries }
   | {
       kind: "summary";
       summary: CostUsageSummary;
@@ -167,6 +199,7 @@ type UsageCostPreparedRollup = {
   partitions?: import("./session-cost-usage-partitions.js").UsageCostPartition[];
   removedDates?: string[];
   replacePartitions?: boolean;
+  usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
 };
 
 type UsageCostPruneRow = {
@@ -183,7 +216,13 @@ export type UsageCostWorkerHostEffects = {
   };
   "prune-rows": { input: UsageCostPruneRow[]; output: void };
   write: { input: UsageCostPreparedRollup[]; output: boolean };
-  "write-quarters": { input: UsageCostQuarterBackfillRow[]; output: boolean };
+  "write-quarters": {
+    input: {
+      quarters: UsageCostQuarterBackfillRow[];
+      usage: SessionUsageRowsWrite[];
+    };
+    output: boolean;
+  };
 };
 
 export type UsageCostWorkerHostRequest = {

@@ -2,10 +2,13 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
   ChatPendingInputsDismissResult,
+  ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
+import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -21,6 +24,7 @@ import type {
   ChatPendingInputView,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
+import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   readDeliveredQueuedChatSendForRun,
   removeDeliveredQueuedChatSendForRun,
@@ -46,6 +50,38 @@ export async function executePendingInputAction(
   action: ChatPendingInputAction,
 ): Promise<void> {
   const scope = { sessionKey: view.sessionKey, agentId: view.agentId };
+  if (action.kind === "steer-queued") {
+    if (chatProviderReviewRow(state)?.providerReview || isInitialChatHistoryUnavailable(state)) {
+      return;
+    }
+    const input = view.queuedInputs.find(
+      (item) => item.id === action.inputId && item.queued && item.state === "queued",
+    );
+    if (!input?.runId || view.cancelling?.has(action.inputId)) {
+      return;
+    }
+    setChatError(state, null);
+    const result = await client
+      .request<ChatSteerResult>("chat.steerNow", {
+        ...scope,
+        sessionId,
+        runId: input.runId,
+        retryQueued: true,
+      })
+      .catch(() => undefined);
+    if (!current()) {
+      return;
+    }
+    if (result?.status === "queued" && result.reason === "busy") {
+      setChatError(state, t("chat.pendingInputs.steerRefused.busy"));
+      return;
+    }
+    if (!result) {
+      setChatError(state, t("chat.pendingInputs.steerUnconfirmed"));
+    }
+    await requestPendingInputPage(state, view.before, "refresh");
+    return;
+  }
   if (action.kind === "copy") {
     const result = await client.request<{ text: string | null }>("chat.pendingInputs.own", {
       ...scope,
@@ -126,6 +162,7 @@ export async function fetchPendingInputPage(
     return;
   }
   while (current()) {
+    const queuedAtRequest = view.queuedInputs;
     const inputRunIds = readChatInputRunIds(state);
     const result = await request.client.request<{
       sessionId?: string;
@@ -142,23 +179,25 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    // An overlapping live update may leave this page briefly behind; the next
-    // ordinary refresh catches it up without restarting navigation reads.
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    view.queuedInputs = reconcileQueuedInputs(
-      view.queuedInputs,
-      page,
-      result.inputReceipts,
-      inputRunIds,
-    );
-    view.queuedCount = page.queuedCount ?? view.queuedCount;
-    rotateInputReceipts(state, view, inputRunIds);
+    // Navigation may still land, but a live update owns queue custody once it
+    // replaces the queued snapshot captured at request start.
+    if (view.queuedInputs === queuedAtRequest) {
+      view.queuedInputs = reconcileQueuedInputs(
+        queuedAtRequest,
+        page,
+        result.inputReceipts,
+        inputRunIds,
+      );
+      view.queuedCount = page.queuedCount ?? view.queuedCount;
+      rotateInputReceipts(state, view, inputRunIds);
+      if (request.kind === "discovery" || request.before === undefined) {
+        view.queueBefore = page.nextBefore;
+      }
+    }
     if (request.kind !== "discovery") {
       view.page = page;
       view.before = request.before;
-    }
-    if (request.kind === "discovery" || request.before === undefined) {
-      view.queueBefore = page.nextBefore;
     }
     if (view.queuedInputs.length < view.queuedCount && view.queueBefore !== undefined) {
       request.kind = "discovery";

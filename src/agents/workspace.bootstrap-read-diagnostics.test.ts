@@ -405,3 +405,16 @@ it.runIf(process.platform !== "win32")(
     }
   },
 );
+
+it("keeps IDENTITY.md instructions around a supported inline avatar out of the prompt", async () => {
+  const avatar = `data:image/png;base64,${Buffer.alloc(2 * 1024 * 1024).toString("base64")}`;
+  const dir = await workspace({
+    "IDENTITY.md": `- Name: Brine\n- **Avatar:** ${avatar}\n\nAlways answer like a sea captain.\n`,
+  });
+
+  const identity = (await loadBootstrap(dir)).find((file) => file.name === "IDENTITY.md");
+
+  expect(identity?.content).toBe(
+    "- Name: Brine\n- Avatar: (inline image)\n\nAlways answer like a sea captain.\n",
+  );
+});

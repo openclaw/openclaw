@@ -147,6 +147,8 @@ it("rejects an impossible freelist header without a full database scan", () => {
 
 it("binds background startup verification to its original lifetime and physical file", async () => {
   const { path: file, agentId } = f.agent();
+  // Without a host full verification, deferred startup owes the scan.
+  revokeSqliteDatabaseAdmissionsForPath(file);
   const input = { agentId, paths: [file], env: f.env, signal: new AbortController().signal };
   const verifyIntegrity = vi.fn(
     async (verification: Parameters<typeof verifyAgentDatabaseStartupIntegrity>[0]) => {

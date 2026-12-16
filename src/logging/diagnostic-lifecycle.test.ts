@@ -128,12 +128,12 @@ it("bounds captured content and preserves ingesting-agent attribution on dispatc
 it("preserves independent poll-backoff policy when diagnostic observation stops", () => {
   const session = { sessionKey: "diagnostic-tool-history" };
   const state = getDiagnosticSessionState(session);
-  expect(recordCommandPoll(state, "fixture-command", false)).toBe(5_000);
-  expect(recordCommandPoll(state, "fixture-command", false)).toBe(10_000);
+  expect(recordCommandPoll(state, "fixture-command", false).retryInMs).toBe(5_000);
+  expect(recordCommandPoll(state, "fixture-command", false).retryInMs).toBe(10_000);
   setDiagnosticsEnabledForProcess(false);
   stopGatewayDiagnosticHeartbeat();
   const current = getDiagnosticSessionState(session);
-  expect(recordCommandPoll(current, "fixture-command", false)).toBe(30_000);
+  expect(recordCommandPoll(current, "fixture-command", false).retryInMs).toBe(30_000);
 });
 
 it.each(["stop", "abort"] as const)(

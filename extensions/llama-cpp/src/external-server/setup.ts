@@ -56,8 +56,13 @@ function describeDiscoveryFailure(
       ? ""
       : " Open the Llama app (https://llama.app/), then retry.";
   switch (result.kind) {
-    case "unreachable":
-      return `${label} could not be reached at ${result.endpoint.origin}.${nextStep}`;
+    case "unreachable": {
+      const hint =
+        server.id === LLAMA_CPP_SERVER.id
+          ? " Start llama-server or check the URL, then retry setup."
+          : nextStep;
+      return `${label} could not be reached at ${result.endpoint.origin}.${hint}`;
+    }
     case "http-error":
       return `${label} returned HTTP ${result.status} for ${result.path} at ${result.endpoint.origin}.${nextStep}`;
     case "invalid-response":

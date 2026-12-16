@@ -57,7 +57,7 @@ export function defineSessionPlacementModuleBoundaryTests(
   };
   const popoverOpen = (locator: Locator) =>
     expect.poll(() => locator.evaluate((element) => element.matches(":popover-open")));
-  it("dispatches a cloud target before sending its first turn and shows placement", async () => {
+  it("queues the first cloud turn during dispatch and shows placement", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
       serviceWorkers: "block",
@@ -427,9 +427,10 @@ export function defineSessionPlacementModuleBoundaryTests(
         ["syncing", 3, "Preparing workspace"],
         ["starting", 4, "Starting"],
       ] as const;
+      const send = await gateway.waitForRequest("chat.send");
       for (const [state, generation, label] of transitions) {
         await publishPlacement(state, generation, label);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       }
       await gateway.resolveDeferred("sessions.describe", undefined, {
         match: { key: sessionKey },
@@ -462,7 +463,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       });
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
-      const send = await gateway.waitForRequest("chat.send");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       expect(send.params).toMatchObject({
         sessionKey,
         sessionId: "session-cloud-e2e",

@@ -389,7 +389,7 @@ export function splitMediaOutput(
   const extractMediaDirectives = options.extractMediaDirectives !== false;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
   const mayContainInlineMedia =
-    extractInlineMedia && (trimmedRaw.includes("![") || /file:/i.test(trimmedRaw));
+    extractInlineMedia && (trimmedRaw.includes("![") || /file:|sandbox:\//i.test(trimmedRaw));
   const mayContainAudioTag = trimmedRaw.includes("[[");
   if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
     return { text: trimmedRaw };
@@ -433,7 +433,7 @@ export function splitMediaOutput(
     lines.some(
       (line) =>
         line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        (line.includes("![") || /file:/i.test(line)),
+        (line.includes("![") || /file:|sandbox:\//i.test(line)),
     )
       ? inlineExtraction.scan(trimmedRaw)
       : [];

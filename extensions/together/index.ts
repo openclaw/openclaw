@@ -27,7 +27,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 const PROVIDER_ID = "together";
 
 const DEFAULT_TOGETHER_VIDEO_MODEL = "Wan-AI/wan2.7-t2v";
-const TOGETHER_IMAGE_TO_VIDEO_MODELS = new Set(["Wan-AI/wan2.7-i2v"]);
+const TOGETHER_WAN_MODELS = new Set([DEFAULT_TOGETHER_VIDEO_MODEL, "Wan-AI/wan2.7-i2v"]);
 const TOGETHER_VIDEO_BASE_URL = "https://api.together.xyz/v2";
 const DEFAULT_TIMEOUT_MS = 120_000;
 // Live Wan 2.7 generations have taken about 10 minutes to complete.
@@ -179,8 +179,7 @@ export default defineSingleProviderPluginEntry({
           label: "Together video generation",
         });
         const model = normalizeOptionalString(req.model) ?? DEFAULT_TOGETHER_VIDEO_MODEL;
-        const isWanModel =
-          model === DEFAULT_TOGETHER_VIDEO_MODEL || TOGETHER_IMAGE_TO_VIDEO_MODELS.has(model);
+        const isWanModel = TOGETHER_WAN_MODELS.has(model);
         const body: Record<string, unknown> = {
           model,
           prompt: req.prompt,
@@ -212,11 +211,6 @@ export default defineSingleProviderPluginEntry({
           }
         }
         if (req.inputImages?.[0]) {
-          if (!TOGETHER_IMAGE_TO_VIDEO_MODELS.has(model)) {
-            throw new Error(
-              `Together video model ${model} does not support image reference inputs. Use Wan-AI/wan2.7-i2v or omit input images.`,
-            );
-          }
           const value = resolveImageSourceUrl(
             req.inputImages[0],
             "Together reference image is missing image data.",

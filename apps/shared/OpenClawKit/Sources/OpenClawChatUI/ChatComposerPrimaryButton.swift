@@ -143,6 +143,13 @@ extension OpenClawChatComposer {
             != "interrupt"
     }
 
+    /// Send tapped during dictation: the final words are in the field now, so send as the primary button does.
+    func sendDraftAfterDictation() {
+        self.markAwaitingReplyIfNeeded()
+        ChatSendEntrance.composerWillSend()
+        self.sendDraftIfEnabled()
+    }
+
     /// Marks a send that will ask for a reply, so the button turns into Stop at the tap instead of
     /// passing through Talk or a second Send while the message is saved and delivered.
     private func markAwaitingReplyIfNeeded() {

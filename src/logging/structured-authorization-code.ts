@@ -1,6 +1,6 @@
 import { isKnownTransportErrorCode } from "../shared/assistant-error-format.js";
 
-/** `objectPath` is false once an array is on the path: only object cause chains keep transport codes. */
+/** `objectPath` is false once an array is on the path: only object cause chains keep known codes. */
 export function shouldRedactStructuredAuthorizationCode(
   normalizedKey: string,
   path: readonly string[],
@@ -27,6 +27,7 @@ export function shouldRedactStructuredAuthorizationCode(
     transportCode !== undefined &&
     normalizedPath.length > 1 &&
     normalizedPath.slice(0, -1).every((part) => part === "cause") &&
-    isKnownTransportErrorCode(transportCode)
+    (isKnownTransportErrorCode(transportCode) ||
+      transportCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE")
   );
 }

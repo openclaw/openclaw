@@ -184,7 +184,7 @@ describe("WhatsApp group admission", () => {
         expect(fixture.groupHistories.get(historyKey)).toEqual([
           {
             sender: "Alice (+15550000002)",
-            body: `[Audio transcript (machine-generated, untrusted)]: ${JSON.stringify(transcript)}`,
+            body: `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(transcript)}`,
             timestamp: 1700000000,
             id: "msg-1",
             senderJid: undefined,

@@ -6,6 +6,8 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
+import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
@@ -28,7 +30,7 @@ import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js"
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { buildReplyUsageState, recordReplyUsageState } from "./reply-usage-state.js";
 import { incrementCompactionCount } from "./session-updates.js";
 import { prepareSessionUsageUpdate } from "./session-usage.js";
@@ -204,13 +206,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     winnerProvider,
     winnerModel,
     reasoningEffort: followupRun.run.thinkLevel,
-    fastMode: resolveFastModeState({
-      cfg,
-      provider: providerUsed ?? "",
-      model: modelUsed ?? "",
-      agentId: followupRun.run.agentId,
-      sessionEntry: activeSessionEntry,
-    }).enabled,
+    fastMode:
+      runResult.meta.agentMeta?.requestedFastMode !== undefined
+        ? runResult.meta.agentMeta.requestedFastMode !== false
+        : resolveFastModeState({
+            cfg,
+            provider: providerUsed ?? "",
+            model: modelUsed ?? "",
+            agentId: followupRun.run.agentId,
+            sessionEntry: activeSessionEntry,
+            sessionModel: resolveSessionSpeedModelRef(
+              cfg,
+              activeSessionEntry,
+              followupRun.run.agentId,
+            ),
+          }).enabled,
     fallbackUsed: runResult.meta?.executionTrace?.fallbackUsed === true,
     agentId: followupRun.run.agentId,
     sessionId: followupRun.run.sessionId,
@@ -338,6 +348,9 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
               runId,
               fromModel,
               toModel,
+              ...(agentMeta.requestedFastMode !== undefined
+                ? { requestedFastMode: agentMeta.requestedFastMode }
+                : {}),
             },
           });
           recorded = result.ok;
@@ -413,6 +426,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     estimatedCostUsd: turnUsd,
     usage,
     lastCallUsage,
+    promptCacheExpiresAt: runResult.meta?.agentMeta?.promptCacheExpiresAt,
     currentContextSnapshot,
     promptTokens,
     preserveRuntimeModel:
@@ -434,6 +448,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
   if (completion) {
+    if (
+      !usageParams.preserveRuntimeModel &&
+      !preserveUserFacingSessionState &&
+      followupRun.run.scheduledAutomation?.job.cyberAccessProgram === undefined
+    ) {
+      const repair = prepareSessionAccessProgramRepair({
+        config: cfg,
+        agentId: followupRun.run.agentId,
+        entry: context.activeSessionEntry,
+        meta: runResult.meta?.agentMeta,
+      });
+      if (repair) {
+        completion.patch(repair);
+      }
+    }
     completion.patch((entry) => {
       try {
         const prepared = prepareSessionUsageUpdate(usageParams);

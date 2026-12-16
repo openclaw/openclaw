@@ -47,5 +47,6 @@ export type NewSessionComposerOptions = {
   onOpenImage?: (item: ImageLightboxItem) => void;
   onOpenSidebar?: (content: SidebarContent) => void;
   onSubmit: () => void;
+  onStartTalk?: () => void;
   onBackgroundSubmit?: () => void;
 };

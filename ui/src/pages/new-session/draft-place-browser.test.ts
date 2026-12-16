@@ -24,6 +24,7 @@ const project = (id: string, displayName = id, repoRoot = `/${id}`) => ({
   id,
   displayName,
   repoRoot,
+  source: "registered",
 });
 const nextTask = () =>
   new Promise<void>((resolve) => {
@@ -439,7 +440,7 @@ describe("DraftPlaceBrowser", () => {
       const request = vi.fn(async () => ({ projects: [selected] }));
       const fixture = createBrowser(request);
       await fixture.browser.refreshProjects();
-      fixture.browser.selectProject({ kind: "local", id: selected.id });
+      fixture.browser.selectProject({ kind: "local", project: selected });
 
       if (unavailable === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -535,7 +536,7 @@ describe("DraftGatewayState", () => {
     await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Gateway A"));
     await waitForFast(() => expect(fixture.browser.projects).toHaveLength(1));
     await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
-    fixture.browser.selectProject({ kind: "local", id: "project" });
+    fixture.browser.selectProject({ kind: "local", project: fixture.browser.projects[0]! });
 
     fixture.client.recoveryScope = "principal-a";
     fixture.client.recoveryScopeReady = true;

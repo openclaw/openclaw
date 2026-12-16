@@ -11,6 +11,17 @@ const port = Number(process.env.OPENCLAW_IOS_ATTENTION_FIXTURE_PORT ?? 19877);
 const mainKey = "agent:main:main";
 const parentKey = "agent:main:attention-parent";
 const reviewKey = "agent:main:attention-review";
+const histories = {
+  [mainKey]: { sessionId: "synthetic-main-session", text: "Your research workspace is ready." },
+  [parentKey]: {
+    sessionId: "synthetic-attention-parent",
+    text: "The website refresh is ready for review.",
+  },
+  "agent:main:snooze-active": {
+    sessionId: "synthetic-snooze-active",
+    text: "Your planning notes are ready.",
+  },
+};
 const requests = [];
 let questions = [];
 let approvals = [];
@@ -192,7 +203,10 @@ function addParentQuestion() {
         questionId: "page",
         header: "Website",
         question: "Which page should we refresh first?",
-        options: [{ label: "Home page" }, { label: "About page" }],
+        options: [
+          { label: "Home page", description: "The first page visitors see" },
+          { label: "About page" },
+        ],
       },
     ],
     agentId: "main",
@@ -460,6 +474,7 @@ wss.on("connection", (ws) => {
             },
             {
               key: parentKey,
+              sessionId: histories[parentKey].sessionId,
               displayName: "Website refresh",
               label: "Website refresh",
               category: "Research",
@@ -480,30 +495,24 @@ wss.on("connection", (ws) => {
           ],
         });
         break;
-      case "chat.history":
+      case "chat.history": {
+        const sessionKey = params.sessionKey ?? mainKey;
+        const history = Object.hasOwn(histories, sessionKey)
+          ? histories[sessionKey]
+          : histories[mainKey];
         reply({
-          sessionKey: params.sessionKey ?? mainKey,
-          sessionId:
-            params.sessionKey === "agent:main:snooze-active"
-              ? "synthetic-snooze-active"
-              : "synthetic-main-session",
+          sessionKey,
+          sessionId: history.sessionId,
           messages: [
             {
               role: "assistant",
-              content: [
-                {
-                  type: "text",
-                  text:
-                    params.sessionKey === "agent:main:snooze-active"
-                      ? "Your planning notes are ready."
-                      : "Your research workspace is ready.",
-                },
-              ],
+              content: [{ type: "text", text: history.text }],
               timestamp: created,
             },
           ],
         });
         break;
+      }
       case "question.list":
         reply({ questions: questions.filter((entry) => entry.status === "pending") });
         break;
@@ -521,12 +530,11 @@ wss.on("connection", (ws) => {
           question.answers = params.answers;
         }
         const result = {
-          id: question.id,
           status: question.status,
           ...(question.answers ? { answers: question.answers } : {}),
         };
         reply(result);
-        broadcast("question.resolved", result);
+        broadcast("question.resolved", { id: question.id, ...result });
         break;
       }
       case "approval.get":

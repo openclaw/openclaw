@@ -116,7 +116,7 @@ export function resolveGatewayWebSocketTransport(
       `SECURITY ERROR: Cannot connect to "${displayHost}" over plaintext ws://. ` +
         "Both credentials and chat data would be exposed to network interception. " +
         "Use wss:// for remote URLs. Safe defaults: keep gateway.bind=loopback and connect via SSH tunnel " +
-        "(ssh -N -L 18789:127.0.0.1:18789 user@gateway-host), or use Tailscale Serve/Funnel. " +
+        "(ssh -N -L 18789:127.0.0.1:18789 user@gateway-host), or use Tailscale Serve. " +
         (allowPrivateWs
           ? ""
           : "Break-glass (trusted private networks only): set OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1. ") +

@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import * as lookup from "../../gateway/session-utils-store-lookup.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import * as queues from "../../shared/store-writer-queue.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
@@ -391,6 +393,100 @@ it.each([false, true])("keeps an alias behind its physical FIFO (inspection=%s)"
     }
   }),
 );
+
+it("waits out a saturated store lane instead of failing a chat session read", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const key = "agent:main:capacity-wait";
+    replaceSessionEntrySync(
+      { agentId: "main", env, sessionKey: key },
+      { sessionId: "capacity-wait", updatedAt: 1 },
+    );
+    const cfg = {
+      agents: { entries: { main: {} } },
+      session: { store: database.path },
+    } as OpenClawConfig;
+    const lane = preparation.sessionStoreLane;
+    const realRun = lane.pool.run.bind(lane.pool);
+    const capacity = createDeferredCore();
+    const refused = createDeferredCore();
+    let calls = 0;
+    const run = vi.spyOn(lane.pool, "run").mockImplementation(async (prepare, options) => {
+      if (calls++ === 0) {
+        refused.resolve();
+        throw new WorkerTaskError(
+          "worker task capacity reached [task=sessionTranscript.session-target-prepare pool pending tasks: pendingTasks=128 maxPendingTasks=128 inputBytes=1]",
+          "overloaded",
+          { capacityAvailable: capacity.promise },
+        );
+      }
+      return realRun(prepare, options);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const read = lookup.withGatewaySessionStoreTarget(
+        { cfg, key, agentId: "main", env, projection: "full" },
+        (target) => target.store[key]?.sessionId,
+      );
+      const outcome = Promise.allSettled([read]);
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+      await refused.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settled).toBe(false);
+      expect(run).toHaveBeenCalledTimes(1);
+      capacity.resolve();
+      await expect(read).resolves.toBe("capacity-wait");
+      expect(calls).toBeGreaterThan(1);
+      await outcome;
+    } finally {
+      capacity.resolve();
+      refused.resolve();
+      vi.useRealTimers();
+      run.mockRestore();
+    }
+  }));
+
+it("bounds the capacity wait and keeps the pool's retry hint", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const capacity = createDeferredCore();
+    const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+      capacityAvailable: capacity.promise,
+    });
+    const run = vi.fn().mockRejectedValue(overloaded);
+    const pending = preparation.runSessionReadWithCapacityWait(run, 25);
+    const outcome = Promise.allSettled([pending]);
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(24);
+    expect(settled).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).rejects.toBe(overloaded);
+    expect(run).toHaveBeenCalledTimes(1);
+    await outcome;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops waiting for capacity when the caller aborts", async () => {
+  const capacity = createDeferredCore();
+  const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+    capacityAvailable: capacity.promise,
+  });
+  const controller = new AbortController();
+  const run = vi.fn().mockRejectedValue(overloaded);
+  const pending = preparation.runSessionReadWithCapacityWait(run, 5_000, controller.signal);
+  controller.abort(new Error("session read cancelled"));
+  await expect(pending).rejects.toThrow("session read cancelled");
+  expect(run).toHaveBeenCalledOnce();
+});
 
 it.each([
   [true, false],

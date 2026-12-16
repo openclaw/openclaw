@@ -17,7 +17,7 @@ export function createMockPluginRegistry(
     timeoutMs?: number;
     failurePolicy?: HookFailurePolicy;
     eligibleTriggers?: readonly PluginHookAgentTrigger[];
-    requiresToolAuthority?: true;
+    requiresToolAuthority?: PluginHookRegistration["requiresToolAuthority"];
     conversationAccessAllowed?: true;
   }>,
 ): PluginRegistry {
@@ -46,7 +46,7 @@ export function createMockPluginRegistry(
       ...(h.timeoutMs !== undefined ? { timeoutMs: h.timeoutMs } : {}),
       ...(h.failurePolicy !== undefined ? { failurePolicy: h.failurePolicy } : {}),
       ...(h.eligibleTriggers !== undefined ? { eligibleTriggers: h.eligibleTriggers } : {}),
-      ...(h.requiresToolAuthority ? { requiresToolAuthority: true } : {}),
+      ...(h.requiresToolAuthority ? { requiresToolAuthority: h.requiresToolAuthority } : {}),
       ...(h.conversationAccessAllowed ? { conversationAccessAllowed: true } : {}),
       source: "test",
     })) as PluginRegistry["typedHooks"],
@@ -63,7 +63,7 @@ export function addTestHook(params: {
   timeoutMs?: number;
   failurePolicy?: HookFailurePolicy;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
-  requiresToolAuthority?: true;
+  requiresToolAuthority?: PluginHookRegistration["requiresToolAuthority"];
   conversationAccessAllowed?: true;
 }) {
   params.registry.typedHooks.push({
@@ -76,7 +76,9 @@ export function addTestHook(params: {
     ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
     ...(params.failurePolicy !== undefined ? { failurePolicy: params.failurePolicy } : {}),
     ...(params.eligibleTriggers !== undefined ? { eligibleTriggers: params.eligibleTriggers } : {}),
-    ...(params.requiresToolAuthority ? { requiresToolAuthority: true } : {}),
+    ...(params.requiresToolAuthority
+      ? { requiresToolAuthority: params.requiresToolAuthority }
+      : {}),
     ...(params.conversationAccessAllowed ? { conversationAccessAllowed: true } : {}),
     source: "test",
   } as PluginHookRegistration);

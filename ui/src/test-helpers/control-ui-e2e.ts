@@ -1718,6 +1718,25 @@ function installControlUiMockGateway(
             : {}),
         };
       }
+      case "sessions.abort": {
+        const key =
+          isRecord(params) && typeof params.key === "string" ? params.key : scenario.sessionKey;
+        const row = sessions.read(key);
+        const abortedRunId =
+          isRecord(params) && typeof params.runId === "string"
+            ? params.runId
+            : Array.isArray(row.activeRunIds)
+              ? (row.activeRunIds[0] ?? null)
+              : null;
+        return {
+          ok: true,
+          status:
+            abortedRunId || row.hasActiveRun || row.hasActiveSubagentRun
+              ? "aborted"
+              : "no-active-run",
+          abortedRunId,
+        };
+      }
       case "chat.abort":
         return { aborted: true };
       case "skills.workshop.list":
@@ -2171,16 +2190,22 @@ function installControlUiMockGateway(
             this.deliver({ event: "tick", payload: {}, seq: ++seq, type: "event" });
           }, 30_000);
         }
+        if (mockError || !isRecord(frame.params) || !isRecord(payload)) {
+          return;
+        }
+        const sessionAbort = method === "sessions.abort" && payload.status === "aborted";
+        const sessionKey = sessionAbort ? frame.params.key : frame.params.sessionKey;
         if (
-          !mockError &&
-          method === "chat.abort" &&
-          isRecord(frame.params) &&
-          typeof frame.params.sessionKey === "string" &&
-          isRecord(payload) &&
-          payload.aborted === true
+          typeof sessionKey === "string" &&
+          (sessionAbort || (method === "chat.abort" && payload.aborted === true))
         ) {
-          const sessionKey = frame.params.sessionKey;
-          const runIds = Array.isArray(payload.runIds) ? payload.runIds : [];
+          const runIds = sessionAbort
+            ? payload.abortedRunId
+              ? [payload.abortedRunId]
+              : []
+            : Array.isArray(payload.runIds)
+              ? payload.runIds
+              : [];
           for (const runId of runIds) {
             emitGatewayEvent(this, "chat", { runId, sessionKey, state: "aborted" });
           }

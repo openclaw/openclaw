@@ -20,6 +20,6 @@ export function resolveCompactionRecoveryLifecycleError(
   return (
     result.meta.finalAssistantVisibleText?.trim() ||
     result.meta.error.message.trim() ||
-    "Auto-compaction failed. Try again or run /compact."
+    "Auto-compaction failed, so this conversation no longer fits. Use /reset (or /new) to start a fresh session."
   );
 }

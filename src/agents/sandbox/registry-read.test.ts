@@ -633,6 +633,13 @@ it.each(["cached", "fresh"])(
 
 it("lists persisted sandbox runtime state through the actual CLI without parent SQLite", async () => {
   await seed();
+  const retained = containerEntry({
+    containerName: "retained",
+    backendId: "docker",
+    runtimeState: "removing",
+  });
+  await updateRegistry(retained);
+  vi.stubEnv("PATH", fixture.make("no-docker-"));
   setRuntimeConfigSnapshot({});
   const restore = registerSandboxBackend("fixture", {
     factory: async () => {
@@ -651,7 +658,10 @@ it("lists persisted sandbox runtime state through the actual CLI without parent 
   try {
     await sandboxListCommand({ browser: false, json: true }, runtime);
     expect(JSON.parse(runtime.log.mock.calls[0]?.[0])).toEqual({
-      containers: [{ ...listedContainer, running: true, imageMatch: true }],
+      containers: [
+        { ...listedContainer, running: true, imageMatch: true },
+        expect.objectContaining({ ...retained, running: null, imageMatch: null }),
+      ],
       browsers: [],
     });
     expect(calls.count()).toBe(0);

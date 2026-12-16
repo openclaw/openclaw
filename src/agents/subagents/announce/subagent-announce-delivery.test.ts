@@ -395,7 +395,7 @@ type DeliveryFixtureParams = Partial<AnnouncementInput> & {
   isActive?: boolean;
   sessionId?: string;
   currentRequesterSessionId?: string | null;
-  requesterAbandonment?: "timeout" | "recovering_timeout";
+  requesterAbandonment?: "timeout";
   requesterEntry?: SessionEntry;
   origin?: AnnouncementInput["directOrigin"];
   requesterOrigin?: AnnouncementInput["directOrigin"];

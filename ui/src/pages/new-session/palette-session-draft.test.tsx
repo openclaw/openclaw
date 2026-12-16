@@ -410,7 +410,7 @@ describe("PaletteSessionDraft", () => {
       expect(host.draft.message).toBe("");
       const notice = showToast.mock.calls.at(-1)?.[0];
       expect(notice).toMatchObject({
-        message: "Session created, but couldn't start: Initial turn rejected",
+        message: "OpenClaw created the session but couldn’t finish starting it.",
         dedupeKey: "session-create:main:agent:main:dashboard:rejected",
         severity: "error",
       });

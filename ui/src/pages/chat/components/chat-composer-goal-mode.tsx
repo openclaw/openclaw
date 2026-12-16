@@ -29,24 +29,23 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
   };
   const focus = () =>
     queueMicrotask(() => focusComposerInput(state.composerTextarea, { preventScroll: true }));
-  const clearMode = (current: ChatGoalDraftMode) => {
-    readProps().onGoalDraftModeChange?.(null);
-    // Editing borrows the composer; leaving it restores the conversation draft.
-    if (current.action === "edit") {
-      replaceDraft(current.previousDraft);
-    }
-  };
   const cancel = () => {
     const current = liveMode(readProps());
     if (!current || pendingNow(current)) {
       return;
     }
-    clearMode(current);
+    readProps().onGoalDraftModeChange?.(null);
     focus();
   };
   const begin = (goal?: SessionGoal, commandObjective?: string) => {
     const props = readProps();
-    if (!props.onGoalSubmit || !props.onGoalDraftModeChange || pendingNow(liveMode(props))) {
+    const current = liveMode(props);
+    if (
+      !props.onGoalSubmit ||
+      !props.onGoalDraftModeChange ||
+      current?.action === "edit" ||
+      pendingNow(current)
+    ) {
       return false;
     }
     const previousDraft = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
@@ -185,7 +184,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
           composerDraftKey(live) === key &&
           liveMode(live) === current
         ) {
-          clearMode(current);
+          live.onGoalDraftModeChange?.(null);
         }
       } finally {
         setPending((previous) => (previous === current ? null : previous));

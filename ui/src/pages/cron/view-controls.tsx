@@ -11,10 +11,13 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { CronJobActionProps, CronProps } from "./view-types.ts";
 
 registerCronEnglish();
-export function ErrorBanner(props: { error: string | null; reads?: CronProps["reads"] }) {
+export function ErrorBanner(props: Pick<CronProps, "error" | "statusError" | "reads">) {
   const modelRequest = createMemo(() => props.reads?.modelRequest());
   return (
     <>
+      <Show when={props.statusError}>
+        {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
+      </Show>
       {props.error ? (
         <InlineAlert tone="danger">{props.error}</InlineAlert>
       ) : props.reads ? (
@@ -41,7 +44,9 @@ export function NoticeBanner(props: { notice: string | null }) {
   );
 }
 /** Without a sidebar listing the automations, the page's own list is the way back. */
-export function BackRow(props: Pick<CronProps, "listsJobs" | "busy" | "onClosePanel">) {
+export function BackRow(
+  props: Pick<CronProps, "listsJobs" | "busy" | "toggleSavingJobId" | "onClosePanel">,
+) {
   return (
     <Show when={props.listsJobs}>
       <div class="cron-back-row">
@@ -49,7 +54,7 @@ export function BackRow(props: Pick<CronProps, "listsJobs" | "busy" | "onClosePa
           type="button"
           class="cron-back"
           data-test-id="cron-back"
-          disabled={props.busy}
+          disabled={props.busy && !props.toggleSavingJobId}
           onClick={() => props.onClosePanel()}
         >
           <Icon name="arrowLeft" /> {t("cron.detail.back")}
@@ -156,6 +161,8 @@ export function EnabledSwitch(
           if (props.canManage) {
             props.onToggle(props.job, checked);
           }
+          // Keep the switch on the saved definition until the Gateway confirms the change.
+          return false;
         }}
       />
       {props.compact ? undefined : <span class="cron-detail-sub">{stateLabel()}</span>}

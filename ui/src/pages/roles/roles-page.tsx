@@ -42,10 +42,7 @@ export function RolesPage() {
   return (
     <SettingsPage>
       <Show when={!selected()}>
-        <SettingsPageHeader
-          title={t("rolesPage.title")}
-          subtitle={t("rolesPage.configPath", { path: "gateway.roles" })}
-        />
+        <SettingsPageHeader title={t("rolesPage.title")} subtitle={t("rolesPage.editHint")} />
       </Show>
       <SettingsWorkspace>
         <Switch>
@@ -67,7 +64,7 @@ export function RolesPage() {
           </Match>
           <Match when={selected() ? definition() : undefined}>
             {(current) => (
-              // One editor per role: a draft never follows navigation to another role.
+              // Keep each editor bound to the role its pending actions were opened for.
               <For each={[selected()]}>
                 {(name) => (
                   <RoleEditor

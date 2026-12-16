@@ -2,7 +2,11 @@ import path from "node:path";
 import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
-import type { ReplyMediaAttachment, ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  type ReplyMediaAttachment,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
@@ -13,6 +17,7 @@ export type PreparedOutgoingMedia = {
   filename?: string;
   mimeType?: string;
   trustedLocal: boolean;
+  imageOrigin?: "explicit" | "inspection";
   durationMs?: number;
   width?: number;
   height?: number;
@@ -47,6 +52,7 @@ export function prepareOutgoingMediaFromReplyPayload(
       metadataByUrl.set(key, entry.attachment);
     }
   }
+  const comparison = getReplyPayloadMetadata(metadataSource)?.imageComparison;
   const seen = new Set<string>();
   return collectReplyMediaEntries(payload).flatMap((entry) => {
     const key = entry.url.trim();
@@ -55,9 +61,19 @@ export function prepareOutgoingMediaFromReplyPayload(
     }
     seen.add(key);
     const attachment = metadataByUrl.get(key) ?? entry.attachment;
+    let imageOrigin: PreparedOutgoingMedia["imageOrigin"];
+    if (comparison) {
+      const sources = [key, ...(entry.sourceUrls ?? [])];
+      imageOrigin = sources.some((url) => comparison.explicit.has(url))
+        ? "explicit"
+        : sources.some((url) => comparison.inspected.has(url))
+          ? "inspection"
+          : undefined;
+    }
     return [
       {
         url: entry.url,
+        ...(imageOrigin ? { imageOrigin } : {}),
         ...(attachment?.name ? { filename: attachment.name } : {}),
         ...(attachment?.mimeType ? { mimeType: attachment.mimeType } : {}),
         trustedLocal: attachment?.trustedLocalMedia ?? payload.trustedLocalMedia === true,

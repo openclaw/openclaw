@@ -3,11 +3,7 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import {
-  hasRoutineOAuthExpiry,
-  isAccessTokenExpiry,
-  isOAuthRefreshPending,
-} from "../../lib/model-auth.ts";
+import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
@@ -20,12 +16,14 @@ export function needsOAuthSignIn(profile: ModelAuthStatusProfile): boolean {
     profile.type === "oauth" &&
     (profile.reasonCode === "refresh_failed" ||
       profile.reasonCode === "missing_credential" ||
-      (profile.refreshExpiresAt !== undefined && profile.refreshExpiresAt <= Date.now()))
+      (!profile.externallyManaged &&
+        !isOAuthRefreshPending(profile) &&
+        (profile.status === "expired" || profile.status === "expiring")))
   );
 }
 
 function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined {
-  if (!needsOAuthSignIn(profile)) {
+  if (!needsOAuthSignIn(profile) || profile.status === "expiring") {
     return undefined;
   }
   return profile.reasonCode !== "missing_credential"
@@ -47,8 +45,8 @@ export function profileStatus(
     return <SettingsStatus kind="muted" label={t("modelProviders.status.refreshing")} />;
   }
   if (
-    isAccessTokenExpiry(profile) ||
-    (profile.externallyManaged && (profile.status === "expired" || profile.status === "expiring"))
+    profile.externallyManaged &&
+    (profile.status === "expired" || profile.status === "expiring")
   ) {
     return quiet ? undefined : (
       <SettingsStatus

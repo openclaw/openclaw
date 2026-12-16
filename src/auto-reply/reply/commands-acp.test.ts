@@ -67,6 +67,7 @@ vi.mock("../../gateway/call.js", () => ({
 vi.mock("../../acp/runtime/registry.js", () => ({
   requireAcpRuntimeBackend: hoisted.requireAcpRuntimeBackendMock,
   getAcpRuntimeBackend: hoisted.getAcpRuntimeBackendMock,
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 
 vi.mock("../../acp/runtime/session-meta.js", async (importOriginal) => ({
@@ -644,6 +645,20 @@ describe("/acp command", () => {
       mode: "steer",
       text: "first line\n  second line\n\nfourth line",
     });
+  });
+
+  it("gives an ACP steer turn the approval broker for agent permission requests", async () => {
+    mockGatewaySessionResolution(defaultAcpSessionKey);
+    hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+
+    await runCommand(`/acp steer --session ${defaultAcpSessionKey} run the migration`);
+
+    expect(hoisted.runTurnMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "steer",
+        approvals: expect.objectContaining({ bind: expect.any(Function) }),
+      }),
+    );
   });
 
   it("keeps bounded ACP steer output UTF-16 safe", async () => {

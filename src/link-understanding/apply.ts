@@ -26,6 +26,7 @@ async function fetchLinkContent(params: {
   signal?: AbortSignal;
 }): Promise<{ content: string; finalUrl: string } | null> {
   const { response, finalUrl, release } = await fetchWithSsrFGuard({
+    outboundHttpFamily: "web-fetch",
     url: params.url,
     timeoutMs: params.timeoutMs,
     mode: GUARDED_FETCH_MODE.STRICT,

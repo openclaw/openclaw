@@ -346,14 +346,13 @@ export async function verifyCliBackendAnnounceOrdering({
   if (minCacheHitRate === undefined) {
     return;
   }
-  // A shared row includes the cold parent turn's total; measure its final model call instead.
   logCliCacheUsage("announce-parent", parent.result);
   if (completionReplyIndex === parentReplyIndex) {
     expect(extractPayloadText(parent.result)).toContain(childToken);
   }
   const completionHitRate = logCliCacheUsage(
     "announce-completion",
-    completionReplyIndex === parentReplyIndex
+    extractPayloadText(parent.result).includes(childToken)
       ? parent.result
       : { meta: { agentMeta: { usage: assistantUsage[completionReplyIndex] } } },
   );

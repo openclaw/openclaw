@@ -45,7 +45,18 @@ export type SessionStoreWorkerReadInput = Omit<SessionStoreWorkerReadScope, "age
 };
 
 export type SessionEntrySummaryWorkerRead = Omit<SessionStoreWorkerReadScope, "agentId"> &
-  Pick<SessionEntryListWorkerInput["scope"], "agentId" | "cleanupSession" | "readConsistency">;
+  Pick<
+    SessionEntryListWorkerInput["scope"],
+    | "agentId"
+    | "cleanup"
+    | "fields"
+    | "includeParticipants"
+    | "keySelection"
+    | "sessionKeys"
+    | "sessionId"
+    | "spawnedBy"
+    | "readConsistency"
+  >;
 
 export type PreparedSessionEntryWorkerRead = {
   result: SessionExactEntriesWorkerResult;

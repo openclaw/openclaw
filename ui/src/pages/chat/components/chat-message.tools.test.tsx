@@ -303,7 +303,7 @@ describe("grouped chat rendering", () => {
     });
     const history = attachHistoryActivity(prepareChatHistoryFixture([activity]));
     await renderToolGroups(groupsOf(buildItems({ messages: history.messages })), {});
-    expectCount('[aria-label="Tracking interrupted for Atlas"]', 1);
+    expectCount('[aria-label="Tracking stopped; result unconfirmed for Atlas"]', 1);
     expectCount("button.chat-tool-msg-summary", 0);
   });
 

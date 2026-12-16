@@ -4,7 +4,10 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
-import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setVerbose } from "../../global-state.js";
 import { onDiagnosticEvent, type DiagnosticEventPayload } from "../../infra/diagnostic-events.js";
 import { applyLoggingConfig, flushLogger, resetLogger } from "../../logging/logger.js";
@@ -279,6 +282,43 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(result).toMatchObject(expectedNoQueuedReplyResult());
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it("records a stopped run as aborted, not completed", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      options?.onAgentRunTerminalOutcome?.("aborted");
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("records a run the user stops mid-turn as aborted", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      expect(options?.replyOperation?.abortByUser()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("records a run whose watchdog stall ends the turn as failed, not stopped", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stalled-run");
+      expect(options?.replyOperation?.abortForStall()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+    expect(readAgentRunTerminalError(result)).toContain("stopped making progress");
   });
 
   it.each([

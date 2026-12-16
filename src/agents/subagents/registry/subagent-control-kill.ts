@@ -443,6 +443,8 @@ export async function killAllControlledSubagentRuns(params: {
   requestSelection?: ReturnType<typeof captureExecRequestSubagentSelection>;
   assertCurrent?: () => void;
   suppressTaskDelivery?: boolean;
+  /** Session-wide Stop selects every retained row, including long-finished history. */
+  deferInertRoots?: boolean;
   /** Reports an accepted kill or retirement of this exact captured owner's wake. */
   onCancelled?: (entry: SubagentRunRecord) => void;
   /** False declines traversal; the scope still releases every reservation hold. */

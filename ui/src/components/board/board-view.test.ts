@@ -367,7 +367,9 @@ describe("openclaw-board-view", () => {
 
     await vi.waitFor(() => expect(frameLoadFailed).toHaveBeenCalledTimes(3));
     await vi.waitFor(() =>
-      expectText(testId(view, "board-widget-error"), "repeated refresh attempts"),
+      expect(testId(view, "board-widget-error")?.querySelector("code")?.textContent).toBe(
+        "The widget still couldn’t load after OpenClaw tried to renew access.",
+      ),
     );
 
     frameStatus = 200;
@@ -556,6 +558,11 @@ describe("openclaw-board-view", () => {
     });
 
     await vi.waitFor(() => expect(testId(view, "board-mcp-app-stale")).not.toBeNull());
+    const notice = testId(view, "board-mcp-app-stale");
+    expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this pinned app");
+    expect(notice?.querySelector("span")?.textContent).toBe(
+      "Select Retry to check if the app is available.",
+    );
     const buttons = view.querySelectorAll<HTMLButtonElement>(
       '[data-test-id="board-mcp-app-stale"] button',
     );
@@ -622,7 +629,7 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(allow?.disabled).toBe(false));
   });
 
-  it("toasts failed rejection while keeping controls and leaves successful decisions quiet", async () => {
+  it("toasts an unconfirmed rejection and leaves successful decisions quiet", async () => {
     const toastHost = document.createElement("openclaw-toast-host");
     document.body.append(toastHost);
     const grant = vi.fn(async (_name: string, decision: "granted" | "rejected") => {
@@ -646,12 +653,12 @@ describe("openclaw-board-view", () => {
     // Action settlement does not wait for the toast view's first lazy import.
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
-    await waitForSolid(() =>
-      expectText(
-        toastHost.querySelector(".app-toast__body"),
-        "Couldn’t reject widget access. Try again.",
-      ),
-    );
+    await waitForSolid(() => {
+      expect(toastHost.querySelector(".app-toast__message")?.textContent).toBe(
+        "OpenClaw couldn’t confirm this widget rejection.",
+      );
+      expect(toastHost.querySelector(".app-toast__description")).toBeNull();
+    });
     expect([allow?.disabled, reject?.disabled]).toEqual([false, false]);
 
     view.snapshot = structuredClone({ ...source, revision: source.revision + 1 });
@@ -679,7 +686,9 @@ describe("openclaw-board-view", () => {
     });
 
     expect(view.querySelector("iframe")).toBeNull();
-    expectText(testId(view, "board-widget-error"), "The widget sandbox is unavailable.");
+    const error = testId(view, "board-widget-error");
+    expect(error?.querySelector("strong")?.textContent).toBe("Couldn’t load this widget.");
+    expectText(error, "Couldn’t open the sandbox to display this content.");
   });
 
   it("keeps cell focus order stable and exposes menu labels", async () => {

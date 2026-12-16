@@ -149,7 +149,7 @@ async function stop(
 ) {
   const respond = vi.fn();
   await handleDirectExternalChatSend({
-    params: { message: "stop", idempotencyKey: "stop", ...params },
+    params: { message: "/stop", idempotencyKey: "stop", ...params },
     respond,
     context: context as never,
     req: {} as never,

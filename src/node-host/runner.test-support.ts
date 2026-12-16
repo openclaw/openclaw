@@ -53,10 +53,10 @@ const mocks = vi.hoisted(() => {
     loadDeviceIdentityIfPresent: vi.fn(
       async () => null as { deviceId: string; publicKeyPem: string; privateKeyPem: string } | null,
     ),
-    configureNodeHost: vi.fn(async (params: Parameters<typeof configureNodeHost>[0]) => {
+    configureNodeHost: vi.fn<typeof configureNodeHost>(async (params) => {
       mocks.capturedConfiguredGatewayConfigs.push(params.gateway);
       return {
-        version: 1 as const,
+        version: 1,
         nodeId: params.nodeId?.trim() || "node-test",
         displayName: params.displayName?.trim() || params.fallbackDisplayName,
         gateway: params.gateway,

@@ -450,7 +450,7 @@ describe("worker placement result recovery", () => {
 
       await expect(recovery.service.reclaim(REQUEST)).rejects.toThrow(
         refState === "retained"
-          ? "cannot stop cloud worker"
+          ? "Workspace recovery is still blocked"
           : "Active cloud worker does not match its session placement",
       );
       expect(await placementStore.listPendingWorkspaceResultsAsync()).toMatchObject([pending]);

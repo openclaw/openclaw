@@ -10,7 +10,7 @@ import {
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionPendingInputRow } from "./session-accessor.sqlite-pending-inputs.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
-import { readOwedKind } from "./session-pending-input-value.js";
+import { readOwedKind, withPendingInputContextExclusion } from "./session-pending-input-value.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 function resolvePendingInputRequestHash(
@@ -206,7 +206,10 @@ export function resolveCommittedPendingInputRequestHash(
   if (!prepared) {
     return undefined;
   }
-  const storedPrepared = sanitizeTranscriptMessageForStorage(prepared);
+  const storedPrepared = withPendingInputContextExclusion(
+    sanitizeTranscriptMessageForStorage(prepared),
+    committedMessage,
+  );
   const annotation = readUserTurnTranscriptAnnotation(committedMessage, options.runId);
   // Replay the same validated annotation, then compare every original message field too.
   const { timestamp: _preparedTimestamp, ...stablePrepared } = annotation

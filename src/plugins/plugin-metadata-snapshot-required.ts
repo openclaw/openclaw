@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { isPluginSourceModulePath, tryNativeRequireModule } from "./native-module-require.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { tryNativeRequireModule } from "./native-module-require.js";
 import {
   snapshotReaderSlot,
   type CurrentSnapshotModule,
@@ -10,13 +11,7 @@ import {
 // Required policy readers must preserve loader failures. Source and built code
 // select one owner entry; neither falls back to optional/empty policy on error.
 function loadRequiredSnapshotReaders(): typeof import("./plugin-metadata-readers.runtime.js") {
-  const source = isPluginSourceModulePath(fileURLToPath(import.meta.url));
-  const modulePath = fileURLToPath(
-    new URL(
-      source ? "./plugin-metadata-readers.runtime.ts" : "./plugin-metadata-readers.runtime.js",
-      import.meta.url,
-    ),
-  );
+  const modulePath = fileURLToPath(resolveRuntimeProcessEntrypointUrl("pluginMetadataReaders"));
   const native = tryNativeRequireModule(modulePath);
   if (!native.ok) {
     throw new Error(`Host plugin metadata runtime requires native loading: ${modulePath}`);

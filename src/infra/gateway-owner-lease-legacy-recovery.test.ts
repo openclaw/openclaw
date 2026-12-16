@@ -1,23 +1,16 @@
 import fs from "node:fs";
-import { hostname } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
 import {
-  closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   withOpenClawStateStartupMigrationCheckpointDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
-import { acquireGatewayLock, resolveGatewayLockPaths } from "./gateway-lock.js";
-import {
-  acquireGatewayOwnerLease,
-  readGatewayOwnerLease,
-  type GatewayOwnerLease,
-} from "./gateway-owner-lease.js";
-import { acquireGatewayStateOwner } from "./gateway-state-owner.js";
+import { resolveGatewayLockPaths } from "./gateway-lock.js";
+import { readGatewayOwnerLease } from "./gateway-owner-lease.js";
+import { createGatewayOwnerLeaseFixtures } from "./gateway-owner-lease.test-support.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -27,111 +20,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
-  const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-gateway-owner-") };
-  const databasePath = resolveOpenClawStateSqlitePath(env);
-  const coordinator = acquireGatewayStateOwner({
-    databasePath,
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: path.join(env.OPENCLAW_STATE_DIR, "openclaw.json"),
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
-  let lease: GatewayOwnerLease | undefined;
-  return {
-    env,
-    acquire(params: Partial<Omit<Parameters<typeof acquireGatewayOwnerLease>[0], "env">> = {}) {
-      lease = acquireGatewayOwnerLease({
-        env,
-        port: 19483,
-        mode: "foreground",
-        supervisor: null,
-        ...params,
-      });
-      return lease;
-    },
-    async [Symbol.asyncDispose]() {
-      try {
-        await lease?.ready;
-      } finally {
-        await lease?.release();
-        coordinator.release();
-      }
-    },
-  };
-}
-
-function seedOwner(
-  env: NodeJS.ProcessEnv,
-  {
-    pid = process.pid,
-    host = hostname(),
-    startedAt = pidAlive.getFileLockProcessStartTime(process.pid),
-    expiresAt = Date.now() + 300_000,
-    heartbeatAt = Date.now(),
-    processNamespace = readGatewayLockProcessNamespace(),
-  }: {
-    pid?: number;
-    host?: string;
-    startedAt?: number | null;
-    expiresAt?: number | null;
-    heartbeatAt?: number;
-    processNamespace?: unknown;
-  } = {},
-) {
-  withOpenClawStateStartupMigrationCheckpointDatabase(
-    (db) => {
-      db.prepare(
-        `INSERT INTO state_leases
-         (scope, lease_key, owner, expires_at, heartbeat_at, payload_json, created_at, updated_at)
-         VALUES ('gateway-owner', 'global', 'previous-generation', ?, ?, ?, ?, ?)`,
-      ).run(
-        expiresAt,
-        heartbeatAt,
-        JSON.stringify({
-          owner: { pid, host, processNamespace, startedAt },
-          port: 19483,
-          mode: "foreground",
-          supervisor: null,
-        }),
-        Date.now(),
-        Date.now(),
-      );
-    },
-    { env },
-  );
-}
-
-async function seedClosedOwner(
-  params: Parameters<typeof seedOwner>[1] = {},
-  setup?: (env: NodeJS.ProcessEnv) => void,
-) {
-  let env: NodeJS.ProcessEnv;
-  {
-    await using owner = fixture();
-    env = owner.env;
-    seedOwner(env, params);
-    setup?.(env);
-  }
-  await closeOpenClawStateDatabaseAsync();
-  return env;
-}
-
-function acquireLock(
-  env: NodeJS.ProcessEnv,
-  params: Partial<Parameters<typeof acquireGatewayLock>[0]> = {},
-) {
-  return acquireGatewayLock({
-    env,
-    allowInTests: true,
-    port: 19483,
-    listenerMode: "foreground",
-    ...params,
-  });
-}
+const { fixture, seedOwner, seedClosedOwner, acquireLock } = createGatewayOwnerLeaseFixtures(
+  (prefix) => tempDirs.make(prefix),
+);
 
 describe("legacy Gateway owner lease recovery", () => {
   it.skipIf(process.platform !== "linux").each(["expired", "missing"] as const)(

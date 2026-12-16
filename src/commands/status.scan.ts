@@ -28,7 +28,7 @@ export async function scanStatus(
         includeChannelSetupRuntimeFallback: isDetailedScan,
         fetchGitUpdate: isDetailedScan,
         includeRegistryUpdate: isDetailedScan,
-        includeAdvertisedControlUiLinks: true,
+        textOverview: true,
         progress,
         labels: {
           loadingConfig: "Loading config…",

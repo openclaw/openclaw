@@ -47,7 +47,6 @@ export {
   applyAnthropicRefusal,
   applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
-  resolveAnthropicServerCompactionPlan,
   resolveAnthropicThinkingEffort,
 } from "@openclaw/ai/internal/anthropic";
 export { createDeferredEventBuffer } from "@openclaw/ai/internal/runtime";
@@ -56,6 +55,7 @@ export { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/int
 // Keep these on their canonical owners, not the provider-transport-runtime barrel.
 export { buildAssistantMessage } from "../agents/stream-message-shared.js";
 export {
+  boundToolCallArgumentsForReplay,
   describeUnsupportedToolResultMedia,
   extractToolResultText,
   formatToolResultText,

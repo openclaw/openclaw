@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 /// Chat-specific image upload policy built on the shared JPEG transcoder.
 public enum ChatImageProcessor {
@@ -22,6 +25,43 @@ public enum ChatImageProcessor {
             }
         }
     }
+
+    #if canImport(UIKit) && !os(watchOS)
+    public static func processForUpload(image: UIImage) throws -> Data {
+        let width = image.size.width * image.scale
+        let height = image.size.height * image.scale
+        let longEdge = max(width, height)
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1 else { throw ProcessError.decodeFailed }
+        do {
+            let result = try JPEGTranscoder.encodeToBudget(
+                maxPixelSize: Int(min(longEdge, CGFloat(self.maxLongEdgePx))),
+                quality: self.jpegQuality,
+                maxBytes: self.maxPayloadBytes)
+            { maxPixelSize in
+                let factor = min(1, CGFloat(maxPixelSize) / longEdge)
+                let size = CGSize(
+                    width: max(1, (width * factor).rounded()),
+                    height: max(1, (height * factor).rounded()))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let rect = CGRect(origin: .zero, size: size)
+                let resized = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                    context.cgContext.setFillColor(UIColor.white.cgColor)
+                    context.cgContext.fill(rect)
+                    image.draw(in: rect)
+                }
+                guard let pixels = resized.cgImage else { throw ProcessError.decodeFailed }
+                return pixels
+            }
+            return result.data
+        } catch let error as ProcessError {
+            throw error
+        } catch {
+            throw ProcessError.encodeFailed
+        }
+    }
+    #endif
 
     public static func processForUpload(data: Data) throws -> Data {
         do {

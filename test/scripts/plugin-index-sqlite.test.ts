@@ -151,6 +151,7 @@ describe("plugin index SQLite E2E helpers", () => {
       installRecords,
       plugins,
     });
+    expect(index.readPluginInstallRecords(options)).toEqual(installRecords);
     expect(() => index.readPluginInstallIndex(options)).toThrow(/exceeded 1048576 bytes/u);
   });
 

@@ -66,7 +66,7 @@ suite.define(() => {
         );
         const row =
           surface === "list"
-            ? page.locator(".session-data-row").filter({ hasText: name })
+            ? page.locator(".session-row").filter({ hasText: name })
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         await ui.visible(row);
 

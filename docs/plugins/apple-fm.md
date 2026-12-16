@@ -73,6 +73,18 @@ or choose an explicit primary before connecting Apple.
 Explicit utility-model configuration can also be set per agent
 with `agents.entries.<id>.utilityModel`.
 
+To connect Apple Foundation Models after onboarding, run this in an interactive
+terminal on the Gateway's Mac:
+
+```bash
+openclaw models auth login --provider apple-fm
+```
+
+This prepares the same native helper and saves Apple as the utility model if no
+utility model is configured. An existing utility selection is kept, and your
+primary model is unchanged. `--set-default` is ignored with a notice for this
+utility-only provider; it does not make Apple the regular chat model.
+
 Later discovery reuses the prepared helper and checks the current model again.
 To select Apple explicitly from a script:
 
@@ -86,6 +98,10 @@ Model inference runs on the Gateway's Mac; proposed tool calls go through
 OpenClaw's normal execution and approval flow. The helper is started for model
 requests; no HTTP server, launch agent, or separate model daemon is installed.
 OpenClaw retains ownership of tool execution and its normal approval checks.
+
+Each generation is limited to 120 seconds by default. Set
+`models.providers.apple-fm.timeoutSeconds` to change this limit; availability
+checks remain limited to 15 seconds. Canceling the run still stops the helper.
 
 Utility calls power short internal tasks such as session titles and progress
 narration through OpenClaw's existing utility-model routing. Apple is not selected

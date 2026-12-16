@@ -227,8 +227,8 @@ describe("DraftSubmissionFlow", () => {
         expect(flow).toMatchObject({
           error:
             storage === "unavailable before create"
-              ? "Couldn’t prepare session recovery. Your draft has been kept."
-              : "Couldn’t start this session. Retry setup. placement recovery storage is unavailable",
+              ? "OpenClaw couldn’t prepare to start this session on a device. Your draft is still available."
+              : "Check session setup. placement recovery storage is unavailable",
           message: "Keep my model and runtime",
         });
       }

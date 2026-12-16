@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 // Control UI tests cover cron schedule presentation.
-import { contextBudgetStatusFixture } from "../../../src/config/sessions/context-budget.test-support.js";
 import type { CronJob } from "../api/types.ts";
 import { i18n } from "../i18n/index.ts";
 import { registerCronEnglish } from "../i18n/locales/en-cron.ts";
@@ -10,7 +9,6 @@ import {
   formatCronCadence,
   formatCronSchedule,
   formatCronState,
-  formatSessionTokens,
 } from "./presenter.ts";
 
 registerCronEnglish();
@@ -133,19 +131,6 @@ describe("formatCronPayload", () => {
       }),
     ).toBe("Plugin command: /watch (watcher)");
   });
-});
-
-it("formats session detail against its last-run prompt budget", () => {
-  expect(
-    formatSessionTokens({
-      key: "main",
-      kind: "direct",
-      updatedAt: 2,
-      totalTokens: 160_000,
-      contextTokens: 200_000,
-      contextBudgetStatus: contextBudgetStatusFixture(),
-    }),
-  ).toBe("160000 / 180000");
 });
 
 describe("formatCronCadence", () => {

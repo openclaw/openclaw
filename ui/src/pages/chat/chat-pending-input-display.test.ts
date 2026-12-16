@@ -15,6 +15,12 @@ function input(id: string, message: unknown): ChatPendingInputsPage["items"][num
 
 it("keeps completion receipts and hidden inputs out of the composer queue without hiding text or attachment-only input", () => {
   const receipt = input("completion", completion);
+  const legacyReceipt = input(
+    "legacy-completion",
+    subagentCompletionMessage({}, [
+      { runId: "child-chat-run", sessionKey: "agent:main:dashboard:child-chat" },
+    ]),
+  );
   const hidden = input("hidden", {
     role: "user",
     display: false,
@@ -38,7 +44,7 @@ it("keeps completion receipts and hidden inputs out of the composer queue withou
       ],
     },
   });
-  const inputs = [text, receipt, hidden, attachment];
+  const inputs = [text, receipt, legacyReceipt, hidden, attachment];
 
   const expected = [
     { id: "pending-input:text", text: "Check the example" },

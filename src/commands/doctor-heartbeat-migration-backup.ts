@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import type { DoctorProgressMeasure } from "../infra/doctor-progress.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
+import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -176,8 +177,10 @@ async function hasPendingHeartbeatMigration(
         (await hasPendingHeartbeatOutcomes(targets, env))),
     );
   } catch (error) {
-    // Selection may unlock legacy heartbeat work later; preserve its full rollback group.
-    if (error instanceof CronStoreSelectionRequiredError) {
+    if (
+      error instanceof CronStoreSelectionRequiredError ||
+      (error instanceof Error && isTerminalSqliteIntegrityError(error))
+    ) {
       return true;
     }
     throw error;

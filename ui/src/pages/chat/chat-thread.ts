@@ -690,6 +690,7 @@ export function syncToolCardExpansionState(
       transcriptItems,
       bubbleMode,
       Boolean(inlineCommands),
+      state.calls && new Set(state.calls.values()),
     )) {
       if (id.startsWith("lifecycle:")) {
         retainDisclosure(id, undefined, "lifecycle");

@@ -120,9 +120,13 @@ struct OpenClawIDNodeEnrollmentTests {
             "https%3A%2F%2Fdiscovery.example%2Fpath",
             "https%3A%2F%2Fu%40discovery.example",
         ] {
-            #expect(throws: (any Error).self) { try OpenClawIDNodeEnrollmentLink(fixture.node_invite.link + "&d=" + origin) }
+            #expect(throws: (any Error).self) {
+                try OpenClawIDNodeEnrollmentLink(fixture.node_invite.link + "&d=" + origin)
+            }
         }
-        #expect(throws: (any Error).self) { try OpenClawIDNodeEnrollmentLink(carried + "&d=https%3A%2F%2Fother.example") }
+        #expect(throws: (any Error).self) {
+            try OpenClawIDNodeEnrollmentLink(carried + "&d=https%3A%2F%2Fother.example")
+        }
         #expect(throws: (any Error).self) { try OpenClawIDNodeEnrollmentDescription(
             displayName: "bad\nname",
             platform: "ios",
@@ -933,6 +937,7 @@ struct OpenClawIDNodeEnrollmentTests {
             "snapshot_issued_at",
             "snapshot_binding_sequence",
             "snapshot_gateway_key",
+            "binding_gateway_key",
         ])
         let enrollmentColumns = try database.prepare("PRAGMA table_info(openclaw_id_node_enrollments)")
         var enrollmentNames: [String] = []
@@ -1064,6 +1069,13 @@ struct OpenClawIDNodeEnrollmentTests {
         func observe(hostname: String, state: OpenClawIDNodeTrustState) throws {
             try Task.checkCancellation()
             self.observed = try OpenClawIDNodeTrust.mergeObservation(state, with: self.observed)
+        }
+
+        func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+            if let replacement = try request.replacement(for: self.observed) {
+                self.observed = replacement
+                self.saved = nil
+            }
         }
 
         func commit(_ target: OpenClawIDNodeTrustTarget) throws {

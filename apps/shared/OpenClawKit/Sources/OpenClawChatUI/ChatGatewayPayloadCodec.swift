@@ -299,6 +299,17 @@ public enum OpenClawChatGatewayPayloadCodec {
     }
 
     private struct PreferencesChangedPayload: Decodable { let keys: [String] }
+    #if os(iOS)
+    private struct ConfigChangedPayload: Decodable { let changedPaths: [String] }
+
+    private static func configChangeEvent(_ payload: ConfigChangedPayload?) -> OpenClawChatTransportEvent? {
+        // Both native Chat and Usage can keep their catalogs after a verbosity-only change.
+        guard let paths = payload?.changedPaths, !paths.isEmpty,
+              paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
+        else { return .modelSelectionChanged }
+        return nil
+    }
+    #endif
 
     private struct ApprovalPhase: Decodable { let phase: String }
 
@@ -360,7 +371,11 @@ public enum OpenClawChatGatewayPayloadCodec {
             return decode(PreferencesChangedPayload.self)?.keys
                 .contains("ui.railShortcuts") == true ? .personalPinsChanged : nil
         case .configChanged:
+            #if os(iOS)
+            return self.configChangeEvent(decode(ConfigChangedPayload.self))
+            #else
             return .modelSelectionChanged
+            #endif
         case .sessionsChanged:
             return decode(OpenClawChatSessionsChangedEvent.self).map(OpenClawChatTransportEvent.sessionsChanged)
         case .sessionReaction:

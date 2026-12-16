@@ -7,6 +7,7 @@ import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/s
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
+  appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
@@ -18,23 +19,97 @@ import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
-import {
-  appendLocal,
-  historyPayload,
-  historyRpc,
-  seedCliHistory,
-  withCliHistory,
-  writeCliRows,
-} from "./chat-history-fixture.test-support.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+
+function appendLocal(
+  scope: Parameters<typeof appendTranscriptMessage>[0],
+  role: string,
+  content: unknown,
+  timestamp?: number,
+  extra: Record<string, unknown> = {},
+  eventId?: string,
+) {
+  return appendTranscriptMessage(scope, {
+    message: { role, content, timestamp, ...extra },
+    eventId,
+  });
+}
+
+async function seedCliHistory(
+  state: OpenClawTestState,
+  sessionKey: string,
+  incognito = false,
+  entry: Parameters<typeof upsertSessionEntryCore>[1] = {},
+  projectsDir = path.join(state.home, ".claude", "projects"),
+) {
+  await captureRuntimeConfigAsyncReader()();
+  const scope = { agentId: "main", sessionKey, sessionId: randomUUID() };
+  const cliSessionId = randomUUID();
+  const timestamp = Date.parse("2026-09-01T10:00:00Z");
+  await upsertSessionEntryCore(scope, {
+    sessionId: scope.sessionId,
+    updatedAt: incognito ? Date.now() : timestamp,
+    ...(incognito ? { incognito: true as const } : {}),
+    providerOverride: "claude-cli",
+    modelOverride: "claude-sonnet-4-6",
+    cliSessionBindings: { "claude-cli": { sessionId: cliSessionId } },
+    ...entry,
+  });
+  const projectDir = path.join(projectsDir, "synthetic-history");
+  await fs.mkdir(projectDir, { recursive: true });
+  const sourcePath = path.join(projectDir, `${cliSessionId}.jsonl`);
+  return {
+    scope,
+    cliSessionId,
+    timestamp,
+    sourcePath,
+    append: appendLocal.bind(null, scope),
+    native: cliMessage.bind(null, cliSessionId),
+    write: (rows: unknown[]) => writeCliRows(sourcePath, rows),
+  };
+}
+
+function cliMessage(
+  sessionId: string,
+  uuid: string,
+  role: string,
+  content: string | Record<string, unknown>[],
+  timestamp: number,
+  parentUuid: string | null = null,
+) {
+  return {
+    type: role,
+    uuid,
+    parentUuid,
+    sessionId,
+    timestamp: new Date(timestamp).toISOString(),
+    message: { role, content },
+  };
+}
+
+function writeCliRows(sourcePath: string, rows: unknown[]) {
+  return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+}
+
+function withCliHistory(
+  run: (fixture: Awaited<ReturnType<typeof seedCliHistory>>) => Promise<void>,
+) {
+  return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    await run(await seedCliHistory(state, "agent:main:cli-history"));
+  });
+}
 
 it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
   withCliHistory(async ({ scope, timestamp, native, append, write }) => {
@@ -494,7 +569,7 @@ it("retains metadata-only imports on anchored history reads", async () => {
 it("advances offset pages when imports only add metadata", async () => {
   await withCliHistory(async ({ scope, timestamp, append, native, write }) => {
     const localIds: string[] = [];
-    const importedRows: ReturnType<typeof native>[] = [];
+    const importedRows: ReturnType<typeof cliMessage>[] = [];
     for (let index = 0; index < 6; index += 1) {
       const content = `Deduplicated answer ${index}`;
       const messageTimestamp = timestamp + index;

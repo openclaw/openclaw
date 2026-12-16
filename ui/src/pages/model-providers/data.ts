@@ -113,6 +113,7 @@ export type ModelProviderCard = ProviderPresentation & {
   configApiKeys: Array<{ key: string; reference: boolean }>;
   modelCount: number;
   availableModelCount: number;
+  unknownModelCount: number;
   catalogStatus?: ModelCatalogProviderOutcome["status"];
   checkingModels?: boolean;
   /** Live provider-reported usage (quota windows, billing, cost history). */
@@ -174,6 +175,7 @@ function ensureDraft(drafts: CardDraft[], id: string, displayName: string): Card
       configApiKeys: [],
       modelCount: 0,
       availableModelCount: 0,
+      unknownModelCount: 0,
     },
     hasModelAuth: false,
   };
@@ -299,6 +301,8 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     draft.card.modelCount += 1;
     if (entry.available === true) {
       draft.card.availableModelCount += 1;
+    } else if (entry.available === undefined) {
+      draft.card.unknownModelCount += 1;
     }
   }
 

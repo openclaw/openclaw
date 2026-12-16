@@ -318,7 +318,7 @@ describe("Docker E2E source and harness inputs", () => {
       true,
     ],
     ["qr-import-docker.sh", undefined, false, true],
-    ["qr-import-docker.sh", undefined, false, true, true],
+    ["qr-import-docker.sh", undefined, false, false, true],
     ["agents-delete-shared-workspace-docker.sh", ["Dockerfile"]],
     [
       "sandbox-browser-sidecar-docker.sh",
@@ -437,6 +437,12 @@ if (command === 'git') {
         );
         if (registry) {
           expect(args).toContain(`${registry}:/tmp/openclaw-prepublish-plugin-registry:ro`);
+          const buildArgs =
+            calls.find((call) => call.args[0] === "build" || call.args[0] === "buildx")?.args ?? [];
+          expect(buildArgs[buildArgs.indexOf("-f") + 1]).toBe(
+            path.join(harness, "scripts/e2e/Dockerfile"),
+          );
+          expect(buildArgs[buildArgs.indexOf("--target") + 1]).toBe("bare");
         }
       } else if (script === "compose-setup.sh") {
         expect(calls.find((call) => call.args[0] === "compose")?.args).toContain(

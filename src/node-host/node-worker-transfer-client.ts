@@ -495,7 +495,8 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
   );
   params.setStage("capture");
   const currentRef = await captureManifest({
-    mode: "all",
+    // Unbound captures must match preparation's receipt; session results also retain authored artifacts.
+    mode: params.prepared?.row.state === "available" && base.baseCommit ? "eligible" : "all",
     workspaceDir: params.workspaceDir,
     manifestHome: params.manifestHome,
     baseCommit: base.baseCommit,

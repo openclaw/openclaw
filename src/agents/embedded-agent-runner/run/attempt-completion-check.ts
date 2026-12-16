@@ -1,8 +1,4 @@
-import { readScheduledToolTargets } from "../../../cron/execution-context-registry.js";
-import {
-  ConversationScribeWork,
-  isKnowledgeConversationScribe,
-} from "../../knowledge-conversation-scribe.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
 
@@ -30,13 +26,7 @@ export function prepareAttemptCompletionCheck(
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
-    isKnowledgeConversationScribe(
-      attempt.runId,
-      attempt.sessionKey,
-      attempt.jobId
-        ? readScheduledToolTargets(attempt.admittedRunContext)?.sessionReadAgentOnly === true
-        : false,
-    )
+    attempt.toolBindings?.knowledge_scribe === "conversations"
   ) {
     state.conversationScribe = ConversationScribeWork.fromPrompt(
       attempt.sessionKey,
@@ -45,11 +35,12 @@ export function prepareAttemptCompletionCheck(
     );
   }
   const scribe = state.conversationScribe;
-  if (!scribe) {
+  const memory = state.memoryScribe;
+  if (!scribe && !memory?.sources) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    scribe.observe(event.toolName, event.result, event.isError);
+    scribe?.observe(event.toolName, event.result, event.isError);
     attempt.onAgentToolResult?.(event);
   };
 
@@ -58,13 +49,15 @@ export function prepareAttemptCompletionCheck(
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining = /^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
-        ? undefined
-        : scribe.check();
+      const remaining = memory
+        ? memory.continueIncomplete(finalText)
+        : /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+          ? undefined
+          : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
       if (!remaining) {
         return undefined;
       }
-      if (scribe.failure) {
+      if (scribe?.failure) {
         return { failure: scribe.failure };
       }
       return {

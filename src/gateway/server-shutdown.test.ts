@@ -20,6 +20,15 @@ it("omits invalid restart metadata and normalizes the reason", () => {
   });
 });
 
+it("includes the update run only in a planned restart notice", () => {
+  const updateRunId = "f26dc4be-a0cb-43f9-a051-c33cab975ac4";
+  expect(resolveGatewayShutdownNotice({ restartExpectedMs: 1500, updateRunId })).toMatchObject({
+    restartExpectedMs: 1500,
+    updateRunId,
+  });
+  expect(resolveGatewayShutdownNotice({ updateRunId })).not.toHaveProperty("updateRunId");
+});
+
 it.for([
   { kind: "lifetime", fails: false },
   { kind: "post-ready", fails: false },

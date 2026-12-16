@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
 import { afterWorkboardUpdate } from "../../test/settle.ts";
 import { voiceGateButton } from "../../test/voice-gate.ts";
-import { openCardDetails } from "./view-card-details.tsx";
+import { setCardDetails } from "./view-card-details.tsx";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
@@ -57,7 +57,7 @@ function voicePage(boardId?: string, cards: ReturnType<typeof createWorkboardCar
         page.workboard.state.cards.find((entry) => entry.id === id),
         `card ${id}`,
       );
-      openCardDetails(page.workboard.state, card);
+      setCardDetails(page.workboard.state, card.id);
       page.fixture.notify();
       await afterWorkboardUpdate(() =>
         expect(document.querySelector("[data-test-dialog]")?.getAttribute("aria-label")).toBe(

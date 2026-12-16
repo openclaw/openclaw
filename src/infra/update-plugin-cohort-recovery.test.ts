@@ -438,6 +438,7 @@ it.each([
   ["unchanged paths", false],
   ["unchanged paths", true],
   ["root device changed", false],
+  ["volume device changed", false],
   ["root inode changed", false],
   ["parent inode changed", false],
   ["recorded target anchor absent", false],
@@ -508,7 +509,13 @@ it.each([
         }
         // Simulate the historical mount facts; current paths and all file bytes stay real.
         rootEntry.dev = (BigInt(rootEntry.dev) + 1n).toString();
-        if (pathCase === "root inode changed") {
+        if (pathCase === "volume device changed") {
+          for (const entry of historicalIntent.pathSnapshot.entries) {
+            if (entry.kind === "existing" && entry !== rootEntry) {
+              entry.dev = (BigInt(entry.dev) + 1n).toString();
+            }
+          }
+        } else if (pathCase === "root inode changed") {
           rootEntry.ino = (BigInt(rootEntry.ino) + 1n).toString();
         } else if (pathCase === "parent inode changed") {
           const parentEntry = historicalIntent.pathSnapshot.entries.find(
@@ -537,7 +544,7 @@ it.each([
           throw new Error("Expected the reopened physical config publication");
         }
         intent = reopenedPublication.file;
-        if (pathCase !== "root device changed") {
+        if (pathCase !== "root device changed" && pathCase !== "volume device changed") {
           // Path identity guards the write target itself; it stays a refusal.
           await expect(
             restorePluginCohortConfigPublication(intent, authority),

@@ -7,12 +7,12 @@ import {
   printRecoveryKit,
   type RecoveryKitDetails,
 } from "../../lib/openclaw-id/kit-export.ts";
-import { openClawIdUiError, type OpenClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
+import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { handleCopyButton } from "../copy-button-state.ts";
 import { Checkbox } from "../solid/checkbox.tsx";
 import { Icon } from "../solid/icon.tsx";
-import { OpenClawIdErrorMessage } from "./error-message.tsx";
 import { RecoveryAccountField, RecoveryCodeField } from "./recovery-kit-form.tsx";
 
 /** The kit, its save options and the "I've saved it" checkbox. */
@@ -21,24 +21,21 @@ export function RecoveryKitPanel(props: {
   accountEmail?: string | null;
   saved: boolean;
   onSaved: (saved: boolean) => void;
-  statusRef?: (element: HTMLDivElement) => void;
 }) {
   let copyLabel!: HTMLSpanElement;
-  const [note, setNote] = createSignal<OpenClawIdUiError | null>(null);
   const [downloaded, setDownloaded] = createSignal(false);
   const [printed, setPrinted] = createSignal(false);
   // Marks the kit saved after a save action, as ticking the box does.
   const save = async (action: () => boolean | Promise<boolean>, onSuccess?: () => void) => {
-    setNote(null);
     try {
       if (await action()) {
         onSuccess?.();
         props.onSaved(true);
       } else {
-        setNote({ message: t("openclawId.kitActionUnavailable"), detail: "" });
+        showToast({ severity: "error", message: t("openclawId.kitActionUnavailable") });
       }
     } catch (error) {
-      setNote(openClawIdUiError(error, "saveKit"));
+      showToast({ severity: "error", message: openClawIdUiError(error, "saveKit").message });
     }
   };
   return (
@@ -116,9 +113,6 @@ export function RecoveryKitPanel(props: {
         >
           <span ref={(element) => (copyLabel = element)}>{t("common.copy")}</span>
         </button>
-      </div>
-      <div class="openclaw-id-setup__status" ref={props.statusRef} role="status">
-        <Show when={note()}>{(message) => <OpenClawIdErrorMessage error={message()} />}</Show>
       </div>
       <label class="field checkbox openclaw-id-kit__saved">
         <Checkbox

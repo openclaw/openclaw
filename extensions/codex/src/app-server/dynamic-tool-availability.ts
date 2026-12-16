@@ -3,12 +3,18 @@ import {
   finalizeAgentToolAvailability,
   type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { readToolExecutionRefusal } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   projectCodexDynamicTools,
   type CodexDynamicToolSchemaQuarantine,
   type ProjectedCodexDynamicTool,
 } from "./dynamic-tool-catalog.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+
+/** A listed tool this turn refuses keeps its definition but enables no affordance. */
+export function isCodexDynamicToolCallable(tool: Pick<AnyAgentTool, "execute">): boolean {
+  return readToolExecutionRefusal(tool.execute)?.pureGate !== true;
+}
 
 /** Prepare the actual executable set, then reproject only changed owner definitions. */
 export function finalizeCodexToolAvailability(

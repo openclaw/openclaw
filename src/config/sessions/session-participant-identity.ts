@@ -1,6 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isSessionParticipantIdentity } from "../../../packages/gateway-protocol/src/compiled/sender-identity.js";
-import type { SessionParticipantIdentity } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
+import {
+  isSessionParticipantIdentity,
+  type SessionParticipantIdentity,
+} from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 
 export type { SessionParticipantIdentity };
 

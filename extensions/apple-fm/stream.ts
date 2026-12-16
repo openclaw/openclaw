@@ -2,6 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { mapJsonSchema, validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { quoteUnsafeIntegerLiterals } from "openclaw/plugin-sdk/json-unsafe-integers";
 import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import { boundToolCallArgumentsForReplay } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   applyProviderPayloadHook,
   buildAssistantMessage,
@@ -39,7 +40,10 @@ function nativeGenerationSchema(schema: unknown): unknown {
 }
 
 /** Native tools propose calls; the OpenClaw agent loop validates and executes them. */
-export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamFn {
+export function createAppleFmStream(
+  native: Pick<AppleFmNative, "run">,
+  timeoutSeconds?: number,
+): StreamFn {
   return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
     const message: AssistantMessage = buildAssistantMessage({
@@ -55,7 +59,16 @@ export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamF
         const responseFormat = options?.responseFormat;
         const request = {
           systemPrompt: context.systemPrompt,
-          messages: context.messages,
+          messages: context.messages.map((historyMessage) =>
+            historyMessage.role === "assistant"
+              ? {
+                  ...historyMessage,
+                  content: historyMessage.content.map((block) =>
+                    block.type === "toolCall" ? boundToolCallArgumentsForReplay(block) : block,
+                  ),
+                }
+              : historyMessage,
+          ),
           tools: context.tools ?? [],
           maxTokens: options?.maxTokens ?? model.maxTokens,
           temperature: options?.temperature,
@@ -78,7 +91,10 @@ export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamF
                 )
               : payload.tools,
           },
-          { signal: options?.signal },
+          {
+            signal: options?.signal,
+            timeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1_000,
+          },
         );
         options?.signal?.throwIfAborted();
         if (responseFormat && result.toolCalls.length === 0) {

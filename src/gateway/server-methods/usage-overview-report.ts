@@ -111,7 +111,9 @@ export async function prepareUsageOverviewUsage(params: {
 
 function usageOverviewInputBytes(usage: UsageOverviewUsage, rows: number) {
   return usage.packed.reduce(
-    (sum, { batch }) => sum + batch.values.byteLength + batch.offsets.byteLength,
+    (sum, { batch }) =>
+      batch.values.reduce((bytes, chunk) => bytes + chunk.buffer.byteLength, sum) +
+      batch.offsets.byteLength,
     rows * 512,
   );
 }

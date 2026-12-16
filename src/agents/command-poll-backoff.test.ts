@@ -19,12 +19,14 @@ describe("command-poll-backoff", () => {
       recordCommandPoll(state, "cmd-123", false);
       recordCommandPoll(state, "cmd-123", false);
       recordCommandPoll(state, "cmd-123", false);
-      expect(state.commandPollCounts?.get("cmd-123")?.count).toBe(2); // 3 polls = index 2
+      expect(state.commandPollCounts?.get("cmd-123")?.count).toBe(3);
 
       // New output resets count so the next quiet poll starts at the fast lane.
-      const retryMs = recordCommandPoll(state, "cmd-123", true);
-      expect(retryMs).toBe(5000);
-      expect(state.commandPollCounts?.get("cmd-123")?.count).toBe(0);
+      expect(recordCommandPoll(state, "cmd-123", true)).toEqual({ emptyPolls: 0, retryInMs: 5000 });
+      expect(recordCommandPoll(state, "cmd-123", false)).toEqual({
+        emptyPolls: 1,
+        retryInMs: 5000,
+      });
     });
   });
 

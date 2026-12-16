@@ -72,7 +72,7 @@ struct ChatInfoGallery: View {
                     self.row(item)
                 }
             }
-            .background(OpenClawBrand.surfaceRaised, in: .rect(cornerRadius: 24))
+            .chatSectionSurface(OpenClawBrand.surfaceRaised)
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
         }
     }

@@ -125,9 +125,8 @@ async function loadOcPathFile(
       process.exitCode = 2;
       return null;
     }
-    // Only the editing verb re-emits the whole file, so only it asks for strict
-    // admission: replacement decoding there would rewrite bytes the edit never
-    // touched. The read-only verbs keep their existing decode contract.
+    // Both set and emit return file contents. Replacement decoding would
+    // silently change bytes before either command can report the result.
     if (params.requireUtf8 === true && !isUtf8(bytes)) {
       emitError(
         mode,
@@ -472,7 +471,9 @@ export function registerPathCli(program: Command): void {
       options.file !== undefined
         ? resolvePath(options.file)
         : resolvePath(options.cwd ?? process.cwd(), fileArg);
-    const ast = await loadOcPathFile(fsPath, inferKind(fsPath) ?? inferKind(fileArg), mode);
+    const ast = await loadOcPathFile(fsPath, inferKind(fsPath) ?? inferKind(fileArg), mode, {
+      requireUtf8: true,
+    });
     if (ast === null) {
       return;
     }

@@ -250,7 +250,8 @@ function expectSecurityConnectError(
   expect(error.message).toContain("SECURITY ERROR");
   expect(error.message).toContain("openclaw doctor --fix");
   if (params?.expectTailscaleHint) {
-    expect(error.message).toContain("Tailscale Serve/Funnel");
+    expect(error.message).toContain("Tailscale Serve.");
+    expect(error.message).not.toContain("Funnel");
   }
 }
 

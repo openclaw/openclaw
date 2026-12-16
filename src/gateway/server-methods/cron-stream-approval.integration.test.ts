@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
 import {
   approvedStreamJob,
@@ -97,13 +98,13 @@ describe("agent stream approval through the automation tool", () => {
     "removes only the captured watcher without another question (definition changed=%s)",
     async (changed) => {
       await withStreamApprovalFixture(
-        async ({ add, tools, read }) => {
+        async ({ add, updateJob, tools, read }) => {
           await add();
           const original = expectDefined((await read())[0], "saved watcher");
           const remove = cron.remove.bind(cron);
           const mutation = vi.spyOn(cron, "remove").mockImplementationOnce(async (...args) => {
             if (changed) {
-              await cron.update(original.id, { name: "Changed during preparation" });
+              await updateJob(original.id, { name: "Changed during preparation" });
             }
             return await remove(...args);
           });
@@ -483,6 +484,58 @@ describe("agent stream approval through the automation tool", () => {
         expect(deliveries).toEqual([]);
       },
       { ask: "off" },
+    );
+  });
+
+  it("refuses host-stream mutations when the requester cannot be saved for restart", async () => {
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+      },
+      { ask: "off" },
+    );
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read, deliveries }) => {
+        const before = await read();
+        await expect(add()).rejects.toThrow(/original requester|sign-in.*saved/i);
+        await expect(
+          updateJob(savedId, {
+            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
+          }),
+        ).rejects.toThrow(/original requester|sign-in.*saved/i);
+        expect(await read()).toEqual(before);
+        expect(deliveries).toEqual([]);
+      },
+      { ask: "off", recoverableRequester: false },
+    );
+  });
+
+  it("reauthorizes a paused host stream from a personal chat without replacing its payload source", async () => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+        await updateJob(savedId, { enabled: false });
+      },
+      { ask: "off", personalChat: "source" },
+    );
+    await withStreamApprovalFixture(
+      async ({ updateJob, read }) => {
+        const before = expectDefined((await read())[0], "paused stream");
+        expect(before.enabled).toBe(false);
+        expect(before.createdActor).toMatchObject({ type: "human", id: owner.id });
+        expect(before.operatorSource).toBeDefined();
+        await updateJob(savedId, { enabled: true });
+        const after = expectDefined((await read())[0], "enabled stream");
+        expect(after.enabled).toBe(true);
+        expect(after.operatorSource).toEqual(before.operatorSource);
+        expect(after.streamOperatorSource).toBeDefined();
+      },
+      { ask: "off", personalChat: "edit" },
     );
   });
 

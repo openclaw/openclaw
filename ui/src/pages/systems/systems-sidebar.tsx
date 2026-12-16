@@ -215,7 +215,7 @@ function SystemsInventory(props: { controller: Systems }) {
     const status = () => systemStatus(row());
     return (
       <button
-        class="systems-machine"
+        class="systems-machine systems-focus"
         type="button"
         data-status={row().environment.status}
         aria-pressed={row().environment.id === controller().state.selectedId ? "true" : "false"}
@@ -223,13 +223,15 @@ function SystemsInventory(props: { controller: Systems }) {
         onClick={() => controller().select(row().environment.id)}
       >
         <i class="systems-machine__dot" aria-hidden="true" />
-        <span class="systems-machine__name">{systemName(row())}</span>
-        <span class="systems-machine__meta">
-          {!online()
-            ? status()
-            : row().environment.worker
-              ? shortId(row().environment.id)
-              : (platform() ?? null)}
+        <span class="systems-machine__text sidebar-recent-session__text">
+          <span class="systems-machine__name text-ellipsis">{systemName(row())}</span>
+          <span class="systems-machine__meta text-ellipsis">
+            {!online()
+              ? status()
+              : row().environment.worker
+                ? shortId(row().environment.id)
+                : (platform() ?? null)}
+          </span>
         </span>
         {row().environment.desktop ? (
           <span class="systems-machine__desktop">
@@ -260,7 +262,7 @@ function SystemsInventory(props: { controller: Systems }) {
           placement="bottom-end"
           label={t("systems.filterSort")}
           triggerClass={[
-            "systems-filter__sort sidebar-session-sort",
+            "systems-filter__sort systems-small-icon sidebar-session-sort",
             { "sidebar-session-sort--filtered": controller().state.statusFilter !== "all" },
           ]}
           triggerAttributes={{ title: t("systems.filterSort") }}
@@ -279,7 +281,7 @@ function SystemsInventory(props: { controller: Systems }) {
         />
         <button
           type="button"
-          class="systems-filter__refresh"
+          class="systems-filter__refresh systems-small-icon"
           aria-label={t("systems.refresh")}
           disabled={inventoryRead.pending() || !controller().connected()}
           onClick={() => void controller().refresh("manual")}
@@ -317,16 +319,13 @@ function SystemsInventory(props: { controller: Systems }) {
               <Show when={group().length}>
                 <section class="systems-group">
                   <h3>
-                    <span>
-                      {t(
-                        kind === "node"
-                          ? "systems.nodes"
-                          : kind === "worker"
-                            ? "systems.workers"
-                            : "systems.devices",
-                      )}
-                    </span>
-                    <span class="systems-group__count">{group().length}</span>
+                    {t(
+                      kind === "node"
+                        ? "systems.nodes"
+                        : kind === "worker"
+                          ? "systems.workers"
+                          : "systems.devices",
+                    )}
                   </h3>
                   <For each={group()} keyed={(row) => row.environment.id}>
                     {renderRow}

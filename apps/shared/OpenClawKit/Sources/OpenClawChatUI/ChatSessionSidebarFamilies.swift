@@ -25,6 +25,11 @@ extension ChatSessionSidebarModel {
             session.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(session.category) != nil
         }
 
+        func ownParent(_ session: OpenClawChatSessionEntry) -> String? {
+            ChatPayloadDecoding.trimmedNonEmptyString(session.parentSessionKey) ??
+                ChatPayloadDecoding.trimmedNonEmptyString(session.spawnedBy)
+        }
+
         var order: [String] = []
         var byKey: [String: OpenClawChatSessionEntry] = [:]
         for session in sessions {
@@ -37,16 +42,16 @@ extension ChatSessionSidebarModel {
         for key in order {
             for child in byKey[key]?.childSessions ?? [] {
                 let child = normalized(child)
-                if child != key, listedParent[child] == nil { listedParent[child] = key }
+                guard child != key, listedParent[child] == nil, let session = byKey[child],
+                      !ownsPlacement(session), ownParent(session) == nil else { continue }
+                listedParent[child] = key
             }
         }
         // The child's own backref wins over a parent's list, like `resolveSidebarSessionParentKey`.
         var parentOf: [String: String] = [:]
         for key in order {
             guard let session = byKey[key], !ownsPlacement(session) else { continue }
-            let own = ChatPayloadDecoding.trimmedNonEmptyString(session.parentSessionKey) ??
-                ChatPayloadDecoding.trimmedNonEmptyString(session.spawnedBy)
-            guard let parent = own.map(normalized) ?? listedParent[key],
+            guard let parent = ownParent(session).map(normalized) ?? listedParent[key],
                   parent != key, byKey[parent] != nil, !isHome(parent) else { continue }
             parentOf[key] = parent
         }

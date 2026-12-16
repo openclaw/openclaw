@@ -31,6 +31,8 @@ export type WebChannelStatus = {
     loggedOut?: boolean;
   } | null;
   lastInboundAt?: number | null;
+  /** A direct message the agent finished handling; filtered or failed messages never set it. */
+  lastDirectDispatchAt?: number | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
   lastTransportActivityAt?: number | null;

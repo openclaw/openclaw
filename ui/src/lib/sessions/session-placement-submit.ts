@@ -152,8 +152,7 @@ export async function advanceSessionPlacementDraft(params: {
     const cleanupError = await deleteDraft(false);
     return { status: "cancelled", cleanupError };
   }
-  if (placementStart.status === "session-missing") {
-    params.clearRecovery("resolved");
+  if (placementStart.status === "session-missing" && !persistRecovery) {
     return { status: "cancelled" };
   }
   if (placementStart.status === "send-rejected") {

@@ -112,6 +112,11 @@ export class MusePool {
     apiKey: string | undefined,
     readOnly: boolean,
     signal?: AbortSignal,
+    /**
+     * Separates hosts for callers that must not share one. A cancelled turn can
+     * force-close its host, which would otherwise end every session on it.
+     */
+    scope?: string,
   ): Promise<MuseLease> {
     signal?.throwIfAborted();
     if (this.disposed) {
@@ -153,7 +158,7 @@ export class MusePool {
     }
     signal?.throwIfAborted();
     const apiKeyIdentity = credentialFingerprint(apiKey);
-    const key = JSON.stringify([workspace, apiKeyIdentity, readOnly]);
+    const key = JSON.stringify([workspace, apiKeyIdentity, readOnly, scope]);
     const credentialIdentity = JSON.stringify([
       apiKey ? apiKeyIdentity : credentialFingerprint(env.META_API_KEY),
       credentialSource,
@@ -171,11 +176,16 @@ export class MusePool {
       })();
       entry = { credentialIdentity, pending, startup };
       this.entries.set(key, entry);
-      void pending.catch(() => {
-        if (this.entries.get(key) === entry) {
-          this.entries.delete(key);
-        }
-      });
+      // Keep closing hosts tracked until exit so disposal can still join them.
+      // An older host must never evict the replacement for its pool key.
+      void pending
+        .then((runtime) => runtime.host.exited)
+        .catch(() => {})
+        .finally(() => {
+          if (this.entries.get(key) === entry) {
+            this.entries.delete(key);
+          }
+        });
     }
     const abort = () => entry.startup.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -197,7 +207,7 @@ export class MusePool {
       if (this.entries.get(key) === entry) {
         this.entries.delete(key);
       }
-      return this.acquire(workspace, apiKey, readOnly, signal);
+      return this.acquire(workspace, apiKey, readOnly, signal, scope);
     }
     clearTimeout(runtime.timer);
     runtime.users++;
@@ -207,9 +217,6 @@ export class MusePool {
         runtime.users--;
         if (runtime.users === 0 && !runtime.closing) {
           runtime.timer = setTimeout(() => {
-            if (this.entries.get(key) === entry) {
-              this.entries.delete(key);
-            }
             void runtime.close();
           }, 300_000);
           runtime.timer.unref();

@@ -4,7 +4,6 @@ import {
 } from "../../auto-reply/reply/message-injection-authority.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
-import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { hasPromptImageInput } from "../../media/prompt-image-input.js";
 import type {
@@ -60,10 +59,7 @@ export function createSteeredCliMessageInjection(params: {
         ? await loadCliPromptImages({
             prompt: text,
             workspaceDir: params.context.params.workspaceDir,
-            localRoots: getAgentScopedMediaLocalRoots(
-              params.context.params.config ?? {},
-              params.context.params.agentId,
-            ),
+            agentId: params.context.params.agentId,
             config: params.context.params.config,
             images: options?.images,
             imageOrder: options?.imageOrder,

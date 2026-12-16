@@ -16,8 +16,18 @@ export type ConfigAutoSaveStatus =
   | "deferred"
   | "rejected"
   | "error"
+  /** The field reported an unacknowledged write; only recovery controls remain. */
+  | "unconfirmed"
   | "conflict"
   | "paused";
+
+export type ConfigSaveFailureStatus = "error" | "rejected" | "recovery" | "deferred";
+
+export function isConfigSaveFailureStatus(
+  state: string | undefined,
+): state is ConfigSaveFailureStatus {
+  return state === "error" || state === "rejected" || state === "recovery" || state === "deferred";
+}
 
 type RuntimeConfigGatewaySnapshot = {
   client: GatewayBrowserClient | null;

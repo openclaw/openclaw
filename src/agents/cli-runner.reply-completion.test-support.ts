@@ -179,6 +179,8 @@ export function registerCliReplyCompletionTests({
             action: "send",
             params: args,
             sessionKey,
+            // runMessageAction settles the run session before execution.
+            sourceReplySessionKey: sessionKey,
             messageActionAuthorization: { toolContext },
           },
         },

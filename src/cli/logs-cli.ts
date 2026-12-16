@@ -46,12 +46,7 @@ import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
 import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
-import {
-  LOGS_MAX_BYTES,
-  LOGS_MAX_LIMIT,
-  parseLogsPositiveInt,
-  resolveLogsRequestLimits,
-} from "./logs-cli.options.js";
+import { parseLogsPositiveInt } from "./logs-cli.options.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
   source?: string;
@@ -99,6 +94,8 @@ const LOCAL_FALLBACK_NOTICE = "Local Gateway RPC unavailable; reading configured
 const JOURNAL_FALLBACK_NOTICE =
   "Local Gateway RPC unavailable; reading active systemd gateway journal instead.";
 const JOURNAL_CURSOR_PREFIX = "-- cursor: ";
+const LOGS_MAX_LIMIT = 5000;
+const LOGS_MAX_BYTES = 1_000_000;
 
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
@@ -354,7 +351,20 @@ export function registerLogsCli(program: Command) {
       parseLogsPositiveInt(opts.interval, 1000, "--interval"),
       1000,
     );
-    const { limit, maxBytes, truncationNotice } = resolveLogsRequestLimits(opts);
+    const limit = Math.min(parseLogsPositiveInt(opts.limit, 200, "--limit"), LOGS_MAX_LIMIT);
+    const maxBytes = Math.min(
+      parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes"),
+      LOGS_MAX_BYTES,
+    );
+    const adjustableLimits = [
+      limit < LOGS_MAX_LIMIT && "--limit",
+      maxBytes < LOGS_MAX_BYTES && "--max-bytes",
+    ]
+      .filter(Boolean)
+      .join(" or ");
+    const truncationNotice = adjustableLimits
+      ? `Log tail truncated (increase ${adjustableLimits}).`
+      : "Log tail truncated at the maximum line and byte limits.";
     let gatewayCursor: number | undefined;
     let gatewayFile: string | undefined;
     let journalCursor: string | undefined;

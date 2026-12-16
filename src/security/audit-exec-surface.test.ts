@@ -96,6 +96,25 @@ describe("security audit exec surface findings", () => {
     );
   });
 
+  it.each([false, true])(
+    "audits path-only Git rules with strictInlineEval=%s",
+    async (strictInlineEval) => {
+      saveExecApprovals({
+        version: 1,
+        agents: { ops: { allowlist: [{ pattern: "/usr/bin/git" }] } },
+      });
+
+      expectPresence(
+        await collectSecurityAuditFindings({
+          agents: { entries: { ops: {} } },
+          tools: { exec: { strictInlineEval } },
+        }),
+        "tools.exec.allowlist_interpreter_without_strict_inline_eval",
+        !strictInlineEval,
+      );
+    },
+  );
+
   it.each([
     [{ discord: { groupPolicy: "open" } }, { mode: "allowlist", host: "gateway" }, "warn"],
     [{ slack: { dmPolicy: "open" } }, { mode: "full" }, "critical"],
@@ -428,6 +447,20 @@ describe("security audit exec surface findings", () => {
     expect(report.suppressedFindings).toEqual([dangerousDetail(gmailFlag)]);
     expect(report.findings).toContainEqual(
       dangerousDetail("tools.exec.applyPatch.workspaceOnly=false"),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ checkId: "security.audit.suppressions.active" }),
+    );
+  });
+
+  it("does not report configured suppressions as a dangerous flag", async () => {
+    const report = await auditConfig({
+      agents: { entries: { main: {} } },
+      security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } },
+    });
+
+    expect(report.findings).not.toContainEqual(
+      expect.objectContaining({ checkId: "config.insecure_or_dangerous_flags" }),
     );
     expect(report.findings).toContainEqual(
       expect.objectContaining({ checkId: "security.audit.suppressions.active" }),

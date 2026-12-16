@@ -318,6 +318,7 @@ async function repairMissingPluginInstallsWithLease(
     installedPluginIdsWithRepairablePackageDiagnostics,
     installedPluginIdsWithStaleVersionBoundRuntimePackages,
     installedPluginMissingRequiredDependencies,
+    sourceCheckoutReplacements,
   } = installContext;
   const {
     changes,
@@ -347,6 +348,7 @@ async function repairMissingPluginInstallsWithLease(
     // A later failed attempt does not resolve an earlier consent refusal.
     let outcome = failedPlugins.get(pluginId);
     const retainedEnabledInstall =
+      !sourceCheckoutReplacements.has(pluginId) &&
       (code === PLUGIN_CAPABILITY_CONSENT_REQUIRED ||
         code === PLUGIN_INSTALL_ERROR_CODE.NPM_METADATA_FAILURE) &&
       knownIds.has(pluginId) &&
@@ -646,7 +648,17 @@ async function repairMissingPluginInstallsWithLease(
       repairedPluginIds.add(candidate.pluginId);
       failedPlugins.delete(candidate.pluginId);
     }
-    if (installed.failedPluginId) {
+    const sourceCheckoutDir = sourceCheckoutReplacements.get(candidate.pluginId);
+    if (installed.failedPluginId && sourceCheckoutDir) {
+      recordFailure(
+        installed.failedPluginId,
+        [
+          ...installed.warnings,
+          `Plugin "${candidate.pluginId}" still uses the OpenClaw source-checkout copy at ${sourceCheckoutDir}. Run ${formatCliCommand(`openclaw plugins install ${candidate.npmSpec ?? candidate.clawhubSpec} --force`, env)} to replace it.`,
+        ],
+        installed.code,
+      );
+    } else if (installed.failedPluginId) {
       recordFailure(installed.failedPluginId, installed.warnings, installed.code);
     } else {
       for (const message of installed.warnings) {

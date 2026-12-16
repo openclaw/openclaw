@@ -402,7 +402,11 @@ it("reopens separate boards and progress cards in a shared database owned by ano
       expect(response).toHaveBeenCalledWith(
         false,
         undefined,
-        expect.objectContaining({ message: expect.stringContaining("board session changed") }),
+        expect.objectContaining({
+          code: "UNAVAILABLE",
+          retryable: true,
+          message: expect.stringContaining("board session changed"),
+        }),
       );
       expect(fs.existsSync(replacement.session.store)).toBe(false);
     } finally {

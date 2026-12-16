@@ -6,6 +6,7 @@ import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Bot } from "grammy";
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -222,6 +223,7 @@ function createPollingSession(
   params: Pick<SessionOptions, "abortSignal" | "ingress"> & Partial<SessionOptions>,
 ) {
   return new TelegramPollingSession({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     config: {},
     accountId: "default",

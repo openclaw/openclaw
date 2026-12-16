@@ -107,10 +107,8 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
         ? "warn"
         : skill.disabled
           ? "muted"
-          : available
-            ? missingFiles
-              ? "muted"
-              : "ok"
+          : available && !missingFiles
+            ? "ok"
             : "warn";
   const label = flagged
     ? t(blocked ? "skillsPage.verdict.blocked" : "skillsPage.verdict.review")
@@ -121,7 +119,7 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
             ? "skillsPage.tabs.disabled"
             : available
               ? missingFiles
-                ? "skillsPage.brokenLinks"
+                ? "skillsPage.missingFiles"
                 : "eligible" in skill
                   ? "skillsPage.tabs.ready"
                   : "skillsPage.enabled"
@@ -161,7 +159,7 @@ export function SkillStateStatus(props: SkillStateProps & { showLabel?: boolean 
       title={status().tooltip}
     >
       <span class="settings-status__dot" aria-hidden="true" />
-      {props.showLabel ? (
+      {props.showLabel || status().tone === "warn" || status().tone === "danger" ? (
         status().label
       ) : (
         <span class="plugin-catalog-card__status-label">{status().label}</span>

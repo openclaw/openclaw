@@ -48,6 +48,7 @@ import type {
 } from "./session-accessor.sqlite-branches.js";
 import type {
   LatestTranscriptAssistantText,
+  TranscriptAppendRefusal,
   TranscriptEvent,
   SessionTranscriptStats,
   SessionTranscriptRawDeltaResult,
@@ -63,8 +64,13 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
+import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-helpers.js";
+import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
+import type {
+  SessionTranscriptReadScope,
+  SessionTranscriptWriteScope,
+} from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type {
   SessionPreparedCompactionInput,
@@ -254,7 +260,7 @@ type SessionStoreSummaryWorkerInput = {
   continuation?: CanonicalSessionReaderContinuation;
 };
 
-export const MAX_SESSION_ROW_FACTS_KEYS = 64;
+export const MAX_SESSION_ROW_FACTS_KEYS = 512;
 
 export type {
   SessionRowFactsWorkerInput,
@@ -297,6 +303,23 @@ type TrajectoryEventsWorkerInput = {
   scope: SqliteTrajectoryRuntimeReadScope;
 };
 
+export type SessionTranscriptReportReadInput = {
+  kind: "transcript-report";
+  resolved: Omit<ResolvedTranscriptScope, "env">;
+  fence: Pick<
+    SessionTranscriptWriteScope,
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+  >;
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  customTypes: readonly string[];
+};
+
+export type SessionTranscriptReportReadResult = Result<
+  CustomMessageReport | undefined,
+  TranscriptAppendRefusal
+>;
+
 export type SessionHistoryWorkerInput =
   | {
       kind: "transcript-facts-discover";
@@ -330,6 +353,7 @@ export type SessionHistoryWorkerInput =
   | SessionArchivedEvictionCandidatesWorkerInput
   | SessionArchivePruningWorkerInput
   | SessionPendingArchivesWorkerInput
+  | SessionTranscriptReportReadInput
   | SessionTranscriptInventoryWorkerInput
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
@@ -402,7 +426,11 @@ type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { da
 
 type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database"> : never;
 /** `pointRead` places an access check on the worker pool's reserved class-0 lane. */
-export type SessionHistoryWorkerRequestOptions = { timeoutMs?: number; pointRead?: true };
+export type SessionHistoryWorkerRequestOptions = {
+  timeoutMs?: number;
+  pointRead?: true;
+  diagnosticOperation?: string;
+};
 
 export type SessionHistoryWorkerPreparedInput =
   PreparedHistoryInput<SessionHistoryDatabaseWorkerInput>;
@@ -490,6 +518,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
     "session-search-titles": { kind: "session-search-titles"; titles: (string | undefined)[] };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
+    "transcript-report": { kind: "transcript-report"; result: SessionTranscriptReportReadResult };
     "transcript-stats": { kind: "transcript-stats"; stats: SessionTranscriptStats };
     "transcript-message-presence": { kind: "transcript-message-presence"; present: boolean };
     "transcript-anchors": { kind: "transcript-anchors"; facts: SessionTranscriptAnchorFacts };
@@ -639,7 +668,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readArchivedEvictionCandidates: (
       input: Omit<SessionArchivedEvictionCandidatesWorkerInput, "kind" | "database">,
     ) => Promise<ArchivedSessionEvictionBatch>;
-    readArchivePruning: SessionHistoryReader<"session-archive-pruning", "result">;
+    readArchivePruning: CancellableSessionHistoryReader<"session-archive-pruning", "result">;
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
@@ -647,6 +676,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       params: SessionTranscriptSearchWorkerInput["params"],
       readIndexStatus: (signal: AbortSignal) => Promise<boolean>,
       filterCandidates?: import("./session-transcript-search.types.js").SessionTranscriptSearchFilter,
+      onDispatch?: () => void,
     ) => Promise<SessionTranscriptSearchResult>;
     assertCurrent: () => void;
     run: (
@@ -657,6 +687,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
     readSearchTitles: CancellableSessionHistoryReader<"session-search-titles", "titles">;
     readWatermark: SessionHistoryReader<"transcript-watermark", "watermark">;
+    readLatestReport: SessionHistoryReader<"transcript-report", "result">;
     readStats: SessionHistoryReader<"transcript-stats", "stats">;
     readActivitySummarySource: SessionHistoryReader<"session-activity-summary-source", "source">;
     readEntryPresence: (scope: SessionRowPresenceWorkerInput["scope"]) => Promise<boolean>;
@@ -668,11 +699,12 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
     readStoreProjection: SessionHistoryReader<"session-store-projection">;
-    readEntries: (
+    readEntryPage: (
       scope: SessionEntryListWorkerInput["scope"],
       continuation?: CanonicalSessionReaderContinuation,
       expectedIdentity?: SessionEntryListWorkerInput["expectedIdentity"],
       ifRevision?: string,
+      signal?: AbortSignal,
     ) => Promise<SessionEntryListWorkerResult>;
     readStoreSummary: SessionHistoryReader<"session-store-summary", "summary">;
     readEntryResult: (

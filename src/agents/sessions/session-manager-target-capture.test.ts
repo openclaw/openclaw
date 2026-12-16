@@ -9,11 +9,15 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptWriteAssertion as withAuthority } from "../../config/sessions/transcript-write-context.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { sessionScope, withSessionState } from "./session-manager-fixtures.test-support.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
+import { SessionEntryCommittedError } from "./session-manager-persistence-error.js";
 import type { SessionEntry } from "./session-manager-types.js";
 import { SessionManager } from "./session-manager.js";
 
@@ -70,11 +74,86 @@ it.each(["binding", "authority"] as const)(
         });
         expect(isRecordedModelFallbackStop(failure)).toBe(true);
         expect(() => manager.getEntries()).toThrow("Session entry committed");
+        if (change === "binding") {
+          await expect(manager.reloadPersistedTranscriptAsync()).rejects.toBe(failure);
+          expect(() => manager.getEntries()).toThrow("Session entry committed");
+        }
       } finally {
         delayed.mockRestore();
       }
       expect(await loadTranscriptEvents(original)).toEqual([...before, raw]);
       expect(await loadTranscriptEvents(replacement)).toEqual(replacementBefore);
+    }),
+);
+
+it.each(["persistent", "incognito"] as const)(
+  "recovers the %s non-message receipt only from a view containing the append",
+  (storage) =>
+    withOpenClawTestState({ label: "append-recovery" }, async (state) => {
+      const memory = storage === "incognito";
+      const target = sessionScope(
+        memory
+          ? resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" })
+          : state.path("sessions.json"),
+        memory ? "dashboard:incognito-append-recovery" : "append-recovery",
+      );
+      try {
+        await replaceSessionEntry(target, {
+          sessionId: target.sessionId,
+          updatedAt: Date.now(),
+          ...(memory ? { incognito: true } : {}),
+        });
+        const manager = await SessionManager.openAsync(target);
+        const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync(
+          makeUserMessage("Before commit", 1),
+        );
+        assert(anchor);
+        const withWorker = metadataRuntime.withSessionMetadataWorker;
+        const delayed = vi
+          .spyOn(metadataRuntime, "withSessionMetadataWorker")
+          .mockImplementationOnce(async (...args) => {
+            const reply = await withWorker(...args);
+            manager.resetLeaf(); // Change local navigation between commit and adoption.
+            return reply;
+          });
+        const failure = await manager
+          .appendCustomEntryAsync("acknowledged")
+          .catch((error: unknown) => error)
+          .finally(() => delayed.mockRestore());
+        assert(failure instanceof SessionEntryCommittedError);
+        expect(isRecordedModelFallbackStop(failure)).toBe(true);
+
+        const writer = await SessionManager.openAsync(target);
+        expect(writer.getEntry(failure.committedEntryId)).toMatchObject({
+          type: "custom",
+          customType: "acknowledged",
+        });
+        const later = await writer.appendMessageAsync(makeUserMessage("After commit", 2));
+        await expect(
+          runWithSessionTranscriptReadFence(
+            { ...anchor, logicalTurnId: "before-commit", role: "user" },
+            () => manager.reloadPersistedTranscriptAsync(),
+          ),
+        ).rejects.toBe(failure);
+        const aborted = new Error("Recovery read cancelled");
+        await expect(
+          manager.reloadPersistedTranscriptAsync(AbortSignal.abort(aborted)),
+        ).rejects.toBe(aborted);
+        expect(() => manager.getEntries()).toThrow(failure);
+        await manager.reloadPersistedTranscriptAsync();
+        expect(manager.getBranch().map((entry) => entry.id)).toEqual([
+          anchor.entryId,
+          failure.committedEntryId,
+          later,
+        ]);
+      } finally {
+        if (memory) {
+          memorySessionActorOwners.closeDatabase({
+            agentId: target.agentId,
+            path: target.storePath,
+          });
+        }
+      }
     }),
 );
 

@@ -72,13 +72,16 @@ export function publishRuntimeToolInputSchema(
   }
   Object.freeze(projection.violations);
   Object.freeze(projection);
+  let fingerprint: string | undefined;
   let canonicalFingerprint: string | undefined;
   publishedSchemas.set(
     projection.schema,
     Object.freeze({
       projection,
       json,
-      fingerprint: sha256Hex(json),
+      get fingerprint() {
+        return (fingerprint ??= sha256Hex(json));
+      },
       // Provider variants need publication but not prompt-comparison fingerprints.
       get canonicalFingerprint() {
         return (canonicalFingerprint ??= sha256Hex(stableStringify(projection.schema)));

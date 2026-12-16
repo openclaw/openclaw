@@ -100,26 +100,6 @@ their caller-owned lifetime.
 
 For the bundled non-ACP Codex harness, OpenClaw applies the same lifecycle by projecting assembled context into Codex developer instructions and the current turn prompt. Codex still owns its native thread history and native compactor.
 
-### Provider compaction ownership
-
-On direct OpenAI API-key routes using `openai-responses`, when the active context
-engine declares `info.ownsCompaction: true`, OpenClaw disables native compaction
-and stored Responses checkpoint replay by default. Set
-`params.responsesServerCompaction` explicitly to `true` to opt in. Engines that
-do not own compaction, including `legacy`, retain the existing default-on behavior
-on eligible routes. Native ChatGPT sign-in (`openai-chatgpt-responses`), the Codex
-app-server harness, and other providers are unchanged.
-
-Preexisting Responses checkpoints are bypassed while this ownership guard is
-active; their stored data is not deleted. Explicit opt-in allows a matching
-Responses checkpoint to take precedence over the selected engine's assembled
-context. Choose it only when you want provider-managed context to override engine
-assembly for those requests.
-
-On these direct API-key routes, memory-extraction (memory flush) turns always
-disable native compaction and checkpoint replay, even with explicit opt-in, so
-extraction can use the unsummarized history.
-
 ### Subagent lifecycle (optional)
 
 OpenClaw calls two optional subagent lifecycle hooks:
@@ -333,15 +313,16 @@ before the current turn, with a token budget that reserves space for pending use
 and tool messages. The host appends those pending messages to the assembled history before
 the next model request, so they remain visible without entering the engine's store.
 
-To compact tool output from the active turn too, set
-`info.activeTurnProjection: "tool-results"`. For admitted turns, tool-loop
-`assemble()` then receives the accepted history followed by the active turn.
-Return the active turn last and in order, changing only the `content` of tool
-results. The host retains the original user, assistant, and runtime-context
-messages. If the projection changes other active-turn fields, the host logs a
-warning and falls back to the unassembled view. The active turn still reaches
-the engine’s store through `commitTurn()`. Rewriting tool output already sent to
-the provider changes the cached prefix; keep projections byte-stable afterwards.
+To fold tool output from the current turn as well, set
+`info.activeTurnProjection: "tool-results"`. Tool-loop `assemble()` then receives
+the history followed by the current turn: the admitted user message and every
+assistant, tool, and runtime-context message since. Return the current turn last and
+in the same order. You may replace the `content` of its tool results, for example
+with a short digest. Any other change to the current turn is refused, and that request
+is sent unassembled with a warning. The current turn still enters the engine's store
+only through `commitTurn()`. The token budget then covers the whole returned view.
+Replacing tool output that an earlier request already carried rewrites the cached
+prompt prefix, so fold each result once and return the same bytes afterwards.
 
 Engines that own compaction (`info.ownsCompaction: true`) get the tool-loop
 `assemble()` call, admitted or not. It also receives (engines that declare
@@ -380,13 +361,14 @@ rejects as too large still goes to overflow recovery. Pre-turn assembly ignores
 this field. Engines that do not own compaction keep the host's automatic
 checkpoint at the request boundary and do not get this call.
 
-The tool-loop `tokenBudget` is in local estimate units. After a matching provider
-measurement, the host scales the budget by the measured-to-estimated ratio of
-the previous view, using the capped tool results the provider would see. The
-scale never raises the budget. Without active-turn projection, it also subtracts
-space for the pending exchange; with projection it covers the whole returned view.
+The tool-loop `tokenBudget` is in the host's estimate units. Once the provider has
+measured the view the host sent last, the budget is scaled by the ratio of that
+measurement to the host's estimate of the same view (never below 1), so an engine
+that fills the budget stays inside the prompt budget on providers that tokenize
+denser than the estimate. The budget can therefore change between requests of one
+turn.
 
-Tool-loop assembly runs before model requests in the turn. Keep its output
+Tool-loop assembly runs before every model request in the turn. Keep its output
 byte-stable between requests: do not render `budget` numbers into the assembled
 messages, or each request breaks the provider prompt cache. If tool-loop assembly
 throws, OpenClaw logs a warning with the engine id and sends the unassembled
@@ -545,11 +527,13 @@ protects engines that would corrupt state if they ran in an unsupported host.
     the first, before sending it. When a request extends a matching measured
     prefix from the current run, the host anchors its estimate to that provider
     usage and counts the appended content. Otherwise, it estimates the actual system
-    prompt, messages, and tools afresh. Assembled requests over the model’s
-    context window enter the existing bounded overflow recovery before reaching
-    the provider. Fitting requests do not trigger host maintenance based only on
-    reserve pressure; an engine can request it at a settled tool boundary.
-    The engine’s `estimatedTokens` does not control admission.
+    prompt, messages, and tools afresh. A request whose assembled view exceeds the
+    context window is not sent: it fails as a context overflow, and overflow
+    recovery calls the engine's `compact()` once and retries. Pressure inside the
+    compaction reserve is left to the engine, and a view that fits the window but
+    not the provider's output reservation reaches overflow recovery through the
+    provider's rejection. The engine's `estimatedTokens` does not control
+    this decision.
 
   </Accordion>
   <Accordion title="ownsCompaction: false or unset">

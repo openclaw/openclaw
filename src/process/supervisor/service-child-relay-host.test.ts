@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import * as childRuntime from "../../infra/child-runtime-viability.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
+import { withCommandProcessScope } from "../exec-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
+import { runWithSpawnBroker } from "../spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../spawn-broker/host.js";
 import * as childAdapter from "./adapters/child.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import { runWithProcessCleanupBudget } from "./cleanup-budget.js";
@@ -945,5 +951,163 @@ it.each(["lineage", "signal"] as const)(
     for (const value of privateValues) {
       expect(error.message + error.cause.message).not.toContain(value);
     }
+  },
+);
+
+async function runRelayBackedChild(options: CommandOptions) {
+  const stub = mockWritableRelay("linux");
+  const spawned = createDeferredCore();
+  mocks.spawn.mockImplementationOnce(() => {
+    spawned.resolve();
+    return stub.child;
+  });
+  const launchGrant = createDeferredCore();
+  const sent: unknown[] = [];
+  const write = stub.control.write.bind(stub.control);
+  vi.spyOn(stub.control, "write").mockImplementation((...args) => {
+    const accepted = write(...args);
+    const frame: unknown = JSON.parse(String(args[0]));
+    sent.push(frame);
+    if (isRecord(frame) && frame.type === "launch") {
+      launchGrant.resolve();
+    }
+    return accepted;
+  });
+  const result = runCommandWithTimeout(["fixture-command"], {
+    killProcessTree: true,
+    hostBoundTree: "release-on-success",
+    ...options,
+  });
+  await awaitGateBeforeSettlement(spawned.promise, result, "command settled before spawn");
+  const peer = relayPeer(stub);
+  peer.emit({ type: "prepared" });
+  await awaitGateBeforeSettlement(
+    launchGrant.promise,
+    result,
+    "command settled before launch grant",
+  );
+  return { ...peer, stub, result, sent };
+}
+
+it("releases unused custody and reports a broker refusal before launch", async () => {
+  mockProcessPlatform("linux");
+  vi.spyOn(childRuntime, "assertChildRuntimeAvailable").mockImplementationOnce(() => {
+    throw new Error("Broker worker unavailable");
+  });
+  const broker = createSpawnBrokerHost();
+  onTestFinished(() => broker.close());
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = runWithSpawnBroker(broker, () =>
+    withCommandProcessScope(
+      () =>
+        runCommandWithTimeout(["fixture-command"], {
+          hostBoundTree: "require-extinction",
+          killProcessTree: true,
+        }),
+      undefined,
+      { reserve: () => reservation },
+    ),
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+    message: "Spawn broker is unavailable",
+  });
+  expect(reservation.spawned).not.toHaveBeenCalled();
+  expect(reservation.settled).toHaveBeenCalledOnce();
+});
+
+it("retains custody if cancellation after launch cannot confirm extinction", async () => {
+  clock();
+  const controller = new AbortController();
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const run = withCommandProcessScope(
+    async () => {
+      const { result } = await runRelayBackedChild({
+        signal: controller.signal,
+        hostBoundTree: "require-extinction",
+      });
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
+      await nextTurn();
+      return await result;
+    },
+    undefined,
+    { reserve: () => reservation },
+  );
+  await expect(run).rejects.toMatchObject({
+    code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
+  });
+  expect(reservation.spawned).toHaveBeenCalledOnce();
+  expect(reservation.settled).not.toHaveBeenCalled();
+});
+
+it.each(["exit", "timeout"] as const)(
+  "keeps the command %s and its output on relay cleanup failure",
+  async (mode) => {
+    clock();
+    const { emit, stub, result } = await runRelayBackedChild({ input: "input", timeoutMs: 1000 });
+    stub.stdout.write("original output");
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    if (mode === "exit") {
+      emit({ type: "root-result", code: 7, signal: null });
+      await vi.advanceTimersByTimeAsync(200);
+      stub.stdout.write("past the bounded drain");
+    } else {
+      await nextTurn();
+      await vi.advanceTimersByTimeAsync(1001);
+    }
+    emit({ type: "closing", reason: "cancel" });
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({
+      termination: mode,
+      code: mode === "exit" ? 7 : 124,
+      stdout: "original output",
+      cleanup: "uncertain",
+    });
+  },
+);
+
+it.each(["waiting", "native receipt", "group receipt"] as const)(
+  "escalates only a live command at its TERM deadline: %s",
+  async (mode) => {
+    clock();
+    if (mode === "group receipt") {
+      vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+    }
+    const controller = new AbortController();
+    const { start, emit, stub, result, sent } = await runRelayBackedChild({
+      signal: controller.signal,
+    });
+    expect(start.treeOwnership).toBe(mode === "group receipt" ? undefined : "linux-subreaper");
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    await nextTurn();
+    controller.abort();
+    const reaped = () => {
+      emit({ type: "root-result", code: null, signal: mode === "waiting" ? "SIGKILL" : "SIGTERM" });
+      stub.stdout.end();
+      stub.stderr.end();
+      emit({ type: "closing", reason: "cancel" });
+    };
+    if (mode !== "waiting") {
+      reaped();
+    }
+    const kill = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(sent).not.toContainEqual(kill);
+    await vi.advanceTimersByTimeAsync(1);
+    if (mode === "waiting") {
+      expect(sent).toContainEqual(kill);
+      reaped();
+    } else {
+      expect(sent).not.toContainEqual(kill);
+    }
+    stub.lineage.end();
+    stub.control.push(null);
+    await nextTurn();
+    closeStub(stub);
+    expect(await result).toMatchObject({ cleanup: mode === "waiting" ? "forced" : "cooperative" });
   },
 );

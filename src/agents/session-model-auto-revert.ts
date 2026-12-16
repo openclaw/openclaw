@@ -194,6 +194,9 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
               authProfileOverrideCompactionCount: marker.prevAuthProfileOverrideCompactionCount,
               contextWindow: marker.prevContextWindow,
               thinkingLevel: marker.prevThinkingLevel,
+              ...(marker.prevFastMode !== undefined
+                ? { fastMode: marker.prevFastMode ?? undefined }
+                : {}),
               modelFallback: undefined,
               liveModelSwitchPending: undefined,
             };

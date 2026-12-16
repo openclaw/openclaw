@@ -25,7 +25,6 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly imports: HistoryRow[] = [];
   private order: HistoryRow[] = [];
   private readonly messageOrdinals = new Map<string, number>();
-  private readonly duplicateIds = new Set<string>();
   private nextLocal = 0;
   count = 0;
 
@@ -149,12 +148,8 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     }
     this.order.forEach((row, ordinal) => {
       row.ordinal = ordinal;
-      if (row.message_id) {
-        if (this.messageOrdinals.has(row.message_id)) {
-          this.duplicateIds.add(row.message_id);
-        } else {
-          this.messageOrdinals.set(row.message_id, ordinal);
-        }
+      if (row.message_id && !this.messageOrdinals.has(row.message_id)) {
+        this.messageOrdinals.set(row.message_id, ordinal);
       }
     });
     this.count = this.order.length;
@@ -191,23 +186,10 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     return this.messageOrdinals.get(JSON.stringify(messageId));
   }
 
-  hasAmbiguousIds(start: number, end: number) {
-    if (this.duplicateIds.size) {
-      for (let ordinal = start; ordinal < end; ordinal++) {
-        const id = this.order[ordinal]?.message_id;
-        if (id && this.duplicateIds.has(id)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   close(): void {
     this.messages.clear();
     this.imports.length = 0;
     this.order.length = 0;
     this.messageOrdinals.clear();
-    this.duplicateIds.clear();
   }
 }

@@ -625,6 +625,12 @@ it("isolates shared-state mutations with staggered workers", async () => {
   ]);
 });
 
+it("keeps runtime pairs in one bounded queue in requested order", async () => {
+  const scenarioIds = [...mutableFlows, ids.dm];
+  await runSuite({ concurrency: 2, runtimePair: ["openclaw", "codex"], scenarioIds });
+  expect(flowCalls()).toMatchObject([{ scenarioIds, concurrency: 2 }]);
+});
+
 it("expands profile scenarios across every eligible pluggable channel", async () => {
   runQaFlowSuite.mockImplementation((params) =>
     passFlow(params, {

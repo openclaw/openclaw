@@ -391,8 +391,15 @@ export function createGatewayEventLoopHealthMonitor(deps: {
         stall.task === "unattributed"
           ? "task=unattributed"
           : `task=${JSON.stringify(stall.task.slice(0, 160))} taskMs=${Math.round(stall.taskMs)}`;
+      const continuations =
+        stall.promiseContinuations === undefined
+          ? ""
+          : ` promiseContinuations=${stall.promiseContinuations}`;
+      const outboundHttp = stall.outboundHttp
+        ? ` outboundHttp=${JSON.stringify(stall.outboundHttp)}`
+        : "";
       log.warn(
-        `main-thread stall: elapsedMs=${Math.round(stall.elapsedMs)} ${task} stallStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} stallEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${reportedAtMs}`,
+        `main-thread stall: elapsedMs=${Math.round(stall.elapsedMs)} ${task} stallStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} stallEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${reportedAtMs}${continuations}${outboundHttp}`,
       );
     }
     // Several callbacks may finish before reporting; profile only the longest captured interval.

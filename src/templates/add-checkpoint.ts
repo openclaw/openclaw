@@ -120,14 +120,12 @@ export async function configuredSourceIntegrity(plan: TemplateAddPlan): Promise<
   });
 }
 
-/** An unfinished Add of this exact release: a repeated request resumes it instead of adding a copy. */
-export async function isRetainedTemplateInitialization(
+export async function readTemplateMainSession(
   config: OpenClawConfig,
   agentId: string,
-  source: ClawHubCoordinate,
   assertCurrent: () => void,
-): Promise<boolean> {
-  const pending = await readSessionEntryReadOnlyInWorker(
+) {
+  return await readSessionEntryReadOnlyInWorker(
     {
       agentId,
       sessionKey: resolveAgentMainSessionKey({ cfg: config, agentId }),
@@ -135,6 +133,16 @@ export async function isRetainedTemplateInitialization(
     },
     assertCurrent,
   );
+}
+
+/** An unfinished Add of this exact release: a repeated request resumes it instead of adding a copy. */
+export async function isRetainedTemplateInitialization(
+  config: OpenClawConfig,
+  agentId: string,
+  source: ClawHubCoordinate,
+  assertCurrent: () => void,
+): Promise<boolean> {
+  const pending = await readTemplateMainSession(config, agentId, assertCurrent);
   return (
     pending?.initializationPending === true &&
     isDeepStrictEqual(pending.templateInitialization?.source, source)

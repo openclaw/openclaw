@@ -65,11 +65,7 @@ describe("existing PR preparation through the registered agent action", () => {
         }),
       ).rejects.toThrow("missing scope: operator.write");
       f.pr.user.id = 999;
-      await expect(f.invoke()).rejects.toThrow(
-        privateRepository
-          ? "could not be verified as yours"
-          : "not authored by a GitHub account linked to you",
-      );
+      await expect(f.invoke()).rejects.toThrow("not authored by a GitHub account linked to you");
       expect(f.writes).toEqual([]);
       expect(f.externalWrites).toEqual([]);
     },
@@ -811,7 +807,7 @@ describe("existing PR preparation through the registered agent action", () => {
         );
       } else {
         await expect(f.invoke({}, f.sandbox, cancellation.signal, { client })).rejects.toThrow(
-          variant === "wrong author" ? "could not be verified as yours" : undefined,
+          variant === "wrong author" ? "not authored by a GitHub account linked to you" : undefined,
         );
         observing = false;
         expect(await snapshot()).toEqual(before);

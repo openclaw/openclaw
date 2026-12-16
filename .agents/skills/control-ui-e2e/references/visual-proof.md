@@ -37,6 +37,11 @@ Keep final captures separate from the evolving gallery; allocate them with the
 - For PR evidence, follow the shared [visual-proof workflow and comparison layout](../../openclaw-pr-maintainer/references/media.md#pr-visual-proof).
   Pair captures with focused Vitest E2E assertions. Reuse that run; a second mock
   app, gallery, or recording is not required for screenshot proof.
+- For ordinary composer captures, use a matching model ID, provider, and catalog
+  name (for example, `anthropic`, `claude-opus-5-5`, `Claude Opus 5.5`). Let the
+  UI render `Opus 5.5` beside the mark; keep the full name for search and
+  accessibility. Show deliberately long custom names separately as truncation
+  stress cases, not as the representative screenshot.
 - Shared suite disables Chromium partial rasterization + GPU rasterization to avoid observed paint-history-dependent edge pixels. Exact repeat comparisons still required before claiming reproducibility.
 - Transient states such as **Saved**: install `page.clock` before fixture; pause with `pauseVirtualClock`; advance only fixture work needed to enter state. `setFixedTime` alone does not pause timers. Capture readiness uses native layout delivery without advancing fixture clock.
 - Stills: `takeControlUiScreenshotFrame` from `ui/src/test-helpers/control-ui-e2e-screenshot.ts`, explicit semantic content + `animations: "disabled"`. Pass viewport changes/intended scroll target through `viewport`/`scrollTo`; verifies retained centering, viewport/scroll-clip intersection, settled layout/fonts/visible images.

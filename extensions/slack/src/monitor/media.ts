@@ -4,6 +4,8 @@ import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime
 import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeHostname } from "openclaw/plugin-sdk/host-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -458,7 +460,18 @@ export async function resolveSlackAttachmentContent(params: {
                 ...(saved.fileName ? { fileName: saved.fileName } : {}),
                 placeholder: `[Forwarded image: ${label}]`,
               });
-            } catch {
+            } catch (error) {
+              if (error instanceof MediaFetchError && error.code === "max_bytes") {
+                const limit = formatByteSize(params.maxBytes, {
+                  style: "legacy-binary",
+                  maxUnit: "mega",
+                  separator: "",
+                  fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
+                });
+                textBlocks.push(
+                  `[Forwarded image unavailable (larger than the ${limit} limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)]`,
+                );
+              }
               unavailableMediaCount += 1;
               slackMediaLog.warn("slack: forwarded image unavailable");
             }

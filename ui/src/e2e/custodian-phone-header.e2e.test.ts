@@ -198,6 +198,84 @@ suite.define(() => {
     });
   });
 
+  it.each(["touch", "keyboard"] as const)(
+    "keeps wrapped choices identifiable with %s input",
+    async (input) => {
+      await suite.withPage({ ...phone, hasTouch: true }, async ({ page }) => {
+        const prefix = "NorthernHemisphereSpectrographCalibrationSharedInstrumentProfile";
+        const gateway = await install(page, {
+          methodResponses: {
+            "openclaw.chat": {
+              sessionId: "custodian-question-width",
+              reply: "Select a calibration profile.",
+              action: "none",
+              question: {
+                id: "calibration",
+                header: "Observatory calibration",
+                question: "Which calibration profile should we use?",
+                options: [
+                  { label: prefix + "Amber", reply: "fixture-amber", recommended: true },
+                  { label: prefix + "Violet", reply: "fixture-violet" },
+                ],
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "custodian");
+        const choices = page.getByRole("radio");
+        await choices.first().waitFor();
+        expect(await choices.count()).toBe(2);
+        expect(await choices.locator("strong").allTextContents()).toEqual([
+          prefix + "Amber",
+          prefix + "Violet",
+        ]);
+        expect(await choices.first().locator(".option-card__recommended").isVisible()).toBe(true);
+        await expectInViewport(page, choices.first());
+        await expectInViewport(page, choices.last());
+        const labelsFit = await choices.evaluateAll((buttons) =>
+          buttons.every((button) => {
+            const bounds = button.getBoundingClientRect();
+            return Array.from(button.querySelectorAll("strong, .option-card__recommended")).every(
+              (label) => {
+                const ink = document.createRange();
+                ink.selectNodeContents(label);
+                const fragments = Array.from(ink.getClientRects());
+                return (
+                  fragments.length > 0 &&
+                  fragments.every(
+                    (fragment) =>
+                      fragment.left >= bounds.left &&
+                      fragment.right <= bounds.right &&
+                      fragment.top >= bounds.top &&
+                      fragment.bottom <= bounds.bottom,
+                  )
+                );
+              },
+            );
+          }),
+        );
+        expect(labelsFit).toBe(true);
+        const violet = page.getByRole("radio", { name: prefix + "Violet", exact: true });
+        const prior = (await gateway.getRequests("openclaw.chat")).length;
+        if (input === "touch") {
+          await violet.tap();
+        } else {
+          await choices.first().focus();
+          await page.keyboard.press("ArrowDown");
+          expect(await violet.evaluate((el) => el === document.activeElement)).toBe(true);
+          await page.keyboard.press("Space");
+        }
+        await expect
+          .poll(async () => (await gateway.getRequests("openclaw.chat")).length)
+          .toBe(prior + 1);
+        expect((await gateway.getRequests("openclaw.chat")).at(-1)?.params).toMatchObject({
+          message: "fixture-violet",
+          sessionId: "custodian-question-width",
+        });
+      });
+    },
+  );
+
   it("keeps setup mode's exit and History in the page", async () => {
     await suite.withPage(phone, async ({ page }) => {
       await install(page);

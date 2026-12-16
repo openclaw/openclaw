@@ -189,7 +189,7 @@ Keep the Gateway bound to the VM's loopback address. On your Mac, start an
 ssh -N -L 127.0.0.1:18789:127.0.0.1:18789 youruser@192.168.64.X
 ```
 
-In another terminal, SSH into the VM and run `openclaw dashboard --json`. Open
+In another terminal, SSH into the VM and run `openclaw dashboard --json --browser-only`. Open
 its short-lived, single-use `browserUrl` in your Mac's browser to pair it. Keep
 the command output private because it can contain Gateway credentials. See
 [Dashboard](/web/dashboard) for authentication details and [Remote access](/gateway/remote)

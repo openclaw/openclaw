@@ -12,7 +12,6 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { hashCodexAppServerBindingFingerprint } from "./session-binding.js";
-import { resolveCodexGpt56MultiAgentVersion } from "./thread-binding-policy.js";
 
 export function codexDynamicToolsFingerprint(dynamicTools: readonly JsonValue[]): string {
   return hashCodexAppServerBindingFingerprint(codexLegacyDynamicToolsFingerprint(dynamicTools));
@@ -73,11 +72,9 @@ export function fingerprintCodexThreadConfig(
   },
   inference?: CodexThreadFingerprintInference & { refreshableInstructions?: string },
 ): string {
-  let { model, requestedModel, modelProvider, requestedModelProvider } = initialRequest;
+  let { modelProvider, requestedModelProvider } = initialRequest;
   if (selection) {
     const preserve = selection.preserveNativeModel;
-    requestedModel = preserve ? null : (model ?? null);
-    model = preserve ? null : (selection.model ?? model ?? null);
     requestedModelProvider = preserve ? null : (modelProvider ?? selection.modelProvider ?? null);
     // A normalized native-auth provider is explicitly null; an absent warm
     // observation falls back to the requested provider.
@@ -91,16 +88,7 @@ export function fingerprintCodexThreadConfig(
     fingerprintJsonObject({
       authProfileId: authProfileId ?? null,
       dynamicToolsFingerprint: dynamicToolsFingerprint ?? null,
-      // Codex fixes its model-selected native multi-agent generation for the
-      // whole session; only same-generation model changes are turn-mutable.
-      nativeMultiAgentVersion:
-        resolveCodexGpt56MultiAgentVersion(
-          typeof requestedModel === "string"
-            ? requestedModel
-            : typeof model === "string"
-              ? model
-              : undefined,
-        ) ?? null,
+      nativeMultiAgentVersion: null,
       modelProvider: modelProvider ?? null,
       requestedModelProvider:
         requestedModelProvider === undefined ? (modelProvider ?? null) : requestedModelProvider,

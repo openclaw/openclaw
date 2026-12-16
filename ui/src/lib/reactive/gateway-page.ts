@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, onSettled } from "solid-js";
 import { GatewayPageBinding, type GatewayPageBindingOptions } from "../gateway-page-binding.ts";
 
 export type { GatewayPageChange } from "../gateway-page-binding.ts";
@@ -17,6 +17,7 @@ export function useGatewayPage(options: GatewayPageBindingOptions) {
       binding.connect(gateway ?? null);
     }
   });
+  onSettled(() => () => binding.dispose());
   onCleanup(() => binding.dispose());
   return {
     get gateway() {

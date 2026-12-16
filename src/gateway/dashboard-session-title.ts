@@ -41,6 +41,7 @@ type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
   | "agentHarnessId"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
   | "authProfileOverride"
   | "model"
   | "modelOverride"
@@ -145,7 +146,7 @@ export function isDashboardSessionTitleCandidate(params: {
 // "Concise title for this session:" or "Sitzungstitel:"; topics such as
 // "Fix button label:" stay part of the title.
 const TITLE_LEAD_IN =
-  /^(?:(?:concise|short|suggested|proposed|final|correct|session|chat|conversation|kurzer|kürzester|passender|richtiger|vorgeschlagener)\s+)?(?:(?:sitzungs|session-?|chat-?)?(?:title|titel)|label|título)(?:\s+(?:for|für)\s[^:]*)?\s*:\s*/iu;
+  /^(?:(?:concise|short|suggested|proposed|final|correct|session|chat|conversation|kurzer|kürzester|passender|richtiger|vorgeschlagener)\s+)?(?:(?:sitzungs|session-?|chat-?)?(?:title|titel)|label|título)(?:\s+(?:for|für)\s[^:：]*)?\s*[:：]\s*/iu;
 
 function stripTitleLeadIn(line: string): { text: string; introduced: boolean } {
   const collapsed = line.replace(/\s+/g, " ").trim();
@@ -283,7 +284,10 @@ async function generateDashboardSessionTitle(params: {
   }
   const agentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
     provider: primary.primaryProvider,
-    entry: params.entry,
+    entry:
+      params.entry?.agentRuntimeOverrideSource === "user"
+        ? params.entry
+        : { ...params.entry, agentRuntimeOverride: undefined },
     cfg: params.cfg,
   });
   const { preferredProfile, primaryModelRef: regularModelRef } = primary;

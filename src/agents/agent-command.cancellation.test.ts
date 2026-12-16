@@ -110,11 +110,9 @@ it.each(["revoked while queued", "revoked after starting"] as const)(
       if (scenario === "revoked while queued") {
         await expect(command).rejects.toBe(revoked);
         expect(state.runMemoryFlushIfNeededMock).not.toHaveBeenCalled();
-        expect(state.runSessionPreflightCompactionMock).not.toHaveBeenCalled();
         expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
       } else {
         await expect(command).resolves.toBeDefined();
-        expect(state.runSessionPreflightCompactionMock).toHaveBeenCalledOnce();
         expect(state.runAgentAttemptMock).toHaveBeenCalledOnce();
       }
       expect(assertTurnAdmissionCurrent).toHaveBeenCalledOnce();

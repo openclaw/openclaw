@@ -211,16 +211,23 @@ describe("managed worktree cap eviction", () => {
     expect(leases(victim.id)).toEqual([]);
   });
 
-  it("fails a create at the cap after one bounded pass of failing victims", async () => {
+  it("bounds a failing eviction pass and resumes at the next victim on a new create", async () => {
     config.worktreeMaxCount = 9;
     const victims = await fixtures(Array.from({ length: 9 }, (_, index) => `failing-${index}`));
+    const capture = snapshotHost.captureManagedWorktreeSnapshot;
     const snapshot = vi
       .spyOn(snapshotHost, "captureManagedWorktreeSnapshot")
       .mockRejectedValue(new Error("object hydration failed"));
     await expect(create("refused")).rejects.toThrow(/cap 9 reached/);
     // Each refused victim costs a snapshot attempt; a create must not walk the whole fleet.
-    expect(snapshot.mock.calls.length).toBeLessThan(victims.length);
+    const attempts = snapshot.mock.calls.length;
+    expect(attempts).toBeLessThan(victims.length);
     expect((await liveIds()).toSorted()).toEqual(victims.map(({ id }) => id).toSorted());
+    const healthyId = victims[attempts]!.id;
+    snapshot.mockImplementationOnce(capture);
+    await create("retry", repoRoot, new ManagedWorktreeService({ env, getConfig }));
+    expect(snapshot).toHaveBeenCalledTimes(attempts + 1);
+    expect(registry(healthyId)?.removedAt).toEqual(expect.any(Number));
   });
 
   it("refuses a victim whose activity generation changed after selection", async () => {
@@ -588,12 +595,14 @@ describe("managed worktree cap eviction", () => {
     const first = service.create({ repoRoot, name: "first", baseRef: "HEAD", signal });
     const creations = [first];
     let planning = false;
-    const readCleanupState = registryReads.readWorktreeCleanupState;
-    vi.spyOn(registryReads, "readWorktreeCleanupState").mockImplementation(async (...args) => {
-      const state = await readCleanupState(...args);
-      planning = true;
-      return state;
-    });
+    const readLeaseScopes = registryReads.readLiveWorktreeRunLeaseScopes;
+    vi.spyOn(registryReads, "readLiveWorktreeRunLeaseScopes").mockImplementation(
+      async (...args) => {
+        const scopes = await readLeaseScopes(...args);
+        planning = true;
+        return scopes;
+      },
+    );
     const readRegistry = registryReads.readRegistryWorktrees;
     let publishedDuringPlanning = false;
     vi.spyOn(registryReads, "readRegistryWorktrees").mockImplementation(async (...args) => {

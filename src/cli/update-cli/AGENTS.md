@@ -1,12 +1,13 @@
 # Legacy update code (bridge)
 
-This directory, `src/infra/update-*`, `src/infra/package-update-*` and `src/gateway/server-methods/update.ts` hold the in-place updater from v2026.11.7, v2026.11.10-beta.1 and earlier. Owned installs no longer update through it: they use [`src/update/`](../../update/AGENTS.md).
+This directory, `src/infra/update-*` and `src/infra/package-update-*` hold the in-place updater from v2026.11.7, v2026.11.10-beta.1 and earlier. Owned installs no longer update through it: they use [`src/update/`](../../update/AGENTS.md).
 
 ## What still runs here
 
 - **Shipped updaters' first update.** A shipped updater updates to a new release in place, with its own code, and then calls into the new release: the migrated-finalize worker (`--check` and its capabilities), candidate `update` with `OPENCLAW_UPDATE_POST_CORE=1`, the `dist/cli/daemon-cli.js` exports, and the compatibility chunks recorded in `scripts/lib/update-compat-inventory.json`. These are shipped contracts.
-- **Routes not moved yet:** `openclaw update --dry-run`, channel switches between a Git checkout and a package, a package update to `--tag main`, immutable installs, `update repair`, `update status`, and the legacy recovery admission (`assertUpdateRecoveryAdmission`).
-- Gateway `update.*` methods other than `update.run`.
+- **Routes not moved yet:** `openclaw update --dry-run` (including install-type switch previews), historical package-to-Git switches (a forward package-to-dev switch hands the built worktree to `src/update/`), a package update to `--tag main`, immutable installs, `update repair`, `update status`, and the legacy recovery admission (`assertUpdateRecoveryAdmission`).
+
+- Gateway status, history, reporting, and recovery methods in `src/gateway/server-methods/update-status.ts`, `update-report.ts`, and `update-cleanup.ts`. `update.run` uses the release updater.
 
 ## Rules
 

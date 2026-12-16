@@ -2,7 +2,9 @@ import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/c
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import type { Client } from "../internal/discord.js";
+import { ChannelType, type Client } from "../internal/discord.js";
+import { normalizeDiscordSlug } from "../monitor/allow-list.js";
+import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
 import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
@@ -19,6 +21,7 @@ import {
   VOICE_RECONNECT_GRACE_MS,
   type DiscordVoiceMode,
   type VoiceJoinOptions,
+  type VoiceAgentSessionContext,
   type VoiceOperationResult,
   type VoiceSessionGeneration,
   type VoiceSessionEntry,
@@ -64,7 +67,8 @@ export class DiscordVoiceSessions {
       discordConfig: DiscordAccountConfig;
       membership: DiscordVoiceMembershipTracker;
       onLeaveFollowState: (guildId: string) => void;
-      onSessionStopped: (entry: VoiceSessionEntry, reason: string) => void;
+      /** `selfStopped` means the voice transport ended on its own, not by a leave or stop. */
+      onSessionStopped: (entry: VoiceSessionEntry, reason: string, selfStopped: boolean) => void;
       receive: DiscordVoiceReceive;
       sessions: Map<string, VoiceSessionEntry>;
     },
@@ -247,6 +251,12 @@ export class DiscordVoiceSessions {
     }
     let route: ReturnType<typeof resolveAgentRoute>;
     let voiceRoute: ReturnType<typeof resolveAgentRoute>;
+    const voiceChannelSlug = normalizeDiscordSlug(channelInfo.name ?? "");
+    let agentSessionContext: VoiceAgentSessionContext = {
+      groupId: sessionChannelId,
+      groupSpace: guildId,
+      groupChannel: voiceChannelSlug ? `#${voiceChannelSlug}` : undefined,
+    };
     let agentSessionMode: "voice" | "target" = "voice";
     let agentSessionTarget: string | undefined;
     try {
@@ -275,13 +285,47 @@ export class DiscordVoiceSessions {
         if (!parsed) {
           throw new Error(`Invalid Discord voice agent session target "${target}"`);
         }
+        let peer = buildDiscordRoutePeer({
+          isDirectMessage: parsed.kind === "user",
+          isGroupDm: false,
+          directUserId: parsed.id,
+          conversationId: parsed.id,
+        });
+        if (parsed.kind === "user") {
+          agentSessionContext = {};
+        } else {
+          const targetChannel =
+            parsed.id === channelInfo.id
+              ? channelInfo
+              : await this.params.client.fetchChannel(parsed.id);
+          const isDirectMessage = targetChannel.type === ChannelType.DM;
+          const isGroupDm = targetChannel.type === ChannelType.GroupDM;
+          const directUserId = isDirectMessage ? targetChannel.recipients?.[0]?.id : undefined;
+          if (isDirectMessage && !directUserId) {
+            throw new Error(
+              `Cannot resolve DM recipient for channel ${parsed.id}; use a user: target`,
+            );
+          }
+          peer = buildDiscordRoutePeer({
+            isDirectMessage,
+            isGroupDm,
+            directUserId,
+            conversationId: targetChannel.id,
+          });
+          const targetSlug = normalizeDiscordSlug(targetChannel.name ?? "");
+          agentSessionContext = isDirectMessage
+            ? {}
+            : {
+                groupId: targetChannel.id,
+                groupSpace: targetChannel.guildId,
+                groupChannel: targetSlug ? `#${targetSlug}` : undefined,
+              };
+        }
         route = resolveAgentRoute({
           ...routeParams,
+          guildId: agentSessionContext.groupSpace,
           channel: "discord",
-          peer: {
-            kind: parsed.kind === "user" ? "direct" : "channel",
-            id: parsed.id,
-          },
+          peer,
         });
         agentSessionMode = "target";
         agentSessionTarget = parsed.normalized;
@@ -300,6 +344,7 @@ export class DiscordVoiceSessions {
     const stopEntry = (
       reason: string,
       disposition: "abort" | "text-fallback" = "abort",
+      selfStopped = false,
     ): void | Promise<void> => {
       if (entry.sessionLifecycle.status === "stopped") {
         return stopCompletion;
@@ -329,7 +374,7 @@ export class DiscordVoiceSessions {
       const audioCompletion = this.stopTransport(guildId, audio);
       stopCompletion = Promise.allSettled([realtimeCompletion, audioCompletion]).then(() => {
         entry.conversations.close();
-        this.params.onSessionStopped(entry, reason);
+        this.params.onSessionStopped(entry, reason, selfStopped);
       });
       const completion = stopCompletion;
       this.pendingStops.add(completion);
@@ -352,8 +397,9 @@ export class DiscordVoiceSessions {
       guildId,
       guildName: channelInfo.guild?.name,
       channelId,
-      channelName: channelInfo.name,
+      channelName: channelInfo.name ?? undefined,
       voiceSessionKey: voiceRoute.sessionKey,
+      agentSessionContext,
       route,
       audio,
       processingQueue: Promise.resolve(),
@@ -385,7 +431,7 @@ export class DiscordVoiceSessions {
       }
     };
     const destroyedHandler = () => {
-      void stopEntry("audio worker stopped", "text-fallback");
+      void stopEntry("voice connection or audio worker stopped", "text-fallback", true);
     };
     audio.on("stopped", destroyedHandler);
     if (!entry.captureOnly && isDiscordRealtimeVoiceMode(voiceMode)) {

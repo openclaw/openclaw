@@ -183,42 +183,31 @@ async function prepareAssistantContextImages(
   ) {
     return { text: "[Referenced image contents are not included in this context]", images: [] };
   }
-  const { readManagedOutgoingContextImage } =
+  const { readManagedOutgoingContextImages } =
     await import("../../gateway/managed-image-attachments.js");
   params.assertCurrent();
+  const originals = readManagedOutgoingContextImages({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionId: params.sessionId,
+    idempotencyKey,
+    artifactIds: blocks.flatMap((block) =>
+      typeof block.artifactId === "string" ? [block.artifactId] : [],
+    ),
+    maxBytes: MAX_IMAGE_BYTES,
+    assertCurrent: params.assertCurrent,
+  });
   const images: ImageContent[] = [];
-  let failed = 0;
-  for (const block of blocks) {
+  for await (const { buffer, mimeType } of originals) {
     params.assertCurrent();
-    const image =
-      typeof block.artifactId === "string"
-        ? await readManagedOutgoingContextImage({
-            agentId: params.agentId,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            idempotencyKey,
-            artifactId: block.artifactId,
-            maxBytes: MAX_IMAGE_BYTES,
-            assertCurrent: params.assertCurrent,
-          })
-        : null;
-    params.assertCurrent();
-    if (image) {
-      images.push({
-        type: "image",
-        data: image.buffer.toString("base64"),
-        mimeType: image.mimeType,
-      });
-    } else {
-      failed++;
-    }
+    images.push({ type: "image", data: buffer.toString("base64"), mimeType });
   }
   const sanitized = await sanitizeImageBlocks(images, "context:assistant", {
     ...resolveImageSanitizationLimits(params.config),
     maxBytes: MAX_IMAGE_BYTES,
   });
   params.assertCurrent();
-  failed += sanitized.dropped;
+  const failed = blocks.length - sanitized.images.length;
   return {
     ...(failed
       ? {

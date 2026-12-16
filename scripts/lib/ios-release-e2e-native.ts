@@ -1060,6 +1060,20 @@ export async function createNativeDependencies(options: {
                                   facts.add(`app-send-stage:${stage}`);
                                 }
                               }
+                              for (const code of [
+                                "INVALID_REQUEST",
+                                "FORBIDDEN",
+                                "NOT_PAIRED",
+                                "UNAVAILABLE",
+                              ]) {
+                                if (
+                                  appLog.value.includes(
+                                    `] chat.send failed error=chat.send: [${code}] `,
+                                  )
+                                ) {
+                                  facts.add(`app-send-rpc-error:${code}`);
+                                }
+                              }
                               facts.add("app-evidence-read");
                             } else {
                               facts.add("app-evidence-unavailable");

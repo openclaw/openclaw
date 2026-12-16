@@ -8,8 +8,15 @@ import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subag
 import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
+import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
   attachGatewayLocalUserIngress,
@@ -18,7 +25,62 @@ import {
 import type { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import type { TrustedSessionCreation } from "../session-creation-provenance.js";
+import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
+
+/**
+ * A supervised spawn child exists only to run its opening task, so the request
+ * that created it removes it when that task never started. The delete runs
+ * under the create request's admitted authority and lifetime while holding a
+ * transcript lease on the exact transcript this request committed: a
+ * write-only caller does not strand a child it could create but not delete,
+ * while a reset or replaced child, or a stopped request, keeps the child for
+ * the tool's existing recovery message.
+ */
+export async function rollBackUnstartedSpawnChild(params: {
+  client: GatewayClient | null;
+  context: GatewayRequestContext;
+  /** The create request's lifetime; its authority was decided at admission. */
+  assertCurrent: () => void;
+  chat: ChatRef;
+  /** The transcript this request committed. */
+  pin: TranscriptPin;
+}): Promise<boolean> {
+  let lease: TranscriptLease | undefined;
+  try {
+    lease = await acquireTranscriptLease(params.chat, params.pin);
+    const held = lease;
+    const { deleteGatewaySession } = await import("./sessions-delete.js");
+    const result = await deleteGatewaySession({
+      params: {
+        key: params.chat.sessionKey,
+        agentId: params.chat.agentId,
+        deleteTranscript: true,
+        emitLifecycleHooks: false,
+      },
+      client: params.client,
+      context: params.context,
+      assertCurrent: () => {
+        params.assertCurrent();
+        held.assertCurrent();
+      },
+    });
+    if (!result.ok) {
+      sessionLog.warn(
+        `unstarted spawn child ${params.chat.sessionKey} kept: ${result.error.message}`,
+      );
+      return false;
+    }
+    return result.result.deleted;
+  } catch (error) {
+    sessionLog.warn(
+      `unstarted spawn child ${params.chat.sessionKey} kept: ${formatErrorMessage(error)}`,
+    );
+    return false;
+  } finally {
+    lease?.release();
+  }
+}
 
 /** Opening input keeps its selected person while recording the agent that actually sent it. */
 export function prepareSessionCreateOpening(params: {

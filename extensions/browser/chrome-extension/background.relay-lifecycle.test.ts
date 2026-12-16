@@ -157,7 +157,7 @@ describe("authenticated relay debugger lifetime", () => {
     expectRuntime(next);
     expect(f.h.debuggerDetach).toHaveBeenCalledWith({ targetId: "target-7" });
     expect(f.h.debuggerDetach).not.toHaveBeenCalledWith({ targetId: "target-99" });
-    expect(f.h.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1");
+    expect(f.h.storageValues).not.toHaveProperty("deniedTabIdsV1");
     expect(await runtime(f.h, "getTabAccess", { tabId })).toMatchObject({
       accessible: true,
       denied: false,

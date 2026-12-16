@@ -100,6 +100,7 @@ export class ShellOwner
         | "connectionFlagAllowed"
         | "navigationVisible"
         | "navigationCollapsed"
+        | "sidebarAlongsidePage"
         | "updateComplete"
         | "findSidebarHovercardRowByKey"
       >
@@ -545,6 +546,7 @@ export class ShellOwner
     if (!state.settingsTakeover && !state.nativeEmbed) {
       this.navigationSidebar.navigationVisible = !state.navigationSurfaceHidden;
       this.navigationSidebar.navigationCollapsed = state.navCollapsed;
+      this.navigationSidebar.sidebarAlongsidePage = state.sidebarProperties.sidebarAlongsidePage;
       this.navigationSidebar.newSessionInRail = state.sidebarProperties.newSessionInRail;
       this.navigationSidebar.connectionFlagAllowed = state.navCollapsed && !state.mobileNavLayout;
     }

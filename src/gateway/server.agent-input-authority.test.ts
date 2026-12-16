@@ -156,14 +156,9 @@ describe("spawn input ownership transfer", () => {
     await runIndependentCreationInputCase(getContext(), boundary, signal);
   });
 
-  it.for([
-    { kind: "native", boundary: "dispatch" },
-    { kind: "peer", boundary: "dispatch" },
-    { kind: "native", boundary: "completion" },
-    { kind: "peer", boundary: "completion" },
-  ] as const)(
-    "delivers a $kind reply after the requester ends before child $boundary",
-    async ({ kind, boundary }, { signal }) => {
+  it.for(["dispatch", "completion"] as const)(
+    "delivers a native child reply after the requester ends before child %s",
+    async (boundary, { signal }) => {
       await prepareGatewayReplyRuntimeForTest();
       const context = getContext();
       const cfg = context.getRuntimeConfig();
@@ -180,9 +175,7 @@ describe("spawn input ownership transfer", () => {
           {
             sessionId: sessionKey,
             updatedAt: 1,
-            ...(kind === "native" && sessionKey === childKey
-              ? { spawnedBy: parentKey, spawnDepth: 1 }
-              : {}),
+            ...(sessionKey === childKey ? { spawnedBy: parentKey, spawnDepth: 1 } : {}),
           },
         );
       }
@@ -404,11 +397,10 @@ describe("spawn input ownership transfer", () => {
             idempotencyKey: runId,
           },
           [
-            "denied-watched-followup",
+            "denied-followup",
             {
               sessionKey: childKey,
               mode: "followup",
-              watch: true,
               timeoutSeconds: 0,
               message: "This child input must never be admitted",
             },

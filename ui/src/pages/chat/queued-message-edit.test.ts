@@ -22,7 +22,7 @@ import {
 } from "./chat-composer.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { createBrowserAnnotationAttachment, makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession as admitForSession } from "./chat-outbox-admission.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
@@ -193,7 +193,7 @@ it("rejects inline /compact without losing the source row", async () => {
   expect(storedOrder(host)).toEqual(["message 1"]);
   expect(host.chatQueuedEdit?.draftText).toBe(command);
   expect(sendRequest).not.toHaveBeenCalled();
-  expect(host.chatError).toContain("Queued-row edits cannot run commands or stop aliases");
+  expect(host.chatError).toContain("Queued-row edits cannot run commands");
 });
 
 it.each(["move", "remove"])("retains edits after peer %s and navigation", async (mutation) => {
@@ -284,14 +284,19 @@ it.each(["cancelled", "changed"])("aborts edits %s during refresh", async (chang
   expect(sendRequest).not.toHaveBeenCalled();
 });
 
-it("preserves attachments and reply context on the replacement", async () => {
+it("keeps the screenshot and reply without restoring the deleted page description", async () => {
+  const { browserAnnotation } = createBrowserAnnotationAttachment("att-kept", "Page description");
   const kept = registerChatAttachmentPayload({
-    attachment: { id: "att-kept", mimeType: "image/png" },
+    attachment: { id: "att-kept", mimeType: "image/png", browserAnnotation },
     dataUrl: "data:image/png;base64,cG5n",
     file: new File(["png"], "att-kept.png", { type: "image/png" }),
   });
   stagedAttachments.push(kept);
-  const { host } = queueHost([{}, { attachments: [kept], replyToId: "reply-source" }, {}]);
+  const { host } = queueHost([
+    {},
+    { text: "Page description\n\nOriginal", attachments: [kept], replyToId: "reply-source" },
+    {},
+  ]);
   startEdit(host, "queued-2", "message 2, corrected");
   await submitQueuedEdit(host);
 

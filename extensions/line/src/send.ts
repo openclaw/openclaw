@@ -8,6 +8,7 @@ import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   readProviderJsonResponse,
@@ -53,6 +54,7 @@ const LINE_PROVIDER_RESPONSE_MAX_BYTES = 16 * 1024;
 
 interface LineSendOpts {
   cfg: OpenClawConfig;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   channelAccessToken?: string;
   accountId?: string;
   mediaUrl?: string;
@@ -340,18 +342,7 @@ export async function pushMessageLine(
 
   const mediaUrl = opts.mediaUrl?.trim();
   if (mediaUrl) {
-    messages.push(
-      await buildLineMediaMessage(
-        mediaUrl,
-        {
-          mediaKind: opts.mediaKind,
-          previewImageUrl: opts.previewImageUrl,
-          durationMs: opts.durationMs,
-          trackingId: opts.trackingId,
-        },
-        chatId,
-      ),
-    );
+    messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
   }
 
   if (text?.trim()) {

@@ -10,6 +10,7 @@ import type { OperationalRunInstanceRef } from "../agents/operational-run-instan
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ScheduledExecutionContextResult,
@@ -20,6 +21,8 @@ import type { CronParentUnavailable } from "./types.js";
 export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
     telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
+    /** The requester's role, read at admission; it caps the run's system Gateway calls. */
+    requesterCeiling?: ScheduledRequesterCeiling;
     /** Throws when the parent incarnation or the admitted run is no longer current. */
     assertCurrent: () => void;
     /** Owner-only effects retain the same occurrence and run lifetime fence. */

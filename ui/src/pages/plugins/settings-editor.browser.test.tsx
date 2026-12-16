@@ -366,6 +366,19 @@ describe("grouped plugin settings", () => {
       [],
     );
   });
+  it.each([1000, 390])("keeps an unbroken field title in its column at %i px", async (width) => {
+    const title = "W".repeat(200);
+    const { editor, query } = await mountFields({ timeZone: { type: "string", title } });
+    editor.style.width = `${width}px`;
+    const label = query<HTMLElement>(".plugin-editor__title")!;
+    expect(label.textContent).toBe(title);
+
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const column = label.parentElement!.getBoundingClientRect();
+    expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(column.right + 1);
+    expect(range.getClientRects().length).toBeGreaterThan(1);
+  });
   it("keeps a strict object-schema credential atomic", async () => {
     const { query, all } = await mountFields(
       {

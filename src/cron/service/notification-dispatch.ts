@@ -39,13 +39,7 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    await enqueueCronNotification(
-      state,
-      notification.job,
-      notification.text,
-      notification.kind,
-      routing,
-    );
+    await enqueueCronNotification(state, notification, routing);
   } else {
     await transportFailureAlert(state, notification, routing);
   }
@@ -71,6 +65,11 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    // A later failure of the job already alerted the user with a newer notice.
+    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+      return;
+    }
     await dispatchCronNotification(state, {
       ...notification.fallback,
       routing: notification.routing,
@@ -180,16 +179,8 @@ async function transportFailureAlert(
     if (params.plainOnly) {
       return;
     }
-    // No transport means no send whose outcome could be recorded: the alert
-    // goes straight to the in-app fallback queue and the intent stays
-    // "unknown", matching the pre-existing contract for transport-less setups.
-    await enqueueCronNotification(
-      state,
-      params.job,
-      params.payload.text ?? "",
-      "failure-alert",
-      routing,
-    );
+    // Without a transport, the intent stays unknown and the alert uses the in-app queue.
+    await enqueueCronNotification(state, params, routing);
     return;
   }
   void state.deps
@@ -213,17 +204,7 @@ async function transportFailureAlert(
           outcome,
         );
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
-          await enqueueCronNotification(
-            state,
-            params.job,
-            params.payload.text ?? "",
-            "failure-alert",
-            routing,
-            {
-              privateFallback:
-                params.route.target === "owner" || params.route.directPolicy === "block",
-            },
-          );
+          await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },
     })

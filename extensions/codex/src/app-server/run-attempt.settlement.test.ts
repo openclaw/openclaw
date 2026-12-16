@@ -300,7 +300,22 @@ describe("Codex app-server terminal settlement", () => {
 
   it("releases a warm claim after degraded settlement without retiring a shared sibling client", async () => {
     const retired = vi.spyOn(sharedClient, "retireSharedCodexAppServerClientIfCurrent");
-    const physical = createInferenceReadyClientHarness();
+    let nextThread = "thread-settlement";
+    let nextTurn = "turn-warmup";
+    const physical = createInferenceReadyClientHarness({
+      onWrite: (line, send) => {
+        const { id, method } = JSON.parse(line) as { id: number; method: string };
+        if (method === "initialize") {
+          send({ id, result: { userAgent: `openclaw/${CODEX_APP_SERVER_VERSION} (macOS; test)` } });
+        } else if (method === "configRequirements/read") {
+          send({ id, result: { requirements: null } });
+        } else if (method === "thread/start") {
+          send({ id, result: threadStartResult(nextThread) });
+        } else if (method === "turn/start") {
+          send({ id, result: turnStartResult(nextTurn) });
+        }
+      },
+    });
     const startClient = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(physical.client);
     const projection = createDeferred<void>();
     const finalMirrorRelease = createDeferred<void>();
@@ -339,23 +354,8 @@ describe("Codex app-server terminal settlement", () => {
             params?: { threadId?: string };
           },
       );
-    const answer = async (method: string, result: unknown, since = 0) => {
-      const request = await waitForHarnessRequest(physical, method, since);
-      const nextRequest = physical.writes.length;
-      physical.send({ id: request.id, result });
-      return nextRequest;
-    };
-    const allowNativeToolPreflight = async (since = 0) => {
-      const nextRequest = await answer("configRequirements/read", { requirements: null }, since);
-      await answer("configRequirements/read", { requirements: null }, nextRequest);
-    };
     try {
-      await answer("initialize", {
-        userAgent: `openclaw/${CODEX_APP_SERVER_VERSION} (macOS; test)`,
-      });
-      await allowNativeToolPreflight();
-      await answer("thread/start", threadStartResult("thread-settlement"));
-      await answer("turn/start", turnStartResult("turn-warmup"));
+      await warmupRun.waitForTurnAccepted();
       physical.send({
         method: "turn/completed",
         params: {
@@ -366,18 +366,16 @@ describe("Codex app-server terminal settlement", () => {
       await warmupRun;
       // Exact-claim cleanup is a warm-thread contract; a fresh auto-subscription
       // has no branded handle and must retain its separate guarded cleanup path.
-      const firstStart = physical.writes.length;
+      nextThread = "thread-sibling";
+      nextTurn = "turn-settlement";
       firstRun = runCodexAppServerAttempt(firstParams);
       void firstRun.then(firstSettled, firstSettled);
-      await allowNativeToolPreflight(firstStart);
-      await answer("turn/start", turnStartResult("turn-settlement"), firstStart);
+      await firstRun.waitForTurnAccepted();
       expect(isCodexAppServerLiveThreadClaimed(physical.client, "thread-settlement")).toBe(true);
 
-      const siblingStart = physical.writes.length;
+      nextTurn = "turn-sibling";
       siblingRun = runCodexAppServerAttempt(siblingParams);
-      await allowNativeToolPreflight(siblingStart);
-      await answer("thread/start", threadStartResult("thread-sibling"), siblingStart);
-      await answer("turn/start", turnStartResult("turn-sibling"), siblingStart);
+      await siblingRun.waitForTurnAccepted();
       await vi.waitFor(() => {
         expect(resolveActiveEmbeddedRunSessionId(firstParams.sessionKey)).toBe(
           firstParams.sessionId,

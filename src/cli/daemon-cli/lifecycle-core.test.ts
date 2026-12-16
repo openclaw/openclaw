@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import {
   createGatewayServiceRunArgs as createServiceRunArgs,
@@ -537,6 +538,34 @@ it("prints one warning line when an already-running Node service needs repair", 
   expect(repairWarnings[0]).toContain("run `openclaw node install --force` to apply.");
   expect(service.start).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "starts after the stale Gateway exits, preserving a live successor: %s",
+  async (successor) => {
+    mockProcessPlatform("darwin");
+    vi.stubEnv("OPENCLAW_PROFILE", "retired-start-test");
+    command([process.execPath, "/removed/openclaw/dist/index.js", "gateway"]);
+    service.readRuntime
+      .mockResolvedValueOnce({ status: "running", pid: 4242 })
+      .mockResolvedValue(
+        successor ? { status: "running", pid: process.pid } : { status: "stopped" },
+      );
+    vi.spyOn(await import("../../infra/ports-inspect.js"), "inspectPortUsage").mockResolvedValue({
+      port: 29123,
+      status: "free",
+      listeners: [],
+      hints: [],
+    });
+    const repair = vi.fn(async () => ({ result: "started" as const }));
+    await start({
+      repairLoadedService: repair,
+      postStartCheck: async ({ runningPid }) =>
+        runningPid === 4242 ? { exitedPort: 29123 } : { pid: process.pid },
+    });
+    expect(readJsonLog().result).toBe(successor ? "already-running" : "started");
+    expect(repair).toHaveBeenCalledTimes(successor ? 0 : 1);
+  },
+);
 
 it("repairs loaded services with port drift during start before reporting success", async () => {
   command(["openclaw", "gateway", "--port", "18789"]);

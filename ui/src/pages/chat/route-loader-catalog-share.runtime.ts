@@ -143,7 +143,7 @@ export async function loadResolvedCatalogShareRoute(
         return href
           ? [
               {
-                agentId: catalog.label,
+                catalogLabel: catalog.label,
                 displayName: session.name?.trim() || session.threadId,
                 href,
                 idPrefix: session.threadId,

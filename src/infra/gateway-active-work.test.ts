@@ -11,6 +11,7 @@ import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { markCronJobActive, resetCronActiveJobs } from "../cron/active-jobs.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../process/command-queue.js";
 import {
   resetGatewayWorkAdmission,
@@ -30,6 +31,7 @@ afterEach(() => {
   }
   activeRuns.clear();
   resetGatewayWorkAdmission();
+  resetCronActiveJobs();
   vi.useRealTimers();
 });
 
@@ -164,6 +166,15 @@ describe("waitForGatewayActiveWork", () => {
       cancellation.abort(reason);
       await rejected;
     }
+  });
+
+  it("names the cron job holding a suspend", () => {
+    markCronJobActive("nightly-digest");
+    expect(createGatewayActiveWorkSnapshot().blockers).toContainEqual({
+      kind: "cron-run",
+      count: 1,
+      message: "1 active cron run(s): nightly-digest",
+    });
   });
 
   it("counts recorded custody separately from session and terminal writes", () => {

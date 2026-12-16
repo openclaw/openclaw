@@ -1,5 +1,7 @@
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -7,6 +9,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
+import { authorizeHttpGatewayConnect } from "./auth.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
@@ -102,6 +105,49 @@ function withSavedProxySource(
 }
 
 describe("saved proxy-authenticated operator sources", () => {
+  it("admits operator work after authenticating a mixed-case email allowlist", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const config = proxyConfig({ allowUsers: ["Nick@Example.com"], allowLoopback: true });
+      config.gateway!.trustedProxies = ["127.0.0.1"];
+      config.gateway!.auth!.identityScopes = { "nick@example.com": ["operator.admin"] };
+      setRuntimeConfigSnapshot(config);
+      const req = new IncomingMessage(new Socket());
+      onTestFinished(() => {
+        req.destroy();
+      });
+      Object.defineProperty(req.socket, "remoteAddress", { value: "127.0.0.1" });
+      req.headers = {
+        "x-proxy-identity": "nick@example.com",
+        "x-forwarded-for": "203.0.113.10",
+        "x-forwarded-proto": "https",
+      };
+      const authenticated = await authorizeHttpGatewayConnect({
+        auth: resolveGatewayAuthForConfig({ config }),
+        req,
+        trustedProxies: config.gateway!.trustedProxies,
+      });
+      expect(authenticated).toEqual({
+        ok: true,
+        method: "trusted-proxy",
+        user: "nick@example.com",
+      });
+      const user = expectDefined(authenticated.user, "authenticated proxy user");
+      const fixture = await createOperatorRecoveryFixture({
+        stateDir: state.stateDir,
+        context: createContext(),
+        profileId: ensureProfileForEmail(user).id,
+        config,
+        trustedProxyUser: user,
+      });
+      const restored = await fixture.restore();
+      try {
+        expect(restored.authority.scopes).toEqual(["operator.admin"]);
+        expectCurrent(restored.authority);
+      } finally {
+        restored.release();
+      }
+    }));
+
   it("admits new work when handshake header requirements tighten", () =>
     withSavedProxySource(async ({ changeConfig, restoreSaved }) => {
       changeConfig(proxyConfig({ requiredHeaders: ["x-proxy-scopes"] }));

@@ -16,7 +16,6 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeAntigravityModelId, normalizeGoogleModelId } from "./model-id.js";
-import { GEMINI_3_5_FLASH_DEFAULT_THINKING_LEVEL } from "./model-profiles/gemini-3-5-flash.generated.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isGoogleGenerativeAiApi,
@@ -147,11 +146,10 @@ export function normalizeGoogleProviderConfig(
 }
 
 export function resolveGoogleThinkingProfile({
-  provider,
   modelId,
-  agentRuntime,
   reasoning,
   thinkingLevelMap,
+  modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -169,16 +167,17 @@ export function resolveGoogleThinkingProfile({
     { id: "high" },
   ];
 
-  const defaultLevel = GEMINI_3_5_FLASH_DEFAULT_THINKING_LEVEL;
-  const useProfileDefault =
-    provider === "google" &&
-    normalizedModelId === "gemini-3.5-flash" &&
-    (!agentRuntime || agentRuntime === "openclaw" || agentRuntime === "auto") &&
+  // Only adopt the implicit Medium when the row offers it. Declining keeps the
+  // reply and standalone fallback rules when metadata disables reasoning or Medium.
+  const requestedDefaultLevel =
     reasoning === true &&
-    thinkingLevelMap?.[defaultLevel] !== null;
+    modelProfileDefaultThinkingLevel === "medium" &&
+    thinkingLevelMap?.medium !== null
+      ? modelProfileDefaultThinkingLevel
+      : undefined;
   return {
     levels,
-    ...(useProfileDefault ? { defaultLevel } : {}),
+    ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }

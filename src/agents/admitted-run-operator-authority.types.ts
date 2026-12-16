@@ -52,6 +52,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   }>;
   /** Verified configured-owner sender; admission re-checks `commands.ownerAllowFrom` per start. */
   channelOwner?: Readonly<UserChannelIdentity>;
+  /** An authless local socket admitted by the Gateway; fresh starts require that auth mode. */
+  localOwner?: true;
   scopes: readonly string[];
   /** The only answer to what this turn may do; scopes above are its operator ceiling. */
   grant: TurnGrant;

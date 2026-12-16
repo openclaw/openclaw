@@ -107,9 +107,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           "Muse cannot enforce this OpenClaw sandbox or workspace-only policy. Select the openclaw runtime for this session.",
         );
       }
-      if (params.thinkLevel === "adaptive") {
+      if (params.thinkLevel === "adaptive" || params.thinkLevel === "persistent") {
         throw museRefusal(
-          "Muse does not support adaptive reasoning; choose a fixed thinking level.",
+          `Muse does not support ${params.thinkLevel} reasoning; choose a fixed thinking level.`,
         );
       }
       if (params.thinkLevel === "hyper") {
@@ -200,7 +200,8 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           ? "allowAll"
           : "promptUnmatched";
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
-      const lease = await pool.acquire(workspace, apiKey, readOnly);
+      // One host per OpenClaw session: a stuck turn's force-close must not end its siblings.
+      const lease = await pool.acquire(workspace, apiKey, readOnly, undefined, params.sessionId);
       const { runtime } = lease;
       const compatibility = JSON.stringify([
         workspace,
@@ -476,7 +477,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         active.set(params.sessionId, abort);
         params.onExecutionStarted?.({ backend: "muse" });
         const nativeSessionId = session.sessionId;
-        const result = await consumeTurn(turn, params, async (itemId, group) => {
+        const recordNativeGroup: Parameters<typeof consumeTurn>[2] = async (itemId, group) => {
           const entries = group.map((message, index) => {
             const idempotencyKey = `muse:${nativeSessionId}:${itemId}:${index}`;
             if (message.role === "assistant" && message.stopReason !== "toolUse") {
@@ -513,7 +514,8 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           }
           messages.push(...group);
           assistantTranscriptOwned = finalKey !== undefined;
-        });
+        };
+        const result = await consumeTurn(turn, params, recordNativeGroup, session.fold.items);
         text = result.visibleText;
         lastToolError = result.lastToolError;
         if (result.outcome.kind !== "completed") {

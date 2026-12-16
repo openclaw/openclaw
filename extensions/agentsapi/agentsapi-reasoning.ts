@@ -16,6 +16,9 @@ export function resolveAgentsApiReasoningEffort(
   if (params.thinkLevel === "hyper") {
     throw new Error("Agents API MVP does not support the hyper thinking mode");
   }
+  if (params.thinkLevel === "persistent") {
+    throw new Error("Agents API does not support persistent reasoning");
+  }
   if (params.thinkLevel === "adaptive") {
     return undefined;
   }

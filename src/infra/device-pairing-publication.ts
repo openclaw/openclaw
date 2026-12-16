@@ -14,7 +14,7 @@ import type {
   DevicePairingCommitReceipt,
   DevicePairingNodeSnapshot,
 } from "./device-pairing-read.types.js";
-import type { PairedDevice } from "./device-pairing.types.js";
+import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 type Publication = {
   identity: string;
@@ -257,18 +257,39 @@ export function getPublishedPairedDeviceBinding(
 }
 
 /** Exact role-token admission checked against committed owner memory, with no file/SQL reads. */
+function resolvePublishedPairedDeviceTokenExact(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): DeviceAuthToken | null {
+  const device = currentDevicePublication(identity.deviceId).devices[identity.deviceId];
+  const token = device?.tokens?.[role];
+  const granted = token?.scopes;
+  return device &&
+    token &&
+    granted &&
+    granted.length === scopes.length &&
+    granted.every((scope) => scopes.includes(scope)) &&
+    isPairedDeviceTokenIdentityCurrent(device, role, identity, scopes)
+    ? token
+    : null;
+}
+
 export function isPublishedPairedDeviceTokenExact(
   identity: PairedDeviceTokenIdentity,
   role: string,
   scopes: readonly string[],
 ): boolean {
-  const device = currentDevicePublication(identity.deviceId).devices[identity.deviceId];
-  const granted = device?.tokens?.[role]?.scopes;
-  return Boolean(
-    device &&
-    granted &&
-    granted.length === scopes.length &&
-    granted.every((scope) => scopes.includes(scope)) &&
-    isPairedDeviceTokenIdentityCurrent(device, role, identity, scopes),
-  );
+  return resolvePublishedPairedDeviceTokenExact(identity, role, scopes) !== null;
+}
+
+export function getPublishedPairedDeviceTokenGrant(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): Pick<DeviceAuthToken, "person" | "issuer"> | null {
+  const token = resolvePublishedPairedDeviceTokenExact(identity, role, scopes);
+  return token
+    ? { person: structuredClone(token.person), issuer: structuredClone(token.issuer) }
+    : null;
 }

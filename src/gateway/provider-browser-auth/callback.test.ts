@@ -11,6 +11,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
 import {
   createProviderBrowserAuthSession,
   handleProviderOAuthCallback,
@@ -30,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  setOpenClawIdClawOriginResolver(undefined);
   closeSession?.();
   clearOrigin();
   resetGatewayWorkAdmission();
@@ -297,3 +299,58 @@ it.each([
     expect(openUrl).not.toHaveBeenCalled();
   },
 );
+
+const clawOrigin = "https://josh.claw.example";
+const tunnelBrowser = {
+  origin: clawOrigin,
+  requestHost: "127.0.0.1:18789",
+  openclawIdTunnel: true,
+};
+
+it.each([
+  ["tunnel", tunnelBrowser, false, true],
+  ["cookie-bound tunnel", tunnelBrowser, true, false],
+  ["direct", { ...tunnelBrowser, openclawIdTunnel: false }, false, false],
+  ["other tunnel origin", { ...tunnelBrowser, origin: "https://other.claw.example" }, false, false],
+] as const)(
+  "checks the linked OpenClaw ID claw origin (%s)",
+  async (_name, browserOrigin, cookieBound, allowed) => {
+    clearOrigin();
+    setOpenClawIdClawOriginResolver(() => clawOrigin);
+    const opened = createDeferredCore<string>();
+    const session = createSession({
+      browserOrigin,
+      openUrl: async (url) => opened.resolve(url),
+      ...(cookieBound
+        ? { browserBinding: { cookieName: "link-browser", cookieValue: "browser-proof" } }
+        : {}),
+    });
+    expect(session.available).toBe(allowed);
+    const result = session.authorize(authorization);
+    if (!allowed) {
+      await expect(result).rejects.toMatchObject({ reason: "secure_origin_unavailable" });
+      return;
+    }
+    expect(new URL(await opened.promise).searchParams.get("callback_url")).toBe(
+      `${clawOrigin}${PROVIDER_OAUTH_CALLBACK_PATH}?state=login-state`,
+    );
+    expect(callback("state=login-state&code=valid").res.statusCode).toBe(200);
+    await expect(result).resolves.toEqual({ code: "valid", state: "login-state" });
+  },
+);
+
+it("expires a tunnel sign-in when the claw is unlinked", async () => {
+  clearOrigin();
+  setOpenClawIdClawOriginResolver(() => clawOrigin);
+  const opened = createDeferredCore<string>();
+  const session = createSession({
+    browserOrigin: tunnelBrowser,
+    openUrl: async (url) => opened.resolve(url),
+  });
+  const result = session.authorize(authorization);
+  await opened.promise;
+  setOpenClawIdClawOriginResolver(undefined);
+  const rejected = expect(result).rejects.toMatchObject({ reason: "timed_out" });
+  expect(callback("state=login-state&code=stale").res.statusCode).toBe(410);
+  await rejected;
+});

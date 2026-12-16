@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { maybeRepairGatewayDaemon } from "../commands/doctor-gateway-daemon-flow.js";
 import { createDoctorPrompter } from "../commands/doctor-prompter.js";
 import * as serviceRepairPolicy from "../commands/doctor-service-repair-policy.js";
@@ -94,6 +95,7 @@ vi.mock("./schtasks-runtime.js", async (original) => ({
   })),
 }));
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+const ttyMock = createCliTtyMock([process.stdin]);
 beforeEach(() => {
   native.enabled = false;
   native.enabledAvailable = true;
@@ -102,7 +104,10 @@ beforeEach(() => {
   native.files.clear();
   native.afterEnable = undefined;
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  ttyMock.restore();
+});
 
 async function packageEntry(root: string, name = "openclaw") {
   await fs.mkdir(root);
@@ -146,9 +151,16 @@ async function fixture(
   return { env, file, root, entry };
 }
 
-it.each(["owned", "foreign", "missing launcher"] as const)(
-  "recovers a disabled Scheduled Task through Doctor only with a verified launcher (%s)",
-  async (scenario) => {
+it.each([
+  ["owned", true, { repair: true }, true],
+  ["foreign", true, { repair: true }, false],
+  ["missing launcher", true, { repair: true }, false],
+  ["owned", false, { yes: true }, true],
+  ["owned", false, { repair: true }, false],
+  ["owned", true, { repair: true, yes: true, nonInteractive: true }, false],
+] as const)(
+  "respects Doctor approval and launcher ownership (%s, TTY=%s, options=%j)",
+  async (scenario, isTty, options, expectedRunning) => {
     const { env, root, file } = await fixture();
     if (scenario === "foreign") {
       await writeLauncher(file, '"C:\\Windows\\notepad.exe" gateway');
@@ -174,8 +186,8 @@ it.each(["owned", "foreign", "missing launcher"] as const)(
     });
     const note = vi.spyOn(terminalNote, "note").mockImplementation(() => {});
     mockProcessPlatform("win32");
+    ttyMock.set(isTty);
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-    const options = { repair: true, nonInteractive: true };
     await withEnvAsync(
       {
         ...env,
@@ -194,9 +206,11 @@ it.each(["owned", "foreign", "missing launcher"] as const)(
           healthOk: false,
         }),
     );
-    expect(native).toMatchObject({ enabled: scenario === "owned", running: scenario === "owned" });
-    if (scenario !== "owned") {
+    expect(native).toMatchObject({ enabled: expectedRunning, running: expectedRunning });
+    if (!expectedRunning) {
       expect(native.calls.some((args) => args[0] === "/Change" || args[0] === "/Run")).toBe(false);
+    }
+    if (scenario !== "owned") {
       expect(note).toHaveBeenCalledWith(
         expect.stringMatching(
           scenario === "foreign"

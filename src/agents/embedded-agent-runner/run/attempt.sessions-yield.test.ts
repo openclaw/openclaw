@@ -36,7 +36,10 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { jsonResult } from "../../tools/common.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
+import { getActiveNativeAttempt } from "../run-state.js";
 import {
   attemptToolCall,
   createAgentBackedAttemptSession,
@@ -389,6 +392,7 @@ describe("embedded yield tool batch", () => {
     const stopError = new Error("operator stopped the turn");
     const yielded = createDeferred();
     const sideEffects: string[] = [];
+    const handleStates: Array<{ name: string; canSteer?: boolean; isStopped?: boolean }> = [];
     const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
     let requests = 0;
     hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => {
@@ -397,6 +401,12 @@ describe("embedded yield tool batch", () => {
         ...createStubTool(name),
         execute: async (_id: string, _args: unknown, signal?: AbortSignal) => {
           await yielded.promise;
+          const activeHandle = getActiveNativeAttempt("embedded-session");
+          handleStates.push({
+            name,
+            canSteer: activeHandle?.messageInjectionV2?.isAvailable(),
+            isStopped: activeHandle?.isStopped?.(),
+          });
           signal?.throwIfAborted();
           sideEffects.push(name);
           return jsonResult({ exitCode: 0, sibling: name });
@@ -467,6 +477,10 @@ describe("embedded yield tool batch", () => {
     });
 
     expect(requests).toBe(1);
+    expect(handleStates).toEqual([
+      { name: "before", canSteer: false, isStopped: stop },
+      { name: "after", canSteer: false, isStopped: stop },
+    ]);
     expect(sideEffects).toEqual(stop ? [] : ["before", "after"]);
     expect(outcomes).toHaveLength(3);
     const outcomesByCallId = Object.fromEntries(
@@ -648,4 +662,93 @@ describe("conditional handoff yield at the runtime boundary", () => {
       }
     },
   );
+});
+
+// Exercise the scheduler's unread-result state through the real publication tool.
+describe("GitHub publication with an earlier asynchronous result", () => {
+  const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:github-async");
+
+  it("defers the handoff until the model has read the earlier result", async () => {
+    const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
+    let requests = 0;
+    hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => {
+      const params = expectDefined(options, "tool options");
+      const github = createGitHubPublishTool({
+        sessionId: "embedded-session",
+        onYield: params.onYield,
+      });
+      return [
+        {
+          ...createStubTool("lookup"),
+          execute: async () => jsonResult({ value: "lookup-result" }),
+        },
+        {
+          ...github,
+          execute: (...args: Parameters<typeof github.execute>) =>
+            withGatewayToolCallerIdentity(
+              { agentId: "main", sessionKey: "agent:main:github-async" },
+              () => github.execute(...args),
+            ),
+        },
+      ].map((tool) => wrapToolWithAbortSignal(tool, params.abortSignal));
+    });
+    const result = await runAttempt({
+      attemptOverrides: {
+        disableTools: false,
+        config: { tools: { codeMode: false, toolSearch: false } },
+        sessionManager: SessionManager.inMemory(),
+      },
+      createSession: () =>
+        createAgentBackedAttemptSession((model, tools) => {
+          const agent = new Agent({
+            initialState: { model, tools },
+            streamFn: () => {
+              requests++;
+              return streamAttemptAssistant(
+                model,
+                requests === 1
+                  ? [
+                      {
+                        type: "toolCall",
+                        id: "lookup-call",
+                        name: "lookup",
+                        arguments: {},
+                        async: true,
+                      },
+                      ...attemptToolCall("publish-call", "github_publish", {
+                        action: "publish",
+                        workspacePath: "/workspace",
+                      }),
+                    ]
+                  : [{ type: "text", text: "I have read the lookup result." }],
+              );
+            },
+          });
+          agent.subscribe((event) => {
+            if (event.type === "tool_execution_end") {
+              outcomes.push(event);
+            }
+          });
+          return agent;
+        }),
+    });
+    expect(requests).toBe(2);
+    expect(result.yieldDetected).toBeUndefined();
+    expect(outcomes).toContainEqual(
+      expect.objectContaining({
+        toolCallId: "publish-call",
+        isError: false,
+        result: {
+          content: expect.any(Array),
+          details: expect.objectContaining({ status: "deferred" }),
+        },
+      }),
+    );
+    expect(result.messagesSnapshot).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "toolResult", toolCallId: "lookup-call" }),
+        expect.objectContaining({ role: "toolResult", toolCallId: "publish-call" }),
+      ]),
+    );
+  });
 });

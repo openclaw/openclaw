@@ -1,12 +1,15 @@
 // Runs an `openclaw agent --local` turn in this process and writes its output the way the
 // Gateway route does.
+import { FailoverError } from "../agents/failover/error.js";
 import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import { shouldShowDebugDetails } from "../cli/failure-output.js";
 import {
   startOneShotDiagnosticsExporters,
   type OneShotDiagnosticsHandle,
 } from "../plugins/one-shot-diagnostics.js";
+import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { createYieldFollower } from "./agent-gateway-reply.js";
 
@@ -43,6 +46,34 @@ async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: 
   }
   try {
     return await agentCommand(opts, runtime);
+  } catch (error) {
+    if (
+      !(error instanceof FailoverError) ||
+      !error.requested ||
+      error.providerAuthoredUserMessage ||
+      shouldShowDebugDetails()
+    ) {
+      throw error;
+    }
+    const { MODEL_MEMORY_FAILURE_NOTICE } =
+      await import("../agents/failover/assistant-request-failure-copy.js");
+    // An exhausted chain keeps its raw diagnostics for debug. Only its fixed memory notice is public.
+    if (error.userMessage !== MODEL_MEMORY_FAILURE_NOTICE) {
+      throw error;
+    }
+    // A typed sign-in refusal or billing on any leg still owns the remedy.
+    const signIn = readProviderAuthFailure(error);
+    if (signIn) {
+      const { formatProviderAuthFailureForCli } = await import("./models/auth-login-gateway.js");
+      throw new Error(
+        formatProviderAuthFailureForCli(signIn.reason, signIn.message, error.provider),
+        { cause: error },
+      );
+    }
+    const { resolveAgentRunFailureNotice } = await import("../agents/command/lifecycle.js");
+    const copy =
+      resolveAgentRunFailureNotice(error, config).errorNotice ?? MODEL_MEMORY_FAILURE_NOTICE;
+    throw new Error(copy, { cause: error });
   } finally {
     await Promise.all([diagnostics?.stop(), stopLocalAuditWriter?.().catch(() => undefined)]);
   }

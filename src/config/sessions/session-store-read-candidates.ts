@@ -21,17 +21,6 @@ export type CapturedSessionStorePaths = ReadonlyMap<
   { configured: string; default: string }
 >;
 
-export function measureSessionStoreTargetInventoryInputBytes(request: {
-  paths: CapturedSessionStorePaths;
-}): number {
-  let bytes = JSON.stringify(request).length * 2;
-  // JSON omits Map entries; retain the pool's UTF-16 string charge for captured paths.
-  for (const [agentId, paths] of request.paths) {
-    bytes += 2 * (agentId.length + paths.configured.length + paths.default.length);
-  }
-  return bytes;
-}
-
 export function resolveCapturedSessionStorePath(
   store: string | undefined,
   agentId: string,

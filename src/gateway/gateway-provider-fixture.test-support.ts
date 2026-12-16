@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Server, ServerResponse } from "node:http";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listenLoopback } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
+
+export function offersResponsesTool(body: Record<string, unknown>, name: string): boolean {
+  return (
+    Array.isArray(body.tools) && body.tools.some((tool) => isRecord(tool) && tool.name === name)
+  );
+}
 
 export async function listenProvider(server: Server): Promise<string> {
   return `${await listenLoopback(server)}/v1`;

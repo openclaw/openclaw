@@ -59,6 +59,12 @@ export type ProviderStateScope = {
 
 /** The stream option that carries the writer's scope; absent for every other run. */
 export const PROVIDER_STATE_SCOPE: unique symbol = Symbol("providerStateScope");
+/**
+ * The stream option a run that reads one conversation without writing it (a session fork)
+ * carries: that conversation's session id. Its requests may continue from the writer's last
+ * response, but it never claims or records provider state.
+ */
+export const PROVIDER_STATE_SOURCE: unique symbol = Symbol("providerStateSource");
 
 /** Called only by the writer's lane admission; a lint rule enforces that. */
 export function claimConversationProviderState(sessionId: string): ProviderStateScope {

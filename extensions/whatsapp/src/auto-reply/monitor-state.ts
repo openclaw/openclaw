@@ -28,6 +28,7 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
     lastConnectedAt: null,
     lastDisconnect: null,
     lastInboundAt: null,
+    lastDirectDispatchAt: null,
     lastMessageAt: null,
     lastEventAt: null,
     lastError: null,
@@ -63,6 +64,10 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
         status.healthState = "healthy";
         status.lifecycle = "ready";
       }
+      emit();
+    },
+    noteDirectDispatch(at = Date.now()) {
+      status.lastDirectDispatchAt = at;
       emit();
     },
     noteTransportActivity(at: number, authAgeMs: number | null) {

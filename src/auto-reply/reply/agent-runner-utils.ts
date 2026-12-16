@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -9,8 +10,13 @@ import {
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
+import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
+import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
+import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
   normalizeThinkingCatalogProviders,
+  resolveCandidateAgentRuntime,
   resolveCandidateThinkingLevel,
 } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -27,7 +33,6 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -42,7 +47,11 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
-import type { ThinkLevel } from "../thinking.js";
+import {
+  normalizeThinkLevel,
+  resolveThinkingSelectionForModel,
+  type ThinkLevel,
+} from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -187,24 +196,61 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
     : queued.messageId;
 }
 
-/** Remaps the original inline request without reusing a queued model's clamped level. */
-export function resolveRunThinkingLevelForFallbackCandidate(
+/** Preserves a pinned request while resolving defaults for the model actually attempted. */
+export function resolveRunThinkingForFallbackCandidate(
   params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
     run: FollowupRun["run"];
+    sessionThinkLevel?: SessionEntry["thinkingLevel"];
+    preparedModelProfile?: PreparedCandidateModelProfile;
     /** Reason configured for this attempt's chain entry; overrides the run's level. */
     thinkingOverride?: ThinkLevel;
   },
 ) {
-  const { run, thinkingOverride, ...candidate } = params;
-  return resolveCandidateThinkingLevel({
-    ...candidate,
-    // Reset and inherited choices already resolved defaults when this turn was admitted.
-    level:
-      thinkingOverride ??
-      (run.thinkLevelOverride === "default"
-        ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel)),
-  });
+  const { run, sessionThinkLevel, preparedModelProfile, thinkingOverride, ...candidate } = params;
+  // A chain entry's reasoning level is this attempt's explicit request.
+  if (thinkingOverride !== undefined) {
+    return {
+      level: resolveCandidateThinkingLevel({ ...candidate, level: thinkingOverride }),
+      requestedLevel: thinkingOverride,
+      thinkingExplicit: true,
+    };
+  }
+  const sameModel =
+    normalizeProviderId(candidate.provider) === normalizeProviderId(run.provider) &&
+    candidate.modelId === run.model;
+  if (sameModel && (run.thinkLevel !== undefined || run.thinkingExplicit !== false)) {
+    const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
+    return {
+      level: resolveCandidateThinkingLevel({ ...candidate, level: override ?? run.thinkLevel }),
+      requestedLevel: run.thinkLevel,
+      thinkingExplicit: run.thinkingExplicit,
+    };
+  }
+
+  const pinnedLevel =
+    run.thinkLevelOverride === "default"
+      ? undefined
+      : (run.thinkLevelOverride ?? normalizeThinkLevel(sessionThinkLevel));
+  const { cfg = run.config, agentId, provider, modelId: model, catalog } = candidate;
+  const request =
+    pinnedLevel ?? resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
+  const row =
+    findModelInCatalog(catalog ?? [], provider, model) ??
+    findModelInCatalog(buildThinkingCatalog({ cfg, provider, model }), provider, model);
+  const agentRuntime = resolveCandidateAgentRuntime(candidate);
+  // Don't clamp a preference against a missing row. The embedded attempt has the provider's model.
+  const level =
+    !row && request !== undefined && agentRuntime === "openclaw"
+      ? request
+      : resolveThinkingSelectionForModel({
+          provider,
+          model,
+          level: request,
+          catalogResolver: () => row,
+          preparedModelProfile,
+          agentRuntime,
+        }).level;
+  return { level, requestedLevel: pinnedLevel, thinkingExplicit: request !== undefined };
 }
 
 export function resolveRunFastModeForFallbackCandidate(params: {
@@ -213,6 +259,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
   provider: string;
   model: string;
   sessionEntry?: Pick<SessionEntry, "fastMode">;
+  sessionModel?: { provider: string; model: string };
 }) {
   const state = resolveFastModeState({
     cfg: params.config,
@@ -220,6 +267,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
     model: params.model,
     agentId: params.run.agentId,
     sessionEntry: params.sessionEntry,
+    sessionModel: params.sessionModel ?? params.run,
   });
   return {
     fastMode: params.run.fastModeOverride ? params.run.fastMode : state.requestMode,
@@ -440,7 +488,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
   agentRuntime?: string;
   runId: string;
   promptCacheKey?: string;
-  allowTransientCooldownProbe?: boolean;
+  cooldownProbe?: ModelFallbackProbeOptions;
 }) {
   const authProfile = resolveRunAuthProfile(params.run, params.provider);
   const embeddedContext = buildEmbeddedRunContext(params);
@@ -499,7 +547,10 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
-          scheduledLiveProviderAuth: followsSessionInferenceAccount(job) || undefined,
+          // An explicit account pin on a scheduled run never rotates onto another account.
+          ...(authProfile.authProfileIdSource === "user"
+            ? { allowAuthProfileFallback: false }
+            : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }
@@ -534,6 +585,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     runTimeoutOverrideMs: params.run.runTimeoutOverrideMs,
     runId: params.runId,
     promptCacheKey: params.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    allowTransientCooldownProbe: params.cooldownProbe?.allowTransientCooldownProbe,
+    releaseUnstartedProbe: params.cooldownProbe?.releaseUnstartedProbe,
   };
 }

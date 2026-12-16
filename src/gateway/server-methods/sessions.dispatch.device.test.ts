@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorCodes,
   type EnvironmentSummary,
@@ -6,6 +7,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import type { PairedDevice } from "../../infra/device-pairing.types.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -16,6 +18,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import {
   bindDeviceWorkerAvailability,
@@ -139,6 +142,30 @@ function deviceEnvironments(
 }
 
 describe("sessions.dispatch device targets", () => {
+  beforeAll(async () => {
+    const state = await createOpenClawTestState({
+      layout: "state-only",
+      label: "sessions-dispatch-device",
+    });
+    let owner: Awaited<ReturnType<typeof acquireGatewayLock>> | undefined;
+    try {
+      const lock = expectDefined(
+        await acquireGatewayLock({ allowInTests: true }),
+        "dispatch fixture Gateway state owner",
+      );
+      owner = lock;
+      openOpenClawStateDatabase();
+      return async () => {
+        await lock.release();
+        await state.cleanup();
+      };
+    } catch (error) {
+      await owner?.release();
+      await state.cleanup();
+      throw error;
+    }
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     dispatchTestMocks.resolveTarget.mockReturnValue(makeSessionTarget());

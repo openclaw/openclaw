@@ -123,7 +123,7 @@ export async function createFixture(
     anthropicPayloadLogger: {},
     boundary: { orphanRepair: { removeLeaf: true } },
     cacheTrace: {},
-    contextGuards: { checkMidTurnPrecheck: vi.fn(), recordCacheTouch: vi.fn() },
+    contextGuards: { observeRequestPressure: vi.fn(async () => 0), recordCacheTouch: vi.fn() },
     isOpenAIResponsesApi: true,
     sessionManager,
     settleTracker: { abortActiveSession, trackPromptSettlePromise },

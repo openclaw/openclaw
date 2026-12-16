@@ -25,6 +25,7 @@ import {
   resolvePendingInputHistoryLimit,
   selectPendingInputHistoryPage,
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
   restagePendingInputMessageJson,
 } from "./session-pending-input-value.js";
 import type {
@@ -43,7 +44,7 @@ export function createSessionActorMemoryPending(
     admit(stage: "transaction" | "commit", grant: PendingInputCustodyGrant): void;
   },
 ) {
-  const owns = (input: PendingIdentity) =>
+  const owns = (input: Pick<PendingIdentity, "sessionKey" | "sessionId">) =>
     input.sessionKey === state.hot.target.sessionKey &&
     state.hot.entry?.sessionId === input.sessionId;
   const pending = (input: PendingIdentity) => {
@@ -212,7 +213,23 @@ export function createSessionActorMemoryPending(
         )
         .toSorted((left, right) => left.seq - right.seq)
         .slice(0, 51);
-      return projectPendingInputReceipts(rows);
+      const receipts = projectPendingInputReceipts(rows);
+      if (!owns(input)) {
+        return receipts;
+      }
+      const pendingRunIds = new Set(rows.map((row) => row.run_id));
+      for (const runId of runIds) {
+        if (pendingRunIds.has(runId)) {
+          continue;
+        }
+        const identity = state.hot.transcript.idempotency.findLast(
+          ({ key }) => key === `${runId}:user`,
+        );
+        if (identity) {
+          receipts.push({ runId, state: "consumed", consumedByEventId: identity.eventId });
+        }
+      }
+      return receipts;
     },
     mutate(input: PendingInputMutation): PendingInputMutationReceipt {
       if (
@@ -258,7 +275,7 @@ export function createSessionActorMemoryPending(
       };
       const grant: PendingInputCustodyGrant = {
         kind: "pending-input-settlement-custody",
-        candidate: row && structuredClone(row),
+        candidate: row && projectSessionPendingInputCustody(row),
         receipt,
         ...(input.kind !== "finish" && input.authorityAgentId
           ? { authority: authority(input.authorityAgentId) }
@@ -350,7 +367,7 @@ export function createSessionActorMemoryPending(
         }
       }
       state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-        ({ message_json: _message, ...value }) => value,
+        projectSessionPendingInputCustody,
       );
       state.hot.completionKeys = [...state.completions.keys()];
       options.admit("commit", grant);

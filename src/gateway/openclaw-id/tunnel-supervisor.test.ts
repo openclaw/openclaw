@@ -94,6 +94,18 @@ describe("tunnel child supervisor", () => {
     );
   });
 
+  it("updates the routing hint from a home-relay state message", async () => {
+    const { supervisor } = setup("home-change");
+    supervisor.start();
+    await vi.waitFor(() =>
+      expect(supervisor.status()).toMatchObject({
+        state: "running",
+        relayUrl: "https://relay2.example.test/",
+        relayOnline: true,
+      }),
+    );
+  });
+
   it("reports a relay admission denial as its own status", async () => {
     const { supervisor } = setup("denied");
     supervisor.start();

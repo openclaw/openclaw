@@ -103,11 +103,17 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
       ]);
       const explained = /* kysely-allow-raw: EXPLAIN inspects the production snippet query. */ sql<{
         "QUERY PLAN": string;
-      }>`EXPLAIN (VERBOSE, COSTS OFF) ${snippets}`.compile(k);
+      }>`EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF) ${snippets}`.compile(k);
       const plan = executeSqliteQuerySync(reopened, { compile: () => explained })
         .rows.map((row) => row["QUERY PLAN"])
         .join("\n");
-      expect(plan.match(/ts_headline\(/g)).toHaveLength(1);
+      expect(plan.match(/ts_headline\(/g)).toHaveLength(3);
+      expect(plan).toMatch(/ts_headline\([^,]+, input\.normalized,/);
+      // Only a missing or oversized passage needs its cover. A contiguous snippet never remaps tokens.
+      expect(plan).toMatch(
+        /CASE WHEN .*located\.pos = 0.*length\(located\.fragment\) > 500.*THEN .*ts_headline\([^,]+, CASE WHEN .*? THEN located\.normalized ELSE located\.fragment END,/,
+      );
+      expect(plan).toMatch(/Function Scan .*ts_parse.*\(never executed\)/);
       expect(plan.match(/'\[\[:punct:\]\]'/g)).toHaveLength(1);
     });
   });

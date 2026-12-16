@@ -86,6 +86,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   const publish = async (capturedExecPolicy = false) => {
     const respond = vi.fn();
     await nodeHandlers["node.runnerInventory.update"]!({
+      req: { type: "req", id: "test", method: "node.runnerInventory.update" },
       params: {
         protocolFeatures: ["node-worker-supervisor-v6"],
         workerHost: {
@@ -104,6 +105,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   const inventory = async (runtimeId?: string) => {
     const respond = vi.fn();
     await environmentsHandlers["environments.list"]!({
+      req: { type: "req", id: "test", method: "environments.list" },
       params: runtimeId ? { runtimeId } : {},
       client: { connect: { scopes: ["operator.write"] } },
       respond,

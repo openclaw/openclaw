@@ -4,7 +4,6 @@ import path from "node:path";
 import { readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { root as createRoot } from "@openclaw/fs-safe/root";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
 import {
   resolveSandboxFsPreparation,
@@ -52,6 +51,7 @@ import type {
   SkillsDiscoveryResult,
   SkillsSourcePlanInput,
 } from "./discovery-worker-contract.js";
+import { openSkillReadRoot } from "./resource-root.js";
 
 function applyEnvironment(environment: SkillsDiscoveryEnvironment) {
   applyProcessEnvKeys(Object.keys(environment), environment);
@@ -149,15 +149,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   channel?.consumeInput();
   if (request.kind === "companion") {
     return (async () => {
-      const resource = await createRoot(request.directoryPath);
-      const admitted = await resource.stat(".");
-      if (
-        resource.rootReal !== request.identity.realPath ||
-        admitted.exactIdentity?.dev.toString() !== request.identity.dev ||
-        admitted.exactIdentity.ino.toString() !== request.identity.ino
-      ) {
-        throw new Error("Skill resource directory changed after preparation");
-      }
+      const resource = await openSkillReadRoot(request);
       // This same Root rejects replacement between its identity check and the read.
       const { buffer } = await resource.read(request.relativePath, {
         maxBytes: request.maxBytes,

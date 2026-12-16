@@ -109,9 +109,7 @@ describe("buildCliAgentSystemPrompt", () => {
         modelDisplay: "test/model",
       });
 
-      expect(
-        prompt.includes("For explicit plugin/skill search/install or missing capability"),
-      ).toBe(available);
+      expect(prompt.includes("follow the ClawHub skill when available")).toBe(available);
     },
   );
 

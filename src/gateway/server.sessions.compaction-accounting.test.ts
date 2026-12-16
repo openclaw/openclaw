@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, test } from "vitest";
 import type { QueuedCompactionHostOptions } from "../agents/embedded-agent-runner/compact.types.js";
 import { createSessionCompactionEntry } from "../agents/sessions/session-compaction-persistence.js";
@@ -39,9 +40,11 @@ test.each([55, undefined])(
     embeddedRunMock.compactEmbeddedAgentSession.mockImplementationOnce(
       async (_params, hostInput) => {
         const host = hostInput as QueuedCompactionHostOptions;
-        const keptId = host.preparedSession?.source?.entries.find(
-          (entry) => entry.type === "message",
-        )?.id;
+        const keptEvent = (await loadTranscriptEvents(scope)).find(
+          (event) => isRecord(event) && event.type === "message",
+        );
+        const keptId =
+          isRecord(keptEvent) && typeof keptEvent.id === "string" ? keptEvent.id : undefined;
         if (!host.preparedSession || !keptId || !host.withCompactionPersistenceAsync) {
           throw new Error("expected prepared Gateway compaction persistence");
         }

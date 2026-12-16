@@ -131,7 +131,7 @@ function expectPreparingAgentSource(
   identity: { sessionKey: string; sessionId: string; agentId: string },
 ): RpcSourceRef {
   const source = requireValue(rpcSourceTesting.get(runId), "preparing agent source missing");
-  expect(getRpcSourceIdentity(source)).toEqual(identity);
+  expect(getRpcSourceIdentity(source)).toEqual({ ...identity, storePath: getAgentTestStorePath() });
   expect(source.input.target?.storeScope).toBe(getAgentTestStorePath());
   expect(source.input.phase).toBe("preparing");
   expect(source.input.claim).toBeUndefined();

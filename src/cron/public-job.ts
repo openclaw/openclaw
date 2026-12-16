@@ -9,6 +9,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
+    useTransferredOwnerAccount: _useTransferredOwnerAccount,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
     streamOperatorSource: _streamOperatorSource,
@@ -22,6 +23,10 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...publicJob
   } = job;
   const state = { ...job.state };
+  if (state.admissionDeferred) {
+    state.admissionDeferred = { ...state.admissionDeferred };
+    delete state.admissionDeferred.activeHoursEligibleAtMs;
+  }
   delete state.pluginCommandRuns;
   delete state.pluginCommandBinding;
   delete state.queuedAtMs;

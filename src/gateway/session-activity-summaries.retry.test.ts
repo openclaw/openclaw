@@ -20,6 +20,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { assignSessionOwnerInWorker } from "../config/sessions/session-metadata-write.async.js";
 import { isSessionTranscriptIndexReconcileRunning } from "../config/sessions/session-transcript-reconcile.js";
 import * as transcriptWatermark from "../config/sessions/session-transcript-watermark.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
@@ -39,6 +40,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { sessionSharingTestContext } from "./server-methods/sessions-sharing.test-support.js";
 import {
   createSessionActivitySummaries,
   type SessionActivitySummaryService,
@@ -136,6 +138,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     createSessionActivitySummaries({
       scheduler,
       getConfig: () => cfg,
+      resolveGatewayContext: () => sessionSharingTestContext(vi.fn(), cfg),
       onChanged: changed,
     });
 
@@ -186,63 +189,34 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await testState.cleanup();
   });
 
-  it("makes no model attempt or retry for an owner whose role allows only the main model", async () => {
-    // A production team's default role allowed main-chat models and refused every utility model.
-    const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
-    const member = {
-      agents: "*" as const,
-      scopes: ["operator.read" as const, "operator.write" as const],
-      sessions: { others: "none" as const },
-      modelPolicy: { allow: ["test/main"] },
-    };
-    cfg = {
-      agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
-      gateway: { roles: { default: "member", definitions: { member } } },
-    };
-    setRuntimeConfigSnapshot(cfg);
-    const target = await addSession(1);
-    await assignSessionOwnerInWorker(scope(target), {
-      expectedSessionId: scope(target).sessionId,
-      owner: { type: "human", id: profile.id },
-      assignedBy: { type: "system", id: "gateway" },
-    });
-    let armed = 0;
-    const time = await restartWithClock(() => (armed += 1));
-    // Each round outlives the old 120 s retry, which re-ran the refusal on main.
-    for (let round = 0; round < 4; round += 1) {
-      await appendMessage(
-        target,
-        `work-${round}`,
-        round ? `work-${round - 1}` : "message-1",
-        "More.",
-      );
-      const work = new AsyncWorkScope();
-      await work.track(() => ensureRecap(target));
-      await work.drain();
-      expect(view(target)).toMatchObject({ state: "unavailable" });
-      await time.advanceBy(130_000);
-    }
-    expect({ attempts: complete.mock.calls.length, retries: armed }).toEqual({
-      attempts: 0,
-      retries: 0,
-    });
-  });
-
-  it.each(["profile gone", "role cannot access this agent"] as const)(
+  it.each([
+    "profile gone",
+    "role cannot access this agent",
+    "read-only role",
+    "main model only",
+  ] as const)(
     "holds the owner's refusal (%s) without retries until config changes",
     async (refusal) => {
       const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
-      const member = {
-        agents: (refusal === "profile gone" ? "*" : ["other"]) as "*" | string[],
-        scopes: ["operator.read" as const, "operator.write" as const],
-        sessions: { others: "none" as const },
+      const member: GatewayOperatorRoleDefinition = {
+        agents: refusal === "role cannot access this agent" ? ["other"] : "*",
+        scopes:
+          refusal === "read-only role" ? ["operator.read"] : ["operator.read", "operator.write"],
+        modelPolicy: refusal === "main model only" ? { allow: ["test/main"] } : undefined,
+        sessions: { others: "none" },
       };
       cfg = {
         agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
         gateway: { roles: { default: "member", definitions: { member } } },
       };
       setRuntimeConfigSnapshot(cfg);
-      const target = await addSession(1);
+      const target = { agentId: "main", key: "agent:main:recap-1" };
+      await seedRecapConversation(
+        scope(target),
+        "Request 1",
+        { createdActor: { type: "human", source: "profile", id: profile.id } },
+        "message-1",
+      );
       await assignSessionOwnerInWorker(scope(target), {
         expectedSessionId: scope(target).sessionId,
         owner: {
@@ -256,6 +230,11 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       // Operator-owned recap deferrals log at info: the production signal of the old loop.
       const deferrals = createDiagnosticLogRecordCapture();
       setLoggerOverride({ level: "info", consoleLevel: "silent" });
+      const refresh = async () => {
+        const work = new AsyncWorkScope();
+        await work.track(() => ensureRecap(target));
+        await work.drain();
+      };
       const round = async (index: number) => {
         await appendMessage(
           target,
@@ -263,9 +242,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
           index ? `work-${index - 1}` : "message-1",
           "More.",
         );
-        const work = new AsyncWorkScope();
-        await work.track(() => ensureRecap(target));
-        await work.drain();
+        await refresh();
       };
       try {
         // Each round outlives the old 120 s retry, which re-ran the refusal on main.
@@ -287,12 +264,27 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
         setLoggerOverride(null);
         resetLogger();
       }
-      if (refusal === "role cannot access this agent") {
+      if (refusal === "role cannot access this agent" || refusal === "main model only") {
         // A committed config publication lifts the refusal on the next activity.
         member.agents = "*";
+        member.modelPolicy = undefined;
+        setRuntimeConfigSnapshot(cfg);
         publishOperatorRoleConfigChange({});
         await round(4);
         expect(complete).toHaveBeenCalledTimes(1);
+      }
+      if (refusal === "main model only") {
+        // Updating metadata for existing text requires session access but no inference.
+        await patchSummary(target, { formatRevision: 2 });
+        await service.dispose();
+        member.modelPolicy = { allow: ["test/main"] };
+        setRuntimeConfigSnapshot(cfg);
+        service = createService();
+        await refresh();
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(loadSessionEntryReadOnly(scope(target))?.activitySummary?.formatRevision).toBe(
+          ACTIVITY_SUMMARY_FORMAT_REVISION,
+        );
       }
     },
   );

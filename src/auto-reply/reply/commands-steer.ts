@@ -7,7 +7,7 @@ import {
   resolveActiveExplicitSteerSessionKey,
 } from "./explicit-steer-routing.js";
 
-const STEER_USAGE = "Usage: /steer <message>";
+const STEER_USAGE = "Type your message after /steer.";
 
 export const handleSteerCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/steer", match: parseSteerMessage },

@@ -561,6 +561,7 @@ describe("Gateway GitHub publication", () => {
 
   it.each([
     { phase: "commit", remoteInitiallyPublished: false, pullRequestExists: false },
+    { phase: "empty marker", remoteInitiallyPublished: false, pullRequestExists: false },
     { phase: "pull request", remoteInitiallyPublished: true, pullRequestExists: true },
     { phase: "body-only credit", remoteInitiallyPublished: false, pullRequestExists: false },
   ])(
@@ -576,10 +577,16 @@ describe("Gateway GitHub publication", () => {
       const message =
         "Resume the publication\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\n" +
         (bodyOnlyCredit ? "\nThe line above is quoted attribution.\n\n" : "") +
+        (phase === "empty marker"
+          ? "Signed-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>\n"
+          : "") +
         `OpenClaw-Publication: ${requestId}\n`;
       overrideCommands((command, argv) => {
         if (command === "git rev-parse --verify HEAD^{commit}") {
           return commandResult(`${NEW_HEAD}\n`);
+        }
+        if (command === `git rev-parse ${OLD_HEAD}^{tree}`) {
+          return commandResult(WORKSPACE_TREE);
         }
         if (command === SHOW_HEAD) {
           return commandResult(`${NEW_HEAD}\n${WORKSPACE_TREE}\n${OLD_HEAD}\n${message}`);

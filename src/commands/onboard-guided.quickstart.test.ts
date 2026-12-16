@@ -251,11 +251,11 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(vi.mocked(prompter.select).mock.calls.map(([params]) => params.message)).toEqual([
-      "How would you like to start?",
-      "Help make OpenClaw better?",
-      "What would you like to create?",
-      "How should I set things up?",
+    expect(vi.mocked(prompter.select).mock.calls.map(([params]) => params.initialValue)).toEqual([
+      "quick",
+      false,
+      "one",
+      "full",
     ]);
     const selects = vi.mocked(prompter.select).mock.invocationCallOrder;
     const firstAgentPrompt = vi.mocked(prompter.text).mock.invocationCallOrder[0]!;

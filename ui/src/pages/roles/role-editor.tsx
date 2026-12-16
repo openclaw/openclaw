@@ -1,5 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { createMemo, For, Show } from "solid-js";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -12,6 +11,7 @@ import {
   SettingsSegmented,
   SettingsToggleRow,
 } from "../../components/solid/settings-ui.tsx";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -91,25 +91,21 @@ export function RoleEditor(props: {
   };
   // Untouched, the editor shows the Gateway's definition. The first edit copies it as the base
   // that Save checks the Gateway still holds.
-  const [draft, setDraft] = createSignal<RoleDefinition | null>(null, { ownedWrite: true });
-  const [base, setBase] = createSignal<RoleDefinition | null>(null, { ownedWrite: true });
+  const draft = () => settingsDraftFor(props.roles.drafts.edits, props.name);
+  const base = () => settingsDraftFor(props.roles.drafts.bases, props.name);
   const view = () => draft() ?? props.definition;
   const edit = (change: (role: RoleDefinition) => void) => {
-    setBase((previous) => previous ?? structuredClone(props.definition));
-    setDraft((previous) => {
-      const next = structuredClone(previous ?? props.definition);
-      change(next);
-      return next;
-    });
+    const from = base() ?? structuredClone(props.definition);
+    const next = structuredClone(view());
+    change(next);
+    if (sameDefinition(normalizeRoleDefinition(next), from)) {
+      props.roles.drafts.replace(props.name);
+    } else {
+      props.roles.drafts.replace(props.name, next, from);
+    }
   };
-  const dirty = createMemo(() => {
-    const current = draft();
-    return (
-      current !== null && !sameDefinition(normalizeRoleDefinition(current), base() ?? undefined)
-    );
-  });
   const changedElsewhere = createMemo(
-    () => draft() !== null && !sameDefinition(props.definition, base() ?? undefined),
+    () => base() !== undefined && !sameDefinition(props.definition, base()),
   );
   const issues = createMemo(() => roleIssues(view()));
   const people = () => props.roles.people().get(props.name) ?? [];
@@ -123,8 +119,7 @@ export function RoleEditor(props: {
         ? t("rolesPage.unsavedReconnectOne")
         : t("rolesPage.unsavedReconnect", { count: String(people().length) });
   const discard = () => {
-    setDraft(null);
-    setBase(null);
+    props.roles.drafts.replace(props.name);
     props.roles.clearMessages();
   };
   const save = async () => {
@@ -145,22 +140,9 @@ export function RoleEditor(props: {
       discard();
     }
   };
-  const back = async () => {
-    if (
-      !dirty() ||
-      (await showConfirmDialog({
-        title: t("rolesPage.unsaved"),
-        message: t("rolesPage.discardConfirm"),
-        confirmLabel: t("rolesPage.discard"),
-        danger: true,
-      }))
-    ) {
-      props.onBack();
-    }
-  };
   return (
     <div class="roles-editor">
-      <button type="button" class="roles-back" onClick={() => void back()}>
+      <button type="button" class="roles-back" onClick={() => props.onBack()}>
         <Icon name="arrowLeft" /> {t("rolesPage.back")}
       </button>
       <SettingsPageHeader
@@ -188,7 +170,7 @@ export function RoleEditor(props: {
           </>
         }
       />
-      <Show when={changedElsewhere() && dirty()}>
+      <Show when={changedElsewhere()}>
         <InlineAlert
           tone="warning"
           action={
@@ -592,7 +574,7 @@ export function RoleEditor(props: {
           }
         />
       </SettingsSection>
-      <Show when={dirty()}>
+      <Show when={draft()}>
         <div class="roles-savebar" role="region" aria-label={t("rolesPage.unsaved")}>
           <div class="roles-savebar__text">
             <strong>{t("rolesPage.unsaved")}</strong>

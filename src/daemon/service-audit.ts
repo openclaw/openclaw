@@ -5,13 +5,14 @@ import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
-import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
 import {
   auditGatewayNodeVersionChange,
   GATEWAY_NODE_PREFIX_SKEW,
   GATEWAY_NODE_VERSION_INSPECT_FAILED,
   GATEWAY_NODE_VERSION_MISSING,
 } from "./node-version-prefix.js";
+import { resolveTaskName } from "./schtasks-layout.js";
+import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { auditLaunchdDefinition } from "./service-audit-launchd.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audit-runtime.js";
@@ -30,6 +31,7 @@ import {
   collectInlineServiceEnvKeys,
   hasInlineEnvironmentSource,
   isEnvironmentFileOnlySource,
+  isProcessLocalServiceEnv,
   normalizeServiceEnvKey,
   normalizeServiceEnvKeys,
   readEnvironmentValueSource,
@@ -407,6 +409,7 @@ export function checkManagedServiceEnvDrift(params: {
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
+  windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
@@ -431,13 +434,13 @@ export async function auditGatewayServiceConfig(params: {
 
   const environment = params.command?.environment ?? {};
   const egressKeys = Object.keys(environment).filter((key) =>
-    isSecretEgressProxyEnv(environment, key, platform),
+    isProcessLocalServiceEnv(environment, key, platform),
   );
   if (egressKeys.length > 0) {
     issues.push({
       code: SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
       message:
-        "Gateway service contains temporary secret egress proxy environment values; reinstall to remove them.",
+        "Gateway service contains process-local secret references or proxy settings. Reinstall to remove them.",
       environmentKeys: egressKeys,
       level: "recommended",
     });
@@ -448,7 +451,7 @@ export async function auditGatewayServiceConfig(params: {
         current: "<process-owned>",
         expected: "<removed>",
         sourcePath: params.command?.sourcePath,
-        message: `Gateway service Environment.${key} belongs to a temporary secret egress proxy.`,
+        message: `Gateway service Environment.${key} belongs to an earlier process.`,
       });
     }
   }
@@ -514,12 +517,18 @@ export async function auditGatewayServiceConfig(params: {
         params.timeoutMs,
         Boolean(params.expectedCommand),
       );
-    } else if (platform === "win32" && params.command) {
+    } else if (
+      platform === "win32" &&
+      params.command &&
+      probeScheduledTaskExists(resolveTaskName(params.env), params.timeoutMs) !== false
+    ) {
       await auditScheduledTaskDefinition(
         params.env,
         definitionDrift,
         params.timeoutMs,
         params.expectedCommand,
+        undefined,
+        params.windowsTaskAutoStartSuspended,
       );
     }
   } catch {

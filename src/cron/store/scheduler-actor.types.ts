@@ -12,6 +12,7 @@ import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 export type CronScheduleMaintenanceOptions = {
   /** Recheck user-zone windows on config publication; null selects the host fallback. */
   activeHoursUserTimezone?: string | null;
+  previousActiveHoursUserTimezone?: string | null;
   recomputeExpired?: boolean;
   nowMs?: number;
   repairFutureCronNextRunAtMs?: boolean;

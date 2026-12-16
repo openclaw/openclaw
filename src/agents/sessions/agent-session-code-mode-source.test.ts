@@ -487,12 +487,7 @@ describe("provider source fidelity", () => {
       const resourceLoader = new DefaultResourceLoader({
         cwd,
         agentDir: cwd,
-        extensionFactories: buildEmbeddedExtensionFactories({
-          cfg: {},
-          workspaceDir: cwd,
-          sessionManager,
-          model,
-        }),
+        extensionFactories: buildEmbeddedExtensionFactories({ sessionManager }),
       });
       await resourceLoader.reload();
       let providerPayload: unknown;

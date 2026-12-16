@@ -43,6 +43,22 @@ export type RuntimeContextFragment = {
   text: string;
 };
 
+export const TURN_INSTRUCTIONS_START = "This turn only:";
+export const TURN_INSTRUCTIONS_END = "End turn instructions.";
+
+/** Delimit just this instruction block, not the other facts or grants in the same carrier. */
+export function buildCurrentTurnInstructions(
+  text: string,
+  bounded = false,
+): RuntimeContextFragment {
+  return {
+    kind: "runtime-instruction",
+    text: bounded
+      ? `${TURN_INSTRUCTIONS_START}\n${text}\n${TURN_INSTRUCTIONS_END}`
+      : `Current turn instructions (apply only to this turn):\n\n${text}`,
+  };
+}
+
 /** Move only the exact section annotated by its producer; later policy additions survive. */
 export function splitExtraSystemPrompt(params: {
   extraSystemPrompt?: string;
@@ -96,10 +112,10 @@ export function projectRuntimeContextFragments(
 }
 
 /**
- * Conversation data a stored carrier holds: its producer fragments, or the blocks of a
- * projected system update. Other carrier forms yield none.
+ * Fragments a stored carrier holds: its producer fragments, or the blocks of a projected
+ * system update. Other carrier forms yield none.
  */
-export function readRuntimeContextConversationData(message: unknown): string[] {
+export function readRuntimeContextFragments(message: unknown): RuntimeContextFragment[] {
   if (
     typeof message !== "object" ||
     message === null ||
@@ -109,24 +125,24 @@ export function readRuntimeContextConversationData(message: unknown): string[] {
   }
   const fragments = Reflect.get(Reflect.get(message, "details") ?? {}, "fragments");
   if (Array.isArray(fragments)) {
-    return fragments.flatMap((fragment: Partial<RuntimeContextFragment>) =>
-      fragment?.kind === "conversation-data" && typeof fragment.text === "string"
-        ? [fragment.text]
-        : [],
+    return fragments.filter(
+      (fragment: Partial<RuntimeContextFragment>): fragment is RuntimeContextFragment =>
+        typeof fragment?.kind === "string" && typeof fragment.text === "string",
     );
   }
   const content = Reflect.get(message, "content");
   if (typeof content !== "string") {
     return [];
   }
-  // Projected blocks are a label line plus one JSON string literal, which has no raw newline.
-  return content.split("\n\n").flatMap((block) => {
+  // Projected data blocks are a label line plus one JSON string literal, which has no raw
+  // newline. Other blocks are read as instruction text (a heartbeat block keeps its label).
+  return content.split("\n\n").flatMap((block): RuntimeContextFragment[] => {
     if (!block.startsWith(CONVERSATION_DATA_LABEL)) {
-      return [];
+      return [{ kind: "runtime-instruction", text: block }];
     }
     try {
       const text: unknown = JSON.parse(block.slice(CONVERSATION_DATA_LABEL.length));
-      return typeof text === "string" ? [text] : [];
+      return typeof text === "string" ? [{ kind: "conversation-data", text }] : [];
     } catch {
       return [];
     }
@@ -137,6 +153,8 @@ export type CurrentInboundPromptContext = {
   text: string;
   /** Producer-owned fragments for model projection; text remains the legacy rendering. */
   fragments?: RuntimeContextFragment[];
+  /** Producer rendering after the group participation decision has been made. */
+  participationAssessed?: { text: string; fragments: RuntimeContextFragment[] };
   resumableText?: string;
   promptJoiner?: "\n\n" | "\n" | " ";
   /** Generated goal blocks owned by inbound-context assembly, never user text. */
@@ -415,21 +433,26 @@ function isUserMessage(message: unknown): message is { role: "user"; idempotency
   );
 }
 
+export function historyLengthBeforeUser(messages: readonly unknown[], key: string | undefined) {
+  const index = key
+    ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)
+    : -1;
+  return index < 0 ? messages.length : index;
+}
+
 /** Budget and submission share the carrier projection for the exact recorded turn. */
 export function resolvePendingRuntimeContextReplay<T>(params: {
   messages: readonly unknown[];
   pendingContextMessages: T[];
   persistedUserIdempotencyKey?: string;
 }) {
-  const persistedUserIndex = params.persistedUserIdempotencyKey
-    ? params.messages.findLastIndex(
-        (message) =>
-          isUserMessage(message) && message.idempotencyKey === params.persistedUserIdempotencyKey,
-      )
-    : -1;
+  const historyLength = historyLengthBeforeUser(
+    params.messages,
+    params.persistedUserIdempotencyKey,
+  );
+  const persistedUserIndex = historyLength < params.messages.length ? historyLength : -1;
   let replayPersistedCarrier = false;
-  const replayStart = persistedUserIndex >= 0 ? persistedUserIndex + 1 : params.messages.length;
-  for (let index = replayStart; index < params.messages.length; index++) {
+  for (let index = historyLength + 1; index < params.messages.length; index++) {
     const message = params.messages[index];
     if (!message || typeof message !== "object" || Reflect.get(message, "role") !== "custom") {
       break;

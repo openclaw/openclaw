@@ -2,6 +2,10 @@ import path from "node:path";
 import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
 import { vi } from "vitest";
 import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
+import {
+  describeSqliteTestCloses,
+  sqliteTestAgentResources,
+} from "./sqlite-test-close-diagnostic.ts";
 
 const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
 const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
@@ -224,9 +228,7 @@ export async function drainSqliteTestAgentOwner(
   rememberSqliteTestAgentOwner(modules, executions);
   const globalStore = globalThis as Record<PropertyKey, unknown>;
   const owner = globalStore[agentKey] as AgentLifecycleModule["agentDatabaseLifecycle"] | undefined;
-  const resources = globalStore[Symbol.for("openclaw.agentDatabaseAsyncResources")] as
-    | { active: Set<unknown>; closing: Map<unknown, unknown>; selections: Map<unknown, unknown> }
-    | undefined;
+  const resources = sqliteTestAgentResources();
   const custody = () => ({
     databases: owner?.databases.size ?? 0,
     leases: owner?.leases.size ?? 0,
@@ -263,15 +265,10 @@ export async function drainSqliteTestAgentOwner(
  * overlaps the next test, and a Vitest thread cannot retire an escaped lease afterwards.
  * A failed close stays in its owner's custody (logged, retried by the file drain).
  */
-export async function settleSqliteTestAgentCloses(): Promise<void> {
-  const resources = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("openclaw.agentDatabaseAsyncResources")
-  ] as
-    | {
-        closing: Map<unknown, Promise<void> | undefined>;
-        selections: Map<unknown, Promise<unknown> | undefined>;
-      }
-    | undefined;
+export async function settleSqliteTestAgentCloses(
+  reportWait?: "before-test" | "before-attempt" | "after-file",
+): Promise<void> {
+  const resources = sqliteTestAgentResources();
   if (!resources) {
     return;
   }
@@ -284,6 +281,11 @@ export async function settleSqliteTestAgentCloses(): Promise<void> {
     );
     if (pending.length === 0) {
       return;
+    }
+    if (reportWait && joined.size === 0) {
+      console.warn(
+        `[sqlite-test-lifecycle] entered=${reportWait}-close-join ${describeSqliteTestCloses()}`,
+      );
     }
     for (const operation of pending) {
       joined.add(operation);

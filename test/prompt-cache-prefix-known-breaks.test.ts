@@ -1,7 +1,7 @@
-// Known prefix breaks must not hide a second change in the same request.
+// Prefix checks reject tool and history rewrites outside allowed rebuilds.
 import { describe, expect, it } from "vitest";
 import type { WireRequest } from "./helpers/fake-model-transports.js";
-import { historyChange, unknownChange } from "./prompt-cache-prefix-randomized.test-support.js";
+import { historyChange, prefixChange } from "./prompt-cache-prefix-randomized.test-support.js";
 
 // Plain words stand for messages; JSON messages pass through unchanged.
 const request = (messages: string[], tools: string[] = ["read"]): WireRequest => ({
@@ -13,17 +13,13 @@ const request = (messages: string[], tools: string[] = ["read"]): WireRequest =>
   text: "",
 });
 
-describe("known prefix breaks", () => {
-  it("accepts the opt-out tool addition only when nothing else changed", () => {
+describe("prefix changes", () => {
+  it("rejects tool additions and history rewrites while allowing appended messages", () => {
     const previous = request(["u1", "a1"]);
     const tools = ["read", "skills_read", "skills_search"];
-    expect(unknownChange(previous, request(["u1", "a1", "u2"], tools), false)).toBeUndefined();
-    expect(unknownChange(previous, request(["u1-rewritten", "a1", "u2"], tools), false)).toMatch(
-      /^message 0:/,
-    );
-    expect(unknownChange(previous, request(["u1", "a1"], [...tools, "exec"]), false)).toMatch(
-      /^tools /,
-    );
+    expect(prefixChange(previous, request(["u1", "a1", "u2"]))).toBeUndefined();
+    expect(prefixChange(previous, request(["u1-rewritten", "a1", "u2"]))).toMatch(/^message 0:/);
+    expect(prefixChange(previous, request(["u1", "a1", "u2"], tools))).toMatch(/^tools /);
   });
 
   it("lets a tool-policy change replace the tools but not rewrite the history", () => {

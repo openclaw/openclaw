@@ -6,6 +6,7 @@ import type {
 } from "./device-pairing.types.js";
 
 export type PairedDeviceTokenIdentity = { deviceId: string; key: string };
+export type RetiredPairedDeviceToken = { role: string; identity: PairedDeviceTokenIdentity };
 
 export type NodePairingGeneration = {
   nodeId: string;
@@ -91,6 +92,7 @@ export type ApproveDevicePairingResult =
   | null;
 
 export type DevicePairingApprovalOptions = {
+  onTokensRetired?: (tokens: RetiredPairedDeviceToken[]) => void;
   callerScopes?: readonly string[];
   accessMetadata?: DevicePairingAccessMetadata;
   approvedVia?: Extract<

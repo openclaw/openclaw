@@ -12,6 +12,8 @@ extension EnvironmentValues {
     @Entry public var openClawChatDraftIdentity: AnyView?
     @Entry public var openClawChatShowsDisconnectNotice = true
     @Entry public var openClawChatNewSessionOptionsPresented: Binding<Bool>?
+    /// Pulling the transcript past its end opens this; nil turns the pull off.
+    @Entry public var openClawChatEndPull: OpenClawChatEndPull?
 }
 
 /// The transcript's visible height, between the chat header and the composer. The composer's slash panel sits
@@ -70,23 +72,6 @@ struct ChatNewDraftFocus: ViewModifier {
             guard requested else { return }
             model.newChatDraft?.requestsComposerFocus = false
             self.composer.focusDraft()
-        }
-    }
-}
-
-struct ChatDraftIdentityPlacement: ViewModifier {
-    @Environment(\.openClawChatDraftIdentity) private var identity
-
-    func body(content: Content) -> some View {
-        content.overlay {
-            if let identity {
-                GeometryReader { geometry in
-                    let available = geometry.size.height
-                    // Balance the focal point against the composer below in the actual transcript viewport.
-                    let fraction = available < 250 ? 0.5 : 0.4
-                    identity.position(x: geometry.size.width / 2, y: available * fraction)
-                }
-            }
         }
     }
 }

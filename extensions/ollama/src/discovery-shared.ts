@@ -5,7 +5,10 @@ import type {
   ModelProviderConfig,
   ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
+import {
+  coerceSecretRef,
+  normalizeResolvedSecretInputString,
+} from "openclaw/plugin-sdk/secret-input";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -207,6 +210,7 @@ export async function resolveOllamaDiscoveryResult(params: {
     configuredBaseUrl?: string,
     opts?: {
       apiKey?: string;
+      headers?: Record<string, string>;
       discoveryMode?: "strict";
       onListedModels?: (names: string[]) => void;
     },
@@ -307,6 +311,19 @@ export async function resolveOllamaDiscoveryResult(params: {
           modelIds = names;
         },
         discoveryMode: "strict",
+        ...(explicit?.headers
+          ? {
+              headers: Object.fromEntries(
+                Object.entries(explicit.headers).flatMap(([name, value]) => {
+                  const header = normalizeResolvedSecretInputString({
+                    value,
+                    path: `models.providers.ollama.headers[${JSON.stringify(name)}]`,
+                  });
+                  return header === undefined ? [] : [[name, header]];
+                }),
+              ),
+            }
+          : {}),
         ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
       });
       const api = explicit?.api ?? provider.api;

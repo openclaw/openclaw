@@ -1,5 +1,14 @@
 const ALLOWED_VCARD_KEYS = new Set(["FN", "N", "TEL"]);
 
+export type WhatsAppStructuredContactContext = {
+  kind: "contact" | "contacts";
+  total: number;
+  contacts: Array<{
+    name?: string;
+    phones?: string[];
+  }>;
+};
+
 export function parseVcard(vcard?: string) {
   if (!vcard) {
     return { phones: [] };

@@ -140,22 +140,20 @@ function requireExactMove(
   return workerPlacementMoveFromRow(row);
 }
 
-function exactMoveValues(intent: WorkerPlacementMoveIntent) {
-  return {
-    operation_id: intent.operationId,
-    session_id: intent.sessionId,
-    source_generation: intent.source.generation,
-    source_environment_id: intent.source.environmentId,
-    source_owner_epoch: intent.source.ownerEpoch,
-    ...targetValues(intent.target),
-    abandon_source: intent.abandonSource ? 1 : null,
-  };
-}
-
 function deleteExactMove(db: EngineConnection, intent: WorkerPlacementMoveIntent): void {
   const statement = moveQuery(db)
     .deleteFrom("worker_session_placement_moves")
-    .where((eb) => eb.and(exactMoveValues(intent)));
+    .where((eb) =>
+      eb.and({
+        operation_id: intent.operationId,
+        session_id: intent.sessionId,
+        source_generation: intent.source.generation,
+        source_environment_id: intent.source.environmentId,
+        source_owner_epoch: intent.source.ownerEpoch,
+        ...targetValues(intent.target),
+        abandon_source: intent.abandonSource ? 1 : null,
+      }),
+    );
   const result = executeSqliteQuerySync(db, statement);
   if (result.numAffectedRows !== 1n) {
     throw new Error(`Session ${intent.sessionId} placement move changed before completion`);

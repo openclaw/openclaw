@@ -1,6 +1,7 @@
 // Synthetic state only. Run with node --import ./scripts/tsx.mjs.
 // --seed-usage --seed-months 6 records May–October usage on the default fixture.
 // Cache expiry proof: --projection detail --same-query --pause-ms 31000 --rounds 6.
+// --method usage.cost samples the Gateway-wide cost summary over the same range.
 // Interleave A1/B/A2 with --owner-dir containing only the baseline owner. Require
 // identical resultDigest/totals and zero usage reads on unchanged candidate polls.
 // elapsedMs is RPC latency; settledMs and CPU also charge post-response owner work.
@@ -23,6 +24,12 @@ import type { SessionsUsageResult } from "../../src/shared/usage-types.ts";
 import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { evictLinuxFilePageCache } from "../lib/linux-page-cache.ts";
 
+const MIXED_MODELS = [
+  ["anthropic", "claude-sonnet-4-5", true],
+  ["openai", "gpt-5.1", true],
+  ["google", "gemini-2.5-pro", true],
+  ["synthetic", "unpriced", false],
+] as const;
 const { values } = parseArgs({
   options: {
     root: { type: "string" },
@@ -30,6 +37,7 @@ const { values } = parseArgs({
     port: { type: "string", default: "41783" },
     rounds: { type: "string", default: "5" },
     projection: { type: "string", default: "overview" },
+    method: { type: "string", default: "sessions.usage" },
     "pause-ms": { type: "string", default: "1000" },
     "warmup-ms": { type: "string", default: "0" },
     "converge-ms": { type: "string", default: "600000" },
@@ -37,6 +45,11 @@ const { values } = parseArgs({
     "reset-usage": { type: "boolean", default: false },
     "seed-usage": { type: "boolean", default: false },
     "seed-months": { type: "string", default: "1" },
+    // Mixed seed: rotating providers/models, two quarters per month, one unpriced model.
+    "seed-mixed": { type: "boolean", default: false },
+    "start-date": { type: "string", default: "2026-09-01" },
+    "end-date": { type: "string", default: "2026-10-30" },
+    "time-zone": { type: "string" },
     "stale-cache-stats": { type: "boolean", default: false },
     cold: { type: "boolean", default: false },
     "cpu-profile-dir": { type: "string" },
@@ -51,6 +64,8 @@ const rounds = Number(values.rounds);
 assert(Number.isInteger(port) && port >= 40000 && port <= 65535);
 assert(Number.isInteger(rounds) && rounds > 0);
 assert(values.projection === "overview" || values.projection === "detail");
+assert(values.method === "sessions.usage" || values.method === "usage.cost");
+const usageMethod = values.method;
 assert(!values.cold || process.platform === "linux", "--cold requires Linux file eviction");
 const fixture: { format: string; sessionCount: number; agentDatabaseBytes: number; now: number } =
   JSON.parse(readFileSync(path.join(root, "team-shape-summary.json"), "utf8"));
@@ -154,19 +169,39 @@ if (values["seed-usage"]) {
           appendTranscriptEventsInTransaction(
             opened,
             { agentId: "main", sessionId: row.session_id, sessionKey: row.session_key },
-            Array.from({ length: months }, (_, month) => {
+            Array.from({ length: months * (values["seed-mixed"] ? 2 : 1) }, (_, index) => {
+              const month = values["seed-mixed"] ? Math.floor(index / 2) : index;
               const timestamp = new Date(fixture.now);
               timestamp.setUTCMonth(timestamp.getUTCMonth() - (months - month - 1));
+              const spread = Number.parseInt(
+                createHash("sha256").update(row.session_id).digest("hex").slice(0, 8),
+                16,
+              );
+              const [provider, model, priced] = values["seed-mixed"]
+                ? MIXED_MODELS[(spread + index) % MIXED_MODELS.length]!
+                : (["synthetic", "model", true] as const);
+              if (values["seed-mixed"]) {
+                // Spread sessions over three weeks; the second entry lands 5h30m earlier,
+                // so IST and UTC day and quarter boundaries differ.
+                timestamp.setTime(
+                  timestamp.getTime() - (spread % 1_814_400) * 1000 - (index % 2) * 19_800_000,
+                );
+              }
               return {
                 type: "message",
-                id: `usage-measure-${row.session_id}-${month}`,
+                id: `usage-measure-${row.session_id}-${index}`,
                 timestamp: timestamp.toISOString(),
                 message: {
                   role: "assistant",
-                  provider: "synthetic",
-                  model: "model",
+                  provider,
+                  model,
                   content: [{ type: "text", text: "Synthetic measured usage" }],
-                  usage: { input: 100, output: 25, totalTokens: 125, cost: { total: 0.001 } },
+                  usage: {
+                    input: 100,
+                    output: 25,
+                    totalTokens: 125,
+                    ...(priced ? { cost: { total: 0.001 } } : {}),
+                  },
                 },
               };
             }),
@@ -183,8 +218,12 @@ if (values["seed-usage"]) {
     JSON.stringify({
       sessions: windows.length,
       months,
-      tokens: windows.length * Math.min(months, 2) * 125,
-      cost: windows.length * Math.min(months, 2) * 0.001,
+      ...(values["seed-mixed"]
+        ? {}
+        : {
+            tokens: windows.length * Math.min(months, 2) * 125,
+            cost: windows.length * Math.min(months, 2) * 0.001,
+          }),
     }),
   );
   console.log(`Seeded usage for ${windows.length} synthetic sessions`);
@@ -357,11 +396,28 @@ try {
     lastResult?.cacheStatus?.status === "fresh" &&
     lastResult.cacheStatus.pendingFiles === 0 &&
     !lastResult.partial;
+  // Later rounds shift the start by one day so each sample misses the outer report cache.
+  const usageQuery = (shiftDays: number) => {
+    const start = new Date(`${values["start-date"]}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() + shiftDays);
+    return {
+      agentId: "main",
+      startDate: start.toISOString().slice(0, 10),
+      endDate: values["end-date"],
+      ...(values["time-zone"] ? { mode: "specific", timeZone: values["time-zone"] } : {}),
+      ...(usageMethod === "sessions.usage"
+        ? { ...(values.projection === "overview" ? { projection: "overview" } : {}), limit: 50 }
+        : {}),
+    };
+  };
   const assertTotals = (result: SessionsUsageResult) => {
     if (existsSync(path.join(root, "usage-measure-seeded.json"))) {
       const expected = JSON.parse(
         readFileSync(path.join(root, "usage-measure-seeded.json"), "utf8"),
       );
+      if (expected.tokens === undefined) {
+        return;
+      }
       assert.equal(result.totals.totalTokens, expected.tokens);
       assert(Math.abs(result.totals.totalCost - expected.cost) < 1e-8);
     }
@@ -386,15 +442,10 @@ try {
     const threadCpu = process.threadCpuUsage();
     const startedAt = Date.now();
     const started = performance.now();
-    const result = (await rpc("sessions.usage", {
-      agentId: "main",
-      startDate: new Date(Date.UTC(2026, 8, 1 + (values["same-query"] ? 0 : round)))
-        .toISOString()
-        .slice(0, 10),
-      endDate: "2026-10-30",
-      ...(values.projection === "overview" ? { projection: "overview" } : {}),
-      limit: 50,
-    })) as SessionsUsageResult;
+    const result = (await rpc(
+      usageMethod,
+      usageQuery(values["same-query"] ? 0 : round),
+    )) as SessionsUsageResult;
     const elapsedMs = performance.now() - started;
     // Expired detail results can return before their refresh. Charge that work to this poll.
     while (pendingOwners.size) {
@@ -402,7 +453,7 @@ try {
     }
     const settledMs = performance.now() - started;
     lastResult = result;
-    if (!values["same-query"]) {
+    if (!values["same-query"] && usageMethod === "sessions.usage") {
       assert(enteredOwners.has("selectUsageSessions"), "sample reused the outer report cache");
     }
     if (complete()) {
@@ -461,13 +512,7 @@ try {
   const polls: Array<{ elapsedMs: number; pendingFiles?: number; tokens: number }> = [];
   while (!complete() && performance.now() - convergenceStarted < Number(values["converge-ms"])) {
     await delay(5_000);
-    lastResult = (await rpc("sessions.usage", {
-      agentId: "main",
-      startDate: "2026-09-01",
-      endDate: "2026-10-30",
-      ...(values.projection === "overview" ? { projection: "overview" } : {}),
-      limit: 50,
-    })) as SessionsUsageResult;
+    lastResult = (await rpc(usageMethod, usageQuery(0))) as SessionsUsageResult;
     polls.push({
       elapsedMs: performance.now() - convergenceStarted,
       pendingFiles: lastResult.cacheStatus?.pendingFiles,

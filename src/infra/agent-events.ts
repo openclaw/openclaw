@@ -24,6 +24,7 @@ import { createAgentRunStaleLifecycleError } from "./agent-lifecycle-error.js";
 import {
   getAgentRunContext,
   getAgentRunLifecycleGeneration,
+  listAgentRunsForSession,
   recordAgentRunModel,
   registerAgentRunSequenceResetHandler,
   resetAgentRunRegistryForTest,
@@ -333,9 +334,12 @@ function recordExecutionActivity(
   }
 }
 
+type AgentEventInput = Omit<AgentEventPayload, "seq" | "ts"> &
+  Pick<AgentEventRuntimePayload, "assistantAppendBase" | "replayAdmissionConflict">;
+
 function enrichAgentEvent(
   state: AgentEventState,
-  event: Omit<AgentEventPayload, "seq" | "ts">,
+  event: AgentEventInput,
   claimId?: string,
   expectedContext?: AgentRunContext,
   reservedPublication?: symbol,
@@ -440,6 +444,7 @@ function enrichAgentEvent(
     seq: nextSeq,
     ts: Date.now(),
   };
+  Reflect.deleteProperty(enriched, "execSourceRunId");
   if (event.stream === "lifecycle") {
     // A listener can synchronously emit a terminal before this event reaches the publisher.
     // Internal settlement observers consume the event without claiming publication.
@@ -471,10 +476,32 @@ function enrichAgentEvent(
     enumerable: false,
   };
   Object.defineProperty(enriched, "terminalPersistence", metadata);
+  if (event.replayAdmissionConflict) {
+    metadata.value = true;
+    Object.defineProperty(enriched, "replayAdmissionConflict", metadata);
+  }
   metadata.value = assistantSource;
   Object.defineProperty(enriched, "assistantSource", metadata);
   metadata.value = assistantProjection;
   Object.defineProperty(enriched, "assistantProjection", metadata);
+  if ("assistantAppendBase" in event) {
+    metadata.value = event.assistantAppendBase;
+    metadata.writable = metadata.configurable = false;
+    Object.defineProperty(enriched, "assistantAppendBase", metadata);
+  }
+  if (
+    context?.execSourceRunId &&
+    event.stream === "lifecycle" &&
+    data.phase === "start" &&
+    sessionKey &&
+    agentId === context.agentId &&
+    listAgentRunsForSession({ sessionKey, sessionId }).some(
+      ({ runId }) => getAgentRunContext(runId) === context,
+    )
+  ) {
+    metadata.value = context.execSourceRunId;
+    Object.defineProperty(enriched, "execSourceRunId", metadata);
+  }
   if (lifecycleGeneration) {
     // Persistence needs restart ownership, but agent events are also spread into
     // public payloads. Keep the internal generation readable without serializing it.
@@ -500,7 +527,7 @@ function enrichAgentEvent(
 }
 
 function dispatchAgentEvent(
-  event: Omit<AgentEventPayload, "seq" | "ts">,
+  event: AgentEventInput,
   claimId?: string,
   expectedContext?: AgentRunContext,
   reservedPublication?: symbol,
@@ -579,7 +606,7 @@ function dispatchAgentEvent(
 }
 
 /** Emits an event only when its run ownership is still current. */
-export function emitAgentEventIfCurrent(event: Omit<AgentEventPayload, "seq" | "ts">): boolean {
+export function emitAgentEventIfCurrent(event: AgentEventInput): boolean {
   return dispatchAgentEvent(event);
 }
 
@@ -621,7 +648,7 @@ export function emitAgentRunOutputTokens(params: {
 }
 
 /** Emits an agent event after assigning per-run sequence, timestamp, and context metadata. */
-export function emitAgentEvent(event: Omit<AgentEventPayload, "seq" | "ts">) {
+export function emitAgentEvent(event: AgentEventInput) {
   emitAgentEventIfCurrent(event);
 }
 

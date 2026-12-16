@@ -1,3 +1,4 @@
+import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
 import {
@@ -90,7 +91,9 @@ export function createEmbeddedAuthProfileAdmission(
 /**
  * Own profile selection, runtime auth refresh and failover for one run's shared snapshots.
  */
-export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControllerParams) {
+export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | undefined>(
+  params: EmbeddedRunAuthControllerParams<TThinking>,
+) {
   const { state } = params;
   const {
     run: withAuthDeadline,
@@ -133,12 +136,8 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     withAuthDeadline(
       "runtime auth exchange",
       async (signal) => {
-        // Canonical observation follows credential resolution and precedes provider egress.
-        // It catches another process replacing a profile that retained the same ID.
-        await params.authProfileBinding?.revalidate();
         signal.throwIfAborted();
         params.assertCurrent?.();
-        params.authProfileBinding?.assertCurrent();
         const preparedAuth = await prepareProviderRuntimeAuth({
           assertCurrent: () => {
             signal.throwIfAborted();
@@ -296,7 +295,13 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
       const profileIds = params.profileCandidates.filter(
         (id): id is string => typeof id === "string" && id.length > 0,
       );
-      return resolveProfilesUnavailableReason({ store: params.authStore, profileIds }) ?? "unknown";
+      return (
+        resolveProfilesUnavailableReason({
+          store: params.authStore,
+          profileIds,
+          forModel: params.modelId,
+        }) ?? "unknown"
+      );
     }
     return classifyFailoverReason(failoverParams.message, { provider: params.provider }) ?? "auth";
   };
@@ -454,10 +459,6 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         `Resolved ${apiKeyInfo.mode ?? "unknown"} credentials are incompatible with the selected ${preparedModel.authRequirement} route for ${preparedModel.runtimeModel.provider}.`,
       );
     }
-    params.authProfileBinding?.assertCurrent();
-    if (params.authProfileBinding && apiKeyInfo.profileId !== params.authProfileBinding.profileId) {
-      throw new Error("Resolved credentials do not belong to the automation inference owner.");
-    }
     // Preserve the checked source even when resolution fails before route commit.
     state.apiKeyInfo = apiKeyInfo;
     const usesAwsSdkChain = !apiKeyInfo.apiKey && apiKeyInfo.mode === "aws-sdk";
@@ -487,7 +488,6 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
       if (state.runtimeAuthRefreshCancelled || requestAuthGeneration !== generation) {
         throw new Error("Provider request auth capability is closed.");
       }
-      params.authProfileBinding?.assertCurrent();
       assertProviderAuthAuthority(runtimeModel);
     };
     // Canonical writers retire account authorization on reconnect/removal; overlays keep their owner.
@@ -539,7 +539,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         runtimeAuthHandled = true;
       }
     } catch (error) {
-      if (authSignal.aborted || params.authProfileBinding || !usesAwsSdkChain) {
+      if (authSignal.aborted || !usesAwsSdkChain) {
         throw error;
       }
       params.log.warn(

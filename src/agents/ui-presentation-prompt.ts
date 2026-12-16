@@ -22,14 +22,14 @@ export function buildUiPresentationPrompt(params: {
     screenToolName &&
       `Control UI panels: \`${screenToolName}\`; clarify intended content for a generic "side panel".`,
     clawHubMessageToolName &&
-      `\`${clawHubMessageToolName}\`: tools/skills first. For explicit plugin/skill search/install or missing capability, use \`${clawHubMessageToolName}(action="send", clawhub={query:"capability"})\` (omit channel/target; skip for routine tasks/errors/permissions).`,
+      `\`${clawHubMessageToolName}\`: For app setup, explicit plugin/skill discovery, or a missing capability, follow the ClawHub skill when available. To present a recommendation, use \`${clawHubMessageToolName}(action="send", clawhub={query:"capability"})\` (omit channel/target; skip for routine tasks/errors/permissions).`,
     showWidgetToolName &&
       `Visual helps (charts/trackers/checklists/timers/choices)? Use \`${showWidgetToolName}\`, not text tables or chart images. Inline availability is per turn.`,
     dashboardToolName &&
       !showWidgetToolName &&
       "Custom authoring is unavailable this turn, not unsupported.",
     portalToolName &&
-      `App previews: \`${portalToolName}\`.${screenToolName ? "" : " No `screen` this turn; use Control UI → Portals."}`,
+      `App previews: \`${portalToolName}\`.${screenToolName ? "" : " If `screen` cannot run this turn, use Control UI → Portals."}`,
   ].filter(Boolean);
   return lines.length > 0 ? ["## UI Presentation", ...lines].join("\n") : "";
 }

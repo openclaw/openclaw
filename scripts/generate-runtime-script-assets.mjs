@@ -303,6 +303,7 @@ export async function runWorkspaceManifestProgram(
   assertManifestCurrent,
   readManifestGit,
   MAX_WORKSPACE_HASH_MEMO_BYTES,
+  manifestFilesystem = require("node:fs"),
 ) {
 ${WORKSPACE_MANIFEST_PROGRAM}
   return main();

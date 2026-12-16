@@ -8,7 +8,7 @@ import {
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { StopReason } from "../../llm/types.js";
+import type { StopReason, Usage } from "../../llm/types.js";
 import { normalizeInputProvenance, type InputProvenance } from "../../sessions/input-provenance.js";
 import type {
   PersistedUserTurnMessage,
@@ -23,6 +23,7 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
+import { cliUsageItemId } from "../cli-runner/assistant-identity.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
@@ -61,7 +62,7 @@ type PersistTextTurnTranscriptParams = TextTurnTranscriptContext & {
     provider: string;
     model: string;
     stopReason: StopReason;
-    usage?: CliTranscriptUsage;
+    usage?: CliTranscriptUsage & { cost?: Partial<Usage["cost"]> };
   };
 };
 
@@ -85,6 +86,12 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.total,
   });
+  if (usage.cost) {
+    Object.assign(resolved.cost, usage.cost);
+  }
+  if (usage.cacheWrite1h) {
+    resolved.cacheWrite1h = usage.cacheWrite1h;
+  }
   return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
 }
 
@@ -232,6 +239,10 @@ function hasSourceReplyTranscriptMirrors(result: EmbeddedAgentRunResult): boolea
 }
 
 export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): string {
+  // Neither command fallback nor repair should recreate an explicitly vetoed assistant write.
+  if (result.meta.agentMeta?.cliUsageWrite === "blocked") {
+    return "";
+  }
   // Delivery owns the individual source-reply mirrors. Their joined visible text
   // is not another CLI answer, and private terminal output must stay private.
   if (hasSourceReplyTranscriptMirrors(result)) {
@@ -284,7 +295,9 @@ export async function persistCliTurnTranscript(
   const { result, skipUserTurn: requestedSkipUserTurn, ...transcript } = params;
   const replyText = resolveCliTranscriptReplyText(result);
   const skipUserTurn = requestedSkipUserTurn === true;
-  const assistantUsageOnly = hasSourceReplyTranscriptMirrors(result);
+  const agentMeta = result.meta.agentMeta;
+  const usage = resolveCliTranscriptUsage(agentMeta?.lastCallUsage, agentMeta?.diagnosticUsage);
+  const assistantUsageOnly = !agentMeta?.cliUsageWrite && hasSourceReplyTranscriptMirrors(result);
 
   return await persistTextTurnTranscript({
     ...transcript,
@@ -295,7 +308,7 @@ export async function persistCliTurnTranscript(
     // Mirrors carry no usage. Keep the whole-turn counters without another visible reply.
     assistantUsageOnly,
     assistantIdempotencyKey:
-      assistantUsageOnly && params.runId ? `cli-usage:${params.runId}` : undefined,
+      assistantUsageOnly && params.runId ? cliUsageItemId(params.runId) : undefined,
     assistant: {
       api: "cli",
       provider: result.meta.agentMeta?.provider?.trim() ?? "cli",
@@ -303,10 +316,10 @@ export async function persistCliTurnTranscript(
       stopReason: "stop",
       // The marker is terminal for fallback scans: without it, readers could
       // skip this turn and revive an older cumulative usage record as fresh.
-      usage: resolveCliTranscriptUsage(
-        result.meta.agentMeta?.lastCallUsage,
-        result.meta.agentMeta?.diagnosticUsage,
-      ),
+      usage:
+        agentMeta?.cliUsageWrite === "recorded"
+          ? { contextUsage: usage.contextUsage }
+          : { ...usage, cost: agentMeta?.diagnosticUsage?.cost },
     },
   });
 }

@@ -10,12 +10,6 @@ import {
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 
-export function primaryPointerDownRef(read: () => ((event: PointerEvent) => void) | undefined) {
-  // Preserve input focus before native tooltip listeners run at the target.
-  return (button: HTMLButtonElement) =>
-    button.addEventListener("pointerdown", (event) => read()?.(event), true);
-}
-
 type ChatRunControlsProps = ReturnType<typeof createChatComposerContext>["runControlsProps"];
 
 type ChatSendActionProps = Pick<
@@ -98,7 +92,6 @@ export function ChatSendAction(props: ChatSendActionProps) {
       <Show when={!props.preparingAttachments && sendStatus() == null}>{tooltipTemplate()}</Show>
       <button
         class={`chat-send-btn chat-send-btn--send${props.sending ? " chat-send-btn--sending" : ""}`}
-        ref={primaryPointerDownRef(() => props.onPrimaryActionPointerDown)}
         onClick={(event) => props.onSend(event)}
         disabled={!hasSendableContent()}
         aria-label={sendStatus() ?? description()}

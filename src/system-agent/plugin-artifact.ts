@@ -182,7 +182,7 @@ async function inspectArtifact(rootDir: string): Promise<ArtifactReview> {
   }
   const { resolvePluginArtifactDeclaredSurface } =
     await import("../plugins/capability-artifact.js");
-  const { computeDeclaredSurfaceHash } = await import("../plugins/capability-summary.js");
+  const { computeDeclaredSurfaceHash } = await import("../plugins/declared-surface-hash.js");
   const declared = resolvePluginArtifactDeclaredSurface(rootDir);
   const review: ArtifactReview = {
     pluginId: manifest.id,

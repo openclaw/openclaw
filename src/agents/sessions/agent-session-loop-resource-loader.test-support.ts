@@ -25,7 +25,7 @@ export async function createResourceLoader(
   return loader;
 }
 
-export async function compactionHandler({
+async function compactionHandler({
   preparation,
 }: Extract<ExtensionEvent, { type: "session_before_compact" }>) {
   return {

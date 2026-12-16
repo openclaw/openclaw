@@ -12,7 +12,6 @@ import {
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { createAssistantOutput } from "../../../packages/ai/src/transports/assistant-output.js";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import { convertResponsesMessages } from "../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../../../packages/ai/src/transports/openai-responses-stream-internal.js";
 import {
@@ -21,6 +20,7 @@ import {
   wireCall,
   wireMessage,
 } from "../../../packages/ai/src/transports/openai-stream-cases.test-support.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../packages/ai/src/transports/provider-replay-context.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createPromptCacheRequestObserver } from "../embedded-agent-runner/prompt-cache-request-observer.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";

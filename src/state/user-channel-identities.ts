@@ -32,6 +32,7 @@ import {
   publishUserProfileAuthorityChange,
 } from "./user-profile-events.js";
 import { selectStoredGitHubIdentities } from "./user-profile-github-identity.js";
+import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-placeholder.js";
 import { publishUserProfilesChange } from "./user-profile-list.js";
 import { openClawIdProfileProvider } from "./user-profile-openclaw-id.types.js";
 import {
@@ -271,6 +272,7 @@ export function linkUserChannelIdentity(
         }
         return { profileId: profile.id, identity };
       }
+      assertProfilesAreNotInvitePlaceholders(db, [profile.id]);
       options.beforeChange?.(db);
       executeSqliteQuerySync(
         db,

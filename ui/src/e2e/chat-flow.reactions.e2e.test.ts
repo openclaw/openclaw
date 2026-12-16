@@ -1,5 +1,6 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiMockBootstrapConfig } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatMessage,
   createChatFlowE2eSuite,
@@ -11,6 +12,73 @@ import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-su
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
+  it("keeps a saved reaction without an empty assistant row", async () => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width: 1000, height: 680 },
+        colorScheme: "dark",
+      },
+      async ({ page }) => {
+        const sessionKey = "agent:main:main";
+        const sessionId = "reaction-only-session";
+        const messageId = "release-checklist";
+        const runId = "reaction-only";
+        const toolCallId = "react-to-checklist";
+        const args = { action: "react", emoji: "👍", final: true };
+        const prompt =
+          "The release checklist is ready. Just give me a thumbs-up when you've seen it.";
+        await page.route("**/control-ui-config.json", (route) =>
+          route.fulfill({
+            json: { ...createControlUiMockBootstrapConfig(), chatBubblesEnabled: true },
+          }),
+        );
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [{ key: sessionKey, sessionId, kind: "group" }],
+          historyMessages: [
+            chatMessage("user", prompt, {
+              timestamp: 1_782_000_000_000,
+              __openclaw: { id: messageId, seq: 1, runId, senderName: "Avery" },
+            }),
+            {
+              role: "assistant",
+              timestamp: 1_782_000_000_010,
+              runId,
+              content: [{ type: "toolCall", id: toolCallId, name: "message", arguments: args }],
+              activity: [
+                {
+                  kind: "tool",
+                  itemId: "tool:react-to-checklist",
+                  toolCallId,
+                  name: "message",
+                  title: "React to message",
+                  phase: "end",
+                  status: "completed",
+                  hideFromChannelProgress: true,
+                },
+              ],
+            },
+          ],
+          sessionReactions: {
+            [sessionKey]: {
+              [messageId]: [
+                { emoji: "👍", count: 1, identities: [{ id: "agent:main", label: "Assistant" }] },
+              ],
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        const reaction = page
+          .locator(".chat-group.user", { hasText: prompt })
+          .locator(`.chat-message-reactions[data-message-id="${messageId}"]`)
+          .getByRole("button", { name: "👍 Assistant", exact: true });
+        await reaction.waitFor();
+        expect(await page.locator(".chat-group.assistant").count()).toBe(0);
+      },
+    );
+  });
+
   it.each([560, 1024])("keeps earlier own actions reachable by touch at %ipx", async (width) => {
     await suite.withPage(
       {

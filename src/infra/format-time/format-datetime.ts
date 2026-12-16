@@ -16,6 +16,13 @@ export function resolveTimezone(value: string): string | undefined {
   }
 }
 
+/** A device's named zone can follow daylight saving; a numeric offset cannot. */
+export function resolveReportedTimeZone(value: unknown): string | undefined {
+  return typeof value === "string" && value && !/^[+-]/.test(value)
+    ? resolveTimezone(value)
+    : undefined;
+}
+
 /** Build a stable YYYY-MM-DD formatter for instants in one IANA timezone. */
 export function createTimeZoneDayKeyFormatter(timeZone: string): (date: Date) => string {
   // Only explicit zones are retained; default zones capture the current host state.

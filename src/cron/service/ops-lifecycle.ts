@@ -115,6 +115,7 @@ export function stop(state: CronServiceState) {
     stopCronRunQueue(state),
     waitForCronRunQueue(state),
     state.schedulerScope.stop(),
+    state.deps.releaseDeferredSessionEvents?.(),
   ]).then((outcomes) => {
     const errors = outcomes
       .filter((outcome) => outcome.status === "rejected")

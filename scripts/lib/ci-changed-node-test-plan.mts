@@ -108,6 +108,7 @@ type ChangedTargetValidation = {
   baseRef?: string;
   onFallback?: PlanDiagnostic;
   selectionMode?: "full" | "aggressive";
+  preferNamedTestFamilies?: boolean;
   adaptiveMarkdown?: boolean;
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
 };
@@ -130,7 +131,6 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
   ["src/infra/update-managed-service-handoff-lifecycle.test.ts", 92],
   ["src/cli/update-cli/update-command-migrated.test.ts", 67],
   ["src/flows/doctor-health.managed-settlement.test.ts", 296],
-  ["src/cli/update-cli.already-current.test.ts", 130],
   ["src/flows/doctor-health.update-schema.test.ts", 62],
   ["src/cli/admin-state-owner.process.test.ts", 45],
 ]);
@@ -138,18 +138,17 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
 const BROWSER_EXTENSION_E2E_TEST_FILE =
   "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
 
-/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
-export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+function hasOnlyUnsharedUiTestChanges(
+  changedPaths: string[],
+  isEntry: (file: string) => boolean,
+  { cwd = process.cwd() }: CwdOptions,
+) {
   if (
     changedPaths.length === 0 ||
-    changedPaths.some(
-      (file) =>
-        !/^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file) || path.posix.normalize(file) !== file,
-    )
+    changedPaths.some((file) => !isEntry(file) || path.posix.normalize(file) !== file)
   ) {
     return false;
   }
-  const cwd = options.cwd ?? process.cwd();
   try {
     const root = realpathSync(cwd);
     if (
@@ -164,6 +163,28 @@ export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options:
     return false;
   }
   return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
+}
+
+/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
+export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  return hasOnlyUnsharedUiTestChanges(
+    changedPaths,
+    (file) => /^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file),
+    options,
+  );
+}
+
+/** Exact unit edits need their tests, not the whole UI inventory. */
+export function hasOnlyUnsharedUiUnitTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  return hasOnlyUnsharedUiTestChanges(
+    changedPaths,
+    (file) =>
+      file.startsWith("ui/src/") &&
+      isUiTestTarget(file) &&
+      !/\.(?:browser|node)\.test\.tsx?$/u.test(file) &&
+      !/(?:^|\/)(?:e2e|test-helpers|test-fixtures|fixtures|__fixtures__)(?:\/|$)/u.test(file),
+    options,
+  );
 }
 
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
@@ -474,30 +495,63 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
   return config !== undefined && config !== "test/vitest/vitest.markdown.config.ts";
 }
 
-// Agent, compaction, prompt and transport behavior tests sit 3-10 imports from these owners,
-// past the two-import walk; their full importer closure is nearly the whole suite.
-// A change here selects every importer in its own directory plus this declared behavior set.
+// Keep the deeper same-directory import walk without pulling in the whole package.
 const TRANSITIVE_IMPORTER_OWNERS =
   /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
-// Globs name test inventories; a `.test.ts` suffix would make them literal test targets.
-const DECLARED_BEHAVIOR_TESTS = [
-  "src/**/*prompt-cache*",
-  "src/**/*compaction*",
-  "packages/**/*prompt-cache*",
-  "packages/**/*compaction*",
-  "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
-  "src/cron/session-context-accounting.gateway.integration.test.ts",
-];
-// Owed results are delivered by background exec completion in src/agents, past the
-// two-import walk. A change here selects only this declared set, not its directory's importers.
-const OWED_RESULT_OWNERS = /^src\/sessions\/owed\.ts$/u;
-const OWED_RESULT_BEHAVIOR_TESTS = [
-  "src/agents/bash-process-durable.test.ts",
-  "src/agents/bash-tools.exec-notify.store-failure.test.ts",
-  "src/agents/bash-tools.exec-runtime.test.ts",
-  "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
-  "src/agents/bash-tools.notify-on-exit-ack.test.ts",
-  "src/agents/bash-tools.test.ts",
+
+const REPLY_COMPACTION_PROOF = "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts";
+
+// Cross-boundary proofs the bounded import walk can miss. Exact test paths opt
+// in even when a proof is normally PR-exempt.
+const BEHAVIOR_DEPENDENCIES = [
+  {
+    owners: [/^src\/cron\/store\/scheduler-actor\.worker\.ts$/u],
+    tests: ["src/cron/service/ops.test.ts", "src/cron/service.one-shot-schedule-ownership.test.ts"],
+  },
+  {
+    // The embedded proof observes the rendered Anthropic and Completions requests.
+    owners: [
+      /^src\/agents\/embedded-agent-runner\/(?:run\/(?:attempt-prompt-(?:phase|preflight|submit)|request-boundary-compaction)|prompt-cache[^/.]*|session-prompt-state)\.ts$/u,
+      /^packages\/ai\/src\/(?:openai-completions-messages|transports\/(?:anthropic|openai-completions)-[^/.]+)\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner.prompt-cache.test.ts"],
+  },
+  {
+    // Request-time compaction affects both reply fallback and persisted usage.
+    owners: [
+      /^src\/agents\/(?:embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
+      /^packages\/agent-core\/src\/harness\/compaction\/[^/.]+\.ts$/u,
+    ],
+    tests: [
+      REPLY_COMPACTION_PROOF,
+      "src/cron/session-context-accounting.gateway.integration.test.ts",
+    ],
+  },
+  {
+    // Reply maintenance orchestration can change without changing context accounting.
+    owners: [/^src\/auto-reply\/reply\/agent-runner-(?:memory(?:-runtime)?|run)\.ts$/u],
+    tests: [REPLY_COMPACTION_PROOF],
+  },
+  {
+    // Registration and control determine which descendant a native Stop can reach.
+    owners: [
+      /^src\/gateway\/(?:agent-turn\/agent-run-subagent|server-methods\/agent-subagent-registration|server-plugin-subagent-runtime)\.ts$/u,
+      /^src\/agents\/subagents\/registry\/(?:subagent-control(?:-[^/.]+)?|subagent-registry(?:-state|-memory)?)\.ts$/u,
+    ],
+    tests: ["src/agents/subagents/registry/subagent-control.native-cancellation.test.ts"],
+  },
+  {
+    // Background exec delivers owed results across the sessions/agents boundary.
+    owners: [/^src\/sessions\/owed\.ts$/u],
+    tests: [
+      "src/agents/bash-process-durable.test.ts",
+      "src/agents/bash-tools.exec-notify.store-failure.test.ts",
+      "src/agents/bash-tools.exec-runtime.test.ts",
+      "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
+      "src/agents/bash-tools.notify-on-exit-ack.test.ts",
+      "src/agents/bash-tools.test.ts",
+    ],
+  },
 ];
 
 /** Resolve owner areas and transitive consumers once, before projecting platform jobs. */
@@ -521,6 +575,7 @@ export function resolveChangedNodeTestTargets(
       ? {
           maxDirectImporters: 20,
           maxDirectoryTests: 30,
+          preferNamedTestFamilies: options.preferNamedTestFamilies,
           transitiveOwners: TRANSITIVE_IMPORTER_OWNERS,
         }
       : undefined,
@@ -564,21 +619,16 @@ export function resolveChangedNodeTestTargets(
     targets: policyTargets,
   });
   recordSelection({ rule: "fixed-smoke", input: "PR", targets: smoke });
-  // A test-only edit runs itself; only owner source selects the declared behavior set.
-  const sourcePaths = paths.filter((file) => !isTestFileTarget(file));
-  const behaviorOwners = sourcePaths.filter((file) => TRANSITIVE_IMPORTER_OWNERS.test(file));
-  const owedOwners = sourcePaths.filter((file) => OWED_RESULT_OWNERS.test(file));
-  const declaredBehavior = aggressive
-    ? [
-        ...(behaviorOwners.length > 0 ? DECLARED_BEHAVIOR_TESTS : []),
-        ...(owedOwners.length > 0 ? OWED_RESULT_BEHAVIOR_TESTS : []),
-      ]
-    : [];
-  recordSelection({
-    rule: "declared-behavior",
-    input: [...behaviorOwners, ...owedOwners].join(", "),
-    targets: declaredBehavior,
-  });
+  const declaredBehavior: string[] = [];
+  if (aggressive) {
+    for (const { owners, tests } of BEHAVIOR_DEPENDENCIES) {
+      const inputs = paths.filter((file) => owners.some((owner) => owner.test(file)));
+      if (inputs.length > 0) {
+        declaredBehavior.push(...tests);
+        recordSelection({ rule: "declared-behavior", input: inputs.join(", "), targets: tests });
+      }
+    }
+  }
   const owners = [
     ...new Set([
       ...targetPlan.targets,
@@ -636,12 +686,6 @@ export function resolveChangedNodeTestTargets(
     return target.includes("*") ? allFiles().filter((file) => path.matchesGlob(file, target)) : [];
   };
   const expanded = new Map(owners.map((target) => [target, expandTarget(target)]));
-  // The declared behavior set is an explicit owner opt-in, including PR-exempt files.
-  for (const target of declaredBehavior) {
-    for (const file of expanded.get(target) ?? []) {
-      optInTargets.add(file);
-    }
-  }
   const files = [...expanded.values()].flat();
   const selected = [...new Set([...files, ...smoke])]
     .filter(

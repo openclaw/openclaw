@@ -343,8 +343,8 @@ describe("session hovercard", () => {
         const notice = container.querySelector('[role="status"]');
         expect(notice?.textContent).toContain(
           status === "rate-limited"
-            ? "GitHub API rate limit reached"
-            : "Couldn’t refresh GitHub status",
+            ? "GitHub is limiting requests. Pull request status may be out of date until the limit resets."
+            : "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
         );
         if (status === "unavailable") {
           expect(notice?.textContent).not.toContain("rate limit");

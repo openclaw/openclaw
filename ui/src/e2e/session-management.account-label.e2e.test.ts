@@ -99,7 +99,7 @@ suite.define(() => {
         );
         const row =
           surface === "sessions"
-            ? page.locator(".sessions-table .session-data-row")
+            ? page.locator(".session-list .session-row")
             : page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
         await row.waitFor({ state: "visible" });
         const openRename = async () => {

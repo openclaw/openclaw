@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { getCronFeedback } from "../../lib/cron/index.ts";
 import { click, expectCalls, inputValue, waitForElement } from "./cron-assertions.test-support.ts";
 import {
   createContext,
@@ -282,7 +283,9 @@ it("keeps recipient discovery when the deletion is rejected", async () => {
   await waitForCronPage(() => expectCalls(request, ["conversations.list"], 1));
 
   await page.removeJob(job);
-  await waitForCronPage(() => expect(page.cron.cronError).toContain("cron.remove rejected"));
+  await waitForCronPage(() =>
+    expect(getCronFeedback(page.cron, "cronError")).toContain("cron.remove rejected"),
+  );
   expect(page.cron.cronEditingJob?.id).toBe("daily-digest");
 
   pending.resolve(directoryResult(conversationTarget("@ops-room")));

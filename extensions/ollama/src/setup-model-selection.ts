@@ -11,7 +11,6 @@ import {
   enrichOllamaModelsWithContext,
   isOllamaEmbeddingOnlyModel,
   isOllamaRemoteModel,
-  isReasoningModelHeuristic,
   mergeOllamaModelShowInfo,
   readOllamaModelShowInfo,
   resolveOllamaApiBase,
@@ -82,7 +81,7 @@ export function selectAppGuidedOllamaModelFromDiscovery(
       model.contextWindow >= OLLAMA_APP_GUIDED_MIN_CONTEXT_TOKENS,
   );
   const nonReasoning = eligible.filter(
-    (model) => !(model.capabilities?.includes("thinking") ?? isReasoningModelHeuristic(model.name)),
+    (model) => model.capabilities?.includes("thinking") !== true,
   );
   const pool = nonReasoning.length > 0 ? nonReasoning : eligible;
   const measuredSizes = pool

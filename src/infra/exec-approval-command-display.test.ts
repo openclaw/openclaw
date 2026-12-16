@@ -53,13 +53,16 @@ it("refuses to display commands above the hard input cap", () => {
   expect(result).toContain("exceeds display size limit");
   expect(result.length).toBeLessThan(1024);
 });
-it("preserves warning prose without escaping newlines", () => {
-  const warning = "Token:\nsk-abc123456789012345678";
+it("preserves warning line breaks while exposing Unicode separators", () => {
+  const warning =
+    "Token:\r\nsk-abc123456789012345678\r" +
+    JSON.stringify({ note: "first\u2028second\u2029third" }) +
+    "\nDone\n";
   const result = sanitizeExecApprovalWarningText(warning);
 
-  expect(result).toContain("Token:\n");
-  expect(result).toContain("sk-abc123456789012345678");
-  expect(result).not.toContain("\\u{A}");
+  expect(result).toBe(
+    'Token:\nsk-abc123456789012345678\n{"note":"first\\u{2028}second\\u{2029}third"}\nDone\n',
+  );
 });
 it("prefers explicit commands and drops identical trimmed previews", () => {
   expect(

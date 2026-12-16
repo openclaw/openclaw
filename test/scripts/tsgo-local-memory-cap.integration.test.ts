@@ -80,7 +80,7 @@ it.runIf(available)(
   async ({ signal }) => {
     const { root, env, runMarker, descendantPidPath } = createCappedRunnerFixture();
     let memoryScope = "";
-    const prepared = prepareTsgoCommand(["-p", "tsconfig.extensions.json"], env, root);
+    const prepared = await prepareTsgoCommand(["-p", "tsconfig.extensions.json"], env, root);
     expect(prepared).not.toBeNull();
     // The scope name is the only handle on the kernel object the cap created.
     const command = {

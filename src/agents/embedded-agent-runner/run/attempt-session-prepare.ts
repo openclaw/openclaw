@@ -12,15 +12,11 @@ import {
 } from "../../../sessions/input-provenance.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
-import {
-  applyAgentAutoCompactionGuard,
-  isSilentOverflowProneModel,
-  resolveEffectiveCompactionMode,
-} from "../../agent-settings.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { isOptionalTopLevelSettleWake } from "../../reply-completion.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
@@ -37,11 +33,9 @@ import { log } from "../logger.js";
 import { projectCompletedProjectMoves } from "../project-move-replay.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptCompactionThinkingResolver } from "./attempt-compaction-thinking.js";
-import {
-  createAttemptDeferredToolResolver,
-  installAttemptOnDemandToolLoader,
-} from "./attempt-deferred-tool-resolver.js";
-import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
+import { createAttemptDeferredToolResolver } from "./attempt-deferred-tool-resolver.js";
+import { contentMatchesTimestampOverride, findActiveUserMessageIndex } from "./attempt-history.js";
+import { createLlmBoundaryMessageNormalizer } from "./attempt-llm-boundary.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import {
   replayTrailingEntriesForOrphanRepair,
@@ -61,29 +55,31 @@ import { resolveExistingAttemptTranscriptState } from "./attempt-transcript-help
 import type { EmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-context-registry.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
 import {
   type InitialUserTurnReplayPreparation,
   prepareInitialPersistedUserTurnCohort,
-  persistCompactedCurrentUserTurnReplay,
   prepareForeignPendingUserTurns,
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export async function prepareEmbeddedAttemptAgentSession(input: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: EmbeddedRunAttemptInternalParams;
   activeContextEngineInfo?: ContextEngine["info"];
   agentCoreThinkingLevel: CreateAgentSessionOptions["thinkingLevel"];
   agentDir: string;
+  /** The run plan's callable tools, deferred catalog entries included; read live. */
+  callableToolNames: ReadonlySet<string>;
   clientToolPreparation: Omit<Parameters<typeof prepareEmbeddedAttemptClientTools>[0], "attempt">;
   effectiveCwd: string;
   effectiveWorkspace: string;
   getCurrentAttemptPluginMetadataSnapshot: () => PluginMetadataSnapshot | undefined;
   initialSystemPrompt: string;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   markStage: (stage: string) => void;
   onSessionCreated: (session: AgentSession) => void;
   onSystemPromptChanged: (systemPrompt: string) => void;
@@ -104,35 +100,21 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     pluginMetadataSnapshot: input.getCurrentAttemptPluginMetadataSnapshot(),
     contextTokenBudget: attempt.contextTokenBudget,
   });
-  const compactionForbidden =
-    attempt.compactionForbidden || attempt.operation === "settled-tool-finalization";
-  // Native request compaction and the SDK guard share the checkpoint prohibition.
-  const compactionEnabled = !compactionForbidden && settingsManager.getCompactionEnabled();
-  applyAgentAutoCompactionGuard({
-    settingsManager,
-    contextEngineInfo: input.activeContextEngineInfo,
-    compactionMode: resolveEffectiveCompactionMode(attempt.config),
-    silentOverflowProneProvider: isSilentOverflowProneModel({
-      provider: attempt.provider,
-      modelId: attempt.modelId,
-      baseUrl: attempt.model.baseUrl,
-    }),
-    compactionForbidden,
-  });
+  const compactionEnabled =
+    !attempt.compactionForbidden &&
+    attempt.operation !== "settled-tool-finalization" &&
+    settingsManager.getCompactionEnabled();
 
-  // These factories carry compaction/pruning runtime state into the resource loader.
   const resourceLoader = new DefaultResourceLoader({
     cwd: input.effectiveCwd,
     agentDir: input.agentDir,
     extensionFactories: buildEmbeddedExtensionFactories({
-      cfg: attempt.config,
       sessionManager: input.sessionManager,
-      workspaceDir: input.effectiveWorkspace,
-      model: attempt.model,
       agentId: input.sessionAgentId,
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
       runId: attempt.runId,
+      memoryScribe: attempt.completionCheck?.memoryScribe,
     }),
   });
   await resourceLoader.reload();
@@ -152,7 +134,6 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     runAbortSignal: input.runAbortSignal,
     sessionAgentId: input.sessionAgentId,
   };
-  installAttemptOnDemandToolLoader(deferredToolInput);
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
@@ -166,11 +147,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionManager: input.sessionManager,
     settingsManager,
     resourceLoader,
+    callableToolNames: input.callableToolNames,
     resolveDeferredTool: createAttemptDeferredToolResolver(deferredToolInput),
     withSessionWriteSettlement: (operation) =>
       input.transcriptLifecycle.withTranscriptWrite(operation),
-    // Without a resolved model budget, the outer loop cannot own bounded recovery.
-    contextOverflowRecoveryOwner: attempt.contextTokenBudget === undefined ? "session" : "caller",
+    preserveSignedThinkingBeforeCompaction: input.preserveSignedThinkingBeforeCompaction,
     resolveCompactionThinkingLevel: createAttemptCompactionThinkingResolver(
       attempt,
       input.sessionAgentId,
@@ -219,6 +200,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     replyToMode: attempt.replyToMode,
     hasRepliedRef: attempt.hasRepliedRef,
     sessionKey: attempt.sessionKey,
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
   });
   input.markStage("agent-session");
 
@@ -286,11 +268,6 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         // A recovery resumes its admitted history, including accepted steering.
         // Its newer user tail is not an orphan to replace with the original input.
         if (attempt.replayCurrentTranscript) {
-          await persistCompactedCurrentUserTurnReplay({
-            activeSession,
-            sessionManager,
-            currentUserTurnMessage,
-          });
           return undefined;
         }
         // An adopted current user needs no orphan repair. Replay still refreshes at core entry.
@@ -385,6 +362,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     // window where metadata can evict previously sent provider input.
     const repairedMessages = sanitizeCompactionReplayMessages(
       (await sessionManager[sessionManagerReadInitialContext]()).messages,
+      { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     // A preserved orphan is the final message in this canonical context. Keep
     // it durable, but omit it from this provider call because prompt assembly includes it.
@@ -398,15 +376,19 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const boundaryTimezone = preserveExactPrompt
     ? undefined
     : resolveUserTimezone(attempt.config?.agents?.defaults?.userTimezone);
+  const normalizeMessages = createLlmBoundaryMessageNormalizer({
+    timezone: boundaryTimezone,
+    projectPersistedSenderContext: !preserveExactPrompt,
+  });
   let currentUserTimestampOverride: CurrentUserTimestampOverride | undefined;
   const buildBoundaryOptions = (): LlmBoundaryOptions => {
     if (preserveExactPrompt) {
-      return { projectPersistedSenderContext: false };
+      return {};
     }
     const userTranscriptContexts = input.getUserTranscriptContexts();
     return {
+      supportsTurnInstructionReferences: input.supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
-      ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(userTranscriptContexts?.length ? { userTranscriptContexts } : {}),
       ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),
     };
@@ -415,10 +397,23 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
   const replayCompletedMoves = !preserveExactPrompt && input.replayCompletedMoves;
   activeSession.agent.convertToLlm = async (messages) => {
-    const normalized = normalizeMessagesForLlmBoundary(
-      foreignInputs?.omitInput(messages) ?? messages,
-      buildBoundaryOptions(),
-    );
+    const source = foreignInputs?.omitInput(messages) ?? messages;
+    if (
+      currentUserTimestampOverride &&
+      currentUserTimestampOverride.runtimeTimestamp === undefined
+    ) {
+      const user = source[findActiveUserMessageIndex(source)];
+      if (
+        user?.role === "user" &&
+        contentMatchesTimestampOverride(user.content, currentUserTimestampOverride)
+      ) {
+        currentUserTimestampOverride = {
+          ...currentUserTimestampOverride,
+          runtimeTimestamp: user.timestamp,
+        };
+      }
+    }
+    const normalized = normalizeMessages(source, buildBoundaryOptions());
     return baseConvertToLlm(
       replayCompletedMoves ? projectCompletedProjectMoves(normalized) : normalized,
     );
@@ -616,15 +611,12 @@ export async function prepareEmbeddedAttemptSessionManager(
   });
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
-    boundaryCount: sessionManager.getBoundaryCount(),
+    agentId: input.sessionAgentId,
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    baseUrl: attempt.model.baseUrl,
+    authProfileId: attempt.authProfileId,
     promptCacheKey: attempt.promptCacheKey,
-    // A detached helper routes under its private identity but reads the caller's prompt bytes.
-    sessionId:
-      attempt.sessionPersistence === "detached" &&
-      attempt.sessionManager &&
-      !attempt.sessionManager.getSessionTarget()
-        ? attempt.sessionManager.getSessionId()
-        : attempt.sessionId,
   });
 
   await input.withOwnedTranscriptWrite(async () => {

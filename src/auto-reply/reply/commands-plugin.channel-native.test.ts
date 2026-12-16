@@ -429,6 +429,7 @@ describe("plugin command native capabilities through channel ingress", () => {
             }
             const entry = loadSessionEntry(expectDefined(ctx.sessionTarget, "command target"));
             expect(entry?.permissionMode).toBe("full");
+            expect(entry?.fullAccessConsentSessionId).toBe(ctx.sessionTarget?.sessionId);
             return { text: "updated" };
           });
           const commandSender = nativeCommand

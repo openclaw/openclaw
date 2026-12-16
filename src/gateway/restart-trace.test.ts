@@ -146,6 +146,23 @@ describe("gateway shutdown diagnostics", () => {
     expect(formatGatewayPendingCloseSteps()).toBe("none");
   });
 
+  it("traces maintenance settlement when draining starts before the restart trace", async () => {
+    vi.stubEnv("OPENCLAW_GATEWAY_RESTART_TRACE", "1");
+    const coldStorage = wait(
+      "restart.close.periodic-maintenance.session-cold-storage",
+      undefined,
+      true,
+    );
+    clock = 10;
+    startGatewayRestartTrace("restart.signal.received");
+    clock = 50;
+    coldStorage.resolve();
+    await coldStorage.settled;
+    expect(logInfo).toHaveBeenCalledWith(
+      "restart trace: restart.close.periodic-maintenance.session-cold-storage 50.0ms total=40.0ms",
+    );
+  });
+
   it("keeps the parent ready duration when recording child spans", () => {
     vi.stubEnv("OPENCLAW_GATEWAY_RESTART_TRACE", "1");
     startGatewayRestartTrace("restart.signal.received");

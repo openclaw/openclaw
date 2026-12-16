@@ -152,6 +152,13 @@ public struct OpenClawIDMemberJoinClient: Sendable {
         // Discovery serves the claw's descriptor only once the account belongs to it.
         guard try await self.discovery.listClaws(session).contains(where: { $0.id == clawID }) else { return nil }
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: clawID)
+        try await self.trustStore.prepareEnrollment(.init(
+            hostname: hostname,
+            clawID: clawID,
+            rootFingerprint: rootFingerprint,
+            discoveryOrigin: self.discovery.origin,
+            response: response,
+            now: self.now()))
         let assessment = try await OpenClawIDNodeTrust.assessDevice(
             response: response,
             hostname: hostname,

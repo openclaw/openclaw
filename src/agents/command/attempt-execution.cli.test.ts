@@ -60,8 +60,10 @@ import { FailoverError } from "../failover-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import {
   createSubagentAnnounceConfig,
   createCompletionHandoff,
@@ -650,6 +652,18 @@ describe("CLI attempt execution", () => {
             thinkingCatalog: [],
             immutableThinkLevel: "off",
             effectiveTurnThinkLevel: "off",
+            preparedModelProfile: prepareCandidateModelProfile({
+              provider: "claude-cli",
+              modelId: "sonnet",
+              runtime: resolveEffectiveAgentRuntime({
+                cfg,
+                provider: "claude-cli",
+                modelId: "sonnet",
+                agentId: prepared.sessionAgentId,
+                sessionKey: params.sessionKey,
+                sessionEntry: params.sessionEntry,
+              }),
+            }),
             sessionFile: path.join(tmpDir, "session.jsonl"),
           };
     const selectedPrepared = {
@@ -1887,6 +1901,35 @@ describe("CLI attempt execution", () => {
         modelId: "claude-opus-4-7",
       });
       expect(grantContext.delegationCapability).toBe(expected);
+    },
+  );
+
+  it.each(["embedded", "cli"] as const)(
+    "keeps the producing turn policy key on %s continuations into main",
+    async (backend) => {
+      const sessionKey = "agent:main:main";
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:2222";
+      for (const sourceTool of ["sessions_send", "subagent_announce"]) {
+        const opts = {
+          message: "continue",
+          runtimePolicySessionKey,
+          inputProvenance: { kind: "inter_session" as const, sourceTool },
+        };
+        if (backend === "embedded") {
+          const run = await runOpenClawEmbeddedAttemptForTest({ sessionKey, opts });
+          expect(run.sessionKey).toBe(sessionKey);
+          expect(run.sandboxSessionKey).toBe(runtimePolicySessionKey);
+        } else {
+          const { runCli } = await createCliSession(sessionKey);
+          runCliAgentMock.mockResolvedValueOnce(makeCliResult("continued"));
+          await runCli({ opts });
+          expectMockArgFields(
+            runCliAgentMock,
+            { sessionKey, runtimePolicySessionKey },
+            runCliAgentMock.mock.calls.length - 1,
+          );
+        }
+      }
     },
   );
 

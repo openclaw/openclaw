@@ -9,6 +9,7 @@ import {
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { cleanupTempDirs } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -25,6 +26,10 @@ import {
 import { persistUserTurnTranscript } from "../../../sessions/user-turn-transcript.test-support.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
+import { createMcpProbeFixture } from "../../agent-bundle-mcp-probe.test-support.js";
+import { createSessionMcpRuntime } from "../../agent-bundle-mcp-runtime.js";
+import { waitForRuntimeState } from "../../agent-bundle-mcp-stdio.test-support.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -46,6 +51,8 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "../../tool-search-catalog.js";
+import { buildToolSchemaDirectoryPrompt } from "../../tool-search-directory.js";
+import { applyToolSearchCatalog, createToolSearchTools } from "../../tool-search.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
@@ -150,6 +157,123 @@ describe("prompt-cache boundary regressions", () => {
     clearRuntimeConfigSnapshot();
     env.restore();
   });
+
+  for (const api of ["openai-responses", "openai-completions"] as const) {
+    it(`${api} appends the changed MCP directory after a list_changed notification`, async ({
+      signal,
+    }) => {
+      const tempDirs: string[] = [];
+      const fixture = await createMcpProbeFixture(tempDirs);
+      const sessionId = `mcp-list-changed-${api}`;
+      const runtime = createSessionMcpRuntime({
+        ...fixture.params,
+        sessionId,
+        cfg: fixture.config(),
+        includeServerNames: new Set(["changed"]),
+      });
+      const manager = SessionManager.inMemory();
+      const config = { tools: { toolSearch: { mode: "tools" as const } } };
+      const requests: Record<string, unknown>[] = [];
+      try {
+        for (let turn = 0; turn < 2; turn++) {
+          if (turn === 1) {
+            await runtime.callTool("changed", "probe", { changeTools: true });
+            await waitForRuntimeState(
+              () => runtime.peekCatalog() === null,
+              "MCP tools/list_changed invalidation",
+              signal,
+            );
+            await runtime.getCatalog();
+            await waitForRuntimeState(
+              () =>
+                runtime.peekCatalog()?.tools.some((tool) => tool.toolName === "updated_probe") ===
+                true,
+              "refreshed MCP tool list",
+              signal,
+            );
+          }
+          const catalog = await runtime.getCatalog();
+          expect(catalog.tools.map((tool) => tool.toolName)).toContain(
+            turn === 0 ? "probe" : "updated_probe",
+          );
+          const catalogRef = createToolSearchCatalogRef();
+          catalogRef.sessionPinnedToolNames = new Set();
+          const context = { config, catalogRef };
+          const surface = applyToolSearchCatalog({
+            ...context,
+            tools: [
+              ...createToolSearchTools(context),
+              ...buildBundleMcpToolsFromCatalog({ catalog }),
+            ],
+          });
+          const directory = buildToolSchemaDirectoryPrompt(context);
+          expect(directory).toContain(turn === 0 ? "changed__probe" : "changed__updated_probe");
+          using lease = retainEmbeddedSessionPromptState(sessionId);
+          const projection = prepareSessionSystemPrompt({
+            state: lease.state,
+            routeKey: api,
+            systemPrompt: `## Deferred Tools\n${directory}`,
+            entries: manager.getBranch(),
+          });
+          manager.appendMessage(user(`Turn ${turn}`, TS + turn * 60_000));
+          if (projection.update) {
+            manager.appendMessage(projection.update);
+          }
+          const requestContext = {
+            systemPrompt: projection.systemPrompt,
+            tools: surface.tools,
+            messages: convertToLlm(
+              normalizeMessagesForLlmBoundary(manager.buildSessionContext().messages, {
+                includeTimestamp: false,
+              }),
+            ),
+          };
+          let payload: Record<string, unknown> | undefined;
+          const streamOptions = {
+            apiKey: "fixture-transport-value",
+            cacheRetention: "none" as const,
+            onPayload(value: unknown) {
+              payload = value as Record<string, unknown>;
+              throw new Error("stop after payload capture");
+            },
+          };
+          const stream =
+            api === "openai-responses"
+              ? await createOpenAIResponsesTransportStreamFn()(
+                  { ...model, api, reasoning: true },
+                  requestContext,
+                  streamOptions,
+                )
+              : streamOpenAICompletions({ ...model, api }, requestContext, streamOptions);
+          expect((await stream.result()).stopReason).toBe("error");
+          requests.push(expectDefined(payload, "captured MCP request"));
+          projection.commit();
+          await persistSessionSystemPrompt(lease.state, (customType, data) =>
+            manager.appendCustomEntry(customType, data),
+          );
+          manager.appendMessage({ ...answer, api });
+        }
+        const [first, second] = requests;
+        expect(first).toBeDefined();
+        expect(second).toBeDefined();
+        const promptKey = api === "openai-responses" ? "instructions" : "messages";
+        const historyKey = api === "openai-responses" ? "input" : "messages";
+        if (api === "openai-responses") {
+          expect(second![promptKey]).toEqual(first![promptKey]);
+        }
+        expect(second!.tools).toEqual(first!.tools);
+        expect(JSON.stringify(second!.tools)).toBe(JSON.stringify(first!.tools));
+        const before = first![historyKey] as unknown[];
+        const after = second![historyKey] as unknown[];
+        expect(after.slice(0, before.length)).toEqual(before);
+        expect(JSON.stringify(after.slice(before.length))).toContain("changed__updated_probe");
+      } finally {
+        await runtime.dispose();
+        clearEmbeddedSessionPromptStates([sessionId]);
+        cleanupTempDirs(tempDirs);
+      }
+    });
+  }
 
   describe("in-history prompt updates", () => {
     registerParityHostLifecycle();

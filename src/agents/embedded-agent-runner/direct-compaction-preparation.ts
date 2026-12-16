@@ -19,10 +19,6 @@ import { resolveSkillSnapshotExecutionFileHost } from "../../skills/runtime/skil
 import { resolveUserPath } from "../../utils.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
-import {
-  isCompactionSummaryRefusal,
-  type CompactionSummaryRefusalMode,
-} from "../compaction-summary-refusal.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { MissingProviderAuthError } from "../model-auth.js";
 import { projectModelThinkingCompat } from "../model-catalog-lookup.js";
@@ -39,7 +35,11 @@ import { resolveSandboxContext } from "../sandbox/context.js";
 import { withSandboxRuntimeStatusInWorker } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import type { CompactionAppendPersistenceAsync } from "../sessions/session-compaction-persistence.js";
-import { classifyCompactionReason, describeCompactionFailure } from "./compact-reasons.js";
+import {
+  classifyCompactionReason,
+  describeCompactionFailure,
+  resolveCompactionFailure,
+} from "./compact-reasons.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
 import { resolveEmbeddedCompactionThinkingLevel } from "./compaction-runtime-context.js";
 import {
@@ -57,7 +57,6 @@ export type PreparedCompactEmbeddedAgentSessionParams = CompactEmbeddedAgentSess
   requestedRouteResolution?: "resolved";
   seedCompaction?: CompactionAppendPersistenceAsync;
   sandbox?: SandboxContext | null;
-  summaryRefusal?: CompactionSummaryRefusalMode;
 };
 
 // Persistence intentionally drops runtime catalogs. Restore them before sandbox
@@ -166,8 +165,13 @@ export async function prepareDirectCompactionAttempt(
     err?: unknown,
     explicitReasonClass?: "compaction_model_unresolved",
   ): EmbeddedAgentCompactResult => {
-    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason);
     const failure = err ? describeCompactionFailure(err) : undefined;
+    const failureReason =
+      explicitReasonClass ?? classifyCompactionReason(reason, failure?.status, err);
+    const displayReason =
+      failureReason === "transcript_mutation_conflict"
+        ? resolveCompactionFailure({ error: err }).reason
+        : reason;
     log.warn(
       `[compaction-diag] end runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +
         `diagId=${diagId} trigger=${trigger} provider=${provider}/${modelId} ` +
@@ -177,14 +181,13 @@ export async function prepareDirectCompactionAttempt(
     return {
       ok: false,
       compacted: false,
-      reason,
+      reason: displayReason,
       failure: failure
         ? {
             reason: failure.reason,
             status: failure.status,
             code: failure.code,
             rawError: failure.rawError ?? failure.message,
-            ...(isCompactionSummaryRefusal(err) ? { summaryRefused: true as const } : {}),
           }
         : undefined,
     };
@@ -353,7 +356,6 @@ export async function prepareDirectCompactionAttempt(
     config: params.config,
     provider: runtimeModel.provider,
     modelId: runtimeModel.id,
-    inheritedLevel: params.thinkLevel,
     compactionThinkingDefault: runtimeModel.compactionThinkingDefault,
     catalog: [thinkingCatalogEntry],
     agentId: runtimePolicyAgentId,
@@ -433,6 +435,7 @@ export async function prepareDirectCompactionAttempt(
         runtimeModel,
         apiKeyInfo,
         runtimeApiKey,
+        runtimeAuthProfileStore,
         resolvedRuntimeAuthPlan,
         hasRuntimeAuthExchange,
         resolvedWorkspace,

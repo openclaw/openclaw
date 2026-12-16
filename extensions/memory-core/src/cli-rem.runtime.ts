@@ -18,7 +18,11 @@ import { seedHistoricalDailyMemorySignals } from "./dreaming-phases.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 import { previewGroundedRemMarkdown } from "./rem-evidence.js";
 import { previewRemHarness } from "./rem-harness.js";
-import { runSessionBackfill, type MemorySessionBackfillOptions } from "./session-backfill.js";
+import {
+  assertSessionBackfillRollbackOptions,
+  type MemorySessionBackfillOptions,
+} from "./session-backfill-contract.js";
+import { runSessionBackfill } from "./session-backfill.js";
 import {
   recordShortTermRecalls,
   removeGroundedShortTermCandidates,
@@ -39,14 +43,7 @@ export async function runMemorySessionBackfill(
       if (!workspaceDir) {
         throw new Error("Memory session-backfill requires a resolvable workspace directory.");
       }
-      if (
-        opts.rollback &&
-        (opts.apply || opts.rem || opts.from || opts.to || opts.archiveFiles?.length)
-      ) {
-        throw new Error(
-          "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
-        );
-      }
+      assertSessionBackfillRollbackOptions(opts);
       const pluginConfig = resolveMemoryPluginConfig(cfg);
       const remConfig = resolveMemoryRemDreamingConfig({
         pluginConfig,

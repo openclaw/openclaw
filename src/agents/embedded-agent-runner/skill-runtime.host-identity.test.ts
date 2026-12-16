@@ -219,7 +219,7 @@ it.each([
     await write(gateway, "project-guide", "Gateway project instructions");
     await fs.writeFile(path.join(gateway, "skills/guide/ordinary.txt"), "Gateway ordinary file");
     const collidingGatewayFile = path.join(nodeRoot, "skills/guide/config.json");
-    if (!samePath && !sameName) {
+    if (!samePath) {
       await fs.mkdir(path.dirname(collidingGatewayFile), { recursive: true });
       await fs.writeFile(collidingGatewayFile, '{"owner":"gateway"}');
     }

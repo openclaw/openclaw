@@ -274,7 +274,9 @@ export function mutateSessionColdTranscriptInWorker(
     | undefined,
   onCommit: (database: OpenClawAgentDatabase, validation?: SessionSourceValidation) => void,
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
+  assertCurrent?: () => void,
 ): SessionColdMutationResult {
+  assertCurrent?.();
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
@@ -302,17 +304,23 @@ export function mutateSessionColdTranscriptInWorker(
           ...plan.prepared.map((item) => item.plan.sessionId),
           ...plan.externalizations.map((item) => item.archive.session_id),
         ];
-        const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
+        const protectionKeys = readSessionAdmissionProtectionKeys(
+          database,
+          sessionIds,
+          assertCurrent,
+        );
         if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
           throw new Error("Transcript ownership changed; cold archival was canceled");
         }
         let protectedIds: Set<string> | undefined;
         for (const prepared of plan.prepared) {
+          assertCurrent?.();
           protectedIds ??= readSessionColdStorageProtection(
             database,
             plan.beforeMs,
             new Set(plan.liveSessionKeys),
             sessionIds,
+            assertCurrent,
           );
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);
@@ -327,6 +335,7 @@ export function mutateSessionColdTranscriptInWorker(
             continue;
           }
           for (const file of prepared.chunks.length ? prepared.chunks : [prepared.archive]) {
+            assertCurrent?.();
             verifyPublishedSessionColdArchive(plan.databaseOptions.path, file);
           }
           withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
@@ -335,6 +344,7 @@ export function mutateSessionColdTranscriptInWorker(
               db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
+              assertCurrent?.();
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -349,6 +359,7 @@ export function mutateSessionColdTranscriptInWorker(
           result.archivedTranscripts++;
         }
         for (const { archive, chunks } of plan.externalizations) {
+          assertCurrent?.();
           const current = readSessionColdTranscript(database.db, archive.session_id);
           if (
             !current ||
@@ -360,6 +371,7 @@ export function mutateSessionColdTranscriptInWorker(
             continue;
           }
           for (const file of chunks.length ? chunks : [archive]) {
+            assertCurrent?.();
             verifyPublishedSessionColdArchive(plan.databaseOptions.path, file);
           }
           withSqliteDatabaseWriteScope(

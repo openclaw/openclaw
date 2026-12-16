@@ -5,12 +5,20 @@ import {
   appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAcceptedSessionSpawnResult as acceptedSpawn } from "../../accepted-session-spawn.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent.js";
 import { buildAgentInternalEventContext, type AgentInternalEvent } from "../../internal-events.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
+import {
+  createAdmittedGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
+  withGatewayToolCallerIdentity,
+} from "../../tools/gateway-caller-context.js";
+import { resolveSessionReadToolContext } from "../../tools/sessions-helpers.js";
 import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
 import {
   activateSubagentRegistry,
@@ -91,6 +99,7 @@ export function registerGuestSpawnCases(
       const started = createDeferred();
       const modelResult = createDeferred<EmbeddedAgentRunResult>();
       const parentTurns: { prompt: string; internalEvents?: AgentInternalEvent[] }[] = [];
+      let childReads: unknown;
       options.runEmbeddedAgent.mockImplementation(async (params) => {
         const admitted = await admitEmbeddedRun(params);
         const authority = readAdmittedRunOperatorAuthority(admitted);
@@ -105,6 +114,34 @@ export function registerGuestSpawnCases(
         if (parentTurn) {
           parentTurns.push({ prompt: params.prompt, internalEvents: params.internalEvents });
         } else {
+          // The sandboxed child runs as the person; its read admission decides creator reads.
+          childReads = await withPluginRuntimeGatewayRequestScope(
+            {
+              context: bound.context as unknown as GatewayRequestContext,
+              isWebchatConnect: () => false,
+            },
+            () =>
+              withGatewayToolCallerIdentity(
+                createAdmittedGatewayToolCallerIdentity({
+                  admittedRunContext: admitted,
+                  agentId: "main",
+                  sessionKey: params.sessionKey,
+                }),
+                async () => {
+                  const read = await resolveSessionReadToolContext({
+                    agentSessionKey: params.sessionKey,
+                    sandboxed: true,
+                    config: bound.cfg,
+                  });
+                  return {
+                    profileId: resolveGatewayToolOperatorSelection().operatorAuthority?.profileId,
+                    restrictToSpawned: read.restrictToSpawned,
+                    sessionVisibility: read.sessionVisibility,
+                    creatorReads: read.creatorReads,
+                  };
+                },
+              ),
+          ).catch((error: unknown) => ({ error: String(error) }));
           started.resolve();
         }
         const text = parentTurn ? "Parent received the result" : "guest child complete";
@@ -159,6 +196,14 @@ export function registerGuestSpawnCases(
       failures.push(...(await options.closeBoundGateway(bound, runtime, childRunId)));
       options.throwBoundFailures(failures);
       expect(initialChildVisibility).toBe(visibility);
+      // The child keeps the person's identity, but a subagent is outside the sandbox spawn clamp:
+      // its tree visibility already bounds it, so it gets no creator reads even in a Draft.
+      expect(childReads).toEqual({
+        profileId: source.authority.profileId,
+        restrictToSpawned: false,
+        sessionVisibility: "tree",
+        creatorReads: undefined,
+      });
     },
   );
 

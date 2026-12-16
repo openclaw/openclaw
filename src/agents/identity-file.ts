@@ -8,11 +8,12 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { IdentityConfig } from "../config/types.base.js";
+import { isAvatarDataUrl } from "../shared/avatar-policy.js";
 import { DEFAULT_IDENTITY_FILENAME } from "./workspace-bootstrap-policy.js";
 
 // IDENTITY.md may contain the supported 2 MiB avatar encoded as a roughly
 // 2.7 MiB data URL. Keep bounded headroom for the remaining identity fields.
-const MAX_IDENTITY_FILE_BYTES = 4 * 1024 * 1024;
+export const MAX_IDENTITY_FILE_BYTES = 4 * 1024 * 1024;
 
 export type AgentIdentityFile = {
   name?: string;
@@ -119,6 +120,15 @@ function stripIdentityValueDecoration(value: string): string {
       return cleaned;
     }
   }
+}
+
+export function omitIdentityAvatarDataUrls(content: string): string {
+  return content.replace(/[^\r\n]+/gu, (line) => {
+    const parsed = parseIdentityLine(line);
+    return parsed?.label === "avatar" && isAvatarDataUrl(stripIdentityValueDecoration(parsed.value))
+      ? "- Avatar: (inline image)"
+      : line;
+  });
 }
 
 function parseIdentityMarkdown(content: string): AgentIdentityFile | null {

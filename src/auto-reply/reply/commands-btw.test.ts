@@ -48,7 +48,7 @@ describe("handleBtwCommand", () => {
   });
 
   it("returns usage when the side question is missing", async () => {
-    expectReply(await run(buildParams("/btw")), "Usage: /btw [side question]");
+    expectReply(await run(buildParams("/btw")), "Type your side question after /btw.");
   });
 
   it("ignores /btw when text commands are disabled", async () => {
@@ -59,7 +59,7 @@ describe("handleBtwCommand", () => {
   it("requires an active session context", async () => {
     const params = buildParams();
     params.sessionEntry = undefined;
-    expectReply(await run(params), "⚠️ /btw requires an active session with existing context.");
+    expectReply(await run(params), "There’s no active session for this side question.");
   });
 
   it("returns an actionable visible error before running a restricted side question", async () => {
@@ -68,7 +68,7 @@ describe("handleBtwCommand", () => {
     expect(await run(params)).toEqual({
       shouldContinue: false,
       reply: {
-        text: "⚠️ /btw cannot enforce this conversation's tool policy. Ask in the main conversation or switch this session to the embedded runtime.",
+        text: "Side questions can’t follow this chat’s tool restrictions. Ask your question in the chat without /btw.",
         btw: { question: "what changed?" },
         isError: true,
       },
@@ -99,6 +99,7 @@ describe("handleBtwCommand", () => {
     params.command.to = "slash:transport";
     params.ctx.AccountId = "account-1";
     params.ctx.RuntimePolicySessionKey = "agent:main:runtime-policy";
+    params.runtimePolicySessionKey = "agent:main:runtime-policy";
     params.ctx.GroupChannel = "#ops";
     params.ctx.GroupSpace = "workspace-1";
     params.ctx.SenderId = "sender-1";
@@ -166,22 +167,6 @@ describe("handleBtwCommand", () => {
     });
   });
 
-  it("classifies a direct message in the shared main session under its sender's policy key", async () => {
-    const params = activeParams();
-    params.agentId = "main";
-    params.sessionKey = "agent:main:main";
-    params.ctx.SessionKey = "agent:main:main";
-    params.ctx.ChatType = "direct";
-    params.ctx.OriginatingChannel = "whatsapp";
-    params.ctx.SenderId = "+15550002";
-    runBtwSideQuestionMock.mockResolvedValue({ text: "ok" });
-    await run(params);
-    expect(runnerArgs()).toMatchObject({
-      sessionKey: "agent:main:main",
-      sandboxSessionKey: "agent:main:whatsapp:default:direct:+15550002",
-    });
-  });
-
   it("does not mint current-turn context for Gateway chat with an explicit origin", async () => {
     const params = activeParams();
     params.ctx.Provider = "webchat";
@@ -197,6 +182,7 @@ describe("handleBtwCommand", () => {
   it("prefers the target session entry for side-question context", async () => {
     const params = buildParams();
     params.sessionKey = "agent:worker-1:whatsapp:direct:12345";
+    params.runtimePolicySessionKey = params.sessionKey;
     params.sessionEntry = session("wrapper-session");
     params.sessionStore = {
       "agent:worker-1:whatsapp:direct:12345": session("target-session"),

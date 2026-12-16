@@ -8,6 +8,7 @@ import type {
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { i18n } from "../i18n/index.ts";
+import { createLinkHover } from "../test-helpers/link-reader.ts";
 import { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 
 const ELEMENT_NAME = "test-openclaw-link-reader-hovercard-provider-" + crypto.randomUUID();
@@ -73,11 +74,7 @@ function connect(
 function card() {
   return document.querySelector<HTMLElement>(".link-reader-hovercard");
 }
-async function hover(anchor: HTMLAnchorElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 function leave(anchor: HTMLAnchorElement) {
   anchor.dispatchEvent(
     new MouseEvent("pointerout", { bubbles: true, composed: true, relatedTarget: document.body }),

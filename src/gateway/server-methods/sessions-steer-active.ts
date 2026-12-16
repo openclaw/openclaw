@@ -78,7 +78,6 @@ export const sessionSteerActiveHandlers: GatewayRequestHandlers = {
       cfg: context.getRuntimeConfig(),
       sessionKey: target.sessionKey,
       agentId: target.agentId,
-      projection,
     });
     try {
       sessionAccessAuthority.assertCurrent();

@@ -76,7 +76,6 @@ it("retains an admitted owner's automation management through CLI construction, 
         try {
           const tools = await createCreatorTransportTools({
             transport: "cli",
-            // Cold tool construction is part of this test, not a per-request latency check.
             signal,
             config,
             admitted,

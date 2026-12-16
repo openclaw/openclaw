@@ -102,5 +102,6 @@ export type Scenario =
   | "plugin-resume-mismatch"
   | "plugin-authorize-denied"
   | "plugin-authorize-allowed"
+  | "plugin-authorize-replaced"
   | "plugin-owner-unavailable"
   | "owner-unavailable";

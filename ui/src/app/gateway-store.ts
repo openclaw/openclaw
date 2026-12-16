@@ -8,6 +8,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { registerListener } from "../../../src/shared/listeners.js";
 import type { EventLogEntry } from "../api/event-log.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
   GatewayBrowserClient,
   resolveGatewayErrorDetailCode,
@@ -21,6 +22,7 @@ import { t } from "../i18n/index.ts";
 import { retireStoredGoalOperations } from "../lib/chat/goal-operation-storage.ts";
 import { readConnectionAuthReason } from "../lib/connection-hints.ts";
 import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
@@ -102,6 +104,7 @@ export function createApplicationGateway(
   let client: GatewayBrowserClient | null = null;
   const updateAvatarContext = (hello?: GatewayHelloOk) =>
     updateGatewayAvatarContext(client, connection, options.resourceBasePath, hello);
+  const selfProfileRetry = createGatewayRetryOwner();
   const selfProfile = createGatewaySelfProfile({
     getSnapshot: () => snapshot,
     getConnection: () => connection,
@@ -174,6 +177,7 @@ export function createApplicationGateway(
       snapshot.phase !== "connected"
     ) {
       selfProfile.invalidate();
+      selfProfileRetry.reset();
     }
     if (snapshot.phase === "connected") {
       clearOfflineIndicatorTimer();
@@ -208,11 +212,32 @@ export function createApplicationGateway(
   const refreshSelfProfile = () => {
     const requestClient = client;
     const hello = snapshot.hello;
-    void selfProfile.load().catch((error: unknown) => {
-      if (isCurrentHello(requestClient, hello)) {
-        setSnapshot({ lastError: formatUiError(error) });
-      }
-    });
+    void selfProfile.load().then(
+      () => {
+        if (isCurrentHello(requestClient, hello)) {
+          selfProfileRetry.reset();
+        }
+      },
+      (error: unknown) => {
+        if (!isCurrentHello(requestClient, hello)) {
+          return;
+        }
+        if (
+          snapshot.selfUser === undefined &&
+          error instanceof GatewayRequestError &&
+          error.code === "UNAVAILABLE" &&
+          error.retryable
+        ) {
+          selfProfileRetry.schedule(() => {
+            if (isCurrentHello(requestClient, hello) && snapshot.selfUser === undefined) {
+              refreshSelfProfile();
+            }
+          }, error.retryAfterMs);
+        } else {
+          setSnapshot({ lastError: formatUiError(error) });
+        }
+      },
+    );
   };
   const updateSettings = (patch: Partial<typeof settings>, selectGateway = false) => {
     if (!persistConnectionSettings && !selectGateway) {

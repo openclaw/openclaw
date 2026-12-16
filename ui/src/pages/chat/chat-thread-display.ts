@@ -13,6 +13,7 @@ import type { ChatReasoning } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
   runId?: string | null;
+  soleActiveRunId?: string;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
   stream: string | null;
@@ -46,6 +47,7 @@ export function groupChatDisplayItems(
       props.showToolCalls,
       completionHidden,
       hidden ? props.searchQuery?.matches : undefined,
+      props.soleActiveRunId,
     ),
   );
   if (facts) {

@@ -434,7 +434,6 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
         if (!configPath) {
           throw new Error("Matrix E2EE scenario requires the Gateway config path");
         }
-        // This is a policy-only change; reserve process restarts for the flow under test.
         const afterStartAt =
           (await scenarioContext.readGatewayAccountStartAt(params.accountId)) ?? Date.now() - 1;
         input.signal?.throwIfAborted();

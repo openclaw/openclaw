@@ -8,7 +8,6 @@ import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "../pages/chat/components/chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "../pages/chat/components/chat-transcript-prepend-anchor.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import {
   SessionProgressCard,
@@ -26,7 +25,10 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
   const owner = {
     state,
     getScrollElement: () => (thread.isConnected ? thread : null),
-    prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
+    hasPrepend: () => false,
+    readerMoved() {},
+    releaseAnchor() {},
+    motionSettled() {},
     endAnchor: new TranscriptEndAnchor(() => {}),
     canFollowEnd: () => true,
     isProgrammaticScroll: () => false,

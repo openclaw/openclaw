@@ -16,10 +16,7 @@ const CATALOG_ENTRY =
 const prose = (value: string) => decodeSkillXml(value).replace(/\s+/gu, " ").trim();
 
 /** Idempotent: an already-compact catalog has no XML entries to rewrite. */
-export function compactCatalogForSkillRead(
-  skillsPrompt: string,
-  withDescriptions: boolean,
-): string {
+export function compactCatalogForSkillRead(skillsPrompt: string, withDescriptions = true): string {
   return skillsPrompt
     .replace(CATALOG_INTRO, "")
     .replace(

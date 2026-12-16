@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { isFastTestRuntimeEnv } from "../../../infra/test-runtime-env.js";
 import { recordAgentCleanupFailure, runAgentCleanupStep } from "../../run-cleanup-timeout.js";
+import { describeStoppedRunToolResult } from "../../run-termination.js";
 import { log } from "../logger.js";
 import type { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 
@@ -69,6 +70,9 @@ export async function cleanupEmbeddedAttemptResources(params: {
       sessionManager: params.sessionManager,
       ...(params.aborted ? { timeoutMs: 0 } : {}),
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+      ...(params.aborted && params.abortSignal?.aborted
+        ? { stoppedRunText: describeStoppedRunToolResult(params.abortSignal.reason) }
+        : {}),
     });
   } catch {
     recordAgentCleanupFailure();

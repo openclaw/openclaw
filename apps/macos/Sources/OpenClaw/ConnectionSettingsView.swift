@@ -68,7 +68,7 @@ struct ConnectionSettingsView: View {
                 self.nearbyGatewaysSection
             }
 
-            self.dashboardSettingsSection
+            if self.protectedTokenFailure == nil { self.dashboardSettingsSection }
         }
         .formStyle(.grouped)
         .onAppear { self.updateActiveWork(active: self.isActive) }
@@ -115,9 +115,8 @@ struct ConnectionSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(self.connectionStatusTitle)
                         .font(.headline)
-                    Text(self.connectionStatusSubtitle)
+                    self.statusSubtitle
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -135,7 +134,7 @@ struct ConnectionSettingsView: View {
 
     private var latencyText: String? {
         guard ControlChannel.shared.state == .connected,
-              self.localGatewayFailure == nil,
+              !self.hasLocalGatewayFailure,
               let ping = ControlChannel.shared.lastPingMs
         else { return nil }
         return String(format: String(localized: "%lld ms"), Int(ping))
@@ -150,7 +149,7 @@ struct ConnectionSettingsView: View {
     }
 
     private var connectionStatusTint: Color {
-        if self.localGatewayFailure != nil { return .red }
+        if self.hasLocalGatewayFailure { return .red }
         switch ControlChannel.shared.state {
         case .connected: return .green
         case .connecting, .disconnected, .degraded: return .orange
@@ -166,9 +165,9 @@ struct ConnectionSettingsView: View {
     }
 
     private var connectionStatusSubtitle: String {
-        if let failure = self.localGatewayFailure { return failure }
         switch self.state.connectionMode {
         case .local:
+            if let failure = self.gatewayManager.lastFailureReason { return failure }
             return self.gatewayManager.installation == .external
                 ? "OpenClaw connects to an independently managed Gateway on this Mac."
                 : "OpenClaw starts and monitors the Gateway on this Mac."
@@ -191,8 +190,34 @@ struct ConnectionSettingsView: View {
         }
     }
 
-    private var localGatewayFailure: String? {
-        self.state.connectionMode == .local ? self.gatewayManager.lastFailureReason : nil
+    private var protectedTokenFailure: String? {
+        ControlChannel.protectedTokenFailure(
+            ControlChannel.shared.state, in: self.state.connectionMode, healthSummary: self.healthStore.degradedSummary)
+    }
+
+    private var additionalReadinessFailure: String? {
+        GatewayProcessManager.additionalFailure(
+            self.gatewayManager.lastFailureReason, alongside: self.protectedTokenFailure)
+    }
+
+    private var hasLocalGatewayFailure: Bool {
+        self.state.connectionMode == .local &&
+            (self.protectedTokenFailure != nil || self.gatewayManager.lastFailureReason != nil)
+    }
+
+    @ViewBuilder
+    private var statusSubtitle: some View {
+        if self.protectedTokenFailure != nil {
+            if let readiness = self.additionalReadinessFailure { Text(readiness).foregroundStyle(.secondary) }
+            HStack(alignment: .lastTextBaseline, spacing: 3) {
+                Text(String(localized: "OpenClaw can't connect because this app can't read its saved sign-in details."))
+                    .foregroundStyle(.secondary)
+                StatusHelpLink(title: Text(ControlChannel.tokenHelpTitle), destination: ControlChannel.tokenHelpURL)
+                    .fixedSize()
+            }
+        } else {
+            Text(self.connectionStatusSubtitle).foregroundStyle(.secondary)
+        }
     }
 
     private var controlStatusLine: String {
@@ -244,8 +269,7 @@ struct ConnectionSettingsView: View {
                     self.gatewayInstallerRow
                 case .external:
                     LabeledContent {
-                        Text(self.gatewayManager.status.label)
-                            .foregroundStyle(.secondary)
+                        if let label = self.externalGatewayStatusLabel { Text(label).foregroundStyle(.secondary) }
                     } label: {
                         Text("Independently managed Gateway")
                         Text("This app connects without installing or updating its CLI runtime.")
@@ -267,10 +291,17 @@ struct ConnectionSettingsView: View {
         }
     }
 
+    private var externalGatewayStatusLabel: String? {
+        let status = self.gatewayManager.status
+        if case let .failed(reason) = status,
+           GatewayProcessManager.additionalFailure(reason, alongside: self.protectedTokenFailure) == nil { return nil }
+        return status.label
+    }
+
     private var gatewayInstallerRow: some View {
         GatewayInstallerView(
             status: self.gatewayStatus,
-            failure: self.gatewayManager.lastFailureReason,
+            failure: self.additionalReadinessFailure,
             existingGatewayDetails: {
                 if case let .attachedExisting(details) = self.gatewayManager.status {
                     return details ?? String(localized: "Using existing gateway instance")
@@ -438,9 +469,15 @@ extension ConnectionSettingsView {
                 Circle()
                     .fill(self.healthStore.state.tint)
                     .frame(width: 8, height: 8)
-                Text(self.healthStore.summaryLine)
+                if self.healthStore.degradedSummary == ControlChannel.storedGatewayTokenMessage,
+                   !self.healthStore.isRefreshing
+                {
+                    Text("Gateway connection failed.")
+                } else {
+                    Text(self.healthStore.summaryLine)
+                }
             }
-            if let detail = self.healthStore.detailLine {
+            if let detail = self.healthStore.detailLine, detail != self.protectedTokenFailure {
                 Text(detail)
             }
         }

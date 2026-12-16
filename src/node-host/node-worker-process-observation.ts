@@ -48,7 +48,7 @@ export class NodeWorkerProcessObservations {
           entry.binding.gatewayNamespace === input.gatewayNamespace,
       );
     let owner = findOwner();
-    if (!owner && input.operation.action === "list" && !options.isClosed()) {
+    if (!owner && input.operation.action !== "stop" && !options.isClosed()) {
       await options.initialize();
       const launches = await options.store.listNonterminal();
       signal?.throwIfAborted();
@@ -62,7 +62,11 @@ export class NodeWorkerProcessObservations {
             launch.gatewayNamespace === input.gatewayNamespace,
         )
       ) {
-        return { sessionId: input.sessionId, processes: [], truncated: false };
+        return input.operation.action === "list-requesters"
+          ? { requesters: [] }
+          : input.operation.action === "stop-requester"
+            ? { requested: false }
+            : { sessionId: input.sessionId, processes: [], truncated: false };
       }
     }
     if (!owner || owner.state !== "running" || options.isClosed()) {

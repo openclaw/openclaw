@@ -377,6 +377,10 @@ openclaw-board-widget-cell {
   min-height: 0;
 }
 
+.board-widget__mcp-app:focus-visible {
+  outline-offset: -2px;
+}
+
 .board-view--loading .board-widget__frame-pane > .board-widget__frame {
   z-index: 3;
 }
@@ -782,6 +786,7 @@ openclaw-board-widget-cell {
   line-height: 1.45;
   margin: 0;
   max-width: 36ch;
+  overflow-wrap: anywhere;
   padding-left: 18px;
   text-align: left;
 }

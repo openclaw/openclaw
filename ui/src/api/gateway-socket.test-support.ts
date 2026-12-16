@@ -71,6 +71,16 @@ export class MockWebSocket {
   }
 }
 
+export class HealthRespondingWebSocket extends MockWebSocket {
+  override send(data: string) {
+    super.send(data);
+    const frame: { id: string; method: string } = JSON.parse(data);
+    if (frame.method === "health") {
+      queueMicrotask(() => this.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} }));
+    }
+  }
+}
+
 export function stubWindowGlobals(storage?: ReturnType<typeof createStorageMock>) {
   vi.stubGlobal("window", {
     location: { href: "http://127.0.0.1:18789/" },

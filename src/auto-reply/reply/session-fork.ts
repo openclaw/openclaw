@@ -34,6 +34,7 @@ type ForkSessionFromParentParams = ParentForkDecisionParams & {
   agentId: string;
   commitGuard?: () => void;
   sessionKey: string;
+  targetSessionId?: string;
   forkFrom?: "last-completed";
 
   /** Cross-agent forks land the child transcript in the target agent's store. */
@@ -78,6 +79,7 @@ function resolveParentForkParams(params: ForkSessionFromParentParams) {
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     sessionKey: params.sessionKey,
+    targetSessionId: params.targetSessionId,
     storePath: resolveParentForkStorePath(params),
     ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
     ...(params.targetStorePath ? { targetStorePath: params.targetStorePath } : {}),

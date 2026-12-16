@@ -74,9 +74,7 @@ describe("blind system prompt", () => {
     ]) {
       expect(blind, withheld).not.toContain(withheld);
     }
-    expect(blind).toContain(
-      "Working directory: <workspace>\n<workspace> stands for a withheld path; use paths relative to the working directory.",
-    );
+    expect(blind).toContain("Working directory: <workspace>");
     expect(blind).toContain("## <workspace>/AGENTS.md");
     expect(blind).toContain("Use the house style.");
     expect(blind).toContain("Notes live in <workspace>/notes.");

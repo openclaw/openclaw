@@ -3,6 +3,7 @@
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import {
   collectNestedErrorCandidates,
@@ -66,7 +67,7 @@ export async function connectGatewayClient(params: {
   commands?: string[];
   permissions?: Record<string, boolean>;
   instanceId?: string;
-  deviceIdentity?: DeviceIdentity;
+  deviceIdentity?: DeviceIdentity | null;
   onEvent?: (evt: { event?: string; payload?: unknown }) => void;
   onHelloOk?: (hello: HelloOk) => void;
   onClose?: GatewayClientOptions["onClose"];
@@ -86,24 +87,26 @@ export async function connectGatewayClient(params: {
   const platform = params.platform ?? process.platform;
   const identityRoot = process.env.OPENCLAW_STATE_DIR ?? process.env.HOME ?? os.tmpdir();
   const deviceIdentity =
-    params.deviceIdentity ??
-    loadOrCreateDeviceIdentity({
-      path: (() => {
-        const safe = normalizeLowercaseStringOrEmpty(
-          `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
-            /[^a-zA-Z0-9._-]+/g,
-            "_",
-          ),
-        );
-        return path.join(
-          identityRoot,
-          "test-device-identities",
-          safe,
-          "client",
-          "credentials.sqlite",
-        );
-      })(),
-    });
+    params.deviceIdentity === null
+      ? null
+      : (params.deviceIdentity ??
+        loadOrCreateDeviceIdentity({
+          path: (() => {
+            const safe = normalizeLowercaseStringOrEmpty(
+              `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
+                /[^a-zA-Z0-9._-]+/g,
+                "_",
+              ),
+            );
+            return path.join(
+              identityRoot,
+              "test-device-identities",
+              safe,
+              "client",
+              "credentials.sqlite",
+            );
+          })(),
+        }));
   return await acquireGatewayTestClient(
     {
       url: params.url,
@@ -140,9 +143,9 @@ export async function connectGatewayClient(params: {
       onClose: params.onClose,
     },
     {
-      // The Gateway answers or closes an unfinished handshake at its preauth deadline.
-      // Wait past that verdict instead of racing it with a shorter fixture timer.
-      timeoutMs: params.timeoutMs ?? resolvePreauthHandshakeTimeoutMs() + 5_000,
+      timeoutMs:
+        params.timeoutMs ??
+        (params.signal ? undefined : resolvePreauthHandshakeTimeoutMs() + 5_000),
       timeoutMessage: params.timeoutMessage ?? "gateway connect timeout",
       closeMessage: "gateway closed during connect",
       unrefTimeout: true,
@@ -155,6 +158,24 @@ export async function connectGatewayClient(params: {
 /** Join a connected GatewayClient's bounded stop contract. */
 export async function disconnectGatewayClient(client: GatewayClient): Promise<void> {
   await client.stopAndWait();
+}
+
+/** A bare timeout ends one observation, not the accepted chat turn. */
+export async function waitForTestChatRun(
+  client: GatewayClient,
+  runId: string,
+  signal: AbortSignal,
+) {
+  for (;;) {
+    const result = await client.request<{ runId: string; status: string; error?: string }>(
+      "agent.wait",
+      { runId, timeoutMs: 30_000 },
+      { timeoutMs: null, signal },
+    );
+    if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
+      return result;
+    }
+  }
 }
 
 type DeviceAuthConnectResponse = {
@@ -307,6 +328,7 @@ export async function startGatewayWithClient(
     secure?: boolean;
     tlsFingerprint?: string;
     clientName?: GatewayClientName;
+    deviceIdentity?: DeviceIdentity | null;
     modelCatalog?: ModelCatalogTarget;
     mode?: GatewayClientMode;
     origin?: string;
@@ -315,6 +337,7 @@ export async function startGatewayWithClient(
     caps?: string[];
     onEvent?: (evt: { event?: string; payload?: unknown }) => void;
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
+    connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
@@ -364,6 +387,7 @@ export async function startGatewayWithClient(
       edgeAuthHeaders: params.edgeAuthHeaders,
       tlsFingerprint: params.tlsFingerprint,
       clientName: params.clientName,
+      deviceIdentity: params.deviceIdentity,
       modelCatalog: params.modelCatalog,
       mode: params.mode,
       origin: params.origin,
@@ -371,6 +395,7 @@ export async function startGatewayWithClient(
       scopes: params.scopes,
       caps: params.caps,
       onEvent: params.onEvent,
+      signal: params.connectSignal,
     });
 
     return {

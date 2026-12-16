@@ -146,10 +146,8 @@ describe("PostgreSQL updater command admission", () => {
 
         expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
           lastRun: { runId: run.runId },
-          migrationWarnings: [
-            expect.stringContaining("Upgrade unfinished."),
-            `${storePath}: [entry_invalid] Missing sessionId.`,
-          ],
+          migrationWarnings: [expect.stringContaining("Upgrade unfinished.")],
+          historicalMigrationNotices: [`${storePath}: [entry_invalid] Missing sessionId.`],
         });
         expect(getDatabaseEngineSelection()).toBeUndefined();
         expect(await fs.readFile(manifestPath)).toEqual(original);

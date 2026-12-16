@@ -199,6 +199,10 @@ export const workerEnvironmentOperations = {
     "refreshPreparedProject",
     (input, store) => store.refreshPreparedProject(input),
   ),
+  "workerEnvironments.refreshIdlePreparedProject": environmentMutation(
+    "refreshIdlePreparedProject",
+    (input, store) => store.refreshIdlePreparedProject(input),
+  ),
   "workerEnvironments.createSessionAttachmentIntent": mutation(
     "createSessionAttachmentIntent",
     ({ input }, { store, touch }) => {

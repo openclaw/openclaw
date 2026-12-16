@@ -28,7 +28,7 @@ type History = { pendingInputs?: ChatPendingInputsPage; inputReceipts?: ChatInpu
 function observe(page: Page) {
   const frames: GatewayFrame[] = [];
   const requestIds = new Set<string>();
-  const methods = new Set(["chat.send", "chat.history", "chat.abort"]);
+  const methods = new Set(["chat.send", "chat.history", "sessions.abort"]);
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
       const frame: GatewayFrame = JSON.parse(String(payload));
@@ -230,8 +230,8 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
         // Stop through production UI before fixture shutdown, never finish the held
         // inference and accidentally execute the queued correction during cleanup.
         await stop.click();
-        await expect.poll(() => wire.requests("chat.abort").length).toBe(1);
-        const abort = wire.requests("chat.abort")[0]!.frame;
+        await expect.poll(() => wire.requests("sessions.abort").length).toBe(1);
+        const abort = wire.requests("sessions.abort")[0]!.frame;
         await expect.poll(() => wire.response(abort.id)).toMatchObject({ ok: true });
       },
     );

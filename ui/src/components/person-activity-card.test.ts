@@ -138,7 +138,7 @@ it("replaces a failed read without retaining its error or accepting an obsolete 
   failed.reject(new Error("Unavailable"));
   await waitForSolid(() =>
     expect(getQueriesForElement(container).getByRole("status").textContent).toBe(
-      "Could not load people. Try again.",
+      "Couldn’t load people. Try again.",
     ),
   );
 

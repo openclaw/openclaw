@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 
 export function normalizeSessionFileRegistryKey(
   sessionFile: string | undefined,
@@ -11,7 +12,8 @@ export function normalizeSessionFileRegistryKey(
   if (
     normalized.startsWith("agent:") ||
     normalized.startsWith("sqlite:") ||
-    normalized.startsWith("in-memory:")
+    normalized.startsWith("in-memory:") ||
+    isUnscopedSessionKeySentinel(normalized)
   ) {
     return normalized;
   }

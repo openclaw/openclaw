@@ -537,7 +537,7 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
         kind === "text"
           ? bounded
           : kind === "voice"
-            ? '[Audio transcript (machine-generated, untrusted)]: "Plan a hiking trip"'
+            ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
             : kind === "photo"
               ? "<media:image>"
               : "<media:audio>",

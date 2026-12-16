@@ -12,6 +12,7 @@ import { createSessionActorMemoryTranscript } from "./session-actor-memory-trans
 import { isReadableSessionMessage } from "./session-entry-codec.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { appendSessionPriorWorkspaceCopies } from "./session-prior-workspace-boundary.js";
 import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-state.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
@@ -349,6 +350,13 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
           }),
         };
         const before = events.version();
+        if (
+          prepared.expectedVersion &&
+          (before.generation !== prepared.expectedVersion.generation ||
+            (prepared.appendIntent === "active-branch" && event.parentId !== events.parent({})))
+        ) {
+          throw new SqliteTranscriptMutationConflictError(scope.sessionId);
+        }
         if (
           !events.appendRaw(event, { expectedMutationAt: prepared.expectedMutationAt }).appended
         ) {

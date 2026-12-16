@@ -314,6 +314,7 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
             commandOwnerBootstrap = (
               await bootstrapCommandOwnerFromPairing({
                 channel: account.plugin.id,
+                accountId: account.accountId,
                 id: approved.id,
               })
             ).status;

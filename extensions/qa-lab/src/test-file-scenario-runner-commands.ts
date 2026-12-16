@@ -55,9 +55,7 @@ export function buildQaScenarioCommandSteps(
       "--reporter=verbose",
       "--reporter=json",
       `--outputFile.json=${resolveNativeVitestReportPath(scenario, context.outputDir)}`,
-      ...(execution.kind === "playwright" && execution.testNamePattern
-        ? ["--testNamePattern", execution.testNamePattern]
-        : []),
+      ...(execution.testNamePattern ? ["--testNamePattern", execution.testNamePattern] : []),
     ],
   });
   return steps;

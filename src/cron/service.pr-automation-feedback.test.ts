@@ -288,14 +288,20 @@ it("persists consecutive thrown attempts and bounded cooldown before retrying un
 it.each(["ordinary", "replacement", "cancelled"])(
   "does not persist a failed %s trigger's proposed state",
   async (mode) => {
-    await using fixture = await createFixture("autoFix");
+    const ordinary = mode === "ordinary";
+    await using fixture = await createFixture("autoFix", true, false, ordinary);
     const previous = { retained: "before payload" };
-    await fixture.execution.update(fixture.selected.id, {
-      ...(mode === "ordinary"
-        ? {
+    if (ordinary) {
+      expect(
+        await fixture.requestFromUi("cron.update", {
+          id: fixture.selected.id,
+          patch: {
             trigger: { script: "return { fire: true, state: { obsolete: true } };" },
-          }
-        : {}),
+          },
+        }),
+      ).toMatchObject({ ok: true });
+    }
+    await fixture.execution.update(fixture.selected.id, {
       state: { triggerState: previous },
       enabled: true,
     });

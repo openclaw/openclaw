@@ -60,4 +60,4 @@ Done when the complete diff is inspected, every rule has a verdict for each chan
 
 Report in the PR body or existing task evidence: the responsibility or machinery that disappeared, the behavior still protected, and production/test deltas against the merge base. Label a reduction against an earlier revision separately from the whole-change delta. Name any necessary remaining growth or unresolved decision.
 
-Then open or update the PR. After later repairs, simplify only the new changes and the owners they touch before pushing them.
+Return the simplified change to the requested workflow. If it includes publication, open or update the PR. After later repairs, simplify the new changes and the owners they touch.

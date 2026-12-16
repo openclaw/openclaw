@@ -8,6 +8,7 @@ import {
   recordExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
   resolveSkillCommandFileHost,
+  skillCommandTargetKey,
 } from "./skill-command-provenance.js";
 
 const MAX_EXPLICIT_SKILL_REFERENCES = 8;
@@ -139,15 +140,22 @@ export function expandExplicitSkillReferences(params: {
   }
   const available: SkillCommandSpec[] = [];
   const allCommands = params.allSkillCommands ?? params.skillCommands;
+  const isUnavailable = (candidate: SkillCommandSpec) => {
+    const target = skillCommandTargetKey(candidate);
+    return !params.skillCommands.some((cmd) => skillCommandTargetKey(cmd) === target);
+  };
   let unavailable: SkillCommandSpec | undefined;
   if (leadingSlash) {
     if (leadingInvocation) {
       available.push(leadingInvocation.command);
     } else if (allCommands !== params.skillCommands) {
-      unavailable = resolveSkillCommandInvocation({
+      const hidden = resolveSkillCommandInvocation({
         commandBodyNormalized: params.text,
         skillCommands: allCommands,
       })?.command;
+      if (hidden && isUnavailable(hidden)) {
+        unavailable = hidden;
+      }
     }
   } else {
     const seen = new Set<string>();
@@ -159,8 +167,9 @@ export function expandExplicitSkillReferences(params: {
           available.push(command);
         }
       } else if (allCommands !== params.skillCommands) {
-        unavailable = findSkillCommand(allCommands, name);
-        if (unavailable) {
+        const hidden = findSkillCommand(allCommands, name);
+        if (hidden && !hidden.promptTemplate && isUnavailable(hidden)) {
+          unavailable = hidden;
           break;
         }
       }

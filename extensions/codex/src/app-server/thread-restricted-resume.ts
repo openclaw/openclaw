@@ -1,7 +1,5 @@
-import {
-  isHostScopedAgentToolActive,
-  type EmbeddedRunAttemptParamsV2,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import { isHostScopedAgentToolActive } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { isSystemAgentOnlyCodexDynamicToolAllowlist } from "./dynamic-tool-profile.js";
 import type { JsonObject } from "./protocol.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -29,7 +27,7 @@ export function isTransientCodexRestrictedTurn(
 }
 
 export function resolveCodexProjectionStartupBinding(options: {
-  params: EmbeddedRunAttemptParamsV2;
+  params: CodexRunAttemptParams;
   binding: CodexAppServerThreadBinding | undefined;
   nativeToolSurfaceEnabled: boolean;
 }): CodexAppServerThreadBinding | undefined {

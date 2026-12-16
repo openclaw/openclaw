@@ -1,4 +1,5 @@
 import path from "node:path";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString as isNonEmptyMediaSource } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { resolveDeliveryQueueMediaDir } from "../../config/paths.js";
@@ -18,8 +19,19 @@ export function spoolRelativePath(
     : null;
 }
 
-export function payloadMediaSources(payload: ReplyPayload): string[] {
-  return [payload.mediaUrl, ...(payload.mediaUrls ?? [])].filter(isNonEmptyMediaSource);
+export function payloadMediaSources(payload: unknown): string[] {
+  if (payload === null || payload === undefined) {
+    throw new TypeError("Delivery media payload is missing");
+  }
+  const record = asNullableRecord(payload);
+  if (!record) {
+    return [];
+  }
+  const mediaUrls = record.mediaUrls ?? [];
+  if (!Array.isArray(mediaUrls)) {
+    throw new TypeError("Delivery media payload mediaUrls must be an array");
+  }
+  return [record.mediaUrl, ...mediaUrls].filter(isNonEmptyMediaSource);
 }
 
 /** Absolute spool paths a queue entry still needs in order to replay. */

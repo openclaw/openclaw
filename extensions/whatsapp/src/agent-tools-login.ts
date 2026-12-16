@@ -1,6 +1,7 @@
 import {
   optionalPositiveIntegerSchema,
   readPositiveIntegerParam,
+  ToolAuthorizationError,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelAgentTool } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
@@ -35,18 +36,20 @@ class WhatsAppToolInputError extends Error {
   }
 }
 
-export function createWhatsAppLoginTool(
-  context: OpenClawPluginToolContext,
-): ChannelAgentTool | null {
-  if (context.senderIsOwner !== true) {
-    return null;
-  }
+const OWNER_ONLY_REFUSAL =
+  "I did not run whatsapp_login. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry whatsapp_login.";
+
+export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): ChannelAgentTool {
   return {
     label: "WhatsApp Login",
     name: "whatsapp_login",
-    description: "Generate a WhatsApp QR code for linking, or wait for the scan to complete.",
+    description:
+      "Generate a WhatsApp QR code for linking, or wait for the scan to complete. Only the Gateway owner can run it.",
     parameters: WhatsAppLoginParameters,
     execute: async (_toolCallId, args, signal) => {
+      if (context.senderIsOwner !== true) {
+        throw new ToolAuthorizationError(OWNER_ONLY_REFUSAL);
+      }
       const beforeCredentialPersistence = async () => {
         context.assertInvocationCurrent?.();
         if (!signal || signal.aborted) {

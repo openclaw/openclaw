@@ -6,6 +6,10 @@ import { createTabDocumentProvenance } from "./tab-document-provenance.js";
 import { effectiveTabUrl, isValidTabId, tabEligibility } from "./tab-eligibility.js";
 import { createTabGroupRevocations } from "./tab-group-revocations.js";
 
+// Pauses live in chrome.storage.local beside the pairing they restrict. Chrome
+// clears chrome.storage.session on extension reload, update, and re-enable, while
+// the pairing and the paused tabs (same ids) remain. initialize() prunes ids of
+// closed tabs; Chromium gives restored tabs fresh IDs after browser restart.
 const DENIED_TAB_IDS_KEY = "deniedTabIdsV1";
 const TAB_ACCESS_DENIAL_MESSAGES = {
   revoked: "access was revoked",
@@ -138,10 +142,10 @@ export function createTabAccessPolicy({ getGroupColor }) {
   async function persistDeniedIds() {
     const ids = persistedIds();
     if (ids.length === 0) {
-      await chrome.storage.session.remove([DENIED_TAB_IDS_KEY]);
+      await chrome.storage.local.remove([DENIED_TAB_IDS_KEY]);
       return;
     }
-    await chrome.storage.session.set({ [DENIED_TAB_IDS_KEY]: ids });
+    await chrome.storage.local.set({ [DENIED_TAB_IDS_KEY]: ids });
   }
 
   function invalidateTab(tabId) {
@@ -375,7 +379,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
     enabled = initialEnabled;
     initialized = (async () => {
       const [stored, tabs, allowFiles] = await Promise.all([
-        chrome.storage.session.get([DENIED_TAB_IDS_KEY]),
+        chrome.storage.local.get([DENIED_TAB_IDS_KEY]),
         chrome.tabs.query({}),
         fileAccessAllowed(),
       ]);
@@ -650,7 +654,7 @@ export function createTabAccessPolicy({ getGroupColor }) {
       [...revocationBarriers.values()].some(
         (barrier) => barrier.tabId === tabId && barrier.controlledBlank,
       );
-    // Revoke synchronously: Chrome lookup and session persistence may yield,
+    // Revoke synchronously: Chrome lookup and pause persistence may yield,
     // but newly arriving authority must already fail closed.
     invalidateTab(tabId);
     deniedTabIds.add(tabId);

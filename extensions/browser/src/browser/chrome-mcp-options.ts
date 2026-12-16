@@ -4,6 +4,7 @@ import {
   hasNonEmptyString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import parseArgs from "yargs-parser";
 import type {
   ChromeMcpOptionsInput,
@@ -78,10 +79,12 @@ export function normalizeChromeMcpOptions(
       : []),
     ...extraArgs,
   ];
+  const tmpDir = browserUrl ? resolvePreferredOpenClawTmpDir() : undefined;
+  const tempEnv = tmpDir ? { TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir } : undefined;
   if (customCommand !== undefined) {
     return {
       command: customCommand,
-      env: undefined,
+      env: tempEnv,
       userDataDir,
       browserUrl,
       // Stable custom launchers may still need the opt-in flag; the pinned server enables it by default.
@@ -92,7 +95,7 @@ export function normalizeChromeMcpOptions(
     // The pinned server runs on the Gateway's own runtime, Node or Bun.
     command: process.execPath,
     // Its update check shells out to npm, which Bun-only installs lack.
-    env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
+    env: { ...tempEnv, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
     userDataDir,
     browserUrl,
     args: [
@@ -114,5 +117,6 @@ export function buildChromeMcpSessionCacheKey(
     options.browserUrl ?? "",
     options.command,
     options.args,
+    options.env ?? {},
   ]);
 }

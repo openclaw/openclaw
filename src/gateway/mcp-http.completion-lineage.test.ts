@@ -1,7 +1,5 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   prepareSystemAgentRunAdmission,
@@ -11,36 +9,23 @@ import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
 } from "../agents/sessions/tools/file-mutation-queue.js";
-import { prepareGatewayToolCallerAssertion } from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool } from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import {
-  deleteSessionEntryRows,
-  writeSessionEntry,
-} from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { deleteSessionEntryRows } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
-import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { registerSessionStateWatch } from "../sessions/session-state-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import {
-  openOpenClawAgentDatabase,
-  runOpenClawAgentWriteTransaction,
-} from "../state/openclaw-agent-db.js";
-import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -63,8 +48,6 @@ const requesterKey = "agent:main:direct:completion-requester";
 const requesterSessionId = "completion-requester-session";
 const childKey = "agent:main:subagent:completion-child";
 const incognitoChildKey = "agent:main:subagent:incognito-completion-child";
-const incognitoAlias = "agent:main:subagent:incognito-lineage-id-alias";
-const durableAlias = "agent:main:subagent:lineage-id-alias";
 const anotherRequester = "agent:main:direct:another-requester";
 const childEntry: SessionEntry = {
   sessionId: "completion-child-session",
@@ -79,7 +62,6 @@ const childEntry: SessionEntry = {
 let state: OpenClawTestState;
 let config: OpenClawConfig;
 let runtime: Awaited<ReturnType<typeof startLoopbackServerForTest>>["runtime"];
-let incognitoIdentity: { agentId: string; path: string };
 const admissions: PreparedAgentRunAdmission[] = [];
 const grants: string[] = [];
 const captures: string[] = [];
@@ -90,10 +72,6 @@ beforeAll(async () => {
     layout: "state-only",
     env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
   });
-  incognitoIdentity = {
-    agentId: "main",
-    path: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" }),
-  };
   config = {
     agents: {
       defaults: { workspace: state.workspaceDir, skipBootstrap: true },
@@ -246,147 +224,11 @@ async function expectExpiredWrite(grant: Awaited<ReturnType<typeof mintCompletio
   expect(await grant.written()).toBeUndefined();
 }
 
-function readWatch(targetSessionKey: string) {
-  return openOpenClawStateDatabase()
-    .db.prepare(
-      "SELECT target_session_key FROM session_watch_cursors WHERE watcher_session_key = ? AND target_session_key = ?",
-    )
-    .get(requesterKey, targetSessionKey);
-}
-
 function registerBeforeToolCallHook(handler: () => Promise<object | void>) {
   initializeGlobalHookRunner(createMockPluginRegistry([{ hookName: "before_tool_call", handler }]));
 }
 
-const watchOptions = { prepareCurrent: prepareGatewayToolCallerAssertion };
-function watchTarget(targetSessionKey: string) {
-  return { watcherSessionKey: requesterKey, targetSessionKey };
-}
-
 describe("MCP loopback completion lineage at the final tool-effect fence", () => {
-  it.each<[string, string, string, string?, string?]>([
-    ["durable", childKey, childKey],
-    ["incognito", incognitoChildKey, incognitoChildKey],
-    ["incognito-by-id", incognitoAlias, incognitoChildKey, incognitoAlias],
-    ["mixed", incognitoChildKey, incognitoChildKey, childEntry.sessionId, childKey],
-    ["by-id", durableAlias, childKey, durableAlias],
-  ])(
-    "registers watches without host SQL for %s lineage",
-    async (kind, sourceKey, storedKey, suppliedSessionId, parentKey) => {
-      const sessionId = suppliedSessionId ?? childEntry.sessionId;
-      await seedLineage(
-        {
-          sessionId,
-          ...(kind === "durable"
-            ? { spawnedBy: anotherRequester, completionOwnerSessionKey: requesterKey }
-            : parentKey
-              ? { spawnedBy: parentKey }
-              : {}),
-        },
-        storedKey,
-      );
-      if (parentKey) {
-        await replaceSessionEntry({ agentId: "main", sessionKey: parentKey }, childEntry);
-      }
-      const runId = `lineage-${kind}-allowed`;
-      const grant = await mintCompletionGrant(runId, sourceKey, sessionId);
-      const listed = await grant.request("tools/list");
-      expect(await listed.json()).toMatchObject({ result: { tools: [{ name: "write" }] } });
-      let authoritySql: number | undefined;
-      const watches: boolean[] = [];
-      registerBeforeToolCallHook(async () => {
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-        const sql = observeMainThreadSql();
-        try {
-          sql.calibrate();
-          for (let index = 0; index < 2; index++) {
-            watches.push(await registerSessionStateWatch(watchTarget(storedKey), watchOptions));
-          }
-          authoritySql = sql.count();
-        } finally {
-          sql.restore();
-        }
-      });
-
-      expect(await grant.call()).toMatchObject({ result: { isError: false } });
-      expect(watches).toEqual([true, true]);
-      expect(authoritySql).toBe(0);
-      expect(await grant.written()).toBe(runId);
-    },
-  );
-
-  it.each([
-    ["incognito", "commit"],
-    ["durable", "transaction"],
-    ["durable", "commit"],
-    ["durable", "prepare"],
-  ] as const)(
-    "rejects a watch when %s lineage changes during its %s grant",
-    async (kind, stage) => {
-      const sourceKey = kind === "incognito" ? incognitoChildKey : childKey;
-      await seedLineage({}, sourceKey);
-      const targetSessionKey = `agent:main:dashboard:lineage-watch-${kind}-${stage}`;
-      if (stage === "prepare") {
-        expect(await registerSessionStateWatch(watchTarget(targetSessionKey))).toBe(true);
-      }
-      // Admit the competing agent writer before the watch owns the shared-state transaction.
-      const database = openOpenClawAgentDatabase({ agentId: "main" });
-      const grant = await mintCompletionGrant(`lineage-watch-${kind}-${stage}`, sourceKey);
-      // A competing writer must not inherit the guarded reader's artifact-preserving context.
-      const inWriterContext = AsyncLocalStorage.snapshot();
-      let witnessed = false;
-      let committed = false;
-      let watched: boolean | undefined;
-      registerBeforeToolCallHook(async () => {
-        const admission = probe.admission(workerAdmission, (request, allow, admit) => {
-          const facts = request.facts;
-          if (
-            request.stage === stage &&
-            !witnessed &&
-            (kind === "incognito" || (isRecord(facts) && facts.kind === "session-entry-current"))
-          ) {
-            witnessed = true;
-            if (kind === "incognito") {
-              memorySessionActorOwners.closeSession(incognitoIdentity, incognitoChildKey);
-            } else {
-              inWriterContext(() =>
-                runSqliteImmediateTransactionSync(database.db, () =>
-                  writeSessionEntry(database, childKey, {
-                    ...childEntry,
-                    spawnedBy: anotherRequester,
-                  }),
-                ),
-              );
-            }
-            committed = true;
-          }
-          admit(request, allow);
-        });
-        try {
-          watched = await registerSessionStateWatch(watchTarget(targetSessionKey), watchOptions);
-        } finally {
-          admission.mockRestore();
-        }
-      });
-      const response = await grant.call();
-      expect({ witnessed, committed, watched }).toEqual({
-        witnessed: true,
-        committed: true,
-        watched: false,
-      });
-      expect(response).toMatchObject({ result: { isError: true } });
-      const cursor = readWatch(targetSessionKey);
-      if (kind === "incognito") {
-        expect(cursor).toBeUndefined();
-      } else {
-        expect(Boolean(cursor)).toBe(stage === "prepare");
-      }
-      expect(await grant.written()).toBeUndefined();
-    },
-  );
-
   it.each<[string, () => Promise<void>, Partial<SessionEntry>?, string?]>([
     ["removed", removeChild],
     ["re-parented", () => updateChild({ spawnedBy: anotherRequester })],

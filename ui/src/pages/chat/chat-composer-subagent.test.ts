@@ -708,6 +708,9 @@ describe("subagent composer", () => {
       const banner = container.querySelector(".agent-chat__disabled-banner");
       const navigate = banner?.querySelector<HTMLButtonElement>("button");
       expect(navigate?.disabled).toBe(lineage === null);
+      expect(navigate?.getAttribute("title")).toBe(
+        lineage === null ? "OpenClaw doesn’t have a link to the parent session." : null,
+      );
       if (parentLoaded) {
         expect(banner?.textContent).toContain("Investigation request");
         navigate?.click();
@@ -757,7 +760,9 @@ describe("subagent composer", () => {
           return button;
         });
         reply!.click();
+        expect(state.chatReplyTarget?.text).toBe("Review complete.");
         draw();
+        await import("./components/chat-composer-reply-preview.tsx");
         await waitForSolid(() =>
           expect(container.querySelector(".chat-reply-preview__text")?.textContent).toBe(
             "Review complete.",

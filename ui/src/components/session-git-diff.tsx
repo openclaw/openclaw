@@ -28,7 +28,9 @@ export function GitDiffValues(props: GitDiffValuesProps) {
 }
 
 /** Shared by branch and PR views, with optional navigation owned by the caller. */
-export function SessionGitDiff(props: GitDiffValuesProps & { onOpen?: () => void }) {
+export function SessionGitDiff(
+  props: GitDiffValuesProps & { onOpen?: (source: HTMLButtonElement) => void },
+) {
   const values = () => <GitDiffValues {...props} />;
   return (
     <Show when={props.item.additions !== undefined || props.item.deletions !== undefined}>
@@ -40,7 +42,7 @@ export function SessionGitDiff(props: GitDiffValuesProps & { onOpen?: () => void
           class={props.classPrefix + "__diff"}
           type="button"
           aria-label={t("chat.sessionDiff.show")}
-          onClick={() => props.onOpen?.()}
+          onClick={(event) => props.onOpen?.(event.currentTarget)}
         >
           {values()}
         </button>

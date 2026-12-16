@@ -307,13 +307,9 @@ function stripCompactionInstructionConfig(
       stripped = deleteRetiredPath(owner, [key]) || stripped;
     }
   }
-  if (compaction.identifierPolicy === "custom") {
-    compaction.identifierPolicy = "strict";
-    stripped = true;
-  }
   if (stripped) {
     changes.push(
-      `Removed ${path}.compaction custom prompt instructions; use a compaction provider summarize() implementation and before_prompt_build hooks.`,
+      `Removed ${path}.compaction custom prompt instructions; use before_prompt_build hooks.`,
     );
   }
 }

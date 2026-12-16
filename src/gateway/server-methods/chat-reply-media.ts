@@ -372,12 +372,10 @@ export function getWebchatReplyMediaLocalRoots(
       accountId: params.accountId,
       workspaceDir,
       workspaceOnly: resolveWebchatReplyWorkspaceOnly(params),
-      mediaAccess: {
-        localRoots: appendLocalMediaParentRoots(
-          roots,
-          params.storePath ? [params.storePath] : undefined,
-        ),
-      },
+      localRoots: appendLocalMediaParentRoots(
+        roots,
+        params.storePath ? [params.storePath] : undefined,
+      ),
       ...resolveRequesterPolicyContext(params.requesterContext),
     }).localRoots ?? []
   );

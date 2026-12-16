@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { RUNTIME_CONTEXT_FOOTER, RUNTIME_CONTEXT_HEADER } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
@@ -151,11 +152,24 @@ it(
           }) => {
             const next = await captureTurn(() => params.send(`FOLLOW_UP_ONE ${params.label}`));
             const replay = await captureTurn(() => params.send(`FOLLOW_UP_TWO ${params.label}`));
-            // Every turn ends with its own runtime-context carrier, which later turns do not
-            // replay (existing contract for all turns); everything before it is the turn's prefix.
+            // Only a standalone, trailing runtime-context carrier is request-local. If the
+            // producer emitted none, the final history item is part of the byte-exact prefix.
             const prefixLength = (turn: ReturnType<typeof snapshotProviderPrefix>) => {
-              expect(turn.history.at(-1)).toContain("OpenClaw runtime context:");
-              return turn.history.length - 1;
+              const last = turn.history.at(-1);
+              const item = last === undefined ? undefined : asOptionalRecord(JSON.parse(last));
+              const content = item?.content;
+              const block =
+                Array.isArray(content) && content.length === 1
+                  ? asOptionalRecord(content[0])
+                  : undefined;
+              const isCarrier =
+                item?.type === "message" &&
+                item.role === "user" &&
+                block?.type === "input_text" &&
+                typeof block.text === "string" &&
+                block.text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`) &&
+                block.text.endsWith(`\n${RUNTIME_CONTEXT_FOOTER}`);
+              return turn.history.length - (isCarrier ? 1 : 0);
             };
             assertStableProviderPrefix(params.turnN, next, {
               label: `${params.label} N+1`,

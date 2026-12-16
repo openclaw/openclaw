@@ -19,6 +19,7 @@ import {
 import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
 import * as agentTools from "../../agents/agent-tools.async.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { SessionTranscriptMessageCommittedError } from "../../agents/sessions/session-manager-message-error.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -61,6 +62,7 @@ import { registerWorkerTurnInferenceTests } from "./worker-turn-execution.infere
 import {
   acknowledgeCompletedWorkerTurn,
   createWorkerTurnTunnel,
+  readLaunchCapabilities,
   reconcileUnchangedLocalWorkspace,
   credential,
   SESSION_ID,
@@ -543,7 +545,13 @@ describe("worker turn execution", () => {
         get: () => environment,
         acquireTurnCredential: async () => credential(),
         startTunnel: async () =>
-          unusedTunnel({ launchTurn, supportsLocalMcp: async () => supported }),
+          unusedTunnel({
+            launchTurn,
+            readLaunchCapabilities: async () => ({
+              ...(await readLaunchCapabilities()),
+              localMcp: supported,
+            }),
+          }),
       });
       const handoff = scenario === "completion-handoff";
       const child = { sessionKey: "agent:main:subagent:child", sessionId: "child-session" };
@@ -679,10 +687,7 @@ describe("worker turn execution", () => {
         const identity = { protocolFeatures: [] } as never;
         const surface = await runtime.getSurface(identity);
         const refused = surface.tools.find((tool) => tool.definition.name === "local_search");
-        if (scenario === "prompt-hook") {
-          expect(refused).toBeUndefined();
-          throw new WorkerRunnerCapacityError();
-        }
+        // The session keeps the definition; the refusal answers at the Gateway.
         assert(refused, "expected local_search to stay listed");
         expect(refused.execution).toBe("gateway");
         refusal = await runtime.invoke(
@@ -700,7 +705,14 @@ describe("worker turn execution", () => {
       const provider = turnProvider({
         get: () => environment,
         acquireTurnCredential: async () => credential(),
-        startTunnel: async () => unusedTunnel({ launchTurn, supportsLocalMcp: async () => true }),
+        startTunnel: async () =>
+          unusedTunnel({
+            launchTurn,
+            readLaunchCapabilities: async () => ({
+              ...(await readLaunchCapabilities()),
+              localMcp: true,
+            }),
+          }),
       });
       try {
         await expect(
@@ -730,9 +742,9 @@ describe("worker turn execution", () => {
         expect(authorize.mock.calls[0]![1]).toEqual(
           expect.arrayContaining(["local_action", "remote_search"]),
         );
-        if (scenario === "refused") {
-          expect(JSON.stringify(refusal)).toContain("refused on this turn");
-        }
+        expect(JSON.stringify(refusal)).toContain(
+          scenario === "refused" ? "refused on this turn" : "outside the tools this run allows",
+        );
       } finally {
         userInput.mockRestore();
         input.preparedRunAdmission.close();
@@ -761,15 +773,24 @@ describe("worker turn execution", () => {
           ownerEpoch: request.plan.admission.ownerEpoch,
           turnClaim: request.turnClaim,
         });
-        expect(runtime?.getAdditionalInheritedToolNames()).toEqual([]);
+        expect(runtime?.getInheritedToolNames(() => false)).toEqual([]);
         throw new WorkerRunnerCapacityError();
       });
       const tunnel = unusedTunnel({
         launchTurn,
-        readLaunchToolNames: async () => launchToolNames,
+        readLaunchCapabilities: async () => ({
+          ...(await readLaunchCapabilities()),
+          toolNames: launchToolNames,
+        }),
       });
       const provider = credentialedProvider(tunnel);
       const input = turn("launch-tool-negotiation");
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: input.provider,
+        modelId: input.model,
+        runtime: "openclaw",
+        policy: { resolveModelProfileClasses: ({ classes }) => classes },
+      });
       const agentWorkspace = path.join(root, "agent-bootstrap");
       // The selected checkout shares the agent repository, so its bootstrap files own identity.
       const gitDir = path.join(agentWorkspace, ".git", "worktrees", "worker");
@@ -788,6 +809,7 @@ describe("worker turn execution", () => {
         await expect(
           execute(provider, {
             ...input,
+            preparedModelProfile,
             toolsAllow: declared
               ? [...CORE_WORKER_LAUNCH_TOOL_NAMES, "sessions_list", "github_identity_status"]
               : undefined,
@@ -804,6 +826,8 @@ describe("worker turn execution", () => {
         ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
         const request = launchTurn.mock.calls[0]![0];
         const { systemPrompt, prompt, runtimeContext } = request.plan.assignment;
+        expect(request.plan.assignment).not.toHaveProperty("preparedModelProfile");
+        expect(request.plan.assignment).not.toHaveProperty("policy");
         expect(systemPrompt).toContain("You are a personal assistant running inside OpenClaw.");
         expect(systemPrompt).not.toContain("Canonical agent instructions.");
         expect(systemPrompt).not.toContain("Canonical agent identity.");

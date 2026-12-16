@@ -47,9 +47,6 @@ export function createUpdateCommandAuthority(
     });
   const assertCurrent = () =>
     checkAuthority(() => {
-      // The admitted operation can run to completion. Keep executor and local
-      // ownership checks live, including inside recursive package cleanup.
-      // A new child admission can still explicitly check fresh requester policy.
       if (!params.checkRequesterOnce || !requesterAdmitted) {
         assertRequesterCurrent();
       }

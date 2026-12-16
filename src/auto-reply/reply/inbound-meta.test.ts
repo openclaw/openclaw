@@ -287,6 +287,19 @@ describe("buildInboundUserContext", () => {
       expected: { source_modality: "document" },
     },
     {
+      name: "anchors a sender-relative date to their local day at message arrival",
+      context: { SenderTimeZone: "America/Los_Angeles", Timestamp: Date.UTC(2026, 0, 2, 3) },
+      expected: {
+        sender_time_zone: "America/Los_Angeles",
+        timestamp: "Thu 2026-01-01 19:00:00 PST",
+      },
+    },
+    {
+      name: "distinguishes an unknown shared sender zone from the ordinary direct clock",
+      context: { SenderTimeZone: null },
+      expected: { sender_time_zone: null },
+    },
+    {
       name: "omits invalid timestamps instead of throwing",
       context: { ChatType: "group", MessageSid: "msg-with-bad-ts", Timestamp: 1e20 },
       expected: { timestamp: undefined },
@@ -723,6 +736,13 @@ describe("buildInboundUserContext", () => {
         sender: `sender-${index}`,
         body: `body-${index}`,
         timestamp: index,
+        structuredContext: [
+          {
+            label: "Contact",
+            payload: { name: `card-${index}!` },
+            sessionTranscriptDedupeMessageIds: ["transcript-only-id"],
+          },
+        ],
       })),
     } as TemplateContext).text;
 
@@ -734,6 +754,9 @@ describe("buildInboundUserContext", () => {
     expect(historyLines).toHaveLength(20);
     expect(historyLines[0]).toContain("sender-5: body-5");
     expect(historyLines.at(-1)).toContain("sender-24: body-24");
+    expect(text).not.toContain("transcript-only-id");
+    expect(text).not.toContain("card-4!");
+    expect(historyLines[0]).toContain("card-5!");
   });
 
   it("preserves every media content type for a history message with multiple attachments", () => {

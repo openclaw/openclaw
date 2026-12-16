@@ -4,6 +4,7 @@ import {
   type UserProfile,
 } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
+import { SettingsDrafts } from "../../lib/config/settings-drafts.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
@@ -15,6 +16,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import {
   profilesByRole,
   readRoleCatalog,
+  type RoleDefinition,
   type RolePatch,
   type RolePatchError,
 } from "./role-catalog.ts";
@@ -75,7 +77,8 @@ export function useRoles() {
   const presentation = createMemo(() => {
     const retired = presentationLifetime().promise;
     const [saving, setSaving] = createOptimistic(false);
-    return { retired, saving, setSaving };
+    const drafts = new SettingsDrafts<RoleDefinition>(() => setRevision((value) => value + 1));
+    return { retired, saving, setSaving, drafts };
   });
   const present = action(function* (
     current: ReturnType<typeof presentation>,
@@ -130,6 +133,10 @@ export function useRoles() {
     loadError: () =>
       runtime.read().state.configSnapshot ? null : (runtime.read().state.lastError ?? null),
     catalog,
+    get drafts() {
+      revision();
+      return presentation().drafts;
+    },
     profiles,
     people,
     peopleLoaded: () => Boolean(directory.read().result),

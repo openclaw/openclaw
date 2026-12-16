@@ -9,7 +9,7 @@ import { resolveSkillSource } from "../loading/source.js";
 import { resolveSkillKey } from "../skill-key.js";
 import type { SkillEntry } from "../types.js";
 import { findMissingSkillFiles } from "./missing-files.js";
-import type { WorkspaceSkillStatusFacts } from "./status.types.js";
+import type { SkillStatusEntry, WorkspaceSkillStatusFacts } from "./status.types.js";
 
 /** Read beside the skill files; Gateway configuration still determines eligibility. */
 export function readWorkspaceSkillStatusFacts(params: {
@@ -24,16 +24,15 @@ export function readWorkspaceSkillStatusFacts(params: {
     managedParent === path.resolve(params.workspaceDir)
       ? workspaceLock
       : readClawHubSkillsLockfileStatusSync(managedParent);
-  let missingFiles = new Set<string>();
-  try {
-    missingFiles = new Set(
-      findMissingSkillFiles(
-        params.entries.flatMap(({ skill }) => (skill.readContent === undefined ? [skill] : [])),
-        [params.workspaceDir],
-      ).map((finding) => finding.file),
-    );
-  } catch {
-    // An unreadable skill file must not fail the status read; `openclaw skills lint` reports it.
+  const missingFiles = new Map<string, NonNullable<SkillStatusEntry["missingFiles"]>>();
+  for (const { file, target, line } of findMissingSkillFiles(
+    params.entries.flatMap(({ skill }) => (skill.readContent === undefined ? [skill] : [])),
+    [params.workspaceDir],
+    "status",
+  )) {
+    const found = missingFiles.get(file) ?? { count: 0, first: { target, line } };
+    found.count++;
+    missingFiles.set(file, found);
   }
   return {
     workspaceDir: params.workspaceDir,
@@ -54,6 +53,7 @@ export function readWorkspaceSkillStatusFacts(params: {
             })
           : undefined;
       const card = readLocalSkillCardSync(entry.skill.baseDir);
+      const missing = missingFiles.get(entry.skill.filePath);
       const content =
         card && params.skillCardKey === skillKey
           ? readLocalSkillCardContentSync(entry.skill.baseDir)
@@ -63,7 +63,7 @@ export function readWorkspaceSkillStatusFacts(params: {
         filePath: entry.skill.filePath,
         ...(clawhub ? { clawhub } : {}),
         ...(card ? { skillCard: { ...card, ...(content !== undefined ? { content } : {}) } } : {}),
-        ...(missingFiles.has(entry.skill.filePath) ? { missingFiles: true as const } : {}),
+        ...(missing ? { missingFiles: missing } : {}),
       };
     }),
   };

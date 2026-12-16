@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
+import { registerSessionMenuPermissionsEnglish } from "../i18n/locales/en-session-menu-permissions.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccessRequest,
@@ -53,6 +54,26 @@ describe("readSessionMethodAccess", () => {
         cause: "missing-scope",
       });
     }
+  });
+
+  it("explains the Gateway write access required to assign a session", () => {
+    registerSessionMenuPermissionsEnglish();
+    const request = {
+      method: "sessions.assignOwner",
+      params: { key: "agent:main:notes", owner: { type: "human", id: "profile-ada" } },
+      missingScopeReasonKey: "sessionsView.assignPermissionDenied",
+      requiredScope: "operator.write",
+    } as const;
+    expect(access(["operator.read", "operator.sessions.write"], request)).toEqual({
+      allowed: false,
+      cause: "missing-scope",
+      requiredScope: "operator.write",
+      reason: "You need Gateway write access to assign this session.",
+    });
+    expect(access(["operator.write"], request)).toEqual({
+      allowed: true,
+      requiredScope: "operator.write",
+    });
   });
 
   it("keeps profile placement admin-only through the caller's scope", () => {

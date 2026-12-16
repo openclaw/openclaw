@@ -58,6 +58,7 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
 
 export type PrepareAgentRunDispatchParams = Omit<
   Parameters<typeof prepareAgentRunUserTurn>[0],
+  | "admittedOperatorAuthority"
   | "assertCurrent"
   | "assertCompletionCurrent"
   | "abortSignal"

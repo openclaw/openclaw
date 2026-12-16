@@ -27,6 +27,7 @@ export async function prepareReplySessionParentFork(params: {
     parentEntry,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
+    targetSessionId: params.sessionEntry.sessionId,
     storePath: params.storePath,
   };
   const decision = await resolveParentForkDecision(forkParams);
@@ -41,13 +42,12 @@ export async function prepareReplySessionParentFork(params: {
   }
   const fork = await forkSessionFromParent(forkParams);
   if (!fork) {
-    return params.sessionEntry;
+    throw new Error("Could not copy the parent conversation. Please try again.");
   }
   params.warn(
     `forking from parent session: parentKey=${params.parentSessionKey} → sessionKey=${params.sessionKey} ` +
       `parentTokens=${decision.parentTokens ?? "unknown"}`,
   );
-  // A fork replaces the incarnation; its pending resume marker and native grant do not carry over.
   const forkedEntry: InternalSessionEntry = {
     ...params.sessionEntry,
     resumeAfterRestart: undefined,

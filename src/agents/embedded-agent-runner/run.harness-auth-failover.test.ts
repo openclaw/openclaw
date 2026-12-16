@@ -220,7 +220,7 @@ describe("native harness auth failover", () => {
         config: {
           agents: {
             defaults: {
-              models: { [configuredModel]: { params: { responsesServerCompaction: true } } },
+              models: { [configuredModel]: { params: { store: false } } },
             },
           },
         },

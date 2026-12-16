@@ -28,8 +28,10 @@ import {
   CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
 } from "../../../src/shared/device-bootstrap-profile.js";
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
-import type { NativeGatewayConnectAuth } from "../app/native-gateway-auth.ts";
-import type { NativeGatewayAuthorization } from "../app/native-gateway-authorization.runtime.ts";
+import type {
+  NativeGatewayAuthorization,
+  NativeGatewayConnectAuth,
+} from "../app/native-gateway-auth-contract.ts";
 import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { i18n } from "../i18n/index.ts";
 import {
@@ -297,6 +299,7 @@ export async function buildBrowserGatewayConnectPlan({
           "health-summary",
           "hello-presence-self",
           "session-scoped-events",
+          "session-editor-attachment-warnings",
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",
@@ -304,9 +307,11 @@ export async function buildBrowserGatewayConnectPlan({
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
           "inline-widgets",
+          "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
           "question-form-message",
+          "question-requester-session",
           ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",

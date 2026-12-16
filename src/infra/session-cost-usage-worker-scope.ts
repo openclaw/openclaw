@@ -177,7 +177,7 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                 signal,
                 onExecutionSettled: ({ retired }) => {
                   executionSettled = true;
-                  if (retired && dispatched) {
+                  if (retired && dispatched && lane.pool.getSnapshot().maxWorkers === 1) {
                     custody.native = false;
                     releaseRetiredDatabaseCustody(lane);
                   }

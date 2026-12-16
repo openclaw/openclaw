@@ -151,6 +151,7 @@ export function createGatewayTool(options?: {
         if (!ownerEligible && !(operatorSchedule && !operatorAuthority)) {
           const hint = formatCommandOwnerHint({
             channel: caller?.turnSourceChannel,
+            accountId: caller?.turnSourceAccountId,
             id: options?.requesterSenderId,
           });
           return jsonResult({
@@ -311,7 +312,7 @@ export function createGatewayTool(options?: {
 
       if (action === "config.get") {
         const path = readToolStringParam(params, "path");
-        // Hosted dispatch narrows the requested owner projection to the admitted scopes.
+        // Owner turns read the redacted snapshot; a non-admin operator's turn keeps its own tier.
         const snapshot = await callGatewayTool(
           "config.get",
           gatewayOpts,

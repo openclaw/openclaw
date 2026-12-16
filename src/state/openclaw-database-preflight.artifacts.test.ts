@@ -12,6 +12,7 @@ import { startSqliteConcurrentWriter } from "../infra/sqlite-concurrent-writer.t
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
   compatible,
@@ -22,6 +23,7 @@ import {
   supportedVersions,
   failureRow,
 } from "./database-preflight-fixtures.test-support.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
   registerOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabase,
@@ -176,6 +178,7 @@ it("inspects incompatible agent schemas while an independent WAL writer keeps co
         CREATE TABLE writes (sequence INTEGER PRIMARY KEY);
         PRAGMA user_version = ${foundVersion};
       `);
+  persistAgentSchemaMetadata(requireNativeSqliteDatabase(fixture.main.db), "main", foundVersion);
   fixture.close();
   const mainHash = () =>
     createHash("sha256").update(fs.readFileSync(fixture.main.path)).digest("hex");

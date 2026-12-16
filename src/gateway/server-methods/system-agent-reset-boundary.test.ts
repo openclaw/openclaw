@@ -11,6 +11,7 @@ import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -93,11 +94,13 @@ async function resetSession(params: {
   approvalManager?: { expire: (id: string, reason: string) => void };
 }) {
   const respond = vi.fn();
+  const requestParams = { sessionId: "s1", reset: true };
   await expectDefined(
     systemAgentHandlers["openclaw.chat"],
     'systemAgentHandlers["openclaw.chat"] test invariant',
   )({
-    params: { sessionId: "s1", reset: true },
+    req: gatewayRequest("reset", "openclaw.chat", requestParams),
+    params: requestParams,
     client,
     respond,
     context: {

@@ -34,7 +34,6 @@ import { withoutHostSql } from "./session-accessor.observation.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { sessionTests } from "./session-entry-fixture.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-import { measureSessionStoreTargetInventoryInputBytes } from "./session-store-read-candidates.js";
 import { prepareSessionStoreTargetInventory } from "./session-store-target-inventory.js";
 import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-runtime.js";
@@ -119,6 +118,19 @@ function interceptReads(hooks: {
   return { [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
 }
 
+it("includes every session from a store spanning multiple worker pages", async () => {
+  const keys = Array.from(
+    { length: 129 },
+    (_, index) => `agent:main:session-${String(index).padStart(3, "0")}`,
+  );
+  for (const [index, key] of keys.entries()) {
+    seed("main", key, `session-${index}`);
+  }
+
+  const { store } = await loadCombinedStoreAsync(fleet());
+  expect(Object.keys(store).toSorted()).toEqual(keys);
+});
+
 it("sends only the captured state root for physical path observations", async ({ state }) => {
   const env = {
     HOME: state.statePath("routing-home"),
@@ -160,10 +172,8 @@ it("sends only the captured state root for physical path observations", async ({
   const raw = await prepareSessionStoreCandidatesInWorker({ config: cfg, agentIds: ["main"], env });
   expect(raw.inventory?.paths.get("main")?.configured).toBe(storePath);
   expect(raw.inventory?.env).toEqual(env);
-  expect(charges.slice(0, 2)).toEqual([
-    measureSessionStoreTargetInventoryInputBytes(directRequest),
-    measureSessionStoreTargetInventoryInputBytes({ ...observedRequest, paths: inventory.paths }),
-  ]);
+  expect(charges[0]).toBeGreaterThanOrEqual(serialize(directRequest).byteLength);
+  expect(charges[1]).toBeGreaterThanOrEqual(serialize(observedRequest).byteLength);
   expect(requests).toEqual([true, false, true]);
   expect(replies).toEqual([true, false, true]);
 });

@@ -75,8 +75,9 @@ export const devicePairingOperations = {
     (input: { requestId: string; nowMs: number }, { database }) =>
       core.rejectDevicePairingInWorker(database, input.requestId, input.nowMs),
   ),
-  "devicePairing.remove": devicePairingMutation((input: { deviceId: string; nowMs: number }) =>
-    core.removePairedDeviceInWorker(input.deviceId, input.nowMs),
+  "devicePairing.remove": devicePairingMutation(
+    (input: { deviceId: string; nowMs: number }, { database }) =>
+      core.removePairedDeviceInWorker(database, input.deviceId, input.nowMs),
   ),
   "devicePairing.pruneSilent": devicePairingMutation(
     core.pruneSupersededSilentPairedDevicesInWorker,

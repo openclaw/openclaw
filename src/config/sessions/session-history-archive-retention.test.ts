@@ -65,9 +65,10 @@ const scope = (sessionKey: string) => ({
   env: state.env,
   sessionKey,
 });
-const prune = (assertCurrent?: () => void) =>
+const prune = (assertCurrent?: () => void, signal?: AbortSignal) =>
   prunePublishedSessionArchivesByRetention({
     assertCurrent,
+    signal,
     scope: options(),
     nowMs: 100,
     rules: [{ reason: "deleted", olderThanMs: 10 }],
@@ -140,6 +141,7 @@ function interceptArchives(
           run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }),
         assertCallerCurrent,
         args[3],
+        args[4],
       );
     },
   );
@@ -156,6 +158,40 @@ it("preserves reason, age, path, and file retention rules", async () => {
   expect(await prune()).toBe(2);
   expect(retainedIds()).toEqual(["boundary", "outside", "pending", "reset"]);
   expect(fs.existsSync(path.join(directory, present.archive_name))).toBe(false);
+});
+
+it("does not fetch unexpired metadata through the retention reader", async () => {
+  seed("boundary", { created_at: 90 });
+  seed("unexpired", { created_at: 91 });
+  const selections: string[][] = [];
+  interceptArchives((archives) => ({
+    readRetentionCandidates: async (...args) => {
+      const candidates = await archives.readRetentionCandidates(...args);
+      selections.push(candidates.map((row) => row.session_id));
+      return candidates;
+    },
+  }));
+
+  expect(await prune()).toBe(0);
+  expect(selections).toEqual([[]]);
+  expect(retainedIds()).toEqual(["boundary", "unexpired"]);
+});
+
+it("applies each reason's age after selecting by the shortest retention rule", async () => {
+  seed("deleted", { created_at: 89 });
+  seed("reset", { created_at: 89, reason: "reset" });
+  seed("expired-reset", { created_at: 49, reason: "reset" });
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 100,
+      rules: [
+        { reason: "deleted", olderThanMs: 10 },
+        { reason: "reset", olderThanMs: 50 },
+      ],
+    }),
+  ).toBe(2);
+  expect(retainedIds()).toEqual(["reset"]);
 });
 
 it("drains eligible pages and continues past retained prefixes", async () => {
@@ -243,10 +279,10 @@ it("admits foreground writes during retention selection and between deletion bat
   let selectionWrite: Promise<unknown> | undefined;
   let foreground: Promise<unknown> | undefined;
   interceptArchives((archives) => ({
-    readRetentionCandidates: async () => {
+    readRetentionCandidates: async (input) => {
       entered.resolve();
       await release.promise;
-      return archives.readRetentionCandidates();
+      return archives.readRetentionCandidates(input);
     },
     pruneRetention: async (retention) => {
       const removed = await archives.pruneRetention(retention);
@@ -271,6 +307,57 @@ it("admits foreground writes during retention selection and between deletion bat
     release.resolve();
     await Promise.allSettled([work, foreground, selectionWrite]);
   }
+});
+
+it("retires queued retention without releasing the current writer or removing its archive", async ({
+  signal,
+}) => {
+  const archive = seed("queued-retention");
+  const file = path.join(directory, archive.archive_name);
+  fs.writeFileSync(file, "retained");
+  const writerReady = createDeferred();
+  const releaseWriter = createDeferred();
+  const retentionReady = createDeferred();
+  const controller = new AbortController();
+  const stop = new Error("cold maintenance stopped");
+  const writer = runExclusiveSqliteSessionWrite(
+    options(),
+    async () => {
+      writerReady.resolve();
+      await releaseWriter.promise;
+    },
+    "session-entry.patch",
+  );
+  let work: Promise<number> | undefined;
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(writerReady.promise, writer, "writer not held"),
+      signal,
+    );
+    interceptArchives((archives) => ({
+      withWriter: (operation) => {
+        const queued = archives.withWriter(operation);
+        retentionReady.resolve();
+        return queued;
+      },
+    }));
+    work = prune(undefined, controller.signal);
+    const rejected = expect(work).rejects.toBe(stop);
+    await withinTest(
+      awaitGateBeforeSettlement(retentionReady.promise, work, "retention not queued"),
+      signal,
+    );
+    controller.abort(stop);
+    await withinTest(rejected, signal);
+    expect(retainedIds()).toEqual(["queued-retention"]);
+    expect(fs.readFileSync(file, "utf8")).toBe("retained");
+  } finally {
+    releaseWriter.resolve();
+    await Promise.allSettled([writer, work]);
+  }
+  expect(await prune()).toBe(1);
+  expect(retainedIds()).toEqual([]);
+  expect(fs.existsSync(file)).toBe(false);
 });
 
 it.each(["changed", "revoked", "rejected", "policy"])(

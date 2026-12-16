@@ -7,7 +7,6 @@ import {
   SelectPicker,
 } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -35,7 +34,6 @@ import { DraftChoices } from "./view-draft-choices.tsx";
 import {
   canMutate,
   formatPriorityLabel,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -184,7 +182,6 @@ function CardModalContent(props: WorkboardProps) {
   const titleValue = liveInputValue(draftTitle);
   const notesValue = liveInputValue(() => state().draftNotes);
   const commentValue = liveInputValue(commentBody);
-  const visibleError = () => workboardErrorMessage(state(), props.pageError);
   const statusOptions = () =>
     state().statuses.map((status) => ({
       value: status,
@@ -589,13 +586,6 @@ function CardModalContent(props: WorkboardProps) {
             </button>
           </openclaw-modal-actions>
         </form>
-        <WorkboardErrorToast
-          owner={state()}
-          error={visibleError()}
-          {...{
-            hidden: state().draftDiscardOpen,
-          }}
-        />
       </>
     </Dialog>
   );
@@ -620,7 +610,6 @@ function CardModalContent(props: WorkboardProps) {
               resetDraftState(state());
               props.onRequestUpdate?.();
             },
-            error: <WorkboardErrorToast owner={state()} error={visibleError()} />,
           }}
         />
       ) : undefined}
@@ -632,7 +621,6 @@ export function CardDiscardDialog(props: {
   title: string;
   onKeepEditing: () => void;
   onDiscard: () => void;
-  error?: import("@solidjs/web").JSX.Element;
 }) {
   return (
     <Dialog
@@ -660,7 +648,6 @@ export function CardDiscardDialog(props: {
             </button>
           </openclaw-modal-actions>
         </section>
-        {props.error ?? undefined}
       </>
     </Dialog>
   );

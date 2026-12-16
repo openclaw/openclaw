@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import { peekDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import {
@@ -109,6 +110,7 @@ export function installReplyOperationAdmission(
     });
   }
   notify(owner);
+  notifyGatewayWorkMetricsChanged(owner.aliases);
 }
 
 /** Move the exact operation; old source custody remains retained until its producer settles. */
@@ -160,5 +162,7 @@ export function adoptReplyOperationController(
   });
   if (previousOwner !== owner) {
     notifyReplyRunEnded(previousOwner);
+    notifyGatewayWorkMetricsChanged(previousOwner.aliases);
   }
+  notifyGatewayWorkMetricsChanged(owner.aliases);
 }

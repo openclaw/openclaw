@@ -11,12 +11,12 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, vi } from "vitest";
-import { telegramDirectDeliveryDepsForTest } from "./bot-delivery-deps.test-support.js";
 import {
   readAmbientTranscriptWatermarkAsync,
   resolveAmbientTranscriptWatermarkKey,
-} from "./bot-message-context.session.runtime.js";
+} from "openclaw/plugin-sdk/session-store-runtime";
+import { afterEach, beforeEach, vi } from "vitest";
+import { telegramDirectDeliveryDepsForTest } from "./bot-delivery-deps.test-support.js";
 import type { TelegramBotFixtureMocks } from "./bot-module-mocks.test-support.js";
 import {
   runTelegramChannelInboundEventWithHarness,

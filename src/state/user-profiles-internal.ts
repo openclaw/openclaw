@@ -18,7 +18,10 @@ import { userProfileDisplayName } from "../shared/user-profile-display-name.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { stageUserProfileEmailBindingChange } from "./user-profile-events.js";
 import type { UserProfileMutationContext } from "./user-profile-mutation.js";
-import { openClawIdProfileProvider } from "./user-profile-openclaw-id.types.js";
+import {
+  openClawIdInvitePlaceholderProvider,
+  openClawIdProfileProvider,
+} from "./user-profile-openclaw-id.types.js";
 import type {
   UserProfileAvatar,
   UserProfileAvatarInspection,
@@ -123,6 +126,7 @@ export function projectUserProfileListItem(
       .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right))),
     githubIdentity: row.githubIdentity ? { ...row.githubIdentity } : null,
     hasAvatar: row.has_avatar === 1,
+    ...(row.invitePlaceholder ? { invitePending: true as const } : {}),
   };
 }
 
@@ -257,6 +261,19 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
             )
             .as("has_openclaw_id_identity")
         : eb.val(0).as("has_openclaw_id_identity"),
+    )
+    .select((eb) =>
+      tableExists(db, "user_profile_identities")
+        ? eb
+            .exists(
+              eb
+                .selectFrom("user_profile_identities")
+                .select("profile_id")
+                .where("provider", "=", openClawIdInvitePlaceholderProvider)
+                .whereRef("profile_id", "=", "user_profiles.id"),
+            )
+            .as("invite_placeholder")
+        : eb.val(0).as("invite_placeholder"),
     );
   const rows = executeSqliteQuerySync(db, ids ? query.where("id", "in", ids) : query).rows;
   // Worker transfer removes SQLite rows' null prototype; compare plain descriptors on both sides.
@@ -264,12 +281,14 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
     ({
       gateway_owner_created_at,
       has_openclaw_id_identity,
+      invite_placeholder,
       ...row
     }): [string, ProfileDisplayRow] => [
       row.id,
       {
         ...row,
         ...(has_openclaw_id_identity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(invite_placeholder ? { invitePlaceholder: true } : {}),
         ...(gateway_owner_created_at == null
           ? {}
           : { gatewayOwnerCreatedAt: gateway_owner_created_at }),
@@ -498,6 +517,7 @@ export function projectUserProfileDisplay(
         ? `${profile.avatar_sha256}-${avatarMime.slice("image/".length)}`
         : String(profile.updated_at),
     hasAvatar: profile.has_avatar === 1,
+    ...(profile.invitePlaceholder ? { invitePending: true as const } : {}),
   };
 }
 

@@ -5,11 +5,11 @@ import {
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveCodexTtsProvenanceTransfer } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   attemptTerminal,
   type AttemptFailureSource,
@@ -54,16 +54,19 @@ export type CodexAppServerToolTelemetry = Partial<
     >;
   } & Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">;
 
-class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<EmbeddedRunAttemptParams> {
+class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRunAttemptParams> {
   terminalReceipt: CodexTurn | undefined;
   turnTainted = false;
 
-  constructor(params: EmbeddedRunAttemptParams, isActive: () => boolean) {
+  constructor(params: CodexRunAttemptParams, isActive: () => boolean) {
     super(params, isActive, { label: "codex app-server" });
   }
 
   get completedAnswer() {
-    const turn = this.terminalReceipt;
+    return this.projectCompletedAnswer(this.terminalReceipt);
+  }
+
+  projectCompletedAnswer(turn: CodexTurn | undefined) {
     // Codex 0.153.0 turn/completed carries the last assistant item as a summary.
     const answer = turn?.items?.findLast(
       (item) =>
@@ -72,7 +75,20 @@ class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<Embedde
         item.delivery !== "async" &&
         item.text.trim().length > 0,
     );
-    return turn?.status === "completed" && answer ? { turn, answer } : undefined;
+    if (turn?.status !== "completed" || !answer) {
+      return undefined;
+    }
+    const format = this.params.toolBindings?.knowledge_memory_import_report;
+    const text: unknown = typeof format === "function" ? format(answer.text) : undefined;
+    if (typeof text !== "string") {
+      return { turn, answer };
+    }
+    // Project the same completed answer for normal delivery and recovery.
+    const report = { ...answer, text };
+    return {
+      turn: { ...turn, items: turn.items.map((item) => (item === answer ? report : item)) },
+      answer: report,
+    };
   }
 }
 
@@ -160,7 +176,7 @@ export abstract class CodexTurnProjection {
   }
 
   constructor(
-    protected readonly params: EmbeddedRunAttemptParams,
+    protected readonly params: CodexRunAttemptParams,
     protected readonly threadId: string,
     protected readonly turnId: string,
     protected readonly options: CodexAppServerEventProjectorOptions = {},
@@ -336,9 +352,10 @@ export abstract class CodexTurnProjection {
       promptError: initialPromptError,
       providerRefusal,
     };
+    // Billing-only yield receipts must not claim the reply owner of an empty stopped turn.
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length
+      : rawTranscriptTexts.length || (yieldDetected && projectedUsage?.total !== undefined)
         ? this.assistantProjection.createAssistantMessage(
             rawTranscriptTexts.join("\n\n"),
             assistantMessageOptions,
@@ -537,7 +554,7 @@ export abstract class CodexTurnProjection {
   }
 
   protected emitAgentEvent(
-    event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+    event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
   ): void {
     if (!this.projectionClosed) {
       emitCodexAgentEvent(this.params, event);

@@ -63,6 +63,7 @@ import {
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
   projectVerifiedModelCooldownRecovery,
+  releaseModelCooldown,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
 import {
@@ -554,6 +555,7 @@ export async function markAuthProfileFailure(params: {
   store: AuthProfileStore;
   profileId: string;
   reason: AuthProfileFailureReason;
+  rejectedOAuthAccessHash?: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
   runId?: string;
@@ -593,6 +595,7 @@ export async function markAuthProfileFailure(params: {
       return persist({
         kind: "failure",
         expectedProfile: profile,
+        rejectedOAuthAccessHash: params.rejectedOAuthAccessHash,
         observedAt,
         reason,
         modelId,
@@ -666,11 +669,7 @@ export async function markAuthProfileBlockedUntil(params: {
         blockedSource: source,
         blockedModel,
         blockedScope: blockedModel ? "model" : undefined,
-        cooldownUntil: undefined,
-        cooldownReason: undefined,
-        cooldownClassification: undefined,
-        cooldownModel: undefined,
-        rateLimitReset: undefined,
+        ...releaseModelCooldown(previousStats, blockedModel),
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

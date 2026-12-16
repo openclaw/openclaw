@@ -1,9 +1,8 @@
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
 import {
   buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
-  formatAutoRefreshExpiry,
   formatRemainingShort,
+  formatOAuthSignInDeadline,
   type AuthHealthSummary,
 } from "../agents/auth-health.js";
 import {
@@ -16,6 +15,7 @@ import {
   resolveApiKeyForProfile,
 } from "../agents/auth-profiles.js";
 import { formatAuthDoctorHint } from "../agents/auth-profiles/doctor.js";
+import { prepareOAuthRefreshConfigured } from "../agents/auth-profiles/oauth-provider-operations.js";
 import {
   buildAuthProfileUnusableHint,
   buildOAuthRefreshFailureLoginCommand,
@@ -392,12 +392,16 @@ async function loadAuthProfileHealth(params: {
     }
     profiles[profileId] = local;
   }
+  const oauthRefreshConfigured = await prepareOAuthRefreshConfigured(
+    Object.entries(profiles),
+    params.cfg,
+  );
   return {
     store,
     summary: buildAuthHealthSummary({
       store: { ...store, profiles },
       cfg: params.cfg,
-      warnAfterMs: DEFAULT_OAUTH_WARN_MS,
+      oauthRefreshConfigured,
     }),
   };
 }
@@ -451,24 +455,27 @@ async function collectAuthProfileTargetFindings(params: {
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     });
   }
-  for (const issue of params.summary.profiles.filter(isAuthProfileHealthIssue)) {
-    const refreshExpiry = await formatAutoRefreshExpiry(issue, params.store, params.cfg);
+  for (const issue of params.summary.profiles) {
+    const healthIssue = isAuthProfileHealthIssue(issue);
+    const deadline = formatOAuthSignInDeadline(issue);
+    if (!healthIssue && !deadline) {
+      continue;
+    }
     const remaining =
       issue.remainingMs !== undefined ? ` (${formatRemainingShort(issue.remainingMs)})` : "";
     const reason = issue.reasonCode ? ` [${issue.reasonCode}]` : "";
     findings.push({
       checkId: AUTH_PROFILES_CHECK_ID,
-      severity: "warning",
-      category: issue.status === "expiring" ? "recommended" : "fix-now",
-      message: refreshExpiry
-        ? `${owner} ${issue.profileId}: ${refreshExpiry}`
-        : `${owner} ${issue.profileId} is ${issue.status}${reason}${remaining}.`,
+      severity: healthIssue ? "warning" : "info",
+      category:
+        issue.status === "expired" || issue.status === "missing" ? "fix-now" : "recommended",
+      message: `${owner} ${issue.profileId} is ${issue.status}${reason}${remaining}.${deadline ? ` ${deadline}` : ""}`,
       path,
       target: issue.profileId,
       ...(issue.reasonCode ? { requirement: issue.reasonCode } : {}),
-      fixHint: refreshExpiry
-        ? "No sign-in needed for token expiry."
-        : await resolveAuthIssueHint(issue, params.cfg, params.store),
+      fixHint: healthIssue
+        ? await resolveAuthIssueHint(issue, params.cfg, params.store)
+        : undefined,
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     });
   }

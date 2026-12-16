@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatAudioTranscripts, formatMediaUnderstandingBody } from "./format.js";
-import type { MediaUnderstandingOutput } from "./types.js";
+import {
+  formatAudioTranscripts,
+  formatDecisionSummary,
+  formatMediaUnderstandingBody,
+} from "./format.js";
+import type { MediaUnderstandingDecision, MediaUnderstandingOutput } from "./types.js";
 
 function output(
   kind: MediaUnderstandingOutput["kind"],
@@ -10,6 +14,60 @@ function output(
 ): MediaUnderstandingOutput {
   return { kind, text, attachmentIndex, provider };
 }
+
+it("pairs the first reported failure with only that attachment's provider code", () => {
+  const decision: MediaUnderstandingDecision = {
+    capability: "audio",
+    outcome: "failed",
+    attachments: [
+      {
+        attachmentIndex: 2,
+        attempts: [
+          { type: "provider", outcome: "skipped", reason: "empty output" },
+          { type: "provider", outcome: "failed", reason: " \t " },
+        ],
+      },
+      {
+        attachmentIndex: 9,
+        attempts: [
+          {
+            type: "provider",
+            outcome: "failed",
+            reason: "  ProviderHttpError: upload rejected [request_id=synthetic]  ",
+          },
+          { type: "provider", outcome: "failed", reason: "another attempt failed" },
+        ],
+      },
+      {
+        attachmentIndex: 5,
+        attempts: [{ type: "provider", outcome: "failed", reason: "later upload failed" }],
+      },
+    ],
+  };
+  const otherDispositions = {
+    2: { kind: "failed", code: "earlier_code" },
+    5: { kind: "failed", code: "later_code" },
+  } satisfies NonNullable<MediaUnderstandingDecision["attachmentDispositions"]>;
+  const summary = "audio: failed (0/3) reason=upload rejected";
+  expect(
+    formatDecisionSummary({
+      ...decision,
+      attachmentDispositions: {
+        ...otherDispositions,
+        9: { kind: "failed", code: "upload_rejected" },
+      },
+    }),
+  ).toBe(`${summary} code=upload_rejected`);
+  expect(formatDecisionSummary({ ...decision, attachmentDispositions: otherDispositions })).toBe(
+    summary,
+  );
+  expect(
+    formatDecisionSummary({
+      ...decision,
+      attachmentDispositions: { ...otherDispositions, 9: { kind: "no-model" } },
+    }),
+  ).toBe(summary);
+});
 
 describe("formatAudioTranscripts", () => {
   it.each([

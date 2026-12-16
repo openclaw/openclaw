@@ -249,7 +249,7 @@ export function validateReleasePlan(value) {
     "release plan validation",
   );
   const intent = asciiString(value.validation.intent, "release plan validation intent");
-  releaseValidationIntentForPurpose(purpose, intent);
+  releaseValidationIntentForPurpose(purpose, intent, { retained: true });
   const profile = asciiString(value.validation.profile, "release plan validation profile");
   if (typeof value.validation.soak !== "boolean") {
     fail("release plan validation soak must be boolean");
@@ -257,6 +257,7 @@ export function validateReleasePlan(value) {
   const validationPolicy = resolveReleaseValidationIntent(intent, {
     profile,
     soak: value.validation.soak,
+    retained: true,
   });
   if (!isRecord(value.inventory)) {
     fail("release plan inventory must be an object");

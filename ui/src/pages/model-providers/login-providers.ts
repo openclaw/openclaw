@@ -1,7 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelAuthStatusResult, ProviderLoginOption } from "../../api/types.ts";
-import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import {
+  formatRawProviderLabel,
+  providerDisplayLabel,
+} from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
@@ -101,7 +104,12 @@ export function buildLoginProviders({
   for (const group of groups.values()) {
     // One declared name labels the card; providers declaring different names share the brand name.
     const names = labels.get(group.id);
-    group.label = names?.size === 1 ? [...names][0]! : providerDisplayLabel(group.id);
+    group.label =
+      names?.size === 1
+        ? [...names][0]!
+        : group.authProviders.length > 1
+          ? formatRawProviderLabel(group.id)
+          : providerDisplayLabel(group.id);
   }
   // Browser sign-in needs no key to paste, so those providers lead.
   return [...groups.values()].toSorted(

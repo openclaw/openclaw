@@ -213,8 +213,10 @@ it("keeps turn guards off cached runtimes and fences every MCP operation", async
       throw new Error("turn ended");
     }
   };
+  let pendingFetch: (() => void) | undefined;
   const request = vi.fn(async () => {
     const check = captureGuardedFetchRequestAuthority();
+    pendingFetch = check;
     expect(check).toEqual(expect.any(Function));
     await Promise.resolve();
     check!();
@@ -239,7 +241,11 @@ it("keeps turn guards off cached runtimes and fences every MCP operation", async
     const view = createMcpRunView(runtime, assertion);
     const args = name === "getCatalog" ? [] : ["calendar"];
     await Reflect.apply(view[name]!, view, args);
+    if (name === "getCatalog") {
+      expect(() => pendingFetch!()).not.toThrow();
+    }
     current = false;
+    expect(() => pendingFetch!()).toThrow();
     await expect(Reflect.apply(view[name]!, view, args)).rejects.toThrow("turn ended");
     expect(runtime[name]).toBe(request);
     current = true;

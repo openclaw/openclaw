@@ -10,7 +10,8 @@ import { createTerminalController } from "./terminal-controller.test-support.ts"
 import { createTerminalPanelUpload, type TerminalPanelUpload } from "./terminal-panel-upload.ts";
 
 const MAX_TERMINAL_UPLOAD_BYTES = 16 * 1024 * 1024;
-const invalidNativePath = "Couldn’t insert the file path. Check the path and try again.";
+const invalidNativePath =
+  "OpenClaw can’t use the path returned for this file. Select Cancel to clear the batch.";
 
 function dropUpload(path: string, shell: string, uploadPathStyle?: "native", oversized = false) {
   const base = createApplicationConfigCapability({ resourceBasePath: "" });
@@ -92,12 +93,27 @@ it.each([
 });
 
 it.each([
-  ["C:\\Temp\\x$(touch pwned).txt", "wsl.exe", undefined, "file path into wsl.exe"],
-  ["/tmp/report.pdf", "claude --resume 12345678…", undefined, "Use a supported shell"],
+  [
+    "C:\\Temp\\x$(touch pwned).txt",
+    "wsl.exe",
+    undefined,
+    "can’t insert uploaded file paths into wsl.exe",
+  ],
+  [
+    "/tmp/report.pdf",
+    "claude --resume 12345678…",
+    undefined,
+    "can’t insert uploaded file paths into claude --resume 12345678…",
+  ],
   ["relative.pdf", "native CLI", "native", invalidNativePath],
   ["/tmp/report\nnext.pdf", "native CLI", "native", invalidNativePath],
   ['C:\\Temp\\bad"path.pdf', "native CLI", "native", invalidNativePath],
-  ["C:\\Users\\bang!\\report.pdf", "cmd.exe", undefined, "Rename the file without % or !"],
+  [
+    "C:\\Users\\bang!\\report.pdf",
+    "cmd.exe",
+    undefined,
+    "can’t insert this path into Command Prompt because it contains % or !",
+  ],
 ] as const)("refuses unsafe insertion for %s in %s", async (path, shell, style, message) => {
   const { upload, terminal } = dropUpload(path, shell, style);
   await expectUploadFailure(upload, expect.stringContaining(message));

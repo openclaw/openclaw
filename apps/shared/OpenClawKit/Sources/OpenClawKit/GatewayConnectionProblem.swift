@@ -18,6 +18,8 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
 
     public enum Kind: String, Equatable, Sendable {
         case externalAuthorizationRequired
+        case proxyLoginRequired
+        case proxyAccessRejected
         case gatewayAuthTokenMissing
         case gatewayAuthTokenMismatch
         case gatewayAuthTokenNotConfigured
@@ -223,6 +225,21 @@ public enum GatewayConnectionProblemMapper {
                 retryable: true,
                 pauseReconnect: true)
         }
+        if let proxyError = error as? GatewayProxyLoginError {
+            let needsLogin = proxyError == .loginRequired || proxyError == .loginRejected ||
+                proxyError == .authorizationConflict || proxyError == .accountLocked
+            return GatewayConnectionProblem(
+                kind: proxyError
+                    .retryable ? .reachabilityFailed : (needsLogin ? .proxyLoginRequired : .proxyAccessRejected),
+                owner: proxyError.retryable ? .network : .iphone,
+                title: proxyError
+                    .retryable ? "Gateway unavailable" :
+                    (needsLogin ? "Proxy login required" : "Proxy access rejected"),
+                message: proxyError.localizedDescription,
+                actionLabel: proxyError.retryable ? "Retry" : "Edit proxy login",
+                retryable: proxyError.retryable,
+                pauseReconnect: !proxyError.retryable)
+        }
         if let authError = error as? GatewayConnectAuthError {
             return self.map(authError)
         }
@@ -310,6 +327,14 @@ public enum GatewayConnectionProblemMapper {
                 message: "The gateway rejected the stored device token for this role.",
                 actionLabel: "Repair pairing",
                 actionCommand: self.approvalCommand(requestId: authError.requestId),
+                docsURLString: "https://docs.openclaw.ai/gateway/pairing")
+        case .authDeviceTokenStale, .authDeviceTokenLegacy:
+            AuthProblemDefaults(
+                kind: .deviceTokenMismatch,
+                owner: .both,
+                title: "Pair this device again",
+                message: "Get a new setup code from the Gateway owner, then pair this device again.",
+                actionLabel: "Pair again",
                 docsURLString: "https://docs.openclaw.ai/gateway/pairing")
         case .authScopeMismatch:
             AuthProblemDefaults(

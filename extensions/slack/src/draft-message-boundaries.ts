@@ -14,7 +14,7 @@ type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
   onInterveningMessage: () => void;
-  onThreadReply?: () => string;
+  onThreadReply?: () => string | undefined;
 };
 
 type SlackDraftMessageTracker = {
@@ -80,7 +80,7 @@ export function trackSlackDraftMessage(
   };
 }
 
-/** A reply under a top-level preview belongs to the turn that posted that exact root. */
+/** Retain the exact preview root; only progress previews can supply a session override. */
 export function noteSlackDraftReply(
   { accountId, botUserId }: { accountId: string; botUserId: string },
   { channel: channelId, thread_ts: threadTs, user, ts }: SlackMessageEvent,

@@ -10,10 +10,32 @@ import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasRetainedSessionContinuation } from "./session-continuation-lifetime.js";
 import { recordUnreachableYieldFailure } from "./session-restart-resume-failure.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 
-// A projection revision fences every row publication, including delivery-only changes.
-// Keep just the parked keys. Their in-memory wake sources can change between ticks.
-const parkedKeysByRevision = new WeakMap<object, ReadonlySet<string>>();
+type ParkedSelection = { keys?: ReadonlySet<string> };
+const parkedByProjection = new WeakMap<SessionRowProjection, ParkedSelection>();
+
+function parkedSelection(projection: SessionRowProjection): ParkedSelection {
+  const existing = parkedByProjection.get(projection);
+  if (existing) {
+    return existing;
+  }
+  const selection: ParkedSelection = {};
+  projection.onSelectionChange((change) => {
+    if (!selection.keys) {
+      return;
+    }
+    if (
+      change.kind === "reset" ||
+      selection.keys.has(change.key) !==
+        Boolean(change.row && isParkedSessionYield(change.row.entry))
+    ) {
+      selection.keys = undefined;
+    }
+  });
+  parkedByProjection.set(projection, selection);
+  return selection;
+}
 
 /** Reconcile session lifecycle facts, including turns that never belonged to subagent_runs. */
 export async function sweepUnreachableSessionYields(
@@ -27,7 +49,8 @@ export async function sweepUnreachableSessionYields(
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
   signal.throwIfAborted();
   const revision = projection.sharingRevision;
-  const knownKeys = revision && parkedKeysByRevision.get(revision);
+  const selection = parkedSelection(projection);
+  const knownKeys = revision && selection.keys;
   const candidates = projection.selectEntries(
     { sortBy: null, candidateSessionIdsOrKeys: knownKeys },
     true,
@@ -61,7 +84,7 @@ export async function sweepUnreachableSessionYields(
     await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
   }
   if (revision && discoveredKeys && projection.sharingRevision === revision) {
-    parkedKeysByRevision.set(revision, discoveredKeys);
+    selection.keys = discoveredKeys;
   }
 }
 

@@ -109,7 +109,15 @@ async function callWizard(
   context: WizardTestContext,
   respond = vi.fn(),
 ) {
-  await expectDefined(wizardHandlers[method], method)({ params, respond, context } as never);
+  await expectDefined(
+    wizardHandlers[method],
+    method,
+  )({
+    req: { type: "req", id: "test", method },
+    params,
+    respond,
+    context,
+  } as never);
   return respond;
 }
 
@@ -333,7 +341,11 @@ describe("wizard setup ownership", () => {
     await expectDefined(
       systemAgentHandlers["openclaw.setup.activate"],
       "openclaw.setup.activate test invariant",
-    )({ params: { kind: "claude-cli" }, respond: activateRespond } as never);
+    )({
+      req: { type: "req", id: "test", method: "openclaw.setup.activate" },
+      params: { kind: "claude-cli" },
+      respond: activateRespond,
+    } as never);
     try {
       expectBusy(activateRespond, { retryable: true });
     } finally {
@@ -576,12 +588,14 @@ describe("channel setup operator profile", () => {
             ["operator.admin"],
             profile ? { authenticatedUserProfile: gatewayProfile(profile.id, "Ada") } : {},
           );
+          const params = { flow: "channels" };
           try {
             await expectDefined(
               wizardHandlers["wizard.start"],
               "wizard.start",
             )({
-              params: { flow: "channels" },
+              req: { type: "req", id: "wizard-operator-profile", method: "wizard.start", params },
+              params,
               respond: vi.fn(),
               context,
               client,
@@ -605,6 +619,7 @@ describe("lost terminal results", () => {
       wizardHandlers["wizard.next"],
       "wizard.next",
     )({
+      req: { type: "req", id: "test", method: "wizard.next" },
       params: { sessionId },
       respond,
       context,

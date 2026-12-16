@@ -611,28 +611,33 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
   if (!idempotencyKey || params.content.length === 0) {
     return null;
   }
-  return await withPreparedTranscriptCorrection(params.scope, async (transcript) => {
-    const events = await transcript.readEvents();
-    const target = findAssistantTranscriptMessageByIdempotencyKeyInEvents(events, idempotencyKey);
-    if (!target) {
-      return null;
-    }
-    const rewrittenEvents = events.map((event) =>
-      transcriptEventId(event) === target.messageId
-        ? Object.assign({}, event as Record<string, unknown>, {
-            message: buildAssistantDisplayRewrite({
-              message: target.message,
-              displayContent: params.content,
-              mediaBySource: params.mediaBySource,
-              responseUsageLine: params.responseUsageLine,
-              managedMediaUrls: params.managedMediaUrls,
-            }),
-          })
-        : event,
-    );
-    await transcript.replaceEvents(rewrittenEvents);
-    return { messageId: target.messageId };
-  });
+  return await withPreparedTranscriptCorrection(
+    params.scope,
+    async (transcript) => {
+      const events = await transcript.readEvents();
+      const target = findAssistantTranscriptMessageByIdempotencyKeyInEvents(events, idempotencyKey);
+      if (!target) {
+        return null;
+      }
+      const rewrittenEvents = events.map((event) =>
+        transcriptEventId(event) === target.messageId
+          ? Object.assign({}, event as Record<string, unknown>, {
+              message: buildAssistantDisplayRewrite({
+                message: target.message,
+                displayContent: params.content,
+                mediaBySource: params.mediaBySource,
+                responseUsageLine: params.responseUsageLine,
+                managedMediaUrls: params.managedMediaUrls,
+              }),
+            })
+          : event,
+      );
+      await transcript.replaceEvents(rewrittenEvents);
+      return { messageId: target.messageId };
+    },
+    undefined,
+    idempotencyKey,
+  );
 }
 
 export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(params: {

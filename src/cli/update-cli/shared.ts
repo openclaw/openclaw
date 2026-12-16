@@ -12,9 +12,11 @@ import { resolveBrewOpenClawPath } from "../../infra/brew.js";
 import { hasErrnoCode } from "../../infra/errors.js";
 import { UPDATE_GIT_RETRY_DELAYS_MS, withGitNetworkRetry } from "../../infra/git-network-retry.js";
 import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
-import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import {
+  resolveOpenClawInstallationRootSync,
+  resolveOpenClawPackageRoot,
+} from "../../infra/openclaw-root.js";
 import { readPackageName, readPackageVersion } from "../../infra/package-json.js";
-import { resolvePackageReleaseSlotForRootSync } from "../../infra/package-release-slot-path.js";
 import { normalizePackageTagInput } from "../../infra/package-tag.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
@@ -51,9 +53,10 @@ import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../shared/update-outcome.js";
+import type { Trial } from "../../update/store.js";
 import { pathExists } from "../../utils.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../completion-runtime.js";
-import { throwExpectedCliError } from "../expected-cli-error.js";
+import { CliArgumentError, throwExpectedCliError } from "../expected-cli-error.js";
 import { resolveNodeRunner } from "./node-runner.js";
 
 export { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
@@ -99,6 +102,7 @@ export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"
     executorFence?: UpdateRecoveryFence;
     /** A signal closes forward admission while accepted receipts settle. */
     interrupted?: true;
+    nodeOnlyTrial?: Trial;
   };
   acceptCapabilities?: boolean;
   fullIntegrityCheck?: boolean;
@@ -157,7 +161,7 @@ export function parseUpdateTimeoutMs(
   }
   const milliseconds = positiveSecondsToSafeMilliseconds(timeout.trim());
   if (milliseconds === undefined) {
-    throw new Error(`${option} must be a positive integer (seconds)`);
+    throw new CliArgumentError(`${option} must be a positive integer (seconds)`);
   }
   return milliseconds;
 }
@@ -228,18 +232,10 @@ export async function resolveUpdateRoot(context?: { root: string }): Promise<str
   if (context) {
     return path.resolve(context.root);
   }
-  // Preserve the lexical package path from the invoking shim. pnpm 11 package
-  // modules realpath into a shared store, which is not the install owner.
-  const invocationRoot = process.argv[1]
-    ? await resolveOpenClawPackageRoot({ cwd: path.dirname(path.resolve(process.argv[1])) })
-    : null;
   const root =
-    invocationRoot ??
     (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, cwd: process.cwd() })) ??
     process.cwd();
-  // Node starts a release by its real path. Update the release link, never the
-  // release behind it; other links and plain directories keep the root found above.
-  return resolvePackageReleaseSlotForRootSync(root) ?? root;
+  return resolveOpenClawInstallationRootSync(root, process.argv[1]);
 }
 
 export async function runUpdateStep(
@@ -466,6 +462,7 @@ export async function ensureGitCheckout(params: {
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
 }): Promise<GitCheckoutResult> {
+  await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(params.dir);
   const gitEnv = params.env ?? (await createGlobalInstallEnv());
   const dirExists = await pathExists(params.dir);
   if (!dirExists || !(await isGitCheckout(params.dir))) {
@@ -658,6 +655,7 @@ export async function requestUpdateDowngradeConfirmation(params: {
   currentVersion: string | null;
   targetVersion: string | null;
   tag: string;
+  signal?: AbortSignal;
 }): Promise<"confirmed" | "cancelled" | "confirmation-required"> {
   if (!process.stdin.isTTY || params.json) {
     return "confirmation-required";
@@ -667,7 +665,11 @@ export async function requestUpdateDowngradeConfirmation(params: {
     await import("../../../packages/terminal-core/src/prompt-style.js");
   const targetLabel = params.targetVersion ?? `${params.tag} (unknown)`;
   const message = `Downgrading from ${params.currentVersion} to ${targetLabel} can break configuration. Continue?`;
-  const ok = await confirm({ message: stylePromptMessage(message), initialValue: false });
+  const ok = await confirm({
+    message: stylePromptMessage(message),
+    initialValue: false,
+    signal: params.signal,
+  });
   return isCancel(ok) || !ok ? "cancelled" : "confirmed";
 }
 

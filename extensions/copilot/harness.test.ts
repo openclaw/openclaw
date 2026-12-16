@@ -268,8 +268,6 @@ describe("Copilot harness", () => {
     "uses the Fusion %s tier for isolated completions",
     async (fusionTier) => {
       const f = isolated({ content: "Four.", messageId: "fusion-answer" });
-      // The host already supplied auth and the model; cold bundled plugin discovery is not
-      // part of the config-to-SDK tier contract and can exhaust the completion deadline.
       const result = await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () =>
         f.complete({
           modelId: "fusion",

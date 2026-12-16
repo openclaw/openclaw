@@ -64,6 +64,8 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
 }) {
+  const job = params.options.scheduledAutomation?.job;
+  const runStartedAt = job?.state.runningAtMs ?? Date.now();
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
@@ -77,12 +79,14 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
-      if (params.options.deliver === false || params.target()?.deliver === false) {
-        return undefined;
-      }
-      const route = params.route();
-      // Internal/WebChat transcript results are not evidence of a transport send.
-      return route?.channel && route.channel !== INTERNAL_MESSAGE_CHANNEL ? route : undefined;
+      const target = params.target();
+      const route = params.route() ?? target?.deliveryContext;
+      return params.options.deliver === false ||
+        target?.deliver === false ||
+        !route?.channel ||
+        route.channel === INTERNAL_MESSAGE_CHANNEL
+        ? undefined
+        : route;
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -99,6 +103,19 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      if (job?.payload.kind === "agentTurn") {
+        const { resolveStaleCronDeliveryError } =
+          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+        const stale = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt,
+          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
+        });
+        if (stale) {
+          state.deliveryError = stale;
+          return;
+        }
+      }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();
         params.options.scheduledAutomation?.assertDeliveryCurrent?.();

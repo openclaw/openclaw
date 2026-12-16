@@ -48,6 +48,30 @@ const ceiling: ParticipationCeiling = {
   profileId: "participant",
   sessionKey: "agent:main:clamp",
 };
+it("keeps personal automation edits inside both invitation tool ceilings", () => {
+  const tool = createStubTool("automations");
+  const personal = { ...ceiling, tools: ["read"], personalAutomationEdits: true as const };
+  const allowed = { ...ceiling, tools: ["automations"] };
+  const denied = { ...ceiling, tools: [] };
+  expect(filterParticipationTools([tool], personal)).toEqual([tool]);
+  for (const [left, right] of [
+    [personal, allowed],
+    [allowed, personal],
+  ] as const) {
+    const effective = intersectParticipationCeilings(left, right);
+    expect(effective?.personalAutomationEdits).toBe(true);
+    expect(filterParticipationTools([tool], effective)).toEqual([tool]);
+  }
+  for (const [left, right] of [
+    [personal, denied],
+    [denied, personal],
+  ] as const) {
+    const effective = intersectParticipationCeilings(left, right);
+    expect(effective?.personalAutomationEdits).toBeUndefined();
+    expect(filterParticipationTools([tool], effective)).toEqual([]);
+  }
+});
+
 const modes: Array<SessionPermissionMode | undefined> = [
   undefined,
   "read-only",

@@ -8,6 +8,7 @@ import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-p
 import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
+import * as contextFiles from "./system-prompt-context-files.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
@@ -44,6 +45,30 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("rerenders evicted large prefixes while keeping the newest warm", () => {
+    const params = (label: string) => ({
+      contextFiles: [{ path: "AGENTS.md", content: `${label}${"x".repeat(1_200_000)}` }],
+    });
+    const oldest = params("oldest");
+    const newest = params("newest");
+    const oldestPrompt = renderPrompt(oldest);
+    const newestPrompt = renderPrompt(newest);
+
+    const renderContext = vi.spyOn(contextFiles, "buildProjectContextSection");
+    try {
+      const cached = renderPrompt(newest);
+      const hotRenders = renderContext.mock.calls.length;
+      const reread = renderPrompt(oldest);
+      const oldRenders = renderContext.mock.calls.length - hotRenders;
+
+      expect(cached).toBe(newestPrompt);
+      expect(hotRenders).toBe(0);
+      expect(reread).toBe(oldestPrompt);
+      expect(oldRenders).toBe(1);
+    } finally {
+      renderContext.mockRestore();
+    }
+  });
   it.each<Partial<PromptParams>>([
     {},
     { promptMode: "minimal", promptSurface: "subagent" },
@@ -141,6 +166,12 @@ describe("buildAgentSystemPrompt", () => {
       ],
     ],
     ["adds reasoning tag hint when enabled", { reasoningTagHint: true }, ["## Reasoning Format"]],
+    [
+      "lists supported Canvas actions",
+      { toolNames: ["canvas"] },
+      ["- canvas: Present/hide/navigate Canvas"],
+      ["eval/snapshot"],
+    ],
     [
       "includes docs guidance when docsPath is provided",
       {
@@ -436,6 +467,28 @@ describe("buildAgentSystemPrompt", () => {
     expect(withScreen.indexOf("## UI Presentation")).toBeGreaterThan(
       withScreen.indexOf(SYSTEM_PROMPT_CACHE_BOUNDARY),
     );
+  });
+
+  it.each([
+    { callable: ["portal", "dashboard"] },
+    { callable: ["portal", "dashboard", "screen", "show_widget"] },
+    { callable: [] },
+  ])("uses callable presentation facts regardless of direct listing: $callable", ({ callable }) => {
+    const prompts = [
+      ["screen", "show_widget", "dashboard", "portal"],
+      ["tool_search", "tool_describe", "dispatch_action"],
+    ].map((toolNames) => renderPrompt({ toolNames, capabilityToolNames: callable }));
+    const presentation = (prompt: string) =>
+      prompt.split("## UI Presentation\n")[1]?.split("\n## ")[0] ?? "";
+    expect(new Set(prompts.map(presentation)).size).toBe(1);
+    for (const prompt of prompts) {
+      expect(presentation(prompt).includes("Control UI panels:")).toBe(callable.includes("screen"));
+      expect(presentation(prompt).includes("Use `show_widget`")).toBe(
+        callable.includes("show_widget"),
+      );
+      expect(prompt.includes("web/app turn may drive UI")).toBe(callable.includes("screen"));
+    }
+    expect(prompts[0]).toContain("- screen: Drive operator web UI");
   });
 
   it("includes bootstrap instructions in system prompt when bootstrap is pending", () => {

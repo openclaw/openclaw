@@ -1,4 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -76,16 +78,22 @@ function createMentionHandler(
   },
 ) {
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      cfg: {
-        messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns } },
-        channels: {
-          signal: { groups, groupPolicy: deps.groupPolicy, groupAllowFrom: deps.groupAllowFrom },
+    createBaseSignalEventHandlerDeps(
+      {
+        cfg: {
+          messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns } },
+          channels: {
+            signal: { groups, groupPolicy: deps.groupPolicy, groupAllowFrom: deps.groupAllowFrom },
+          },
         },
+        groupHistories,
+        ...deps,
       },
-      groupHistories,
-      ...deps,
-    }),
+      // Mention and media gating read the real context builder's fields.
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 const storedReply = (replyToId: string) =>

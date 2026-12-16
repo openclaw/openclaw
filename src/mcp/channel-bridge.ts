@@ -281,6 +281,7 @@ export class OpenClawChannelBridge {
     id: string;
     decision: ApprovalDecision;
   }): Promise<Record<string, unknown>> {
+    await this.waitUntilReady();
     return await this.requestGateway(
       params.kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
       {

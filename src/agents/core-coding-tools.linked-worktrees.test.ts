@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureSkillReadRoot } from "../skills/runtime/resource-root.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import { createHostWorkspaceEditTool, createHostWorkspaceWriteTool } from "./agent-tools.read.js";
 import { resolvePatchFileOps } from "./apply-patch-file-ops.js";
@@ -49,18 +50,21 @@ it("contains participant file tools to the invited worktree and read-only sessio
     attachmentReadRoot,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
-    skillReadResources: [
-      {
-        ...createCanonicalFixtureSkill({
-          name: "outside",
-          description: "Outside the invited session",
-          filePath: path.join(foreignAttachments, "seed.txt"),
-          baseDir: foreignAttachments,
-          source: "test",
-        }),
-        readContent: "prepared outside content",
-      },
-    ],
+    skillReadResources: {
+      hostRoots: [captureSkillReadRoot(foreignAttachments)],
+      skills: [
+        {
+          ...createCanonicalFixtureSkill({
+            name: "outside",
+            description: "Outside the invited session",
+            filePath: path.join(foreignAttachments, "seed.txt"),
+            baseDir: foreignAttachments,
+            source: "test",
+          }),
+          readContent: "prepared outside content",
+        },
+      ],
+    },
     execDefaults: {},
     processDefaults: {},
   });

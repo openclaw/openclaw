@@ -44,6 +44,7 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { createAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { setSubagentAnnounceDeliveryDepsForTest } from "../announce/subagent-announce-overrides.test-support.js";
 import * as announce from "../announce/subagent-announce.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -306,6 +307,7 @@ describe("registered completion source custody", () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg = useConfig({ session: { store: state.path("sessions.json") } });
       const requesterSessionKey = "agent:main:discord:dm:registered-completion";
+      const runtimePolicySessionKey = "agent:main:discord:default:direct:registered-completion";
       const childSessionKey = "agent:main:subagent:registered-final-delivery";
       const runId = "registered-final-delivery";
       const content = "Acknowledged child result";
@@ -356,13 +358,17 @@ describe("registered completion source custody", () => {
         },
       } satisfies ChannelPlugin;
       const previousRegistry = getActivePluginRegistry();
+      const admittedPolicyKeys: Array<string | undefined> = [];
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "discord", source: "test", plugin: channel }]),
       );
       setSubagentAnnounceDeliveryDepsForTest({
-        dispatchGatewayMethodInProcess: vi.fn().mockResolvedValue({
-          status: "ok",
-          result: { payloads: [{ text: content }], meta: { durationMs: 1 } },
+        dispatchGatewayMethodInProcess: vi.fn(async (_method, _params, options) => {
+          admittedPolicyKeys.push(options?.agentToolCaller?.runtimePolicySessionKey);
+          return {
+            status: "ok",
+            result: { payloads: [{ text: content }], meta: { durationMs: 1 } },
+          };
         }),
       });
       vi.mocked(callGateway).mockReturnValue(terminal.promise);
@@ -370,15 +376,24 @@ describe("registered completion source custody", () => {
       const failures: unknown[] = [];
       try {
         await inGateway({ client, context, resolveGatewayContext: () => context }, () =>
-          registerSubagentRun(
-            registration(runId, {
-              childSessionKey,
-              sessionEntry: { sessionId: "completion-child" },
-              requesterSessionKey,
-              requesterAgentId: "main",
-              requesterOrigin: { channel: "discord", to: "dm:registered-completion" },
+          withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: requesterSessionKey,
+              runtimePolicySessionKey,
               gatewayContextResolver: () => context,
-            }),
+            },
+            () =>
+              registerSubagentRun(
+                registration(runId, {
+                  childSessionKey,
+                  sessionEntry: { sessionId: "completion-child" },
+                  requesterSessionKey,
+                  requesterAgentId: "main",
+                  requesterOrigin: { channel: "discord", to: "dm:registered-completion" },
+                  gatewayContextResolver: () => context,
+                }),
+              ),
           ),
         );
         const entry = expectDefined(subagentRuns.get(runId), "acknowledged registration");
@@ -426,6 +441,7 @@ describe("registered completion source custody", () => {
           "retained result",
         );
         expect(received).toEqual([content]);
+        expect(admittedPolicyKeys).toEqual([runtimePolicySessionKey]);
         expect(sendText).toHaveBeenCalledOnce();
         expect(stored.delivery?.status).toBe("delivered");
         expect(

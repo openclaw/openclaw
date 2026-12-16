@@ -1712,6 +1712,7 @@ process.exit(result.status??1);
         "Unsigned correction",
       );
       f.review.pr.headSha = f.prepGit("rev-parse", "HEAD");
+      f.review.simplification.head = f.review.pr.headSha;
       f.review.correction.proofPublication.headSha = f.review.pr.headSha;
       f.writeReview();
     }
@@ -1878,6 +1879,7 @@ process.exit(result.status??1);
       const head = f.prepGit("rev-parse", "HEAD");
       f.prepGit("verify-commit", head);
       f.review.pr.headSha = head;
+      f.review.simplification.head = head;
       f.review.correction.proofPublication.headSha = head;
       f.writeReview();
       f.git(f.repo, "update-ref", "refs/heads/topic", head);

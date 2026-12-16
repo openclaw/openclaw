@@ -9,6 +9,7 @@ import {
   shellNavDrawerTriggerFromEvent,
   type CommandPaletteTargetDetail,
 } from "../components/command-palette-contract.ts";
+import type { ExecApprovalFocusOrigin } from "../components/exec-approval-solid.tsx";
 import { tabbableElements } from "../components/focus-navigation.ts";
 import { registryFor } from "../components/overlay-registry.ts";
 import {
@@ -84,6 +85,8 @@ import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
 
+type PendingLazyShellAction = LazyShellEvent & { approvalFocusOrigin?: ExecApprovalFocusOrigin };
+
 export interface ShellChromeHost
   extends ShellNewSessionHost, ShellPanelHost, ShellNavigationElements, ShellNavigationSurfaces {
   readonly shellNavigation: ShellNavigationCapability;
@@ -108,7 +111,7 @@ export interface ShellChromeHost
 export class ShellChromeOwner {
   readonly panels: ShellPanelOwner;
   private readonly palette: ShellCommandPaletteOwner;
-  private pendingLazyAction = readLazyShellAction();
+  private pendingLazyAction: PendingLazyShellAction | null = readLazyShellAction();
   private readonly requestedComponents = new Set<ShellComponent>();
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
@@ -632,16 +635,25 @@ export class ShellChromeOwner {
   };
 
   private readonly handleApprovalsOpen = (event: Event): void => {
-    const host = this.host;
-    const descriptor = lazyShellEvent(SHELL_APPROVALS_OPEN_EVENT, event);
-    const overlay = host.elements.approvalOverlay;
+    const opener: unknown = event instanceof CustomEvent ? event.detail : null;
+    this.openApprovals({
+      eventType: SHELL_APPROVALS_OPEN_EVENT,
+      approvalFocusOrigin:
+        opener instanceof HTMLElement
+          ? { opener, pane: opener.closest("openclaw-chat-pane") }
+          : undefined,
+    });
+  };
+
+  private openApprovals(action: PendingLazyShellAction): void {
+    const overlay = this.host.elements.approvalOverlay;
     if (overlay?.isConnected) {
-      overlay.show();
-      this.clearPendingLazyAction(descriptor);
+      overlay.show(action.approvalFocusOrigin);
+      this.clearPendingLazyAction(action);
       return;
     }
-    this.requestShellComponent("approvals", descriptor);
-  };
+    this.requestShellComponent("approvals", action);
+  }
 
   readonly restorePendingLazyAction = (): void => {
     const event = this.pendingLazyAction;
@@ -667,6 +679,10 @@ export class ShellChromeOwner {
       return;
     }
     const { eventType, detail } = event;
+    if (eventType === SHELL_APPROVALS_OPEN_EVENT) {
+      this.openApprovals(event);
+      return;
+    }
     window.dispatchEvent(new CustomEvent(eventType, { cancelable: true, detail }));
     // The palette clears its own intent when composition hands off the live input.
     if (component !== "palette") {
@@ -700,7 +716,7 @@ export class ShellChromeOwner {
     }
   };
 
-  requestShellComponent(component: ShellComponent, event?: LazyShellEvent): void {
+  requestShellComponent(component: ShellComponent, event?: PendingLazyShellAction): void {
     const added = !this.requestedComponents.has(component);
     this.requestedComponents.add(component);
     if (event) {
@@ -728,7 +744,11 @@ export class ShellChromeOwner {
   }
 
   private clearPendingLazyAction(event: LazyShellEvent): void {
-    if (JSON.stringify(this.pendingLazyAction) !== JSON.stringify(event)) {
+    const pending = this.pendingLazyAction;
+    if (
+      pending?.eventType !== event.eventType ||
+      JSON.stringify(pending.detail) !== JSON.stringify(event.detail)
+    ) {
       return;
     }
     clearLazyShellAction();

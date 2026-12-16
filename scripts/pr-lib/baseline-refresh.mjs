@@ -608,7 +608,7 @@ printf '%s' "$PREP_PUBLICATION_LEASE_SHA"`,
   );
 }
 
-function validateProofSource(record, scope) {
+function validateProofSource(record, scope, { requireSimplification = true } = {}) {
   const proof = record.proofSource;
   exactKeys(proof, [
     "sourceTree",
@@ -658,6 +658,7 @@ function validateProofSource(record, scope) {
     jsonOid: record.incomingReviewOid,
     incomingCopyOid: record.incomingReviewOid,
     forProof: true,
+    requireSimplification,
     source: proof.workflowSource,
     workflowBinding: proof.workflowBinding,
     reviewOid: proof.sourceReviewOid,
@@ -1004,7 +1005,7 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
   ]);
   let proofContext;
   if (record.version === 2) {
-    proofContext = validateProofSource(record, scope);
+    proofContext = validateProofSource(record, scope, { requireSimplification: false });
   } else if (record.incomingSource) {
     incomingSourceAuthority(
       record.pr,
@@ -1017,6 +1018,7 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
     const review = JSON.parse(retained(".local/correction-review.json"));
     const violations = validateReviewArtifacts({
       review,
+      requireSimplification: false,
       prMeta: {
         ...meta,
         headRefOid: record.sourceHead,

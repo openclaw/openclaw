@@ -6,7 +6,12 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, vi } from "vitest";
 import type { monitorZaloProvider } from "../monitor.js";
 import type { ResolvedZaloAccount } from "../types.js";
-import { getUpdatesMock, loadCachedLifecycleMonitorModule } from "./monitor-mocks-test-support.js";
+import {
+  getUpdatesMock,
+  loadCachedLifecycleMonitorModule,
+  prepareLifecycleIngress,
+  waitForLifecycleIngress,
+} from "./monitor-mocks-test-support.js";
 
 type Channel = PluginRuntime["channel"];
 
@@ -195,7 +200,7 @@ export function queueLifecycleUpdate(
     processed.resolve();
     return new Promise(() => {});
   });
-  return processed.promise;
+  return processed.promise.then(waitForLifecycleIngress);
 }
 
 export async function startPollingLifecycleMonitor(
@@ -205,6 +210,7 @@ export async function startPollingLifecycleMonitor(
     token: "zalo-token",
   },
 ) {
+  await prepareLifecycleIngress();
   const { monitorZaloProvider } = await loadCachedLifecycleMonitorModule(cacheKey);
   const abort = new AbortController();
   const runtime = createRuntimeEnv();

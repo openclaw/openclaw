@@ -66,7 +66,7 @@ function modelRecipe(params: {
 // Ordered by recommendation tier, not a benchmark score. These text-only recipes use
 // native tool templates and 64K context; no unverified vision projector is enabled.
 // Budgets include weights, KV cache, compute buffers, and the concurrent embedding model.
-const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
+export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
   modelRecipe({
     id: "qwen3.8-27b-ud-q4_k_m",
     name: "Qwen3.8 27B (UD-Q4_K_M)",
@@ -260,6 +260,16 @@ export function resolveLlamaCppDiskBudget(
   return { kind: "available", modelDiskBudget, runtimeDiskBytes };
 }
 
+// Keep measured values readable without rounding a refusal up to a whole-GiB threshold.
+function formatMeasuredMemory(bytes: number): string {
+  const gib = bytes / GIB;
+  const rounded = Number(gib.toFixed(2));
+  if (rounded === 0 && bytes > 0) {
+    return "less than 0.01 GiB";
+  }
+  return `${Number.isInteger(rounded) && rounded > gib ? "just under " : ""}${rounded} GiB`;
+}
+
 export function recommendLlamaCppModel(
   hardware: LlamaCppHardware,
   backend: "cpu" | "metal" | "cuda",
@@ -294,11 +304,44 @@ export function recommendLlamaCppModel(
       reason: `${recipe.model.name} fits the ${formatLlamaCppMemory(memoryBudgetBytes)} ${placement} budget with a 64K context. Runtime verification checks the actual model before activation.`,
     };
   }
-  return {
-    kind: "unavailable",
-    reason:
-      candidates.length > 0
-        ? "There is not enough free disk space for a recommended model, embeddings, and the runtime. Free space in the model cache and retry setup."
-        : `No recommended model fits the current ${formatLlamaCppMemory(Math.max(0, memoryBudgetBytes))} memory budget. Close other applications and retry, or configure an existing GGUF or external server. For local memory search without a chat model, an embedding-only local server (about 0.3 GB for the default embedding model) can fit instead. Set memory.search.provider to "local" with openclaw config set memory.search.provider local, then re-run openclaw models auth login --provider llama-cpp --method local using the same profile for both commands.`,
-  };
+  if (candidates.length > 0) {
+    return {
+      kind: "unavailable",
+      reason:
+        "There is not enough free disk space for a recommended model, embeddings, and the runtime. Free space in the model cache and retry setup.",
+    };
+  }
+  const smallestRecipe = LLAMA_CPP_MODEL_RECIPES.filter(
+    (recipe) => hardware.totalMemoryBytes >= recipe.minimumSystemMemoryBytes,
+  ).toSorted((a, b) => a.memoryBytes - b.memoryBytes)[0];
+  const minimumSystemMemoryBytes = Math.min(
+    ...LLAMA_CPP_MODEL_RECIPES.map((recipe) => recipe.minimumSystemMemoryBytes),
+  );
+  const explanation = [
+    `No recommended model fits the current ${formatMeasuredMemory(memoryBudgetBytes)} memory budget.`,
+    `Usable host memory: ${formatMeasuredMemory(hardware.totalMemoryBytes)} total, ${formatMeasuredMemory(hardware.availableMemoryBytes)} available now.`,
+  ];
+  if (smallestRecipe) {
+    explanation.push(
+      `The smallest recipe eligible for this host, ${smallestRecipe.model.name}, needs a ${formatLlamaCppMemory(smallestRecipe.memoryBytes)} memory budget.`,
+    );
+    if (hardware.availableMemoryBytes < smallestRecipe.memoryBytes) {
+      explanation.push(
+        `It needs about ${formatLlamaCppMemory(smallestRecipe.memoryBytes)} available (${formatMeasuredMemory(smallestRecipe.memoryBytes - hardware.availableMemoryBytes)} more). Close other applications and retry.`,
+      );
+    }
+    if (backend === "cuda") {
+      explanation.push(
+        "CUDA also requires this budget on a single GPU after GPU headroom; freeing host memory alone may not be enough.",
+      );
+    }
+  } else {
+    explanation.push(
+      `This host is below every recommended recipe's minimum system memory (at least ${formatLlamaCppMemory(minimumSystemMemoryBytes)} total required). The operating system reports usable memory, which can be less than the installed RAM. Freeing memory cannot make a recommended model fit.`,
+    );
+  }
+  explanation.push(
+    'Configure an existing GGUF or external server. For local memory search without a chat model, an embedding-only local server (about 0.3 GB for the default embedding model) can fit instead. Set memory.search.provider to "local" with openclaw config set memory.search.provider local, then re-run openclaw models auth login --provider llama-cpp --method local using the same profile for both commands.',
+  );
+  return { kind: "unavailable", reason: explanation.join(" ") };
 }

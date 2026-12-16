@@ -190,7 +190,9 @@ it.each(ownerChanges)(
         expect(sent(/^wizard\./u)).toHaveLength(0);
         expect(pendingReceipt()).toBe(replacementReceipt);
         if (authorityLost) {
-          expect(page.textContent).toContain("You need admin access to set up models.");
+          expect(page.textContent).toContain(
+            "You need admin access to set up models. Ask an admin to set one up.",
+          );
           expect(sent(/^openclaw\.setup\./u)).toHaveLength(0);
         }
       }

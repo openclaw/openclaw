@@ -84,10 +84,9 @@ extension OpenClawChatViewModel {
         let activeSessionKey = self.sessionKey == "main" && mainSessionKey != "main"
             ? mainSessionKey
             : self.sessionKey
-        let currentSession = self.sessions.first(where: { $0.key == activeSessionKey }) ??
-            self.sessions.first(where: {
-                self.matchesCurrentSessionKey(incoming: $0.key, current: self.sessionKey)
-            })
+        let roster = self.indexedSessionRoster()
+        let index = roster.index.exact[activeSessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
+        let currentSession = index.map { roster.rows[$0] }
         self.contextUsageFraction = Self.chatContextUsageFraction(for: currentSession)
     }
 
@@ -95,10 +94,9 @@ extension OpenClawChatViewModel {
     /// Keep visible model metadata on the same exact-then-alias read path.
     public func currentSessionEntry() -> OpenClawChatSessionEntry? {
         if let draft = self.newChatDraft, draft.key == self.sessionKey { return draft.entry }
-        return self.sessions.first(where: { $0.key == self.sessionKey }) ??
-            self.sessions.first(where: {
-                self.matchesCurrentSessionKey(incoming: $0.key, current: self.sessionKey)
-            })
+        let roster = self.indexedSessionRoster()
+        let index = roster.index.exact[self.sessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
+        return index.map { roster.rows[$0] }
     }
 
     /// The open chat's row, including one the capped roster leaves out, such as an older chat.
@@ -252,10 +250,14 @@ extension OpenClawChatViewModel {
     }
 
     func currentModelPatchTarget() -> ModelPatchTarget {
+        self.currentModelPatchTarget(entry: self.currentSessionEntry())
+    }
+
+    func currentModelPatchTarget(entry: OpenClawChatSessionEntry?) -> ModelPatchTarget {
         let session = self.currentSessionSnapshot()
         return self.modelPatchTarget(
             sessionKey: session.key,
-            canonicalSessionKey: self.currentSessionEntry()?.key,
+            canonicalSessionKey: entry?.key,
             agentID: session.deliveryAgentID,
             sessionRoutingContract: session.sessionRoutingContract)
     }
@@ -364,11 +366,10 @@ extension OpenClawChatViewModel {
     }
 
     func sessionIndexForModelState(sessionKey: String, exactMatchOnly: Bool = false) -> Int? {
-        let exact = self.sessions.firstIndex(where: { $0.key == sessionKey })
+        let roster = self.indexedSessionRoster()
+        let exact = roster.index.exact[sessionKey]
         guard exact == nil, !exactMatchOnly else { return exact }
-        return self.sessions.firstIndex(where: {
-            self.matchesCurrentSessionKey(incoming: $0.key, current: sessionKey)
-        })
+        return self.aliasIndex(for: sessionKey, in: roster.index)
     }
 
     func updateCurrentSessionModel(
@@ -448,9 +449,10 @@ extension OpenClawChatViewModel {
     }
 
     func matchesCurrentSessionKey(incoming: String, current: String) -> Bool {
-        self.matchesCurrentSessionKey(
+        let roster = self.indexedSessionRoster()
+        return self.matchesCurrentSessionKey(
             incoming: incoming,
-            agentId: self.sessions.first(where: { $0.key == incoming })?.agentId,
+            agentId: roster.index.exact[incoming].flatMap { roster.rows[$0].agentId },
             current: current)
     }
 
@@ -474,10 +476,8 @@ extension OpenClawChatViewModel {
         -> Bool
     {
         let routing = OpenClawChatSessionRoutingContract.parse(sessionRoutingContract)
-        let incomingNormalized = OpenClawChatSessionKey.comparisonKey(ChatSessionNavigation.comparisonKey(
-            incoming, agentID: agentId, scope: routing?.scope, mainKey: routing?.mainKey))
-        let currentNormalized = OpenClawChatSessionKey.comparisonKey(ChatSessionNavigation.comparisonKey(
-            current, agentID: activeAgentId, scope: routing?.scope, mainKey: routing?.mainKey))
+        let incomingNormalized = ChatSessionNavigation.normalizedKey(incoming, agentID: agentId, routing: routing)
+        let currentNormalized = ChatSessionNavigation.normalizedKey(current, agentID: activeAgentId, routing: routing)
         if incomingNormalized == currentNormalized {
             if OpenClawChatSessionKey.agentID(from: currentNormalized) == nil {
                 // `global` is always agent-ambiguous. Ordinary exact keys can
@@ -532,32 +532,19 @@ extension OpenClawChatViewModel {
         allowIncomingOwnerWhenCurrentUnknown: Bool = false) -> Bool
     {
         let currentAgentID = OpenClawChatSessionKey.agentID(from: currentKey) ?? self.normalizedAgentId(activeAgentId)
-        let payloadAgentID = self.normalizedAgentId(agentId)
-        let keyAgentID = OpenClawChatSessionKey.agentID(from: incomingKey)
-        if let payloadAgentID, let keyAgentID, payloadAgentID != keyAgentID {
+        guard let incomingOwner = ChatSessionNavigation.aliasOwner(key: incomingKey, agentID: agentId) else {
             return false
         }
-        let incomingAgentID = payloadAgentID ?? keyAgentID
         guard let currentAgentID else {
-            return allowIncomingOwnerWhenCurrentUnknown && incomingAgentID != nil
+            return allowIncomingOwnerWhenCurrentUnknown && incomingOwner != .unowned
         }
-        guard let incomingAgentID else { return true }
-        return incomingAgentID == currentAgentID
+        return incomingOwner == .unowned || incomingOwner == .agent(currentAgentID)
     }
 
     private static func matchesSelectedAgentWrapper(incoming: String, current: String) -> Bool {
         guard incoming != "global", current != "global" else { return false }
-        let incomingParts = incoming.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        if incomingParts.count == 3,
-           incomingParts[0] == "agent",
-           String(incomingParts[2]) == current
-        {
-            return true
-        }
-        let currentParts = current.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        return currentParts.count == 3 &&
-            currentParts[0] == "agent" &&
-            String(currentParts[2]) == incoming
+        return ChatSessionNavigation.unwrappedAlias(incoming) == current ||
+            ChatSessionNavigation.unwrappedAlias(current) == incoming
     }
 
     private static func matchesMainAlias(incoming: String, current: String, mainSessionKey: String) -> Bool {

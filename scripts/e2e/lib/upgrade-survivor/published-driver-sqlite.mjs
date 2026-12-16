@@ -25,6 +25,15 @@ const bootstrapHeader = {
   cwd: "/home/appuser",
 };
 const reclamationHeader = JSON.stringify({ ...bootstrapHeader, id: sessionId });
+const historicalSessionId = "11111111-1111-4111-8111-111111111111";
+const historicalEvents = [
+  JSON.stringify({ ...bootstrapHeader, id: historicalSessionId }),
+  JSON.stringify({
+    type: "message",
+    id: "retained-before-cron-stub",
+    message: { role: "user", content: "Older conversation survives the published update." },
+  }),
+];
 
 // Gateway reconcile may reallocate derived FTS row IDs. Compare searchable
 // content across maintenance and verify FTS/row-map identity at each observation.
@@ -59,12 +68,27 @@ export function seedPublishedDriverSessionSources(state) {
         [`agent:${agentId}:bootstrap`]: {
           sessionId: bootstrapSessionId,
           sessionFile,
+          previousSessionId: historicalSessionId,
           updatedAt: Date.now(),
         },
+        [`agent:${agentId}:reclamation`]: {
+          sessionId,
+          sessionFile: path.join(directory, `${sessionId}.jsonl`),
+          updatedAt: Date.now(),
+        },
+        [`agent:${agentId}:cron:legacy-stub`]: { label: "Retained job", updatedAt: 1 },
       })}\n`,
       { flag: "wx" },
     );
     fs.writeFileSync(sessionFile, `${JSON.stringify(bootstrapHeader)}\n`, { flag: "wx" });
+    fs.writeFileSync(path.join(directory, `${sessionId}.jsonl`), `${reclamationHeader}\n`, {
+      flag: "wx",
+    });
+    fs.writeFileSync(
+      path.join(directory, `${historicalSessionId}.jsonl`),
+      `${historicalEvents.join("\n")}\n`,
+      { flag: "wx" },
+    );
   }
 }
 
@@ -136,19 +160,9 @@ export function seedPublishedDriverLegacySqlite(state) {
           );
       }
       if (target.agentId) {
-        const key = `agent:${target.agentId}:reclamation`;
         database
-          .prepare(`INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at)
-          VALUES(?,?,?,?)`)
-          .run(key, sessionId, JSON.stringify({ sessionId, updatedAt: seededAt }), seededAt);
-        database
-          .prepare(`INSERT INTO session_windows(session_id,session_key,created_at,updated_at)
-          VALUES(?,?,?,?)`)
-          .run(sessionId, key, seededAt, seededAt);
-        database
-          .prepare(`INSERT INTO transcript_events(rowid,session_id,seq,event_json,created_at)
-          VALUES(40,?,0,?,?)`)
-          .run(sessionId, reclamationHeader, seededAt);
+          .prepare("UPDATE transcript_events SET rowid=40 WHERE session_id=? AND seq=0")
+          .run(sessionId);
         database
           .prepare(`INSERT INTO transcript_events(rowid,session_id,seq,event_json,created_at)
           VALUES(41,?,7,?,?)`)
@@ -200,12 +214,18 @@ export function inspectPublishedDriverSqlite(state, expectedMode) {
       let schema;
       let sessions;
       let importedSession;
+      let historicalTranscript;
+      let historicalOwner;
       const nodeLaunches =
         target.role === "global"
           ? database.prepare("SELECT * FROM node_worker_launches ORDER BY launch_id").all()
           : undefined;
       if (target.agentId) {
         importedSession = inspectImportedSession(database, target.agentId);
+        historicalTranscript = readTranscript(database, historicalSessionId);
+        historicalOwner = database
+          .prepare("SELECT session_key FROM session_windows WHERE session_id=?")
+          .get(historicalSessionId)?.session_key;
         schema = {
           transcriptColumns: database
             .prepare("PRAGMA table_info(transcript_events)")
@@ -290,6 +310,8 @@ export function inspectPublishedDriverSqlite(state, expectedMode) {
         rowMap,
         sessions,
         importedSession,
+        historicalTranscript,
+        historicalOwner,
         nodeLaunches,
         discarded,
         deletedIdsAbsent: [42],
@@ -331,5 +353,12 @@ export function assertPublishedDriverReclaimed(before, after) {
     assert.deepEqual(database.transcript, baseline.transcript);
     assert.deepEqual(searchContent(database.matches), searchContent(baseline.matches));
     assert.equal(database.logicalSha256, baseline.logicalSha256);
+    if (database.agentId) {
+      assert.equal(database.historicalOwner, `agent:${database.agentId}:bootstrap`);
+      assert.deepEqual(
+        database.historicalTranscript,
+        historicalEvents.map((historicalEvent, seq) => ({ seq, event: historicalEvent })),
+      );
+    }
   }
 }

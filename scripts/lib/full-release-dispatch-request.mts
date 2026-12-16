@@ -120,7 +120,7 @@ export function formatDispatchSelection(
   if (request.targetSha === request.workflowSha || request.trustedWorkflowRef === "candidate") {
     return selection;
   }
-  return `${selection}\nWARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts. Release verification may fail even when workloads succeed. Use the admitted candidate route for publication qualification, with Q=C by default or an explicit reviewed Q.`;
+  return `${selection}\nWARNING: Cross-revision runs cannot produce candidate-sealed child receipts. Release verification may fail even when workloads succeed. Use the admitted candidate route for publication qualification, with Q=C by default or an explicit reviewed Q.`;
 }
 
 function validateDispatchRecord(value: unknown): asserts value is DispatchRecord {

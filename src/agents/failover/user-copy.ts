@@ -7,6 +7,7 @@ import {
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isCloudflareOrHtmlErrorPage,
   isGenericProviderInternalError,
@@ -15,6 +16,7 @@ import {
   parseApiErrorPayload,
 } from "../../shared/assistant-error-format.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   renderAssistantRequestFailureCopy,
@@ -53,6 +55,8 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
   "Another sign-in is still in progress. Wait a moment, then try again.";
+export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
+  "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
@@ -67,7 +71,9 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
             RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
             ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+            : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
+              ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
+              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =
@@ -183,7 +189,9 @@ export function renderRateLimitResetCopy(params: RateLimitResetContext): string 
       return `${new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit)} (${new Date(at).toISOString()})`;
     }
   };
-  const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
+  const provider = params.provider?.trim() && resolveProviderDisplayName(params.provider.trim());
+  const model = params.model?.trim();
+  const route = provider && model ? `${provider} (${model})` : provider || model || "This model";
   // The enforced reset stays the latest; account facts only add which account resets first.
   if (accounts && accounts.earliest.at > nowMs) {
     return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
@@ -320,8 +328,9 @@ export function renderSanitizedUserFacingText(
       return copy;
     }
   }
-  if (/incorrect role information|roles must alternate/i.test(trimmed)) {
-    return "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.";
+  const roleOrderingError = formatRoleOrderingError(trimmed);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
   const reason = classifyFailoverReasonCore(trimmed);
   const status = extractLeadingHttpStatus(trimmed);
@@ -740,13 +749,12 @@ const AUTH_PROFILE_RECOVERY_REASONS = new Set<FailoverReason>([
 ]);
 
 export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyParams): string {
+  const provider = resolveProviderDisplayName(params.provider);
   const description = params.allInCooldown
-    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](params.provider)
-    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(params.provider);
+    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](provider)
+    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(provider);
   const hint = AUTH_PROFILE_RECOVERY_REASONS.has(params.reason) ? params.recoveryHint : null;
-  return [description ?? authProfileUnavailableCopy(params.provider), hint]
-    .filter(Boolean)
-    .join(" ");
+  return [description ?? authProfileUnavailableCopy(provider), hint].filter(Boolean).join(" ");
 }
 
 export function renderControlUiAgentFailureCopy(): string {

@@ -125,8 +125,11 @@ export function createAppearanceBackground(
   } | null = null;
   let metadataRevision = 0;
   let mutationScope: (BackgroundScope & { retire: () => void }) | null = null;
-  let mutation: { kind: "uploading" | "removing"; completion: Promise<string | null> } | null =
-    null;
+  let mutation: {
+    kind: "uploading" | "removing";
+    completion: Promise<string | null>;
+    presentation: AbortController;
+  } | null = null;
   let imagePreview: {
     identity: string;
     controller: AbortController;
@@ -253,10 +256,15 @@ export function createAppearanceBackground(
     thumbnailRead = undefined;
   }
 
+  function dismissMutation() {
+    mutation?.presentation.abort();
+    mutation = null;
+  }
+
   function retireMutation() {
     mutationScope?.retire();
     mutationScope = null;
-    mutation = null;
+    dismissMutation();
     dismissReadStatus();
     publish();
     setMessage(null);
@@ -409,7 +417,7 @@ export function createAppearanceBackground(
     }
     dismissReadStatus();
     patchSettings({ background: { ...readPreference(), ...patch } });
-    mutation = null;
+    dismissMutation();
     setMessage(null);
   }
 
@@ -438,7 +446,7 @@ export function createAppearanceBackground(
     if (!scope || !canUpload() || busy() || readWriteStatus().status !== "saved") {
       return undefined;
     }
-    mutation = null;
+    dismissMutation();
     if (
       file &&
       (!file.size ||
@@ -458,11 +466,15 @@ export function createAppearanceBackground(
     mutationScope = admitted;
     setMessage(null);
     const completion = Promise.race([completeMutation(admitted, file), retired]);
-    mutation = { kind: file ? "uploading" : "removing", completion };
-    // The renderer observes the same rejection through its native error boundary.
+    mutation = {
+      kind: file ? "uploading" : "removing",
+      completion,
+      presentation: new AbortController(),
+    };
+    // The view observes this receipt after admission and may retire before it does.
     void completion.catch(() => undefined);
     publish();
-    return completion;
+    return mutation;
   }
 
   async function completeMutation(scope: NonNullable<typeof mutationScope>, file?: File) {

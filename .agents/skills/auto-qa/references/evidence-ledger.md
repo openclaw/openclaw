@@ -19,7 +19,7 @@ For each candidate use one explicit state:
 - **Hypothesis:** worker reported a potential issue; no independent reproduction.
 - **Reproduced:** failing current-main user path or focused regression established.
 - **Fix validated:** the canonical-owner root-cause refactor passes relevant user-path, sibling regressions, independent review, and required exact-head checks.
-- **Review required:** large, sensitive, uncertain, compatibility-affecting, or explicitly owner-reviewed work; link the separate PR without counting it.
+- **Review required:** work awaiting a specific owner decision, required review, or proof. Record the outstanding gate and link the PR without counting it.
 - **Merged:** exact hosted checks passed, native maintainer landing succeeded, and canonical main contains the merge SHA.
 - **Rejected or duplicate:** record the actual reason and canonical root cause; do not increment progress.
 

@@ -337,6 +337,7 @@ function JsonTextarea(props: { params: ConfigNodeRenderParams }): JSX.Element {
           schema={props.params.schema}
           path={props.params.path}
           ariaLabel={field().label}
+          ariaLabelledBy={props.params.ariaLabelledBy}
           descriptionId={field().helpId}
           sourceValue={props.params.sourceIdentity ?? props.params.value}
           fallback={jsonValue(

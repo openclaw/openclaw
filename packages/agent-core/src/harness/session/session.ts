@@ -1,4 +1,3 @@
-import { stripCompactionReplayCheckpoint } from "../../../../ai/src/transports/provider-compaction-checkpoint.js";
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
@@ -303,9 +302,6 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
         : projectSessionEntryMessage(hydrated);
   if (!message) {
     return undefined;
-  }
-  if (context !== "current" && message.role === "assistant") {
-    message = stripCompactionReplayCheckpoint(message);
   }
   if (context === "reset-retained" && (message.role === "user" || message.role === "assistant")) {
     message = { ...message };

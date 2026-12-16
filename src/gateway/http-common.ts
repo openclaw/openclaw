@@ -15,6 +15,10 @@ import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.j
 import type { GatewayAuthResult } from "./auth.js";
 import { respondPlainText } from "./control-ui-http-utils.js";
 import { readJsonBody } from "./hooks.js";
+import {
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
+} from "./http-authorization-contract.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "./ingress-attribution.js";
 
 /**
@@ -91,11 +95,17 @@ export function sendMethodNotAllowed(res: ServerResponse, allow = "POST") {
   respondPlainText(res, 405, "Method Not Allowed");
 }
 
-export function sendUnauthorized(res: ServerResponse) {
+export function sendUnauthorized(res: ServerResponse, dedicatedAuthorizationRejected = false) {
   if (!prepareGatewayHttpErrorResponse(res, "Unauthorized")) {
     return;
   }
   res.removeHeader("Set-Cookie");
+  if (dedicatedAuthorizationRejected) {
+    res.setHeader(
+      GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+      GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
+    );
+  }
   sendJson(res, 401, {
     error: { message: "Unauthorized", type: "unauthorized" },
   });
@@ -113,7 +123,26 @@ export function sendRateLimited(res: ServerResponse, retryAfterMs?: number) {
   });
 }
 
-export function sendGatewayAuthFailure(res: ServerResponse, authResult: GatewayAuthResult) {
+export function sendGatewayAuthFailure(
+  res: ServerResponse,
+  authResult: GatewayAuthResult,
+  dedicatedAuthorizationRejected = false,
+) {
+  if (
+    authResult.reason === "gateway_http_authorization_conflict" ||
+    authResult.reason === "gateway_http_authorization_invalid"
+  ) {
+    sendJson(res, 400, {
+      error: {
+        message:
+          authResult.reason === "gateway_http_authorization_conflict"
+            ? "Conflicting Gateway HTTP credentials."
+            : "Invalid Gateway HTTP authorization header.",
+        type: authResult.reason,
+      },
+    });
+    return;
+  }
   if (authResult.rateLimited) {
     sendRateLimited(res, authResult.retryAfterMs);
     return;
@@ -128,7 +157,7 @@ export function sendGatewayAuthFailure(res: ServerResponse, authResult: GatewayA
     });
     return;
   }
-  sendUnauthorized(res);
+  sendUnauthorized(res, dedicatedAuthorizationRejected);
 }
 
 export function sendInvalidRequest(res: ServerResponse, message: string) {

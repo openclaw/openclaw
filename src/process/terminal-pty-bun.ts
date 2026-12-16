@@ -13,8 +13,8 @@ type BunTerminal = {
   write(data: string | Uint8Array): number;
   resize(cols: number, rows: number): void;
   close(): void;
-  pause(): void;
-  resume(): void;
+  pause?(): void;
+  resume?(): void;
 };
 
 type BunTerminalRuntime = {
@@ -48,7 +48,7 @@ type TerminalPtyExit = { exitCode: number; signal?: number };
 export function spawnBunTerminalPty(
   params: TerminalPtySpawnParams & { env: Record<string, string>; name: string },
 ): TerminalPtyHandle {
-  // SAFETY: the caller checks Bun and Terminal.pause before entering this native adapter.
+  // SAFETY: the Gateway checks Terminal.pause; the helper never pauses and blocks on its pipe.
   const bun = (globalThis as typeof globalThis & { Bun?: BunTerminalRuntime }).Bun;
   if (!bun) {
     throw new Error("Bun's native terminal is unavailable in this runtime");
@@ -166,7 +166,7 @@ export function spawnBunTerminalPty(
 
   const resume = () => {
     paused = false;
-    terminal.resume();
+    terminal.resume?.();
     flush();
     armEofGrace();
   };
@@ -177,7 +177,7 @@ export function spawnBunTerminalPty(
     pause: () => {
       paused = true;
       if (!tearingDown) {
-        terminal.pause();
+        terminal.pause?.();
         clearTimeout(eofGrace);
         eofGrace = undefined;
       }
@@ -203,7 +203,7 @@ export function spawnBunTerminalPty(
       // Like node-pty's socket teardown, a slow consumer must not hold the dying
       // tree's output or exit: keep reading to EOF and stop gating exit on pause.
       tearingDown = true;
-      terminal.resume();
+      terminal.resume?.();
       flush();
       armEofGrace();
     },

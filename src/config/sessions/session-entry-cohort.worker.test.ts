@@ -509,8 +509,8 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         }),
       ).toThrow("must belong to its entry cohort");
       expect(() =>
-        read({ ...request, sessionKeys: Array.from({ length: 64 }, (_, i) => `agent:main:${i}`) }),
-      ).toThrow("at most 64");
+        read({ ...request, sessionKeys: Array.from({ length: 512 }, (_, i) => `agent:main:${i}`) }),
+      ).toThrow("at most 512");
       expect(() =>
         read({ ...request, expected: { incarnation: "another-native-owner", sessions: [] } }),
       ).toThrow("changed during read");

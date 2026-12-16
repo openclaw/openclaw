@@ -34,6 +34,10 @@ import type {
 import { readSqliteDatabaseScopedWriteTokenForPath } from "./sqlite-database-admission.js";
 
 type TranscriptStats = SessionTranscriptStats & { generation: string | null; cold: boolean };
+type StatsCheckpoint = Pick<
+  UsageCostSqliteCheckpoint,
+  "eventCount" | "maxSeq" | "size" | "mtimeMs" | "generation"
+>;
 type RollupInput = {
   row: SessionCostUsageRollupRow;
   /** `quarterDates` lists partitions whose report quarter row is current. */
@@ -143,7 +147,7 @@ export function usageRefreshInputs(databasePath: string) {
 }
 
 export function matchesUsageCostSqliteMutation(
-  checkpoint: UsageCostSqliteCheckpoint,
+  checkpoint: Pick<StatsCheckpoint, "mtimeMs" | "generation">,
   mutation: { mtimeMs: number; generation?: string | null },
 ): boolean {
   return (
@@ -157,7 +161,7 @@ export function createUsageCostCollectionAccess(params: {
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
   readStore: <T>(agentId: string, storePath: string, read: () => T) => Promise<T>;
   yieldRead: (bytes: number, startedAt: number, kind: "stats") => Promise<void>;
-  readCheckpoint?: (marker: SqliteSessionFileMarker) => UsageCostSqliteCheckpoint | undefined;
+  readCheckpoint?: (marker: SqliteSessionFileMarker) => Promise<StatsCheckpoint | undefined>;
 }) {
   const { input, target, readStore } = params;
   const { location, operation } = input;
@@ -233,7 +237,12 @@ export function createUsageCostCollectionAccess(params: {
     },
     readSqliteStats: async (markers) => {
       const result: Array<TranscriptStats | undefined> = Array(markers.length);
-      const checkpoints = markers.map((marker) => params.readCheckpoint?.(marker));
+      const checkpoints: Array<StatsCheckpoint | undefined> = [];
+      if (params.readCheckpoint) {
+        for (const marker of markers) {
+          checkpoints.push(await params.readCheckpoint(marker));
+        }
+      }
       const mutations = checkpoints.some(Boolean) ? await readFreshness(markers) : [];
       for (const [index, marker] of markers.entries()) {
         const checkpoint = checkpoints[index];

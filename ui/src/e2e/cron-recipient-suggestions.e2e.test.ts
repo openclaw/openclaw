@@ -67,13 +67,32 @@ suite.define(() => {
       await recipient.fill(newRecipient);
       expect(await gateway.getRequests("cron.update")).toHaveLength(0);
       const updateCount = await gateway.deferNext("cron.update");
-      await page.getByRole("button", { name: "Save changes", exact: true }).click();
+      const save = page.locator('[data-test-id="cron-submit"]');
+      await save.focus();
+      await page.keyboard.press("Enter");
       const { params } = await gateway.waitForRequest("cron.update", { after: updateCount });
       expect(params).toMatchObject({
         id: job.id,
         expectedConfigRevision: "digest-v1",
         patch: { delivery: { mode: "announce", channel: "telegram", to: newRecipient } },
       });
+      await expect.poll(() => save.textContent()).toBe("Saving…");
+      const saveHasFocus = () => save.evaluate((element) => element === document.activeElement);
+      expect(await saveHasFocus()).toBe(true);
+      expect(await save.getAttribute("aria-disabled")).toBe("true");
+      await page.keyboard.press("Enter");
+      expect(await gateway.getRequests("cron.update")).toHaveLength(updateCount + 1);
+
+      const refusal = "The automation could not be saved";
+      await gateway.rejectDeferred("cron.update", { code: "UNAVAILABLE", message: refusal });
+      await page.getByRole("alert").filter({ hasText: refusal }).waitFor();
+      expect(await recipient.inputValue()).toBe(newRecipient);
+      expect(await saveHasFocus()).toBe(true);
+      const retryCount = await gateway.deferNext("cron.update");
+      await page.keyboard.press("Enter");
+      const retry = await gateway.waitForRequest("cron.update", { after: retryCount });
+      expect(retry.params).toEqual(params);
+
       // Have the fixture return the submitted recipient on the next load.
       const saved = {
         ...job,

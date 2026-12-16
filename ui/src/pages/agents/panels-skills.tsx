@@ -36,6 +36,7 @@ import {
 import { SkillStatusChips } from "../skills/skill-status.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AgentPanelAction, type AgentConfigState } from "./panel-ui.tsx";
+import { ReportedAgentSkillsResetError } from "./skills.ts";
 
 registerSettingsEnglish();
 
@@ -196,9 +197,11 @@ function AgentSkillsContent(
         <Show when={params.command} keyed>
           {(command) => (
             <Errored
-              fallback={(error) => (
-                <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
-              )}
+              fallback={(error) =>
+                error() instanceof ReportedAgentSkillsResetError ? null : (
+                  <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
+                )
+              }
             >
               <AgentSkillsResetCompletion completion={command.completion} />
             </Errored>

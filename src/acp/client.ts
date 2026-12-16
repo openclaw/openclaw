@@ -13,6 +13,7 @@ import {
   type RequestPermissionResponse,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -320,6 +321,13 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
           console.error(
             `\n[permission requested] ${toolTitle}${toolName ? ` (${toolName})` : ""}${toolKind ? ` [${toolKind}]` : ""}`,
           );
+          const rawInput = asOptionalRecord(params.toolCall.rawInput);
+          for (const key of ["command", "host"] as const) {
+            const value = rawInput?.[key];
+            if (typeof value === "string" && value) {
+              console.error(`[permission ${key}] ${sanitizeTerminalText(value)}`);
+            }
+          }
           const approved = await promptUserPermission(toolName, toolTitle, permissions.signal);
           if (permissions.signal.aborted) {
             return { outcome: { outcome: "cancelled" } };

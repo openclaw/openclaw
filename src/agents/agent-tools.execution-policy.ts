@@ -1,4 +1,5 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
@@ -24,7 +25,7 @@ export function projectAgentToolsExecPolicy(params: {
   model: { provider?: string; id?: string };
 }) {
   const { options } = params;
-  return projectEffectiveExecPolicy({
+  const policy = projectEffectiveExecPolicy({
     base: params.execConfig,
     overrides: options?.exec,
     permissionPolicy: options?.sessionPermissionPolicy,
@@ -37,6 +38,15 @@ export function projectAgentToolsExecPolicy(params: {
       modelId: params.model.id,
     }),
   });
+  const sessionFullAccessConsent =
+    policy.security === "full" &&
+    policy.ask === "off" &&
+    resolveSessionFullAccessConsent({
+      sessionId: options?.sessionId,
+      permissionMode: options?.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
+    }) !== undefined;
+  return { ...policy, sessionFullAccessConsent };
 }
 
 type BrowserLoopbackParams = {

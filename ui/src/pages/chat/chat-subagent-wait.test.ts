@@ -3,11 +3,11 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { projectProgressCardRuntime } from "./chat-progress-card-runtime.ts";
 import {
   handoffSessionLinks,
   listResumedHandoffSessions,
   listSubagents,
-  projectProgressCardRuntime,
   projectSubagentStatus,
 } from "./chat-subagent-wait.ts";
 import { ChatHandoffResume } from "./components/chat-handoff-sessions.tsx";
@@ -71,6 +71,7 @@ const parent: GatewaySessionRow = {
   kind: "direct",
   hasActiveRun: false,
   hasActiveSubagentRun: true,
+  yieldWaitReasons: ["children"],
   startedAt: 1_000,
   endedAt: 2_000,
 };
@@ -205,7 +206,13 @@ describe("chat waiting on subagents", () => {
     ["idle parent", parent, false, true],
     ["local run", parent, true, false],
     ["row's own run", { ...parent, hasActiveRun: true }, false, false],
-    ["settled children", { ...parent, hasActiveSubagentRun: false }, false, false],
+    ["busy children without a yield", { ...parent, yieldWaitReasons: undefined }, false, false],
+    [
+      "settled children",
+      { ...parent, hasActiveSubagentRun: false, yieldWaitReasons: undefined },
+      false,
+      false,
+    ],
     ["yielded parent", { ...parent, status: "running", activeRunIds: [] }, false, true],
   ])("%s", (_name, session, ownRunActive, waiting) => {
     const result = status({ selectedSession: session, runActive: ownRunActive }).wait;
@@ -230,8 +237,10 @@ describe("chat waiting on subagents", () => {
     // A child that handed off to its own subagents is unfinished.
     const delegating = { ...child, key: "agent:main:subagent:yielded", hasActiveRun: false };
     expect(summarize([child, { ...delegating, hasActiveSubagentRun: true }])).toBe(2);
-    expect(derive([{ ...child, spawnedBy: "agent:main:other" }])).toBeNull();
-    expect(derive([{ ...child, hasActiveRun: false }])).toBeNull();
+    expect(derive([{ ...child, spawnedBy: "agent:main:other" }])).toMatchObject({
+      runningCount: 0,
+    });
+    expect(derive([{ ...child, hasActiveRun: false }])).toMatchObject({ runningCount: 0 });
     expect(
       summarize([child, { ...child, key: "agent:main:grandchild", spawnedBy: child.key }]),
     ).toBe(1);
@@ -248,15 +257,14 @@ describe("chat waiting on subagents", () => {
     const mixed = status({ subagentSessions: [...paused, { ...child, agentStatus }] }).wait;
     expect([mixed?.runningCount, mixed?.pausedOnly]).toEqual([1, undefined]);
     // After the parent resumes, paused children alone read as a note.
-    const resumed = { ...settled, startedAt: 3_000, endedAt: 4_000 };
+    const resumed = { ...settled, yieldWaitReasons: undefined, startedAt: 3_000, endedAt: 4_000 };
     expect(status({ selectedSession: resumed, subagentSessions: paused }).wait).toBeNull();
-    expect([idle([done]), idle(paused, true)]).toEqual([null, null]);
+    expect(idle([done])).toMatchObject({ runningCount: 0 });
+    expect(idle(paused, true)).toMatchObject({ runningCount: 0, sessions: [] });
   });
 
   it.each([2_500, 1_500])("uses lifecycle end %i, not a later transcript timestamp", (endedAt) => {
-    expect(status({ selectedSession: { ...parent, endedAt } }).wait?.startedAt).toBe(
-      endedAt >= 2_000 ? endedAt : undefined,
-    );
+    expect(status({ selectedSession: { ...parent, endedAt } }).wait?.startedAt).toBe(endedAt);
   });
 
   it("keeps lifecycle wait timing after an announcement resumes and settles the parent", () => {
@@ -269,7 +277,12 @@ describe("chat waiting on subagents", () => {
     expect(project({ ...parent, endedAt: 2_500 }, messages).wait?.startedAt).toBe(2_500);
     const resumed = { ...parent, startedAt: 3_000, endedAt: undefined, hasActiveRun: true };
     expect(project(resumed, messages).wait).toBeNull();
-    const settled = { ...resumed, hasActiveRun: false, endedAt: 4_000 };
+    const settled = {
+      ...resumed,
+      hasActiveRun: false,
+      yieldWaitReasons: undefined,
+      endedAt: 4_000,
+    };
     const history = [
       ...messages,
       { role: "assistant", runId: "announcement", timestamp: 3_900, content: "Worker continues." },
@@ -294,15 +307,16 @@ describe("chat waiting on subagents", () => {
   });
 
   it.each([{ history: [] }, { history: messages }])(
-    "does not invent a parent wait from absent or earlier handoff: %j",
+    "shows the Gateway wait without placing it in an absent or earlier handoff: %j",
     ({ history }) => {
       const now = Date.UTC(2026, 9, 12, 20, 48);
       const wait = status({
         selectedSession: { ...parent, startedAt: now - 100_000, endedAt: now - 65_000 },
         messages: history,
         subagentSessionsHydrated: false,
-      }).wait;
-      expect(wait).toBeNull();
+      });
+      expect(wait.wait).toMatchObject({ startedAt: now - 65_000, runningCount: 0 });
+      expect(wait.placedWait).toBeUndefined();
     },
   );
 
@@ -562,6 +576,8 @@ describe("chat waiting on subagents", () => {
 });
 
 it("counts only hydrated direct children and keeps current failures separate from saved progress", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(4000);
+  onTestFinished(() => now.mockRestore());
   const rows: GatewaySessionRow[] = [
     child,
     { ...child, key: "agent:main:queued", hasActiveRun: false, status: "queued" },
@@ -588,6 +604,7 @@ it("counts only hydrated direct children and keeps current failures separate fro
   expect(projectProgressCardRuntime(parent, roster, 2000)).toMatchObject({
     hasActiveSubagentRun: true,
     children: { running: 1, queued: 1, waiting: 1, failed: 1, stopped: 1 },
+    waitingOn: "Backend implementation",
     childError: "Backend implementation: Access denied",
   });
   expect(
@@ -600,6 +617,8 @@ it("counts only hydrated direct children and keeps current failures separate fro
 });
 
 it("counts an interrupted child as stopped only for its current progress snapshot", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(4000);
+  onTestFinished(() => now.mockRestore());
   const session = { ...parent, hasActiveSubagentRun: false };
   const roster = {
     subagentSessions: [
@@ -612,4 +631,9 @@ it("counts an interrupted child as stopped only for its current progress snapsho
     children: { running: 0, queued: 0, waiting: 0, failed: 0, stopped: 1 },
   });
   expect(projectProgressCardRuntime(session, roster, 3001).children?.stopped).toBe(0);
+  expect(
+    projectProgressCardRuntime({ ...session, startedAt: 3500 }, roster, 2000).children?.stopped,
+  ).toBe(0);
+  now.mockReturnValue(3000 + 30 * 60 * 60_000);
+  expect(projectProgressCardRuntime(session, roster, 2000).children?.stopped).toBe(0);
 });

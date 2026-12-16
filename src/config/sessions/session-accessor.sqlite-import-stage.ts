@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   normalizeLegacyOpenAICodexTranscriptMetadata,
@@ -15,6 +15,7 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { equivalentLegacySessionHeaders, isIndexedSessionEntry } from "./session-entry-codec.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import {
+  getTranscriptControlParent,
   scanSessionTranscriptNavigation,
   isSessionTranscriptLeafControl,
   isCanonicalSessionTranscriptEntry,
@@ -29,7 +30,7 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
   try {
     const filename = path.join(directory, "transcripts.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
+    database = openPrivateNodeSqliteDatabase(filename);
     // The spool is discarded even on failure. Keep SQLite's page cache and temporary
     // work on disk; transcript bytes must not move from a JS array to a native heap.
     database.exec(`
@@ -245,7 +246,7 @@ export class SqliteSessionImportStage {
     }
     const navigation = scanSessionTranscriptNavigation<Record<string, unknown>>(entries(), {
       byId: {
-        get: lookup,
+        controlParent: (id) => getTranscriptControlParent(lookup(id)),
         has: (id) => get.get(id) !== undefined,
         set: (id, node) => {
           // A later duplicate can hide a different original payload during branch selection.

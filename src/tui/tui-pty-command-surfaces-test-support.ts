@@ -26,6 +26,7 @@ export async function exerciseTuiCommandSurface(
       OPENCLAW_TUI_PTY_ROWS: "24",
       ...(surface === "slash-commands" ? { OPENCLAW_TUI_PTY_SAFE_THINKING_LABEL: "max" } : {}),
       ...(surface === "pickers" ? { OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1" } : {}),
+      ...(surface === "settings" ? { OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss" } : {}),
     },
   });
   try {
@@ -104,6 +105,8 @@ export async function exerciseTuiCommandSurface(
       expect(restored.payload).toMatchObject({ sessionKey: "main" });
       return;
     }
+    await fixture.run.write("/btw picker focus proof\r", { delay: false });
+    await waitForRows((rows) => rowsInclude(rows, "PTY_SIDE_OK"));
     const initialHistoryLoads = await countHistoryLoads(fixture.logPath);
     await fixture.run.write("/settings\r", { delay: false });
     await waitForRows(
@@ -121,6 +124,14 @@ export async function exerciseTuiCommandSurface(
       signal,
     );
     expect(await countHistoryLoads(fixture.logPath)).toBe(initialHistoryLoads + 1);
+    await fixture.run.write("\x1b", { delay: false });
+    const chat = await waitForRows((rows) => !rowsInclude(rows, "Show thinking"));
+    expect(chat.join("\n")).toContain("PTY_SIDE_OK");
+    await fixture.run.write("/gateway-status\r", { delay: false });
+    const reconnected = await waitForRows((rows) =>
+      rowsInclude(rows, "gateway reconnected after transport loss"),
+    );
+    expect(reconnected.join("\n")).toContain("PTY_SIDE_OK");
   } finally {
     await fixture.cleanup();
   }

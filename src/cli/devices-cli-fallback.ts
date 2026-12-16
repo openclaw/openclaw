@@ -19,7 +19,7 @@ const FALLBACK_STATE_MISMATCH_MESSAGE =
 export function resolveLocalPairingFallback(
   opts: { url?: string },
   error: unknown,
-): { details: ConnectPairingRequiredDetails } | null {
+): { details: ConnectPairingRequiredDetails; notice: string } | null {
   // Local fallback is only safe for implicit loopback gateway URLs.
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
   const details = readConnectPairingRequiredMessage(message);
@@ -43,7 +43,15 @@ export function resolveLocalPairingFallback(
     return null;
   }
   try {
-    return isLoopbackHost(new URL(connection.url).hostname) ? { details: details ?? {} } : null;
+    if (!isLoopbackHost(new URL(connection.url).hostname)) {
+      return null;
+    }
+    return {
+      details: details ?? {},
+      notice: details
+        ? "Direct scope access failed; using local fallback."
+        : "Could not reach the Gateway; using local pairing state.",
+    };
   } catch {
     return null;
   }

@@ -188,6 +188,9 @@ export const sessionStateOperations = {
     admit("transaction");
     return context.write(({ db }) => {
       const followups: SessionStateNotice[] = [];
+      const watcherStorePaths = new Set(
+        cursors.map((cursor) => cursor.watcherStorePath).filter((storePath) => storePath !== null),
+      );
       for (const { targetSessionKey, watcherStorePath } of cursors) {
         const row = readCursor(db, watcherSessionKey, targetSessionKey);
         if (!row || row.watcher_store_path !== watcherStorePath) {
@@ -207,13 +210,50 @@ export const sessionStateOperations = {
             .where("watcher_session_key", "=", watcherSessionKey)
             .where("target_session_key", "=", targetSessionKey),
         );
-        if (material > notified) {
+        if (material > notified && !isAmbientGroupWatchCursor(row)) {
           followups.push({
             watcherSessionKey,
             watcherStorePath,
             targetSessionKey,
             lastSeenSequence: notified,
-            queueOnly: isAmbientGroupWatchCursor(row),
+            queueOnly: false,
+          });
+        }
+      }
+      // Refill only released slots without advancing undelivered watermarks.
+      // Explicit followups keep their wakes; ambient retries share oldest-first ordering.
+      // A consumed notice also frees capacity after its target cursor has been deleted.
+      for (const watcherStorePath of watcherStorePaths) {
+        const available = cursors.length - followups.length;
+        if (available === 0) {
+          break;
+        }
+        const pending = executeSqliteQuerySync(
+          db,
+          getSessionStateKysely(db)
+            .selectFrom("session_watch_cursors")
+            .select(["target_session_key", "last_seen_sequence"])
+            .where("watcher_session_key", "=", watcherSessionKey)
+            .where("watcher_store_path", "=", watcherStorePath)
+            .$if(followups.length > 0, (query) =>
+              query.where(
+                "target_session_key",
+                "not in",
+                followups.map((notice) => notice.targetSessionKey),
+              ),
+            )
+            .whereRef("material_sequence", ">", "last_seen_sequence")
+            .orderBy("notified_sequence", "asc")
+            .orderBy("target_session_key", "asc")
+            .limit(available),
+        ).rows;
+        for (const row of pending) {
+          followups.push({
+            watcherSessionKey,
+            watcherStorePath,
+            targetSessionKey: row.target_session_key,
+            lastSeenSequence: normalizeSqliteNumber(row.last_seen_sequence) ?? 0,
+            queueOnly: true,
           });
         }
       }

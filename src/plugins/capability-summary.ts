@@ -1,5 +1,4 @@
 // Inventory needs capability facts without artifact inspection or lifecycle writes.
-import { createHash } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { PLUGIN_DECLARED_SURFACE_GROUPS } from "../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
 import type {
@@ -16,6 +15,8 @@ import type {
   PluginEntryConfig,
   PluginInstallRecord,
 } from "../config/types.plugins.js";
+import { loadPluginDeclaredMcpServers } from "./bundle-mcp.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   resolveConversationAccessAllowed,
   resolvePromptInjectionAllowed,
@@ -29,7 +30,9 @@ import {
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 
-type PluginCapabilityManifest = {
+type PluginCapabilityManifest = Partial<
+  Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir">
+> & {
   channels?: readonly string[];
   channel?: { id?: string };
   providers?: readonly (string | { id?: string })[];
@@ -98,21 +101,6 @@ export function resolvePluginPackageDeclaredSurface(
     surfaces.push(buildPluginCapabilitySummary({ manifest, origin: manifest.origin }).declared);
   }
   return mergePluginDeclaredSurfaces(surfaces);
-}
-
-export function computeDeclaredSurfaceHash(declared: PluginAcceptedDeclaredSurface): string {
-  const canonical = Object.fromEntries(
-    PLUGIN_DECLARED_SURFACE_GROUPS.map((group) => [group, declared[group].toSorted()]),
-  );
-  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
-}
-
-/** An approved review, unmodified since approval, that included conversation access. */
-export function isConversationAccessAccepted(record: PluginInstallRecord): boolean {
-  return (
-    record.acceptedSurface?.contracts.includes(CONVERSATION_ACCESS_SURFACE_ENTRY) === true &&
-    record.acceptedSurfaceHash === computeDeclaredSurfaceHash(record.acceptedSurface)
-  );
 }
 
 export function resolvePluginInstallRecordIntegrity(
@@ -200,7 +188,15 @@ export function buildPluginCapabilitySummary(params: {
       ].toSorted(),
       contracts,
       hooks: (manifest.hooks ?? []).toSorted(),
-      mcpServers: Object.keys(manifest.mcpServers ?? {}).toSorted(),
+      mcpServers: Object.keys(
+        manifest.format === "bundle" && manifest.id && manifest.rootDir
+          ? loadPluginDeclaredMcpServers({
+              ...manifest,
+              id: manifest.id,
+              rootDir: manifest.rootDir,
+            })
+          : (manifest.mcpServers ?? {}),
+      ).toSorted(),
       cliCommands: (manifest.cliCommands ?? []).map((command) => command.name).toSorted(),
       cliBackends: (manifest.cliBackends ?? []).toSorted(),
       skills: (manifest.skills ?? []).toSorted(),

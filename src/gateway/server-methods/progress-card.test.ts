@@ -32,6 +32,7 @@ function createHarness() {
     const putSpy = vi.spyOn(progressCardStore, "put").mockImplementation(put);
     return withRestoredMocks([getSpy, putSpy], async () => {
       await progressCardHandlers[`progressCard.${operation}`]!({
+        req: { type: "req", id: "test", method: `progressCard.${operation}` },
         params: { sessionKey: defaultSessionKey, ...params },
         respond,
         context: {

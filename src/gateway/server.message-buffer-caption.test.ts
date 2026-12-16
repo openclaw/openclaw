@@ -18,6 +18,7 @@ import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
   closeProvider,
   listenProvider,
+  offersResponsesTool,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
 import * as sessionFacts from "./session-sharing-preparation.js";
@@ -121,7 +122,8 @@ it(
       setTestEnvValue(key, value);
     }
     let selected = cases[0];
-    let requests: Array<Record<string, unknown>> = [];
+    let modelRequests = 0;
+    let primaryRequests = 0;
     const provider = createServer((request, response) => {
       void (async () => {
         const text = await readRequestText(request);
@@ -133,8 +135,11 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid completion request");
         }
-        requests.push(body);
-        if (body.model !== "buffer-proof") {
+        const isProofModel = body.model === "buffer-proof";
+        if (isProofModel) {
+          modelRequests += 1;
+        }
+        if (!isProofModel || !offersResponsesTool(body, "message")) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,
@@ -142,7 +147,8 @@ it(
           });
           return;
         }
-        if (requests.filter((candidate) => candidate.model === "buffer-proof").length === 1) {
+        primaryRequests += 1;
+        if (primaryRequests === 1) {
           writeToolCall(
             response,
             "message",
@@ -247,7 +253,7 @@ it(
         );
       for (const scenario of cases) {
         selected = scenario;
-        requests = [];
+        primaryRequests = 0;
         const sessionKey = `agent:main:buffer-${scenario.name}`;
         const send = () =>
           gateway!.client.request<{ runId: string }>("chat.send", {
@@ -310,16 +316,14 @@ it(
             .soft(Buffer.from(await response.arrayBuffer()), scenario.name)
             .toEqual(scenario.bytes);
         }
-        const primaryCount = requests.filter((request) => request.model === "buffer-proof").length;
+        const requestsBeforeReplay = modelRequests;
         const replay = await send();
         expect(replay.runId).toBe(started.runId);
         await waitForRun(replay.runId);
         expect(
           await gateway.client.request("artifacts.list", { sessionKey, messageRole: "assistant" }),
         ).toEqual(listed);
-        expect(requests.filter((request) => request.model === "buffer-proof")).toHaveLength(
-          primaryCount,
-        );
+        expect(modelRequests).toBe(requestsBeforeReplay);
       }
       expect(capturedDone).toBe(true);
       expect(delayedSave).toBe(true);

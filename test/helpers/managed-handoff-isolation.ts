@@ -269,11 +269,14 @@ export function resolveManagedHandoffTestTempRoot(
 export function assertManagedHandoffTestConsumer(
   binding: Binding,
   pid: number | undefined,
-  consumerRoot: string,
+  consumer: string | URL,
 ) {
   assertManagedHandoffTestPath(binding);
   assert(pid !== undefined, "Handoff consumer has no process identity");
-  const prefix = pathToFileURL(path.resolve(consumerRoot) + path.sep).href;
+  const matchesConsumer =
+    typeof consumer === "string"
+      ? (url: string) => url.startsWith(pathToFileURL(path.resolve(consumer) + path.sep).href)
+      : (url: string) => url === consumer.href;
   const witnesses = fs
     .readdirSync(binding.directory)
     .filter((name) => name.startsWith(`preflight-${pid}-0-`))
@@ -285,7 +288,7 @@ export function assertManagedHandoffTestConsumer(
         entry.threadId === 0 &&
         entry.phase === "consumer" &&
         typeof entry.consumer === "string" &&
-        entry.consumer.startsWith(prefix) &&
+        matchesConsumer(entry.consumer) &&
         entry.databasePath === binding.databasePath &&
         entry.realParent === binding.directory,
     ),

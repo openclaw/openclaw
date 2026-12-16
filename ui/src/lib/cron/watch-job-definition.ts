@@ -9,7 +9,7 @@ import { patchCronJobDefinition } from "./job-definition.ts";
 
 type CardJob = Pick<
   CronJob,
-  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName"
+  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
 > & { schedule?: CronJob["schedule"]; payloadSource?: CronJob["payloadSource"] };
 export type CronJobObservation = {
   job?: CardJob;

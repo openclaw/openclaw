@@ -66,6 +66,9 @@ provider-specific avatar, attachment, or cover-image params.
 Prefer an action-keyed map such as `{ "set-profile": ["avatarUrl", "avatarPath"] }`
 so unrelated actions do not inherit another action's media args. A flat array
 still works for params intentionally shared across every exposed action.
+Use dotted paths for nested sources, such as `channelData.example.previewUrl`.
+Nested sources are auxiliary media: they do not replace the primary attachment
+or inline buffer, and caller-owned files are staged before Gateway dispatch.
 
 Channels that must expose a temporary public URL for a platform-side media
 fetch can use `createHostedOutboundMediaStore(...)` from

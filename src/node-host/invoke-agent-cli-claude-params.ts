@@ -65,7 +65,7 @@ const ENV_ALLOWLIST = new Set([
   "NO_COLOR",
   "TERM",
 ]);
-export const CLAUDE_NODE_CLEAR_ENV = new Set([
+const CLAUDE_NODE_CLEAR_ENV = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_API_KEY_OLD",
   "ANTHROPIC_API_TOKEN",
@@ -114,7 +114,6 @@ const ALLOWED_PARAMS = new Set([
   "cwd",
   "env",
   "clearEnv",
-  "nativeAuthOnly",
   "systemPrompt",
   "agentId",
   "sessionKey",
@@ -221,9 +220,6 @@ export async function decodeClaudeCliNodeRunParams(raw?: string | null) {
   if (value.skillRuntime !== undefined && value.skillRuntime !== true) {
     throw new Error("INVALID_REQUEST: skillRuntime must be true when supplied");
   }
-  if (value.nativeAuthOnly !== undefined && value.nativeAuthOnly !== true) {
-    throw new Error("INVALID_REQUEST: nativeAuthOnly must be true when supplied");
-  }
   const stdin = optionalBoundedString(value.stdin, "stdin", MAX_REQUEST_BYTES);
   const systemPrompt = optionalBoundedString(value.systemPrompt, "systemPrompt", MAX_REQUEST_BYTES);
   const agentId = optionalBoundedString(value.agentId, "agentId", MAX_ARG_BYTES);
@@ -283,7 +279,6 @@ export async function decodeClaudeCliNodeRunParams(raw?: string | null) {
   return {
     argv,
     ...(value.skillRuntime === true ? { skillRuntime: true as const } : {}),
-    ...(value.nativeAuthOnly === true ? { nativeAuthOnly: true as const } : {}),
     ...(stdin !== undefined ? { stdin } : {}),
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
     ...(agentId ? { agentId } : {}),

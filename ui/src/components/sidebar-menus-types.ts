@@ -1,5 +1,5 @@
 import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
-import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
+import type { AgentIdentityResult, GatewayAgentRow, GatewaySessionRow } from "../api/types.ts";
 import type {
   NavigationRouteId,
   ShellNavigationIntent,
@@ -58,6 +58,7 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   readonly pinnedAgentIds: readonly string[];
   readonly selectedSessionKeys: ReadonlySet<string>;
   readonly sessionData: SessionDataOwner;
+  readonly pinnedSessions: { observedRow(key: string): GatewaySessionRow | undefined };
   readonly sessionOrganizer: SessionOrganizer;
   readonly people: import("./sidebar-people.ts").SidebarPeoplePreferences;
   readonly peopleView?: ReturnType<typeof import("./sidebar-people.ts").createSidebarPeople>;
@@ -74,6 +75,8 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   setCatalogProjectGrouping(grouping: CatalogProjectGrouping): void;
   readonly ownerDocument: Document;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
+  setSessionsNestProjectGroups(enabled: boolean): void;
   setSessionsEmptyGroupsMode(mode: SidebarEmptyGroupsMode): void;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;

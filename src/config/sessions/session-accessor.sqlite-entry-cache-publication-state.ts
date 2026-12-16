@@ -108,18 +108,23 @@ export function stageSessionSharingPublication(
   database: SessionEntryCacheDatabase,
   sessionKey: string,
   change?: Extract<SessionRowFacts, { kind: "member" | "owner" }>,
+  entry?: SessionSharingEntry,
 ) {
   const reads = [...(retainedSharingReads(database, sessionKey) ?? [])];
   const token = {};
   const release = () => {
     for (const read of reads) {
       read.pending.delete(token);
+      read.pendingEntries?.delete(token);
       read.predicate?.pending.delete(token);
     }
   };
   try {
     for (const read of reads) {
       read.pending.add(token);
+      if (entry) {
+        (read.pendingEntries ??= new Map()).set(token, entry);
+      }
       const predicate = read.predicate;
       const postimage =
         predicate && change && projectSessionEntryPredicateChange(predicate, change);
@@ -283,6 +288,7 @@ export function publishRetainedSessionEntryChange(
     }
     publishRetainedSessionGeneration(read, entry, known);
     const previous = read.facts;
+    read.lastPublishedEntry = entry;
     read.facts =
       entry &&
       previous?.entry &&
@@ -321,6 +327,7 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
   reads.add(read);
   preparedSharingReads.set(key, reads);
   let active = true;
+  let lastReadFacts = read.facts;
   const pending = (scope: "sharing" | "session-access") =>
     read.pending.size > 0 ||
     [...(pendingSessionEntryPublications.get(key) ?? [])].some(
@@ -425,6 +432,7 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
         throw new Error("Session sharing acquisition is no longer current");
       }
       read.facts = reconcileSessionSharingAcquisition(acquisition, snapshot);
+      lastReadFacts = read.facts;
       read.acquisition = undefined;
       return read.facts;
     },
@@ -434,14 +442,55 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
     readGeneration: () => (active && !generationPending() ? read.generation?.current : undefined),
     readGenerationSettings: () =>
       active && !generationPending(true) ? read.generation?.current : undefined,
-    readCurrent: (scope: "sharing" | "session-access" = "sharing") =>
-      pending(scope) || unknownSharingAuthorities.has(key) ? undefined : read.facts,
+    readCurrent: (scope: "sharing" | "session-access" = "sharing") => {
+      const current = pending(scope) || unknownSharingAuthorities.has(key) ? undefined : read.facts;
+      if (current) {
+        lastReadFacts = current;
+      }
+      return current;
+    },
+    describeUnavailable: (scope: "sharing" | "session-access") => {
+      const publications = [...(pendingSessionEntryPublications.get(key) ?? [])].filter(
+        (publication) => !publication.settled && !publication.superseded.has(sessionKey),
+      );
+      const postimages = [
+        ...(read.pendingEntries?.values() ?? []),
+        ...publications.flatMap(
+          (publication) => publication.entryPostimages?.get(sessionKey) ?? [],
+        ),
+      ];
+      const postimage = postimages.find(
+        (entry) => !sessionSharingEntriesEqual(lastReadFacts?.entry, entry, scope),
+      );
+      return {
+        publicationState: pending(scope) ? ("pending" as const) : ("committed" as const),
+        before: {
+          ...lastReadFacts?.entry,
+          retainedFacts: true,
+          pendingMembership: false,
+          pendingLocalPublication: false,
+          unknownAuthority: false,
+        },
+        after: {
+          ...(postimage ?? read.facts?.entry ?? read.lastPublishedEntry),
+          retainedFacts: read.facts !== undefined,
+          pendingMembership: publications.some((publication) =>
+            publication.membershipInvalidated.has(sessionKey),
+          ),
+          pendingLocalPublication: read.pending.size > 0,
+          unknownAuthority: unknownSharingAuthorities.has(key),
+        },
+      };
+    },
     release: () => {
       if (!active) {
         return;
       }
       active = false;
       read.facts = undefined;
+      lastReadFacts = undefined;
+      read.lastPublishedEntry = undefined;
+      read.pendingEntries?.clear();
       read.acquisition = undefined;
       read.predicate = undefined;
       if (read.generation) {

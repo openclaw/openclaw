@@ -1,9 +1,10 @@
 import type { UsersPrefsGetResult } from "../../../../packages/gateway-protocol/src/schema/users.ts";
 // A member's first arrival over the tunnel: they land on a new session, and the page asks who
 // they are before it offers a composer. The Gateway names a member from their OpenClaw ID
-// email until they choose a name. A chosen name ends it, and so does their answer, which is
-// kept with their Gateway profile so a name equal to the email's local part is not asked
-// about again on another device. Name and photo stay in this Gateway's profile.
+// email until they choose a name: its local part, or the whole address when an invite from
+// a mention named their profile. A chosen name ends it, and so does their answer, which is
+// kept with their Gateway profile so a name taken from the email is not asked about again
+// on another device. Name and photo stay in this Gateway's profile.
 import { openClawIdEmailDisplayName } from "../../../../src/shared/openclaw-id-email-display-name.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
@@ -42,7 +43,11 @@ function memberWelcomeFor(status: OpenClawIdStatusResult): MemberWelcome | null 
     return null;
   }
   const currentName = member.displayName?.trim() || null;
-  if (currentName && currentName !== openClawIdEmailDisplayName(member.email)) {
+  if (
+    currentName &&
+    currentName !== openClawIdEmailDisplayName(member.email) &&
+    currentName.toLowerCase() !== member.email?.trim().toLowerCase()
+  ) {
     return null;
   }
   return {

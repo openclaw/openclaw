@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, vi } from "vitest";
-import type { WizardStep } from "../../api/types.ts";
+import type {
+  ChannelAccountSnapshot,
+  ChannelsPairingListResult,
+  WizardStep,
+} from "../../api/types.ts";
 import { i18n } from "../../i18n/index.ts";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import {
   createChannelsViewProps,
   disposeChannelViews,
@@ -41,12 +46,24 @@ function createWizardFixture(wizard: ChannelWizardState) {
     onToggleSecretVisibility: vi.fn(),
     onAnswer: vi.fn(),
     onClose: vi.fn(),
-    whatsappQrDataUrl: null,
-    whatsappMessage: null,
-    whatsappConnected: null,
+    whatsappQrDataUrl: null as string | null,
+    whatsappMessage: null as string | null,
+    whatsappExpired: false,
+    whatsappConnected: null as boolean | null,
     whatsappBusy: false,
+    whatsappStatus: undefined as Record<string, unknown> | undefined,
+    whatsappAccountId: undefined as string | undefined,
+    // Account rows carry channel-owned fields beside the shared ones.
+    whatsappAccounts: [] as Array<ChannelAccountSnapshot & { lastDirectDispatchAt?: number }>,
+    whatsappConfig: undefined as Record<string, unknown> | undefined,
+    pairing: null as ChannelsPairingListResult | null,
+    pairingError: null as string | null,
     onWhatsAppStart: vi.fn(),
     onWhatsAppWait: vi.fn(),
+    onWhatsAppAllow: vi.fn(async () => true),
+    onOpenWhatsAppChat: vi.fn(),
+    onRefresh: vi.fn(),
+    onPairingRefresh: vi.fn(),
   };
 }
 
@@ -62,17 +79,29 @@ export function renderWizard(wizard: ChannelWizardState, overrides: Partial<Wiza
         ts: 1,
         channelOrder: [],
         channelLabels: channel ? { [channel]: props.channelLabel(channel) } : {},
-        channels: {},
-        channelAccounts: {},
-        channelDefaultAccountId: {},
+        channels: props.whatsappStatus ? { whatsapp: props.whatsappStatus } : {},
+        channelAccounts: { whatsapp: props.whatsappAccounts },
+        channelDefaultAccountId: { whatsapp: "default" },
       },
-      null,
+      props.pairing,
       {
+        ...(props.whatsappConfig
+          ? {
+              config: {
+                configSnapshot: {
+                  ...configSnapshot(props.whatsappConfig),
+                  sourceConfig: props.whatsappConfig,
+                },
+              },
+            }
+          : {}),
         channels: {
           whatsappLoginQrDataUrl: props.whatsappQrDataUrl,
           whatsappLoginMessage: props.whatsappMessage,
+          whatsappLoginExpired: props.whatsappExpired,
           whatsappLoginConnected: props.whatsappConnected,
           whatsappBusy: props.whatsappBusy,
+          pairingError: props.pairingError,
         },
         wizardHost: {
           state: () => props.wizard,
@@ -86,9 +115,14 @@ export function renderWizard(wizard: ChannelWizardState, overrides: Partial<Wiza
           toggleSecretVisibility: props.onToggleSecretVisibility,
           answer: props.onAnswer,
           close: props.onClose,
+          whatsappAccountId: () => props.whatsappAccountId,
+          allowWhatsApp: props.onWhatsAppAllow,
+          openWhatsAppChat: props.onOpenWhatsAppChat,
         },
         onWhatsAppStart: props.onWhatsAppStart,
         onWhatsAppWait: props.onWhatsAppWait,
+        onRefresh: props.onRefresh,
+        onPairingRefresh: props.onPairingRefresh,
       },
     );
     renderChannelView(ChannelsView, view, root);

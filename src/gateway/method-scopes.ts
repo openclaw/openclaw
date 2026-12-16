@@ -157,6 +157,7 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
       record?.action === "prepare_pr" ||
       record?.action === "refresh_base" ||
       record?.action === "edit" ||
+      record?.action === "rebase" ||
       record?.action === "request_review" ||
       record?.action === "upload_evidence" ||
       (record?.action === "ready" && record.publishingSessionKey === undefined)
@@ -388,7 +389,13 @@ export function requiresSessionParticipation(
   }
   if (
     isParticipantPublicationMethod(method, params) ||
-    ["chat.send", "chat.abort", "session.typing", "session.suggestions.add"].includes(method)
+    [
+      "chat.send",
+      "chat.abort",
+      "chat.videoUpload",
+      "session.typing",
+      "session.suggestions.add",
+    ].includes(method)
   ) {
     return true;
   }

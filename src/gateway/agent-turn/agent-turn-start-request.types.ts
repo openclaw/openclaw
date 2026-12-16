@@ -7,6 +7,7 @@ import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
 import type { AgentTurnIo, AgentTurnPrincipal } from "./types.js";
 
 export type AgentTurnStartRequest = {
+  admissionSignal?: AbortSignal;
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */

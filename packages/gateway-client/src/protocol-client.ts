@@ -368,7 +368,7 @@ export class GatewayProtocolClient<TPlan> {
       if (this.isActive(socket, generation) && !this.helloReceived) {
         socket.close(4000, "connect timeout");
       }
-    });
+    }, this.opts.connectTimeoutMs);
     let planOrPromise: TPlan | Promise<TPlan>;
     try {
       planOrPromise = this.opts.buildConnectPlan({
@@ -422,6 +422,8 @@ export class GatewayProtocolClient<TPlan> {
     this.recordTiming("connect-plan-ready", generation, plan);
     void this.requests
       .request<HelloOk>(socket, "connect", this.opts.buildConnectParams(plan), {
+        // The handshake watchdog already covers preparation and this response.
+        timeoutMs: null,
         onSent: () => {
           this.connectRequestSent = true;
           this.recordTiming("request-sent", generation, plan);
@@ -573,7 +575,7 @@ export class GatewayProtocolClient<TPlan> {
     if (!isGatewayResponseFrame(parsed)) {
       return;
     }
-    this.opts.onActivity?.();
+    this.opts.onActivity?.(parsed.id);
     this.requests.handleResponse(parsed);
   }
 

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkboardEvent } from "../../lib/workboard/index.ts";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
 import { afterWorkboardUpdate } from "../../test/settle.ts";
-import { openCardDetails } from "./view-card-details.tsx";
+import { setCardDetails } from "./view-card-details.tsx";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 // Test names map to docs/ui/screen-state-matrix.md; the matrix cites the German titles.
@@ -23,7 +23,7 @@ async function activityRows(events: WorkboardEvent[]) {
   page.cards([createWorkboardCard({ id: "login", title: "Login bug", events })]);
   await afterWorkboardUpdate(() => expect(page.workboard.state.cards).toHaveLength(1));
   page.fixture.host.agents.refresh();
-  openCardDetails(page.workboard.state, page.workboard.state.cards[0]!);
+  setCardDetails(page.workboard.state, page.workboard.state.cards[0]!.id);
   page.fixture.notify();
   return afterWorkboardUpdate(() => [
     ...document.querySelectorAll<HTMLLIElement>(".workboard-detail__events li"),

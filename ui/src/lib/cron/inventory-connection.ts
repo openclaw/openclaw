@@ -1,6 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient, GatewayEventFrame, GatewayHelloOk } from "../../api/gateway.ts";
-import type { CronCompactJob, CronJob, CronJobsListResult } from "../../api/types.ts";
+import type {
+  CronCompactJob,
+  CronJob,
+  CronJobsListResult,
+  CronRunLogEntry,
+} from "../../api/types.ts";
 
 const INVENTORY_CHANGED = "cron.inventory.changed";
 const inventories = new WeakMap<GatewayBrowserClient, Inventory>();
@@ -11,6 +16,10 @@ export type Runtime = {
   job: Pick<CronJob, "id" | "name" | "agentId" | "enabled" | "updatedAtMs" | "state">;
   error?: string;
   durationMs?: number;
+  lastDelivery?: Pick<
+    CronJob["state"],
+    "lastDelivered" | "lastDeliveryStatus" | "lastDeliveryError" | "deliverySuppressionReason"
+  >;
 };
 type Subscriber = { canRead: () => boolean };
 export type Entry<Row> = {
@@ -104,9 +113,31 @@ function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | und
     return undefined;
   }
   // SAFETY: The authenticated cron publisher owns these bounded runtime fields.
-  const event = payload as Omit<Runtime, "revision">;
+  const event = payload as Omit<Runtime, "revision" | "lastDelivery"> &
+    Pick<
+      CronRunLogEntry,
+      "runAtMs" | "delivered" | "deliveryStatus" | "deliveryError" | "deliverySuppressionReason"
+    >;
+  // A manual condition check can finish without running the payload. Only its last
+  // payload run owns the delivery shown on the job.
+  const lastDelivery =
+    event.action === "finished" &&
+    event.deliveryStatus !== undefined &&
+    typeof event.runAtMs === "number" &&
+    event.runAtMs === event.job.state.lastRunAtMs
+      ? {
+          lastDelivered: event.delivered,
+          lastDeliveryStatus: event.deliveryStatus,
+          lastDeliveryError:
+            typeof event.deliveryError === "string" ? event.deliveryError : undefined,
+          deliverySuppressionReason: event.deliverySuppressionReason,
+        }
+      : undefined;
   return {
-    ...event,
+    jobId: event.jobId,
+    action: event.action,
+    job: event.job,
+    lastDelivery,
     error: typeof event.error === "string" ? event.error : undefined,
     durationMs: typeof event.durationMs === "number" ? event.durationMs : undefined,
   };
@@ -124,6 +155,16 @@ export function receiveCronInventoryEvent(client: GatewayBrowserClient, event: G
     const parsed = readCronRuntimeEvent(event.payload);
     if (!parsed) {
       return;
+    }
+    // A list read can cross a finish and the following start or schedule. Keep the
+    // finished delivery while those snapshots still name the same payload run.
+    const previous = owner.runtime.get(parsed.jobId);
+    if (
+      !parsed.lastDelivery &&
+      previous?.lastDelivery &&
+      previous.job.state.lastRunAtMs === parsed.job.state.lastRunAtMs
+    ) {
+      parsed.lastDelivery = previous.lastDelivery;
     }
     const runtime = { ...parsed, revision: ++owner.runtimeRevision };
     owner.runtime.delete(runtime.jobId);

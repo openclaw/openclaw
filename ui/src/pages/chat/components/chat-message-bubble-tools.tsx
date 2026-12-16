@@ -6,7 +6,7 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
-import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import { isRoutineWidgetReceipt, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -168,6 +168,12 @@ function ToolMessageFallback(props: ToolMessageProps) {
   return (
     <div
       ref={(element) => (host = element)}
+      style={{
+        display:
+          props.state().singleToolCard && isRoutineWidgetReceipt(props.state().singleToolCard!)
+            ? "none"
+            : undefined,
+      }}
       class={[
         "chat-tool-msg-collapse chat-tool-msg-collapse--manual",
         { "is-open": props.state().toolMessageExpanded },

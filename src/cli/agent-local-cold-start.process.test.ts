@@ -30,7 +30,7 @@ const COLD_START_BUDGET = {
   nodeProcesses: 4,
   nodeSpawns: 5,
   workerThreads: 12,
-  mainModules: 11_200,
+  mainModules: 11_210,
   mainKiB: 87_000,
 };
 

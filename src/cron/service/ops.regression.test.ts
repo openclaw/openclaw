@@ -36,7 +36,7 @@ import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronEvent, CronJob } from "../types.js";
 import { remove, update } from "./ops-mutations.js";
-import { enqueueRun, run, waitForManualRun } from "./ops-run.js";
+import { enqueueRun, run, runOnExit, waitForManualRun } from "./ops-run.js";
 import type { CronServiceDeps } from "./state.js";
 import { ensureLoaded } from "./store.js";
 import { onTimer } from "./timer.test-support.js";
@@ -491,8 +491,9 @@ it.each(["removed", "disabled"] as const)(
 );
 
 it("#102238 waits for a disabled run to abort before a re-enabled timer tick", async () => {
-  const now = Date.parse("2026-07-09T12:00:00.000Z");
-  const job = dueJob("disable-enable-timer", now, now - 60_000);
+  let now = Date.parse("2026-07-09T12:00:00.000Z");
+  const scheduledAt = now + 60_000;
+  const job = dueJob("disable-enable-timer", now, scheduledAt);
 
   const firstRunStarted = createDeferred<AbortSignal>();
   let dispatchCount = 0;
@@ -520,6 +521,8 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   const firstAbortSignal = await firstRunStarted.promise;
   expect(isCronJobActive(job.id)).toBe(true);
 
+  // The early manual run is still active when its separate scheduled occurrence becomes due.
+  now = scheduledAt;
   await update(state, job.id, { enabled: false });
   expect(firstAbortSignal.aborted).toBe(true);
   await firstRun;
@@ -531,15 +534,11 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   expect(peakInFlight).toBe(1);
 });
 
-it("#104518 finalizes watcher-fired on-exit job: onexit-delete-ok", async () => {
+it("keeps a manually run on-exit job armed until its watcher completes", async () => {
   const nowMs = Date.now();
-  const job = recurringJob("onexit-delete-ok", nowMs, {
-    schedule: { kind: "on-exit", command: 'sh -c "exit 0"' },
-    state: {},
-  });
+  const schedule = { kind: "on-exit", command: 'sh -c "exit 0"' } as const;
+  const job = recurringJob("onexit-delete-ok", nowMs, { schedule, state: {} });
   job.deleteAfterRun = true;
-  // The gateway watcher persists this disable before force-running the payload.
-  job.enabled = false;
   const events: CronEvent[] = [];
   const state = await prepareJob(job, {
     cronEnabled: false,
@@ -549,6 +548,22 @@ it("#104518 finalizes watcher-fired on-exit job: onexit-delete-ok", async () => 
     onEvent: (event) => events.push(event),
   });
   await expect(run(state, job.id, "force")).resolves.toEqual({ ok: true, ran: true });
+  expect(state.store?.jobs.find((entry) => entry.id === job.id)).toMatchObject({
+    enabled: true,
+    state: { lastRunStatus: "ok" },
+  });
+  expect(
+    (await loadCronStore(state.deps.storePath)).jobs.find((entry) => entry.id === job.id),
+  ).toMatchObject({ enabled: true });
+
+  await expect(
+    runOnExit(state, job.id, {
+      schedule,
+      signal: new AbortController().signal,
+      commitGuard: () => {},
+      onReserved: () => {},
+    }),
+  ).resolves.toEqual({ ok: true, ran: true });
 
   const memoryJob = state.store?.jobs.find((entry) => entry.id === job.id);
   const durableJob = (await loadCronStore(state.deps.storePath)).jobs.find(
@@ -556,5 +571,11 @@ it("#104518 finalizes watcher-fired on-exit job: onexit-delete-ok", async () => 
   );
   expect(memoryJob).toBeUndefined();
   expect(durableJob).toBeUndefined();
-  expect(events.map((event) => event.action)).toEqual(["started", "finished", "removed"]);
+  expect(events.map((event) => event.action)).toEqual([
+    "started",
+    "finished",
+    "started",
+    "finished",
+    "removed",
+  ]);
 });

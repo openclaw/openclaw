@@ -44,7 +44,9 @@ it.each(["storage", "malformed schema receipt"])(
     const attach = workerServer.attachWorkerWsMessageHandler;
     const attachment = vi
       .spyOn(workerServer, "attachWorkerWsMessageHandler")
-      .mockImplementation((params) => attach({ ...params, logGateway: { warn } }));
+      .mockImplementation((params) =>
+        attach({ ...params, logGateway: { ...params.logGateway, warn } }),
+      );
     onTestFinished(() => attachment.mockRestore());
     await withWorker(async (harness, start) => {
       const replayed = createDeferred();

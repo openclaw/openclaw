@@ -185,6 +185,7 @@ describe("Telegram durable ingress coalescing", () => {
 
   // Incident 2026-11-17: getFile never answered while getMe and sends still worked.
   function createHangingGetFileTransport() {
+    const firstGetFile = createDeferred<void>();
     const getFileCalls: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
@@ -192,6 +193,7 @@ describe("Telegram durable ingress coalescing", () => {
         return Response.json({ ok: true, result: true });
       }
       getFileCalls.push(url);
+      firstGetFile.resolve();
       return await new Promise<Response>((_resolve, reject) => {
         const requestSignal = init?.signal;
         if (requestSignal?.aborted) {
@@ -203,6 +205,7 @@ describe("Telegram durable ingress coalescing", () => {
       });
     }) as unknown as typeof fetch;
     return {
+      firstGetFile: firstGetFile.promise,
       getFileCalls,
       telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
     };
@@ -222,7 +225,7 @@ describe("Telegram durable ingress coalescing", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
     });
-    const { getFileCalls, telegramTransport } = createHangingGetFileTransport();
+    const { firstGetFile, getFileCalls, telegramTransport } = createHangingGetFileTransport();
     const { monitor } = await createMonitor({
       telegramTransport,
       adoptionStallTimeoutMs: 300_000,
@@ -237,10 +240,8 @@ describe("Telegram durable ingress coalescing", () => {
         monitor.admit(textUpdate({ updateId: 902, messageId: 2, text: "are you there?" })),
         signal,
       );
-      await withinTest(
-        vi.waitFor(() => expect(getFileCalls).toHaveLength(1)),
-        signal,
-      );
+      await withinTest(firstGetFile, signal);
+      expect(getFileCalls).toHaveLength(1);
       // Each getFile attempt times out; only the media owner's own outcome can settle it.
       await advanceInsideWatchdog(130_000, signal);
       expect(getFileCalls).toHaveLength(3);

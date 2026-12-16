@@ -1,5 +1,5 @@
-import path from "node:path";
 import { probeSqlite } from "../../node-sqlite-capabilities.mjs";
+import { absoluteBunSqliteLibraryPath } from "./bun-sqlite-library-probe.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
 
 export async function readRuntimeProbeInfo(runtime: "node" | "bun", standaloneRoot?: string) {
@@ -17,7 +17,7 @@ export async function readRuntimeProbeInfo(runtime: "node" | "bun", standaloneRo
     try {
       const selection = ensureSqliteLibrarySelected({ standaloneRoot });
       if ("path" in selection) {
-        sqliteLibraryPath = path.resolve(selection.path);
+        sqliteLibraryPath = absoluteBunSqliteLibraryPath(selection.path);
       }
     } catch (error) {
       sqliteSelectionError = error instanceof Error ? error.message : String(error);

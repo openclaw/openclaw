@@ -5,7 +5,12 @@ import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { formatConfigIssueLines, normalizeConfigIssues } from "../config/issue-format.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { formatConfigFilePath } from "../config/logging.js";
-import { CONFIG_PATH, resolveConfigPath } from "../config/paths.js";
+import {
+  CONFIG_PATH,
+  resolveConfigPath,
+  resolveIsConfigReadOnly,
+  resolveIsNixMode,
+} from "../config/paths.js";
 import { danger, success, warn } from "../globals.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -17,7 +22,7 @@ import {
   writeRuntimeStdout,
 } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { formatConcreteConfigPath, parseConcreteConfigPathTokens } from "../shared/dot-path.js";
 import { shortenHomePath } from "../utils.js";
 import { formatCliCommand } from "./command-format.js";
 import type {
@@ -229,7 +234,19 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const uiHints =
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
-    const res = getAtPath(redactConfigObject(snapshot.config, uiHints), parsedPath);
+    const redacted = redactConfigObject(snapshot.config, uiHints);
+    const res = getAtPath(redacted, parsedPath);
+    if (res.outOfRange) {
+      const { offset, index, length } = res.outOfRange;
+      const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
+      const hint =
+        length === 0
+          ? "The array is empty."
+          : length === 1
+            ? "Use index 0."
+            : `Use an index from 0 to ${length - 1}.`;
+      throw new Error(`Index ${index} is out of range for config array ${arrayPath}. ${hint}`);
+    }
     if (!res.found || res.value === undefined) {
       const schema =
         runtimeSchema?.schema ??
@@ -239,11 +256,17 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
           parsedPath.every((segment, index) => managedPath[index] === segment) ||
           managedPath.every((segment, index) => parsedPath[index] === segment),
       );
-      const message = isConfigSchemaPath(schema, parsedPath)
-        ? autoManaged
-          ? `Config path is valid but unset: ${opts.path}. This path contains metadata managed automatically by OpenClaw on config writes; it cannot be authored with config set.`
-          : `Config path is valid but unset: ${opts.path}. The runtime default applies until you set an authored value with ${formatCliCommand(`openclaw config set ${quoteCliArg(opts.path)} <value>`)}.`
-        : `Unknown config path: ${opts.path}. Run ${formatCliCommand("openclaw config schema")} to inspect valid paths.`;
+      const message = !isConfigSchemaPath(schema, parsedPath)
+        ? `Unknown config path: ${opts.path}. Run ${formatCliCommand("openclaw config schema")} to inspect valid paths.`
+        : `Config path is valid but unset: ${opts.path}. ${
+            autoManaged
+              ? "This path contains metadata managed automatically by OpenClaw on config writes; it cannot be authored with config set."
+              : resolveIsConfigReadOnly()
+                ? resolveIsNixMode()
+                  ? "Set the value in your Nix source, rebuild your deployment, then rerun this command."
+                  : "Set the value in your external deployment source, deploy the updated config, then rerun this command."
+                : `The runtime default applies until you set an authored value with ${formatCliCommand(`openclaw config set ${quoteCliArg(opts.path)} <value>`)}.`
+          }`;
       if (opts.json) {
         writeRuntimeJson(runtime, formatCliJsonFailure(message));
         exitCliAfterOutput(runtime, 1);

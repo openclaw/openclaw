@@ -229,7 +229,7 @@ suite.define(() => {
         const toasts = page.locator(".app-toast-lane--top-right .app-toast");
         await expect
           .poll(() => dialog.locator(".callout[role=alert]").textContent())
-          .toContain("A session with this name already exists.");
+          .toContain("A session already uses this name. Enter a different name.");
         if (concurrent) {
           await expect
             .poll(() => toasts.filter({ hasText: "archive rejected" }).textContent())

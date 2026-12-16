@@ -24,6 +24,7 @@ import {
 } from "../gateway/node-command-policy.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
+import { isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
@@ -47,15 +48,6 @@ function isProbablySyncedPath(p: string): boolean {
     s.includes("googledrive") ||
     s.includes("onedrive")
   );
-}
-
-function isGatewayRemotelyExposed(cfg: OpenClawConfig): boolean {
-  const bind = typeof cfg.gateway?.bind === "string" ? cfg.gateway.bind : "loopback";
-  if (bind !== "loopback") {
-    return true;
-  }
-  const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
-  return tailscaleMode === "serve" || tailscaleMode === "funnel";
 }
 
 function findHooksTokenGatewayAuthReuse(params: {
@@ -198,7 +190,11 @@ export function listPotentialMultiUserSignals(
   cfg: OpenClawConfig,
   openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
 ): string[] {
-  const out = new Set(openInboundPolicies.map((policy) => `${policy}="open"`));
+  const out = new Set(
+    openInboundPolicies.map(({ path, resolved }) =>
+      resolved ? `${path} admits any group sender` : `${path}="open"`,
+    ),
+  );
   const channels = cfg.channels as Record<string, unknown> | undefined;
   if (!channels || typeof channels !== "object") {
     return [];
@@ -418,7 +414,7 @@ export function collectHooksHardeningFindings(
         .map((prefix) => prefix.trim())
         .filter((prefix) => prefix.length > 0)
     : [];
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
 
   if (!defaultSessionKey) {
     findings.push({
@@ -524,7 +520,7 @@ export function collectGatewayHttpNoAuthFindings(
     adminHttpRpcEnabled ? "/api/v1/admin/rpc" : null,
   ].filter((entry): entry is string => Boolean(entry));
 
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
   findings.push({
     checkId: "gateway.http.no_auth",
     severity: remoteExposure ? "critical" : "warn",
@@ -593,12 +589,23 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
   const findings: SecurityAuditFinding[] = [];
   const agents = listAgentEntries(cfg);
 
-  const configs: Array<{ source: string; docker: Record<string, unknown> }> = [];
-  const defaultDocker = cfg.agents?.defaults?.sandbox?.docker;
+  const configs: Array<{
+    source: string;
+    docker: Record<string, unknown>;
+    backend: string;
+    network: unknown;
+    networkSource: string;
+  }> = [];
+  const defaultSandbox = cfg.agents?.defaults?.sandbox;
+  const defaultBackend = defaultSandbox?.backend?.trim() || "docker";
+  const defaultDocker = defaultSandbox?.docker;
   if (defaultDocker && typeof defaultDocker === "object") {
     configs.push({
       source: "agents.defaults.sandbox.docker",
+      networkSource: "agents.defaults.sandbox.docker",
       docker: defaultDocker as Record<string, unknown>,
+      backend: defaultBackend,
+      network: defaultDocker.network,
     });
   }
   for (const entry of agents) {
@@ -606,15 +613,22 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       continue;
     }
     const agentDocker = entry.sandbox?.docker;
-    if (agentDocker && typeof agentDocker === "object") {
+    const backend = entry.sandbox?.backend?.trim() || defaultBackend;
+    if (agentDocker || (backend === "podman" && backend !== defaultBackend)) {
+      const resolved =
+        backend === "podman" ? resolveSandboxConfigForAgent(cfg, entry.id) : undefined;
+      const source = `agents.entries.${entry.id}.sandbox.docker`;
       configs.push({
-        source: `agents.entries.${entry.id}.sandbox.docker`,
-        docker: agentDocker as Record<string, unknown>,
+        source,
+        networkSource: resolved?.scope === "shared" ? "agents.defaults.sandbox.docker" : source,
+        docker: agentDocker ?? {},
+        backend,
+        network: resolved?.docker.network ?? agentDocker?.network,
       });
     }
   }
 
-  for (const { source, docker } of configs) {
+  for (const { source, docker, backend, network: configuredNetwork, networkSource } of configs) {
     const binds = Array.isArray(docker.binds) ? docker.binds : [];
     for (const bind of binds) {
       if (typeof bind !== "string") {
@@ -651,22 +665,26 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       });
     }
 
-    const network = typeof docker.network === "string" ? docker.network : undefined;
+    const network = typeof configuredNetwork === "string" ? configuredNetwork : undefined;
     const normalizedNetwork = normalizeNetworkMode(network);
-    if (isDangerousNetworkMode(network)) {
+    if (isDangerousNetworkMode(network, backend)) {
       const modeLabel = normalizedNetwork === "host" ? '"host"' : `"${network}"`;
       const detail =
         normalizedNetwork === "host"
-          ? `${source}.network is "host" which bypasses container network isolation entirely.`
-          : `${source}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`;
+          ? `${networkSource}.network is "host" which bypasses container network isolation entirely.`
+          : normalizedNetwork?.startsWith("container:")
+            ? `${networkSource}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`
+            : `${networkSource}.network resolves to ${modeLabel} on Podman, which can reach services on the host.`;
       findings.push({
         checkId: "sandbox.dangerous_network_mode",
         severity: "critical",
         title: "Dangerous network mode in sandbox config",
         detail,
         remediation:
-          `Set ${source}.network to "bridge", "none", or a custom bridge network name.` +
-          ` Use ${source}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`,
+          `Set ${networkSource}.network to "bridge", "none", or a custom bridge network name.` +
+          (normalizedNetwork === "host" || normalizedNetwork?.startsWith("container:")
+            ? ` Use ${networkSource}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`
+            : ` To allow it, set ${networkSource.replace(/\.docker$/, "")}.dangerous_network_mode=true.`),
       });
     }
 
@@ -782,7 +800,7 @@ export function collectNodeDangerousAllowCommandFindings(
 
   findings.push({
     checkId: "gateway.nodes.allow_commands_dangerous",
-    severity: isGatewayRemotelyExposed(cfg) ? "critical" : "warn",
+    severity: isAuditGatewayRemotelyExposed(cfg.gateway) ? "critical" : "warn",
     title: "Dangerous node commands explicitly enabled",
     detail:
       `gateway.nodes.commands.allow includes: ${dangerousAllowed.join(", ")}. ` +
@@ -840,6 +858,11 @@ export function collectExposureMatrixFindings(
     return findings;
   }
 
+  const hasResolvedAccess = openInboundPolicies.some(({ resolved }) => resolved);
+  const openAccessDetail =
+    (hasResolvedAccess ? "Found open inbound access at:\n" : 'Found inbound policy="open" at:\n') +
+    openInboundPolicies.map(({ path }) => `- ${path}`).join("\n") +
+    "\n";
   const elevatedEnabled = cfg.tools?.elevated?.enabled !== false;
   if (elevatedEnabled) {
     findings.push({
@@ -847,10 +870,11 @@ export function collectExposureMatrixFindings(
       severity: "critical",
       title: "Open group/DM policy with elevated tools enabled",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         "With tools.elevated enabled, a prompt injection in those conversations can become a high-impact incident.",
-      remediation:
-        'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
+      remediation: hasResolvedAccess
+        ? "Restrict inbound senders on the listed channels and keep elevated allowlists extremely tight."
+        : 'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
     });
   }
 
@@ -862,7 +886,7 @@ export function collectExposureMatrixFindings(
       severity: hasRuntimeRisk ? "critical" : "warn",
       title: "Open group/DM policy with runtime/filesystem tools exposed",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         `Risky tool exposure contexts:\n${riskyContexts.map((line) => `- ${line}`).join("\n")}\n` +
         "Prompt injection in open conversations can trigger command/file actions in these contexts.",
       remediation:
@@ -876,7 +900,7 @@ export function collectExposureMatrixFindings(
       severity: "critical",
       title: "Open group/DM policy with control-plane tools exposed",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         `Control-plane tool exposure contexts:\n${controlPlaneContexts.map((line) => `- ${line}`).join("\n")}\n` +
         "Prompt injection in open conversations can trigger OpenClaw updates, plugin changes, or scheduled automation.",
       remediation: `For open groups or DMs, deny control-plane tools (${GATEWAY_CONTROL_PLANE_TOOLS.map((tool) => `\`${tool}\``).join(", ")}) and prefer tools.profile="messaging". Tighten dmPolicy/groupPolicy to pairing or allowlist when possible.`,

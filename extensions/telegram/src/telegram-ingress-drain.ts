@@ -42,6 +42,7 @@ import {
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
 import { getTelegramSequentialKey } from "./sequential-key.js";
 import { normalizeTelegramStateAccountId } from "./state-account-id.js";
+import { isTelegramIngressLegacyControlText } from "./telegram-ingress-legacy-control.js";
 import {
   resolveTelegramIngressNonRetryableFailure,
   TelegramCallbackProcessingError,
@@ -86,6 +87,18 @@ function telegramSpooledLaneKey(update: unknown, botInfo?: TelegramBotInfo): str
     update: update as Parameters<typeof getTelegramSequentialKey>[0]["update"],
     ...(botInfo ? { me: botInfo } : {}),
   });
+}
+
+function getTelegramLegacyLaneReadFilter(laneKey: string) {
+  const match = /^(telegram:-?\d+)(?::(?:topic:\d+|approval|control))?$/.exec(laneKey);
+  const baseLaneKey = match?.[1];
+  if (!baseLaneKey) {
+    return {};
+  }
+  return {
+    laneKeyAliases: [baseLaneKey, `${baseLaneKey}:control`],
+    laneKeyPrefixes: [`${baseLaneKey}:topic:`],
+  };
 }
 
 function requireTelegramSpooledUpdateId(update: unknown): number {
@@ -152,6 +165,8 @@ function canReconcileTelegramLegacyLane(params: {
     message_thread_id?: unknown;
     is_topic_message?: unknown;
     sender_chat?: unknown;
+    text?: unknown;
+    caption?: unknown;
   };
   type TelegramLaneCallback = {
     id?: unknown;
@@ -237,9 +252,12 @@ function canReconcileTelegramLegacyLane(params: {
     return false;
   }
   const baseLaneKey = `telegram:${chatId}`;
+  const controlLaneKey = `${baseLaneKey}:control`;
   if (
     callback === undefined &&
-    params.derivedLaneKey === `${baseLaneKey}:control` &&
+    (params.derivedLaneKey === controlLaneKey ||
+      (params.storedLaneKey === controlLaneKey &&
+        isTelegramIngressLegacyControlText(message.text ?? message.caption))) &&
     telegramSpooledLaneKey(update, params.botInfo) === params.derivedLaneKey
   ) {
     if (
@@ -253,7 +271,9 @@ function canReconcileTelegramLegacyLane(params: {
     // SAFETY: The resolver reads the validated chat/thread fields and parses direct-message IDs itself.
     const thread = resolveTelegramMessageThreadSpec(message as Message, forumFlag);
     const topicLaneKey = thread.id === undefined ? undefined : `${baseLaneKey}:topic:${thread.id}`;
-    return params.storedLaneKey === baseLaneKey || params.storedLaneKey === topicLaneKey;
+    const ordinaryLaneKey =
+      params.derivedLaneKey === controlLaneKey ? params.storedLaneKey : params.derivedLaneKey;
+    return ordinaryLaneKey === baseLaneKey || ordinaryLaneKey === topicLaneKey;
   }
   if (
     (typedApproval ? !isPrivateChat && !isGroupChat : !isPrivateChat && !isForumGroup) ||
@@ -546,6 +566,7 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
           accountId: params.accountId,
           botInfo: params.botInfo,
         }),
+      getReconciliationLaneReadFilter: getTelegramLegacyLaneReadFilter,
       ...(params.onLog ? { onLog: params.onLog } : {}),
     },
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),

@@ -16,9 +16,6 @@ const MODEL = "gpt-4o-transcribe";
 async function prepare(context: AudioTranscriptionConfigContext & { signal?: AbortSignal }) {
   context.signal?.throwIfAborted();
   const model = context.model ?? MODEL;
-  if (model !== MODEL && model !== "openai/" + MODEL) {
-    throw new Error("ClawRouter transcription supports only gpt-4o-transcribe");
-  }
   // These overrides would replace the credential selected by the canonical auth owner.
   if (context.request?.auth && context.request.auth.mode !== "provider-default") {
     throw new Error("ClawRouter transcription requires provider-default request auth");

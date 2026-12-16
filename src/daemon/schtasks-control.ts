@@ -600,7 +600,7 @@ export async function restartRegisteredScheduledTask(params: {
     if (end.code === 0) {
       params.onEndMutation?.();
     }
-    const replacementRuntime = await resolveFallbackRuntime(params.env, undefined, "control");
+    const replacementRuntime = await resolveFallbackRuntime(params.env, undefined, "terminate");
     if (replacementRuntime.status === "unknown") {
       throw new Error(
         replacementRuntime.detail ??
@@ -645,7 +645,7 @@ export async function restartRegisteredScheduledTask(params: {
     if (params.mode.kind === "fallback-takeover" && !hasRunningEvidence) {
       params.assertCurrent?.();
       await execSchtasks(["/End", "/TN", taskName]);
-      const failedRuntime = await resolveFallbackRuntime(params.env, undefined, "control").catch(
+      const failedRuntime = await resolveFallbackRuntime(params.env, undefined, "terminate").catch(
         () => null,
       );
       if (failedRuntime?.status === "running" && failedRuntime.pid) {

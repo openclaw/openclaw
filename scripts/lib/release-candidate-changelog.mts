@@ -272,11 +272,12 @@ export function validateCandidateChangelogSource({
   rootDir,
   tag,
   targetSha,
-}: StringFields<"rootDir" | "tag" | "targetSha">) {
+  currentLatest,
+}: StringFields<"rootDir" | "tag" | "targetSha"> & { currentLatest?: string }) {
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const record = releaseChangelog.record ?? releaseChangelog.section;
-  const previous = frozenStableBaseline(tag, record);
+  const previous = frozenStableBaseline(tag, record, currentLatest);
   if (previous) {
     for (const diagnostic of validateStableCarry({ rootDir, tag, targetSha, previous, record })) {
       console.warn(diagnostic);
@@ -297,7 +298,7 @@ export function validateCandidateChangelogSource({
 }
 
 export function validateCandidateChangelog(
-  input: StringFields<"rootDir" | "repository" | "tag" | "targetSha">,
+  input: StringFields<"rootDir" | "repository" | "tag" | "targetSha"> & { currentLatest?: string },
 ) {
   const { releaseChangelog, ...source } = validateCandidateChangelogSource(input);
   return {

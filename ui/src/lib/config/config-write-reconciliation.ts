@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import {
   adoptConfigWriteAck,
   applyConfigSnapshot,
@@ -23,6 +24,8 @@ import {
   type LoadConfigOptions,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
+
+registerSettingsSidebarEnglish();
 
 type ConfigWriteReceipt = ConfigSubmission & { gatewayUrl: string };
 
@@ -76,9 +79,12 @@ export function createConfigWriteReconciliation({
     client !== null &&
     (submission.gatewayUrl === client.gatewayUrl ||
       gatewayCredentialScope(submission.gatewayUrl) === gatewayCredentialScope(client.gatewayUrl));
-  const canWriteDraft = () => {
+  const draftWriteMatchesCurrentGateway = () => {
     const submitted = unacknowledgedDraftWrite();
-    if (!submitted || matchesGateway(submitted, state.client)) {
+    return !submitted || matchesGateway(submitted, state.client);
+  };
+  const canWriteDraft = () => {
+    if (draftWriteMatchesCurrentGateway()) {
       return true;
     }
     if (!state.client) {
@@ -138,6 +144,9 @@ export function createConfigWriteReconciliation({
   return {
     applySnapshot,
     canWriteDraft,
+    get draftWriteTargetsDifferentGateway() {
+      return state.client !== null && !draftWriteMatchesCurrentGateway();
+    },
     unacknowledgedDraftWrite,
     hasUnacknowledgedDraftWrite,
     get latestSubmission() {

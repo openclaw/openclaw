@@ -46,6 +46,7 @@ export type ConfigNodeRenderParams = {
   controlIdentity?: unknown;
   structuredDraftOwner?: boolean;
   showLabel?: boolean;
+  ariaLabelledBy?: string;
   /** Description rendered by the surrounding field layout. */
   descriptionId?: string;
   /** Compact editors show effective defaults and inline collection controls. */

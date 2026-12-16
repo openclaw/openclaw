@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { z } from "zod";
@@ -7,6 +8,7 @@ import { getProcessStartTime } from "../shared/pid-alive.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
+import { resolveLegacyGatewayLockPath } from "./gateway-lock-legacy.js";
 import {
   describeGatewayLockHolder,
   GatewayProcessNamespaceSchema,
@@ -26,17 +28,62 @@ import {
 } from "./gateway-lock-recovery-postgres.js";
 import { resolveGatewayLockPaths, resolveGatewayOwnerStatus } from "./gateway-lock.js";
 import { decodeGatewayOwnerLease } from "./gateway-owner-lease.read.js";
-import { defaultPayload } from "./gateway-state-owner-record.js";
+import { defaultPayload, gatewayStateRestorationPath } from "./gateway-state-owner-record.js";
 import { acquireGatewayStateOwner, type StateDatabaseSchemaLease } from "./gateway-state-owner.js";
 import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
 import { readSameNamespaceProcessOwnerStatus } from "./state-lease-process-owner.js";
 
 type ObservedFile = { path: string; raw: string; identity: string; holder: LockPayload | null };
 
-function readObservedFile(pathname: string): ObservedFile | null {
+const MAX_LEGACY_LOCK_BYTES = 16_384;
+
+function describeUntrustedLegacyEntry(stat: { uid: bigint; mode: bigint }): string | undefined {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    return "the current user id is unavailable";
+  }
+  if (stat.uid !== BigInt(uid)) {
+    return "it is not owned by the current user";
+  }
+  if ((stat.mode & 0o022n) !== 0n) {
+    return "it is writable by other users";
+  }
+  return undefined;
+}
+
+function resolveTrustedLegacyLockDir(directory: string): { canonical?: string; reason?: string } {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    return { reason: "the current user id is unavailable" };
+  }
+  const canonical = fs.realpathSync.native(directory);
+  for (let parent = path.dirname(canonical); ; parent = path.dirname(parent)) {
+    const stat = fs.lstatSync(parent, { bigint: true });
+    const owner = Number(stat.uid);
+    if (!stat.isDirectory() || (owner !== uid && owner !== 0)) {
+      return { reason: `its parent directory ${parent} is controlled by another user` };
+    }
+    if ((stat.mode & 0o022n) !== 0n && (stat.mode & 0o1000n) === 0n) {
+      return {
+        reason: `its parent directory ${parent} is writable by others without sticky protection`,
+      };
+    }
+    if (path.dirname(parent) === parent) {
+      return { canonical };
+    }
+  }
+}
+
+function readObservedFile(
+  pathname: string,
+  trusted: (stat: fs.BigIntStats) => boolean = () => true,
+): ObservedFile | null {
   let fd: number;
   try {
-    fd = fs.openSync(pathname, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    fd = fs.openSync(
+      pathname,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
+    );
   } catch (error) {
     if (extractErrorCode(error) === "ENOENT") {
       return null;
@@ -47,6 +94,9 @@ function readObservedFile(pathname: string): ObservedFile | null {
     const stat = fs.fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n) {
       throw new Error(`Gateway recovery requires a regular, single-link lock file: ${pathname}`);
+    }
+    if (!trusted(stat)) {
+      return null;
     }
     const raw = fs.readFileSync(fd, "utf8");
     return {
@@ -62,11 +112,65 @@ function readObservedFile(pathname: string): ObservedFile | null {
   }
 }
 
+function readLegacyObservedFile(pathname: string): {
+  observed: ObservedFile | null;
+  note?: string;
+} {
+  const skipped = (reason: string) => ({
+    observed: null,
+    note: `Legacy Gateway lock ${pathname} was not inspected because ${reason}. Check that entry as the Gateway service account with the Gateway stopped, then inspect again; once no Gateway uses this state, remove it by hand.`,
+  });
+  try {
+    fs.lstatSync(pathname);
+  } catch (error) {
+    return extractErrorCode(error) === "ENOENT"
+      ? { observed: null }
+      : skipped(error instanceof Error ? error.message : String(error));
+  }
+  try {
+    const trusted = resolveTrustedLegacyLockDir(path.dirname(pathname));
+    if (!trusted.canonical) {
+      return skipped(trusted.reason ?? "its location cannot be verified");
+    }
+    const dir = fs.lstatSync(trusted.canonical, { bigint: true });
+    if (!dir.isDirectory()) {
+      return skipped("its directory is not a directory");
+    }
+    const untrustedDir = describeUntrustedLegacyEntry(dir);
+    if (untrustedDir) {
+      return skipped(`its directory ${untrustedDir.replace(/^it /, "")}`);
+    }
+    const canonicalPath = path.join(trusted.canonical, path.basename(pathname));
+    let reason: string | undefined;
+    const observed = readObservedFile(canonicalPath, (stat) => {
+      reason =
+        describeUntrustedLegacyEntry(stat) ??
+        (stat.size > MAX_LEGACY_LOCK_BYTES
+          ? `it is larger than ${MAX_LEGACY_LOCK_BYTES} bytes`
+          : undefined);
+      return reason === undefined;
+    });
+    return reason ? skipped(reason) : { observed };
+  } catch (error) {
+    return skipped(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function resolvedLockPath(pathname: string): string {
+  try {
+    return path.join(fs.realpathSync.native(path.dirname(pathname)), path.basename(pathname));
+  } catch {
+    return path.resolve(pathname);
+  }
+}
+
 function sameObservation(actual: ObservedFile | null, expected: ObservedFile | null): boolean {
   return actual?.identity === expected?.identity && actual?.raw === expected?.raw;
 }
 
-export async function inspectGatewayLockRecovery(options: { env?: NodeJS.ProcessEnv } = {}) {
+export async function inspectGatewayLockRecovery(
+  options: { env?: NodeJS.ProcessEnv; legacy?: boolean } = {},
+) {
   const env = options.env ?? process.env;
   const paths = resolveGatewayLockPaths(env);
   const lockPaths = [paths.ownerLockPath, paths.stateLockPath, paths.configLockPath];
@@ -74,6 +178,28 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
     path: pathname,
     observed: readObservedFile(pathname),
   }));
+  const restorationPath = gatewayStateRestorationPath(paths.ownerLockPath);
+  const reservation = readObservedFile(restorationPath);
+  if (reservation) {
+    files.push({ path: restorationPath, observed: reservation });
+  }
+  const notes: string[] = [];
+  const legacyLockPath = resolveLegacyGatewayLockPath(env);
+  const legacy =
+    options.legacy === false ||
+    process.platform !== "linux" ||
+    lockPaths.some((pathname) => resolvedLockPath(pathname) === resolvedLockPath(legacyLockPath))
+      ? { observed: null }
+      : readLegacyObservedFile(legacyLockPath);
+  if (legacy.note) {
+    notes.push(legacy.note);
+  }
+  if (
+    legacy.observed &&
+    !files.some(({ observed }) => observed?.identity === legacy.observed?.identity)
+  ) {
+    files.unshift({ path: legacy.observed.path, observed: legacy.observed });
+  }
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const postgres = isStatePostgres()
     ? await inspectPostgresGatewayRecovery(databasePath)
@@ -82,10 +208,16 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
   const confirmation = createHash("sha256")
     .update(JSON.stringify({ databasePath, files, lease, postgres }))
     .digest("hex");
+  const holderState = ({ path: pathname, holder }: ObservedFile) =>
+    process.platform === "linux" &&
+    holder?.processNamespace == null &&
+    resolvedLockPath(pathname) === resolvedLockPath(legacyLockPath)
+      ? "unverifiable"
+      : "unknown";
   const holders = files.flatMap(({ observed }) =>
     observed
       ? [
-          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed.path, "unknown")}`,
+          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed === reservation ? undefined : observed.path, holderState(observed))}`,
         ]
       : [],
   );
@@ -96,11 +228,13 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
   }
   return {
     databasePath,
+    reservation,
     files,
     lease,
     postgres,
     confirmation,
     holders,
+    ...(notes.length > 0 ? { notes } : {}),
     present: holders.length > 0,
   };
 }
@@ -109,6 +243,28 @@ const terminatedNamespaceSchema = GatewayProcessNamespaceSchema.options[0].exten
   pidNsInode: z.string().regex(/^[1-9]\d*$/u),
   pidNsInitStartTicks: z.number().int().nonnegative(),
 });
+
+function sharesLinuxPidNumbers(
+  placement: LockPayload["processNamespace"],
+  local = readGatewayLockProcessNamespace(),
+) {
+  return (
+    placement?.platform === "linux" &&
+    local?.platform === "linux" &&
+    placement.identity === local.identity &&
+    placement.pidNsInode === local.pidNsInode
+  );
+}
+
+function assertComparablePidStopped(pid: number, startTime?: number | null) {
+  const startedAt =
+    typeof startTime === "number" && Number.isSafeInteger(startTime) && startTime >= 0
+      ? startTime
+      : null;
+  if (readSameNamespaceProcessOwnerStatus({ pid, startedAt }) !== "dead") {
+    throw new Error(`Cannot verify that PID ${pid} stopped in the recorded namespace.`);
+  }
+}
 
 /** The supervisor verifies termination. OpenClaw verifies which holders belonged to it. */
 function assertTerminatedNamespace(
@@ -121,8 +277,7 @@ function assertTerminatedNamespace(
     throw new Error("Recovery requires the kernel identity of a terminated Linux PID namespace.");
   }
   const expected = parsed.data;
-  const sharesPidNumbers =
-    expected.identity === local.identity && expected.pidNsInode === local.pidNsInode;
+  const sharesPidNumbers = sharesLinuxPidNumbers(expected, local);
   const ownNamespace = sharesPidNumbers && getProcessStartTime(1) === expected.pidNsInitStartTicks;
   function assertHolder(
     label: string,
@@ -146,17 +301,8 @@ function assertTerminatedNamespace(
       throw new Error(`${label} does not belong to the supplied namespace.`);
     }
     // A local PID can still be live under another UTS hostname or after inode reuse.
-    if (
-      sharesPidNumbers &&
-      readSameNamespaceProcessOwnerStatus({
-        pid,
-        startedAt:
-          typeof startTime === "number" && Number.isSafeInteger(startTime) && startTime >= 0
-            ? startTime
-            : null,
-      }) !== "dead"
-    ) {
-      throw new Error(`Cannot verify that PID ${pid} stopped in the supplied namespace.`);
+    if (sharesPidNumbers) {
+      assertComparablePidStopped(pid, startTime);
     }
   }
   for (const { observed } of inspection.files) {
@@ -191,7 +337,9 @@ function assertTerminatedNamespace(
 export async function recoverGatewayLock(
   options: { confirmation: string } | { terminatedNamespace: unknown },
 ) {
-  const inspection = await inspectGatewayLockRecovery();
+  const inspection = await inspectGatewayLockRecovery({
+    legacy: !("terminatedNamespace" in options),
+  });
   if ("terminatedNamespace" in options) {
     assertTerminatedNamespace(inspection, options.terminatedNamespace);
   } else if (inspection.confirmation !== options.confirmation) {
@@ -201,21 +349,34 @@ export async function recoverGatewayLock(
     assertPostgresGatewayRecoveryMutationSupported(inspection.postgres);
   }
   if (!inspection.present) {
-    return { recovered: false, removed: 0 };
+    return {
+      recovered: false,
+      removed: 0,
+      ...(inspection.notes ? { notes: inspection.notes } : {}),
+    };
   }
   assertGatewayRecoveryLeaseNotLive(inspection.lease);
   for (const { observed } of inspection.files) {
     if (!observed?.holder) {
       continue;
     }
+    const isReservation = observed === inspection.reservation;
     const status = await resolveGatewayOwnerStatus(
       observed.holder.pid,
       observed.holder,
       process.platform,
       {
-        lockPath: observed.path,
+        // Doctor's restoration reservation has no heartbeat.
+        lockPath: isReservation ? undefined : observed.path,
       },
     );
+    if (
+      isReservation &&
+      status === "unknown" &&
+      sharesLinuxPidNumbers(observed.holder.processNamespace)
+    ) {
+      assertComparablePidStopped(observed.holder.pid, observed.holder.startTime);
+    }
     if (
       status === "alive" ||
       (status !== "dead" &&
@@ -240,22 +401,26 @@ export async function recoverGatewayLock(
         return true;
       };
       unchanged();
-      held.push(
-        acquireFileLockSync(pathname, {
-          lockPath: pathname,
-          retry: { retries: 0 },
-          timeoutMs: 0,
-          staleRecovery: "remove-if-unchanged",
-          reentrantOwner: payload.ownerId,
-          payload: () => payload,
-          parsePayload: (raw) => ({ raw }),
-          shouldReclaim: unchanged,
-          shouldRemoveStaleLock: ({ raw }) => {
-            unchanged();
-            return raw === observed?.raw;
-          },
-        }),
-      );
+      const lock = acquireFileLockSync(pathname, {
+        lockPath: pathname,
+        retry: { retries: 0 },
+        timeoutMs: 0,
+        staleRecovery: "remove-if-unchanged",
+        reentrantOwner: payload.ownerId,
+        payload: () => payload,
+        parsePayload: (raw) => ({ raw }),
+        shouldReclaim: unchanged,
+        shouldRemoveStaleLock: ({ raw }) => {
+          unchanged();
+          return raw === observed?.raw;
+        },
+      });
+      held.push(lock);
+      if (pathname === inspection.reservation?.path) {
+        // The state owner lock already excludes new Doctor reservations. Release
+        // restoration priority before database admission needs to identify its holder.
+        lock.release();
+      }
     }
     const acquiredCustody = acquireGatewayStateOwner({
       databasePath: inspection.databasePath,
@@ -289,5 +454,9 @@ export async function recoverGatewayLock(
     }
   }
   throwSqliteLifecycleErrors(errors, "Gateway lock recovery or cleanup failed.");
-  return { recovered: inspection.present, removed: inspection.holders.length };
+  return {
+    recovered: inspection.present,
+    removed: inspection.holders.length,
+    ...(inspection.notes ? { notes: inspection.notes } : {}),
+  };
 }

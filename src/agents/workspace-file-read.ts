@@ -14,8 +14,10 @@ import { decodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { exactWorkspaceEntryExists } from "../memory/root-memory-files.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { omitIdentityAvatarDataUrls } from "./identity-file.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import {
+  DEFAULT_IDENTITY_FILENAME,
   DEFAULT_MEMORY_FILENAME,
   DEFAULT_USER_FILENAME,
   WORKSPACE_BOOTSTRAP_FILENAMES,
@@ -23,8 +25,8 @@ import {
   type WorkspaceBootstrapFileName,
 } from "./workspace-bootstrap-policy.js";
 import {
-  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
   readWorkspaceBootstrapFile,
+  workspaceBootstrapFileMaxBytes,
 } from "./workspace-bootstrap-read.js";
 import type {
   WorkspaceFileSourceIdentity,
@@ -95,6 +97,7 @@ export async function readWorkspaceFileWithGuards(
       throw new Error("Workspace bootstrap source identity is unavailable");
     }
     const filePath = path.relative(params.workspaceDir, params.filePath);
+    const maxBytes = workspaceBootstrapFileMaxBytes(path.basename(filePath));
     const assertCurrent = () => {
       if (getAgentWorkspaceAccess(params.workspaceDir) !== access) {
         throw new Error("Workspace access changed while loading bootstrap files");
@@ -104,19 +107,19 @@ export async function readWorkspaceFileWithGuards(
       const { data, canonicalPath, workspaceRelativePath } = await access.bridge.readFileWithSource(
         {
           filePath,
-          maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+          maxBytes,
         },
       );
       assertCurrent();
       if (params.rejectAliases && workspaceRelativePath !== filePath.replaceAll(path.sep, "/")) {
         return { ok: false, reason: "validation" };
       }
-      if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      if (data.length > maxBytes) {
         throw new RangeError(`Workspace bootstrap file exceeds its read bound: ${filePath}`);
       }
       return {
         ok: true,
-        content: data.toString("utf-8"),
+        content: projectForPrompt(filePath, data.toString("utf-8")),
         sourceIdentity: [canonicalPath, undefined, workspaceRelativePath],
       };
     } catch (error) {
@@ -197,8 +200,8 @@ export async function readLocalWorkspaceFileWithGuards(
 
       const sourceIdentity = [opened.path, opened.exactIdentity] as const;
       try {
-        const content = await readWorkspaceBootstrapFile(opened.fd);
-        return { ok: true, content, sourceIdentity };
+        const content = await readWorkspaceBootstrapFile(opened.fd, path.basename(params.filePath));
+        return { ok: true, content: projectForPrompt(params.filePath, content), sourceIdentity };
       } finally {
         syncFs.closeSync(opened.fd);
       }
@@ -207,6 +210,12 @@ export async function readLocalWorkspaceFileWithGuards(
     // Non-transient read failure, or transient retries exhausted.
     return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
   }
+}
+
+function projectForPrompt(filePath: string, content: string): string {
+  return path.basename(filePath) === DEFAULT_IDENTITY_FILENAME
+    ? omitIdentityAvatarDataUrls(content)
+    : content;
 }
 
 function isTransientWorkspaceReadError(error: unknown): boolean {

@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
-import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
@@ -21,6 +20,7 @@ import {
   createOpenClawStateLeaseError as leaseError,
   createOpenClawStateLeaseAbortError as abortError,
   createOpenClawStateLeaseLostError,
+  isRetryableLeaseRenewalError,
   resolveOpenClawStateLeaseOperationError,
   OpenClawStateLeaseError,
 } from "./openclaw-state-lease-error.js";
@@ -482,12 +482,13 @@ async function runStateLeaseOwnerInScope<T>(
               const execution = workerOperations;
               return workerStorage
                 .renew(execution, validated.leaseMs, validated.operationLabel, operationSignal)
-                .catch((error: unknown) => {
+                .catch(async (error: unknown) => {
                   execution.rethrowIfUncertain(error, undefined);
-                  if (!isSqliteLockError(error)) {
+                  if (!isRetryableLeaseRenewalError(error)) {
                     throw error;
                   }
-                  return workerStorage.verify(execution, operationSignal);
+                  await workerStorage.verify(execution, operationSignal);
+                  return "retry" as const;
                 });
             },
             retainCleanup(heartbeatCleanup) {

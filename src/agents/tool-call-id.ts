@@ -162,7 +162,7 @@ function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCal
 }
 
 /** Keeps every persisted tool-result ID alias aligned with its canonical call. */
-export function rewriteToolResultIdsWithAdapter<Message, Block>(params: {
+function rewriteToolResultIdsWithAdapter<Message, Block>(params: {
   message: Message;
   adapter: ToolReplayAdapter<Message, Block>;
   resolveId: (id: string) => string;
@@ -218,7 +218,7 @@ export type ToolCallIdRepairOptions = {
  * @param mode - "strict" (alphanumeric only) or "strict9" (alphanumeric length 9)
  * @param options.duplicateToolCallIdStyle - Optional provider-safe style for repeated IDs
  */
-export function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>(
+function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
   mode: ToolCallIdMode = "strict",
@@ -341,7 +341,7 @@ export function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>
         return adapter.withBlock(block, { id: nextId });
       });
       if (assistantChanged) {
-        next = adapter.withContent(message, nextContent, "ids");
+        next = adapter.withContent(message, nextContent);
       }
     } else if (role === "toolResult") {
       next = rewriteToolResultIdsWithAdapter({

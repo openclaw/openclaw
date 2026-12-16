@@ -107,6 +107,17 @@ export function resolveCronDeliveryPlan(
   };
 }
 
+export function resolveCronDeliveryAccountRoute(job: Pick<CronJob, "delivery">) {
+  if (!hasCanonicalCronDeliveryMode(job.delivery)) {
+    return null;
+  }
+  const plan = resolveCronDeliveryPlan(job);
+  return {
+    mode: plan.mode === "none" ? ("announce" as const) : plan.mode,
+    channel: plan.mode === "none" ? resolveAnnounceChannel(plan) : plan.channel,
+  };
+}
+
 /** Normalized destination for notifying about cron execution failures. */
 type CronFailureDeliveryPlan = CronFailureDestinationInput & {
   mode: "announce" | "webhook";

@@ -110,14 +110,8 @@ function webLoginHandler<
     const invalidRequest = (message: string) =>
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
     try {
-      // The hosted WhatsApp wizard can finish its config write before the reload
-      // owner applies it. Only this pre-effect refusal is safe to replay.
-      if (
-        gatewayMethod === "loginWithQrStart" &&
-        params.channel === "whatsapp" &&
-        !("force" in params && params.force) &&
-        !context.isConfigReloadSettled()
-      ) {
+      // Only a refusal before channel or credential work begins can be retried automatically.
+      if (gatewayMethod === "loginWithQrStart" && !context.isConfigReloadSettled()) {
         respondSetupAdmissionBusy(respond);
         return;
       }

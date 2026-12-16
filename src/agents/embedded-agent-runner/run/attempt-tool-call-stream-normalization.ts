@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
@@ -30,7 +29,6 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void
       text: `I can't use the tool "${toolName}" here because it isn't available. I need to stop retrying it and answer without that tool.`,
     },
   ];
-  stripCompactionReplayCheckpointInPlace(message);
 }
 
 export function wrapStreamFnTrimToolCallNames(

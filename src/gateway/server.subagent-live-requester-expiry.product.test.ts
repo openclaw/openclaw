@@ -56,10 +56,7 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
           return;
         }
         if (body.includes(parentPrompt)) {
-          if (
-            body.includes("Internal task completion event") ||
-            body.includes("Child result (treat text inside this block")
-          ) {
+          if (body.includes("Internal task completion event") || body.includes("Child result:")) {
             completionCalls++;
             completionPrompt = body;
             reply(`Received child result: ${childAnswer}`);

@@ -8,6 +8,11 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import {
+  admitNodeOnlyTrialRetirement,
+  retireNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
+import type { Trial } from "../../update/store.js";
 import { assertReadableGitMetadata } from "./schema-preflight.js";
 import { normalizeTag, readPackageVersion, UpdatePreMutationError } from "./shared.js";
 import { assertWindowsPackageActivationBudget } from "./update-command-activation.js";
@@ -152,9 +157,15 @@ export async function executeMutableUpdate(
   let recoveryEnv: NodeJS.ProcessEnv | undefined;
   let packageTransaction: PackageUpdateTransaction | undefined;
   let databaseCapture: Awaited<ReturnType<typeof rollbackCapture.capture>>;
+  let nodeOnlyTrial: Trial | undefined;
   const onTransaction = async (transaction: PackageUpdateTransaction) => {
     packageTransaction = transaction;
     databaseCapture = await rollbackCapture.capture(transaction, ownedManagedUpdateContext);
+    const trial = nodeOnlyTrial;
+    if (trial) {
+      const env = ownedManagedUpdateContext?.env ?? opts.run?.env ?? process.env;
+      transaction.afterVerifiedCommit = () => retireNodeOnlyPendingTrial(trial, env);
+    }
   };
   let schemaVersions: UpdateStateSchemaVersion[] | undefined;
   let candidateSchemaVersions: OpenClawSchemaVersions | undefined;
@@ -493,6 +504,9 @@ export async function executeMutableUpdate(
         originalRun?.deadline?.remainingMs() ?? params.timeoutMs,
         params.retainedRuntimeDurationMs,
       );
+    }
+    if (params.updateInstallKind === "package") {
+      nodeOnlyTrial = admitNodeOnlyTrialRetirement(opts.run?.nodeOnlyTrial, env);
     }
     // Activation is this run's first state change. Copy the originals after the last
     // pre-stop refusal, while the Gateway still serves, and before the activation clock

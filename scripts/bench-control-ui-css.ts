@@ -275,7 +275,7 @@ try {
                 route === "new"
                   ? ".new-session-page__message"
                   : route === "sessions"
-                    ? ".sessions-table tbody tr"
+                    ? ".session-list .session-row"
                     : route === "settings"
                       ? ".settings-theme-grid [data-theme-id]"
                       : ".agent-chat__composer-combobox textarea";

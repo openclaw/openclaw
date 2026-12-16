@@ -38,6 +38,8 @@ export type ExecToolDetails = {
       exitCode: number | null;
       exitSignal?: NodeJS.Signals | number | null;
       failureKind?: string;
+      /** Structured denial code (e.g. SYSTEM_RUN_DENIED) for downstream failure classification. */
+      code?: string;
       message?: string;
       reason?: "not-dispatched" | "outcome-unknown" | "policy-denied" | "permission-missing";
       nodeInvokeFailure?: {

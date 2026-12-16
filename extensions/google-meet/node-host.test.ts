@@ -237,6 +237,14 @@ describe("google-meet node host bridge sessions", () => {
         url: `${url}?authuser=1`,
       },
     ]);
+    expect(
+      (
+        await invokeNodeHostJson({
+          ...listParams,
+          url: "https://meet.google.com/meet/abc-defg-hij",
+        })
+      ).bridges,
+    ).toMatchObject([{ bridgeId: start.bridgeId }]);
     finishMockChild(commandPair()[1], 0, null);
     expect(await invokeNodeHostJson(listParams)).toEqual({ bridges: [] });
     expect(await invokeNodeHostJson({ ...listParams, action: "stopByUrl" })).toEqual({

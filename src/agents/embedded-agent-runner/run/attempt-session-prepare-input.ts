@@ -38,6 +38,8 @@ type SessionBoundaryAttempt = Pick<
 >;
 
 export type EmbeddedAttemptSessionBoundaryInput = {
+  supportsTurnInstructionReferences?: boolean;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   abortSignal?: AbortSignal;
   activeSession: Pick<AgentSession, "agent" | "subscribe">;
   replayCompletedMoves?: boolean;

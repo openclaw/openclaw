@@ -51,6 +51,49 @@ describe("worker placement dispatch reclaim", () => {
       ...options,
     });
 
+  it.each([false, true])(
+    "lets Stop settle an abandoned turn result (blocked=%s)",
+    async (blocked) => {
+      const harness = await unchangedHarness({ workspacePath: root, reconcileFails: blocked });
+      const active = await harness.service.dispatch(REQUEST);
+      const claim = await placementStore.claimTurn(
+        placementClaim(active, "abandoned-finalization"),
+      );
+      await placementStore.markWorkspaceResultPending(claim);
+      await placementStore.handoffWorkspaceResultRecovery(claim);
+      const journal = workspaceJournal(MANIFEST_REF, `sha256:${"d".repeat(64)}`);
+      if (blocked) {
+        await placementStore.beginWorkspaceReconciliation(journalOwner(active), journal);
+      }
+      const retainedJournal = blocked
+        ? await placementStore.loadWorkspaceReconciliation(journalOwner(active))
+        : undefined;
+      const stop = harness.service.reclaim(REQUEST);
+      if (blocked) {
+        await expect(stop).rejects.toThrow(
+          "Workspace recovery is still blocked. Resolve the recovery error in the conversation, then retry Stop.",
+        );
+        expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([
+          expect.objectContaining({
+            claimId: claim.claimId,
+            recoveryRequestedAtMs: 1_000,
+            workspaceAcceptedAtMs: null,
+          }),
+        ]);
+        expect(await placementStore.loadWorkspaceReconciliation(journalOwner(active))).toEqual(
+          retainedJournal,
+        );
+        expect(placementStore.get(REQUEST.sessionId)).toMatchObject({
+          turnClaim: { claimId: claim.claimId },
+          workspaceBaseManifestRef: MANIFEST_REF,
+        });
+      } else {
+        await expect(stop).resolves.toMatchObject({ state: "reclaimed", turnClaim: null });
+        expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+      }
+    },
+  );
+
   it("admits an unrelated provider provision after Stop while another provision never settles", async () => {
     const harness = await createHarness(database, placementStore, {
       workspacePath: root,

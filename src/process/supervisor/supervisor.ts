@@ -14,6 +14,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { watchHostExecMemory } from "../child-memory.js";
 import * as execCgroup from "../linux-exec-cgroup.js";
 import { setProcessTimeout } from "../process-deadline.js";
+import { beginProcessExecution } from "../process-execution-witness.js";
 import { createChildAdapter } from "./adapters/child.js";
 import { createPtyAdapter } from "./adapters/pty.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, isTimeoutReason } from "./cancellation-policy.js";
@@ -697,6 +698,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       },
       cleanupOwners: scopeKey ? [...(scopeCleanupOwners.get(scopeKey) ?? [])] : [],
     };
+    const finishExecution = beginProcessExecution();
     // Reserve cancellation before either adapter startup or a replacement
     // fence, so stopping a run cannot silently leave a late child alive.
     ownedRuns.add(owner);
@@ -722,6 +724,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         ? Promise.allSettled(previous).then(() => startRun(input, owner))
         : startRun(input, owner);
     owner.pending = pending;
+    const executionSettled = pending.then(async (run) => {
+      if (!run.waitForExtinction || input.cleanupOwnership === "external") {
+        return false;
+      }
+      const outcome = await run.waitForExtinction();
+      return !outcome || outcome.status === "confirmed";
+    });
+    void executionSettled.then(finishExecution, () => finishExecution(false));
     starting?.runs.add(pending);
     if (starting && input.replaceExistingScope) {
       starting.replacement = pending;

@@ -6,7 +6,10 @@ import {
   createPlaybackMediaFixture,
   type PlaybackMediaFixtureFormat,
 } from "../../../test/fixtures/media-playback.js";
-import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
+import {
+  expectNoHorizontalOverflow,
+  waitForLayoutSettled,
+} from "../pages/chat/chat-layout.browser.test-support.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { closeBrowserPage } from "../test-helpers/browser-page.ts";
 import {
@@ -228,16 +231,6 @@ async function createSharedAppPage(): Promise<Page> {
     await closeBrowserPage(page);
     throw error;
   }
-}
-
-async function expectNoHorizontalOverflow(page: Page) {
-  const metrics = await page.evaluate(() => ({
-    body: document.body.scrollWidth,
-    html: document.documentElement.scrollWidth,
-    viewport: window.innerWidth,
-  }));
-  expect(metrics.html).toBeLessThanOrEqual(metrics.viewport + 1);
-  expect(metrics.body).toBeLessThanOrEqual(metrics.viewport + 1);
 }
 
 suite.define(() => {

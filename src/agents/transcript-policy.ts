@@ -24,6 +24,7 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
+  preserveSignedThinkingBeforeCompaction: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
   dropReasoningFromHistory: false,
@@ -45,11 +46,14 @@ function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
  * This exists to preserve generic custom-provider behavior. Bundled providers
  * should express replay ownership through `buildReplayPolicy` instead.
  */
-function buildUnownedProviderTransportReplayFallback(params: {
-  modelApi?: string | null;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-}): ProviderReplayPolicy | undefined {
+function buildUnownedProviderTransportReplayFallback(
+  params: {
+    modelApi?: string | null;
+    modelId?: string | null;
+    model?: ProviderRuntimeModel;
+  },
+  isStrictOpenAiCompatible: boolean,
+): ProviderReplayPolicy | undefined {
   const isGoogle = isGoogleModelApi(params.modelApi);
   if (isAnthropicApi(params.modelApi)) {
     return {
@@ -57,7 +61,6 @@ function buildUnownedProviderTransportReplayFallback(params: {
       ...(modelDisablesReasoningEffort(params.model) ? { dropThinkingBlocks: true } : {}),
     };
   }
-  const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
   const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
@@ -70,6 +73,7 @@ function buildUnownedProviderTransportReplayFallback(params: {
     isOpenAiResponses && /(?:^|[./:_-])claude(?:$|[./:_-])/.test(modelId);
   return {
     sanitizeMode: isGoogle ? "full" : undefined,
+    preserveSignedThinkingBeforeCompaction: isGoogle ? true : undefined,
     sanitizeToolCallIds: true,
     toolCallIdMode: "strict",
     sanitizeThoughtSignatures: isGoogle
@@ -123,9 +127,10 @@ export function resolveTranscriptPolicy(params: {
 
   // Provider hooks replace the transport fallback, not the core history invariant.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
+  const isChatCompletions = params.modelApi === "openai-completions";
   const replayPolicy = buildReplayPolicy
     ? (buildReplayPolicy(context) ?? undefined)
-    : buildUnownedProviderTransportReplayFallback(context);
+    : buildUnownedProviderTransportReplayFallback(context, isChatCompletions);
   const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
   for (const [key, value] of Object.entries(replayPolicy ?? {})) {
     if (value != null && key !== "appendOnlyRuntimeContext" && key !== "inHistorySystemUpdates") {
@@ -134,5 +139,6 @@ export function resolveTranscriptPolicy(params: {
       });
     }
   }
+  policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }

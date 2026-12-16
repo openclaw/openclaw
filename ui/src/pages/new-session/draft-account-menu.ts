@@ -5,6 +5,7 @@ import type {
   ModelAuthStatusResult,
   ModelCatalogEntry,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
 import {
@@ -313,7 +314,7 @@ export function renderDraftAccountSection(params: {
   onSelectAccount: (account: UserModelAccount, model: string) => Promise<boolean>;
   onChooseAutomatic: () => void;
   onLoadAuth: () => void;
-  onManage: () => void;
+  navigate?: ApplicationContext["navigate"];
 }): (model: string) => ChatModelAccountSection | undefined {
   const selection = params.liveSelection();
   const admin = hasOperatorAdminAccess(params.auth);
@@ -344,7 +345,7 @@ export function renderDraftAccountSection(params: {
           ? Promise.resolve(params.shared.choose(authProfileId, model))
           : Promise.resolve(false),
       onAutomatic: params.chooseAutomatic ? params.onChooseAutomatic : undefined,
-      onManage: params.onManage,
+      navigate: params.navigate,
     });
 }
 

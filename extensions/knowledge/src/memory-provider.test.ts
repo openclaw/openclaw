@@ -140,6 +140,7 @@ async function stubProvider(
     incarnation: 0,
     assertLive(_epoch: number) {},
     async ensure() {},
+    prepareStorageCode() {},
     async open(principal: any, _options: { provision: boolean }): Promise<unknown> {
       const access = { ...principal(), assertCurrent: () => principal() };
       return { kind: "ready", runtime, access };
