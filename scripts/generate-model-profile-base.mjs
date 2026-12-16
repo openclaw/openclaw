@@ -1129,6 +1129,7 @@ export async function generateModelProfileModules(sources = profileSources) {
   const manifestDefaults = [];
   const pluginImports = [];
   const pluginBindings = [];
+  const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
     const hostTarget = `${profileDir}/${name}.generated.ts`;
@@ -1198,6 +1199,10 @@ export async function generateModelProfileModules(sources = profileSources) {
         }
       }
     }
+    // Record each host resource once, after audio-only entries have returned and
+    // before multiple selectors or catalog rows can expand a single profile.
+    const profileId = `${namespace}/${name}`;
+    publicIds.push(profileId);
     if (outputs.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
@@ -1282,7 +1287,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         );
       }
       manifestDefaults.push({
-        profileId: `${namespace}/${name}`,
+        profileId,
         pluginId: manifest.id,
         providerCatalogEntry,
         packagedProviderCatalogEntry,
@@ -1306,9 +1311,14 @@ export async function generateModelProfileModules(sources = profileSources) {
   if (sources === profileSources) {
     checkRetiredManifestDefaults(manifestDefaults);
     const bindingsTarget = `${profileDir}/plugin-bindings.generated.ts`;
-    if (outputs.has(bindingsTarget)) {
-      throw new Error(`Duplicate model profile output ${bindingsTarget}`);
+    const idsTarget = `${profileDir}/public-ids.generated.ts`;
+    for (const target of [bindingsTarget, idsTarget]) {
+      if (outputs.has(target)) {
+        throw new Error(`Duplicate model profile output ${target}`);
+      }
     }
+    const ids = `export const BUILT_IN_MODEL_PROFILE_IDS = ${JSON.stringify(publicIds)} as const;`;
+    outputs.set(idsTarget, await formatDefaultTable(idsTarget, [header, ids, ""].join("\n")));
     outputs.set(
       bindingsTarget,
       await formatDefaultTable(
