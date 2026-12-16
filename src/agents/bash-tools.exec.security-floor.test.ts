@@ -232,7 +232,7 @@ it.each([
 ])(
   "applies Gateway command policy to a cloud-device placement before launch ($outcome)",
   async ({ policy, mode, outcome }) => {
-    writePolicy(...policy);
+    writePolicy(policy[0], policy[1]);
     const calls = mockApprovalGateway("allow-once");
     const buildExecSpec = vi.fn(async () => ({
       argv: ["/bin/sh", "-lc", "printf placed-ok"],

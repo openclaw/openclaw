@@ -134,7 +134,7 @@ it.each([
     if (outcome === "redispatches") {
       await expect(redispatch(placement, dispatchOptions)).resolves.toBe(ACTIVE_PLACEMENT);
       const settings = dispatch.mock.calls[0]?.[0].inheritedProfile?.profileSnapshot.settings;
-      expect(String(settings?.device).trim()).toBe("paired-node");
+      expect(settings).toMatchObject({ device: expect.stringMatching(/^\s*paired-node\s*$/u) });
       expect(settings).not.toHaveProperty("inference");
     } else {
       await expect(redispatch(placement, dispatchOptions)).rejects.toThrow(outcome);

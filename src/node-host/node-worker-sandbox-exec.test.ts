@@ -39,7 +39,7 @@ describe("node sandbox exec isolation", () => {
     async (isolation) => {
       const { result, acquireManagedWorkspaceAsync } = run(isolation);
       await expect(result).rejects.toThrow(
-        `UNAVAILABLE: This device runs sessions with nodeHost.workerRuns.isolation="${isolation}"`,
+        `UNAVAILABLE: This device isolates sessions with nodeHost.workerRuns.isolation="${isolation}"`,
       );
       expect(acquireManagedWorkspaceAsync).not.toHaveBeenCalled();
     },

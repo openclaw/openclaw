@@ -139,15 +139,13 @@ execution and other approved node commands retain their existing requirements.
 Updating a node first remains compatible with an older Gateway; the node
 advertises this support only when the Gateway understands it.
 
-OpenClaw sessions on a device run each turn on the Gateway, like a Gateway
-session; only `exec`, `process`, and file tools run on the device, in the
-placement's managed workspace, through the `node` sandbox backend (SSH
-environments use the SSH backend). The device needs a current OpenClaw,
-`/bin/sh`, and `python3`; Windows devices can't host OpenClaw sessions. Gateway
-exec approvals apply: a command that would need review is refused rather than
-run, so use Full access for device sessions. The node's own
-`tools.exec.security: "deny"` still refuses commands. An older node updates when it reconnects; if that fails, its
-tool calls say it needs an update.
+OpenClaw device sessions run each turn on the Gateway; only `exec`, `process`,
+and file tools run on the device, in its managed workspace, through the `node`
+sandbox backend (SSH backend for SSH environments). The device needs a current
+OpenClaw, `/bin/sh`, and `python3`; Windows can't host them. Gateway exec
+approvals apply, and a command needing review is refused, so use Full access.
+The node's `tools.exec.security: "deny"` still refuses commands. An older node
+updates on reconnect; if that fails, tool calls say it needs an update.
 
 Repository checkpoint and transfer checks require the node's negotiated Git
 inspection capability. A managed workspace result needs this inspection only when

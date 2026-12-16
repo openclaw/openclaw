@@ -107,6 +107,7 @@ describe("paired-device automatic placement selection", () => {
     expectError(
       await selectNodes([nodeEnvironment("outdated", 0)], {
         runtimeId: "openclaw",
+        requirement: { requiredNodeCommands: [], consumesWorkerSlot: false, sandboxExec: true },
         configureNode: (node) => {
           delete node.workerHost.sandboxExec;
         },
