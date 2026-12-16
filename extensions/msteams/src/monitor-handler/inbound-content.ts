@@ -6,6 +6,7 @@ import {
 import { downloadMSTeamsAttachments } from "../attachments/download.js";
 import { buildMSTeamsGraphMessageUrl, downloadMSTeamsGraphMedia } from "../attachments/graph.js";
 import { extractMSTeamsHtmlAttachmentIds } from "../attachments/html.js";
+import { resolveGraphOrigin } from "../attachments/shared.js";
 import type { MSTeamsHtmlAttachmentSummary, MSTeamsInboundMedia } from "../attachments/types.js";
 import { formatUnknownError } from "../errors.js";
 import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
@@ -110,6 +111,7 @@ export async function prepareMSTeamsInboundContent(params: {
                 ? await params.resolveTeamAadGroupId(deadline)
                 : params.teamAadGroupId;
             const messageUrl = buildMSTeamsGraphMessageUrl({
+              graphOrigin: resolveGraphOrigin(params.tokenProvider),
               conversationType: params.conversationType,
               conversationId: params.conversationId,
               messageId: activity.id,

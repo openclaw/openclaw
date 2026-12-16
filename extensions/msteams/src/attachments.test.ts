@@ -4,12 +4,14 @@ import {
   type AttachmentTestTransport,
 } from "./attachments/transport.test-support.js";
 const installAttachmentTestTransport = useAttachmentTestTransport();
+import { cloudFromName } from "@microsoft/teams.api";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PluginRuntime } from "../runtime-api.js";
+import type { MSTeamsCloudName, PluginRuntime } from "../runtime-api.js";
 import { downloadMSTeamsAttachments as downloadAttachments } from "./attachments/download.js";
 import { setMSTeamsRuntime } from "./runtime.js";
+import { createMSTeamsTokenProvider } from "./sdk.js";
 
 const saveResponseMediaMock = vi.hoisted(() =>
   vi.fn(async (response: Response) => {
@@ -487,31 +489,6 @@ describe("msteams attachments", () => {
       }
     });
 
-    it("continues scope fallback after non-auth failure and succeeds on later scope", async () => {
-      let authAttempt = 0;
-      const tokenProvider = createTokenProvider((scope) => `token:${scope}`);
-      const fetchMock = vi.fn(async (_url: string, opts?: RequestInit) => {
-        const auth = new Headers(opts?.headers).get("Authorization");
-        if (!auth) {
-          return createTextResponse("unauthorized", 401);
-        }
-        authAttempt += 1;
-        if (authAttempt === 1) {
-          return createTextResponse("upstream transient", 500);
-        }
-        return createBufferResponse(PNG_BUFFER, CONTENT_TYPE_IMAGE_PNG);
-      });
-
-      const media = await downloadAttachmentsWithFetch(
-        createImageAttachments(TEST_URL_IMAGE),
-        fetchMock,
-        { tokenProvider, authAllowHosts: [TEST_HOST] },
-      );
-
-      expectAttachmentMediaLength(media, 1);
-      expect(tokenProvider.getAccessToken).toHaveBeenCalledTimes(2);
-    });
-
     it("returns the final auth failure with a readable response body", async () => {
       let authAttempt = 0;
       let observedStatus = 0;
@@ -539,10 +516,173 @@ describe("msteams attachments", () => {
       );
 
       expect(media).toEqual([{ kind: "image" }]);
-      expect(tokenProvider.getAccessToken).toHaveBeenCalledTimes(2);
+      expect(tokenProvider.getAccessToken).toHaveBeenCalledOnce();
       expect(observedStatus).toBe(403);
       expect(observedBodyUsed).toBe(false);
-      expect(observedBody).toBe("auth failure 2");
+      expect(observedBody).toBe("auth failure 1");
+    });
+
+    describe("one token per host, from the configured cloud", () => {
+      const cloudTokenProvider = (cloud: MSTeamsCloudName) =>
+        createMSTeamsTokenProvider({
+          tokenProvider: { getAppToken: vi.fn(async (scope: string) => `token:${scope}`) },
+          cloud: cloudFromName(cloud),
+        });
+      const GRAPH_TOKEN = "Bearer token:https://graph.microsoft.com/.default";
+      const inlineImageUrl = (host: string) =>
+        `https://${host}/v1.0/chats/19%3Achat%40thread.v2/messages/171/hostedContents/aWQ9/$value`;
+      const authHeaders = (fetchMock: { mock: { calls: unknown[][] } }) =>
+        fetchMock.mock.calls.map(([input, init]) => [
+          new URL(resolveRequestUrl(input as RequestInfo | URL)).hostname,
+          new Headers((init as RequestInit | undefined)?.headers).get("Authorization"),
+        ]);
+      const downloadWithCloud = (
+        attachments: MSTeamsAttachments,
+        fetchMock: unknown,
+        cloud: MSTeamsCloudName = "Public",
+      ) =>
+        downloadMSTeamsAttachments(
+          buildDownloadParams(attachments, {
+            allowHosts: undefined,
+            tokenProvider: cloudTokenProvider(cloud),
+            fetchFn: asFetchFn(fetchMock),
+          }),
+        );
+
+      it.each([
+        {
+          cloud: "Public",
+          graphHost: "graph.microsoft.com",
+          sharePointHost: "contoso.sharepoint.com",
+        },
+        {
+          cloud: "USGov",
+          graphHost: "graph.microsoft.us",
+          sharePointHost: "contoso.sharepoint.us",
+        },
+        {
+          cloud: "USGovDoD",
+          graphHost: "dod-graph.microsoft.us",
+          sharePointHost: "contoso.sharepoint.us",
+        },
+      ] as const)(
+        "downloads $cloud inline images and file shares with that cloud's Graph token",
+        async ({ cloud, graphHost, sharePointHost }) => {
+          const graphToken = `Bearer token:https://${graphHost}/.default`;
+          const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = resolveRequestUrl(input);
+            if (new URL(url).hostname !== graphHost) {
+              return createNotFoundResponse();
+            }
+            if (new Headers(init?.headers).get("Authorization") !== graphToken) {
+              return createTextResponse("unauthorized", 401);
+            }
+            return url.includes("/shares/")
+              ? createBufferResponse(PDF_BUFFER, CONTENT_TYPE_APPLICATION_PDF)
+              : createBufferResponse(PNG_BUFFER, CONTENT_TYPE_IMAGE_PNG);
+          });
+          detectMimeMock.mockResolvedValueOnce(CONTENT_TYPE_APPLICATION_PDF);
+
+          const media = await downloadWithCloud(
+            [
+              {
+                contentType: "reference",
+                contentUrl: `https://${sharePointHost}/personal/user/Documents/report.pdf`,
+                name: "report.pdf",
+              },
+              ...createHtmlImageAttachments([inlineImageUrl(graphHost)]),
+            ],
+            fetchMock,
+            cloud,
+          );
+
+          expect(media.map((item) => item.path)).toEqual([SAVED_PDF_PATH, SAVED_PNG_PATH]);
+          expect(new Set(authHeaders(fetchMock).map(([, auth]) => auth))).toEqual(
+            new Set([null, graphToken]),
+          );
+        },
+      );
+
+      it.each([
+        {
+          cloud: "Public",
+          connectorHost: "smba.trafficmanager.net",
+          botScope: "api.botframework.com",
+        },
+        {
+          cloud: "China",
+          connectorHost: "smba.botframework.azure.cn",
+          botScope: "api.botframework.azure.cn",
+        },
+      ] as const)(
+        "sends only the $cloud Bot Framework token to the Bot Connector, also when it fails",
+        async ({ cloud, connectorHost, botScope }) => {
+          const botToken = `Bearer token:https://${botScope}/.default`;
+          const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const auth = new Headers(init?.headers).get("Authorization");
+            if (!auth) {
+              return createTextResponse("unauthorized", 401);
+            }
+            return resolveRequestUrl(input).includes("pasted") && auth === botToken
+              ? createBufferResponse(PNG_BUFFER, CONTENT_TYPE_IMAGE_PNG)
+              : createNotFoundResponse();
+          });
+
+          const media = await downloadWithCloud(
+            createHtmlImageAttachments([
+              `https://${connectorHost}/teams/v3/attachments/pasted/views/original`,
+              `https://${connectorHost}/teams/v3/attachments/missing/views/original`,
+            ]),
+            fetchMock,
+            cloud,
+          );
+
+          expect(media.map((item) => item.path)).toEqual([SAVED_PNG_PATH, undefined]);
+          expect(authHeaders(fetchMock)).toEqual([
+            [connectorHost, null],
+            [connectorHost, botToken],
+            [connectorHost, null],
+            [connectorHost, botToken],
+          ]);
+        },
+      );
+
+      it("sends only the Graph token to Graph, also when Graph refuses it", async () => {
+        const fetchMock = vi.fn(async () => createTextResponse("unauthorized", 401));
+
+        await downloadWithCloud(
+          [
+            {
+              contentType: "reference",
+              contentUrl: "https://contoso.sharepoint.com/personal/user/Documents/report.pdf",
+              name: "report.pdf",
+            },
+          ],
+          fetchMock,
+        );
+
+        expect(authHeaders(fetchMock)).toEqual([
+          ["graph.microsoft.com", null],
+          ["graph.microsoft.com", GRAPH_TOKEN],
+        ]);
+      });
+
+      it("sends a public-cloud bot's tokens to no other cloud's hosts", async () => {
+        const fetchMock = vi.fn(async () => createTextResponse("unauthorized", 401));
+
+        await downloadWithCloud(
+          createHtmlImageAttachments([
+            "https://api.botframework.azure.cn/teams/v3/attachments/a/views/original",
+            inlineImageUrl("graph.microsoft.us"),
+          ]),
+          fetchMock,
+        );
+
+        expect(authHeaders(fetchMock)).toEqual([
+          ["api.botframework.azure.cn", null],
+          ["graph.microsoft.us", null],
+        ]);
+      });
     });
 
     it("skips urls outside the allowlist", async () => {

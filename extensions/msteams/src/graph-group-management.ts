@@ -32,7 +32,7 @@ export async function addParticipantMSTeams(params: {
   const body = {
     "@odata.type": "#microsoft.graph.aadUserConversationMember",
     roles: resolveConversationMemberRoles(params.role, kind),
-    "user@odata.bind": `https://graph.microsoft.com/v1.0/users('${escapeOData(params.userId)}')`,
+    "user@odata.bind": `${token.origin}/v1.0/users('${escapeOData(params.userId)}')`,
   };
 
   await mutateGraphJson<unknown>({

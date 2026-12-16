@@ -90,6 +90,7 @@ const cfg = {
   },
 };
 const graphToken = "synthetic-graph-token";
+const graphTokenWithOrigin = { accessToken: graphToken, origin: "https://graph.microsoft.com" };
 const chatId = "19:allowed@thread.v2";
 const teamId = "33333333-3333-3333-3333-333333333333";
 const channelId = "19:allowed@thread.tacv2";
@@ -181,9 +182,12 @@ describe("Teams Graph read authority", () => {
   );
 
   const fetches = {
-    relative: () => fetchGraphJson({ token: graphToken, path: "/groups" }),
+    relative: () => fetchGraphJson({ token: graphTokenWithOrigin, path: "/groups" }),
     absolute: () =>
-      fetchGraphAbsoluteUrl({ token: graphToken, url: "https://graph.microsoft.com/v1.0/groups" }),
+      fetchGraphAbsoluteUrl({
+        token: graphTokenWithOrigin,
+        url: "https://graph.microsoft.com/v1.0/groups",
+      }),
     channels: () => listChannelsMSTeams({ cfg, teamId }),
     members: () =>
       getMemberInfoMSTeams({
