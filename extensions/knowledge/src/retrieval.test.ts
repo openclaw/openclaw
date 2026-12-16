@@ -637,20 +637,21 @@ it.each(["direct", "superseded"] as const)(
       }
     }
     await put("deploy_region", "Operations note", "Orchid deploy region is Singapore.");
-    await put("plant", "Orchid", "A botanical guide.");
+    await put("plant_guide", "Orchid", "A botanical guide.");
     for (let i = 0; i < 4; i++) {
-      await put(`log_${i}`, `Log ${i}`, "The deploy region is Berlin.");
+      await put(`deployment_log_${i}`, `Log ${i}`, "The deploy region is Berlin.");
     }
     const question = { query: "what is the Orchid deploy region?", limit: 1 };
     const first = await f.service.grep(question, f.owner);
+    expect(first.coverage.complete).toBe(true);
     expect(first.queryMode).toBe("any");
     expect(ids(first)).toEqual(["deploy_region"]);
     expect(first.hits[0]?.via?.id).toBe(kind === "superseded" ? "deploy_region_old" : undefined);
     expect(first.total).toBe(6);
-    expect(ids(await f.service.grep({ ...question, offset: 1 }, f.owner))).toEqual(["plant"]);
+    expect(ids(await f.service.grep({ ...question, offset: 1 }, f.owner))).toEqual(["plant_guide"]);
     expect(
       ids(await f.service.grep({ query: "Orchid deploy region", mode: "any", limit: 1 }, f.owner)),
-    ).toEqual(["plant"]);
+    ).toEqual(["plant_guide"]);
   },
 );
 
