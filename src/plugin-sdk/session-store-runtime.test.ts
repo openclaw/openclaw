@@ -13,6 +13,7 @@ import {
 import { observeSessionMaintenanceCompletion } from "../config/sessions/session-accessor.sqlite-maintenance-completion.test-support.js";
 import { prepareSessionEntryReplacementDatabase } from "../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import type * as ConfigSessionTypes from "../config/sessions/types.js";
+import { resolveGatewaySessionDisplayName } from "../gateway/session-utils-display.js";
 import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -406,6 +407,40 @@ describe("session-store-runtime", () => {
       expect((await getSessionEntryAsync(latest))?.topicName).toBe(
         attributed ? "Updated budget" : "Budget",
       );
+    },
+  );
+
+  it.each([undefined, "Alex"])(
+    "omits only a mirrored topic label on scoped reads with conversation label %s",
+    async (conversationLabel) => {
+      const sessionKey = "agent:main:main:thread:456:77";
+      const scope = { sessionKey, storePath };
+      await recordSessionMetaFromInbound({
+        ...scope,
+        ctx: {
+          Provider: "telegram",
+          AccountId: "alerts",
+          From: "telegram:direct:456",
+          To: "telegram:456",
+          ChatType: "direct",
+          MessageThreadId: 77,
+          ThreadLabel: "Budget",
+          ConversationLabel: conversationLabel,
+        },
+      });
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const other = await read("work");
+      expect(other?.topicName).toBeUndefined();
+      expect(resolveGatewaySessionDisplayName(sessionKey, other)).toBe(conversationLabel);
+      expect(await read("alerts")).toMatchObject({
+        topicName: "Budget",
+        delivery: { origin: { label: conversationLabel ?? "Budget" } },
+      });
     },
   );
 
