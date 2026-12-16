@@ -56,6 +56,25 @@ export async function resolveAudioModelBearerEntry(
   return { requestEntry, authEntry: local ? requestEntry : entry };
 }
 
+export function resolveMediaRequestHeaders(
+  request: MediaUnderstandingModelConfig["request"],
+  auth = request?.auth,
+) {
+  const authHeader =
+    auth?.mode === "authorization-bearer"
+      ? "authorization"
+      : auth?.mode === "header"
+        ? auth.headerName.trim().toLowerCase()
+        : undefined;
+  return authHeader
+    ? Object.fromEntries(
+        Object.entries(request?.headers ?? {}).filter(
+          ([name]) => name.toLowerCase() !== authHeader,
+        ),
+      )
+    : request?.headers;
+}
+
 export function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -76,14 +95,23 @@ export function resolveProviderRequestContext(params: {
     }
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
-  const modelRequest = sanitizeConfiguredProviderRequest(params.entry.request);
+  const effectiveAuth = params.entry.request?.auth ?? params.config?.request?.auth;
+  const modelRequest = sanitizeConfiguredProviderRequest({
+    ...params.entry.request,
+    headers: resolveMediaRequestHeaders(params.entry.request, effectiveAuth),
+  });
   const request = mergeModelProviderRequestOverrides(
     sanitizeConfiguredModelProviderRequest(providerConfig?.request),
     sanitizeConfiguredProviderRequest({
       ...params.config?.request,
-      headers: mergeProviderRequestHeaders(
-        params.config?.request?.headers,
-        params.entry.request?.headers,
+      headers: resolveMediaRequestHeaders(
+        {
+          headers: mergeProviderRequestHeaders(
+            params.config?.request?.headers,
+            params.entry.request?.headers,
+          ),
+        },
+        effectiveAuth,
       ),
       auth: modelRequest?.auth ?? params.config?.request?.auth,
     }),

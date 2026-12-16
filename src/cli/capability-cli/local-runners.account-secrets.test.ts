@@ -161,6 +161,7 @@ it.each(["model", "image", "header", "separate"])("uses %s credentials", async (
                 ? request
                 : {
                     headers: {
+                      Authorization: { source: "env", provider: "default", id: "UNSET_VISION" },
                       "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
                     },
                     auth: {
@@ -302,6 +303,11 @@ it.each([
         request: {
           tls: {},
           headers: {
+            Authorization: {
+              source: "env" as const,
+              provider: "default",
+              id: "UNSET_MEDIA_TEST_TOKEN",
+            },
             "X-Empty": "   ",
             "X-Proxy-Key":
               header === "literal" ? apiKey : { source: "env" as const, provider: "default", id },
@@ -329,6 +335,11 @@ it.each([
               request: {
                 tls: { ca: "fixture-section-ca" },
                 headers: {
+                  authorization: {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
                   "x-empty": {
                     source: "env",
                     provider: "default",
