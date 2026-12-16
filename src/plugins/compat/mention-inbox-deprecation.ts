@@ -9,6 +9,6 @@ export function warnMentionInboxDeprecation(
     pluginId,
     family: "mention-inbox",
     compatibility:
-      "Legacy recording queues work after commit; await recordCommittedInputAsync for completion. Synchronous reads, dismissals, and invalidation reject calls with async migration guidance.",
+      "validateRecipients still validates synchronously. Legacy recording queues work after commit. Await recordCommittedInputAsync for completion. Synchronous list, dismiss and invalidate reject calls with migration guidance.",
   });
 }
