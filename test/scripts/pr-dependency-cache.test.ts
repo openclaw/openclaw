@@ -367,6 +367,20 @@ withDependencyCacheLock(process.argv[3], lock => {
 }
 
 const releaseModule = resolve("scripts/pr-lib/dependency-hold-release.mjs");
+function createIsolatableLifetime(f: ReturnType<typeof fixture>, path = f.anchor) {
+  return runWithPrAnchor(
+    path,
+    [
+      resolve("scripts/pr-lib/cache-lifetime.mjs"),
+      "create-lifetime",
+      path,
+      String(f.creatorPid),
+      "isolate-device",
+    ],
+    { env: { ...process.env, HOME: f.home } },
+  );
+}
+
 function releaseCommand(f: ReturnType<typeof fixture>, args: string[], PATH = process.env.PATH) {
   return spawnSync(requireNodeTool("node"), [releaseModule, ...args], {
     encoding: "utf8",
@@ -590,6 +604,140 @@ describePosix("PR cache identity recovery", () => {
       expect(existsSync(f.anchor)).toBe(true);
     },
   );
+
+  it.each([false, true])(
+    "recovers a real hot journal only for its verified owner (retained=%s)",
+    (retained) => {
+      const f = fixture();
+      const database = join(f.cache, "lifetime.sqlite");
+      const key = "c".repeat(64);
+      entry(f.cache, key);
+      const db = new DatabaseSync(database);
+      if (retained) {
+        db.exec("UPDATE owner SET db_dev=db_dev+1, cache_dev=cache_dev+1");
+      }
+      db.prepare(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<256) INSERT INTO holds SELECT ?,printf('held-%06d',i),cache_dev,CAST(i AS TEXT),cache_uid,cache_mode FROM n,owner",
+      ).run(key);
+      const sequence = db.prepare("SELECT sequence FROM owner").get()!.sequence;
+      db.close();
+      const crash = spawnSync(
+        requireNodeTool("node"),
+        [
+          "--input-type=module",
+          "-e",
+          "import {DatabaseSync} from 'node:sqlite'; const d=new DatabaseSync(process.argv[1]); d.exec('PRAGMA cache_size=1; PRAGMA cache_spill=1; BEGIN IMMEDIATE'); d.prepare('UPDATE owner SET sequence=sequence+1,db_dev=?,cache_dev=?').run(process.argv[2],process.argv[2]); d.exec('UPDATE holds SET anchor_ino=CAST(anchor_ino AS INTEGER)+1000'); process.kill(process.pid,'SIGKILL');",
+          database,
+          String(lstatSync(f.cache, { bigint: true }).dev),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(crash.signal, crash.stderr).toBe("SIGKILL");
+      const journal = database + "-journal";
+      const before = readFileSync(database);
+      const bytes = readFileSync(journal);
+      expect(bytes.length).toBeGreaterThan(512);
+      const operation = createIsolatableLifetime(f);
+      if (retained) {
+        expect(operation.status).not.toBe(0);
+        expect(readFileSync(database).equals(before)).toBe(true);
+        expect(readFileSync(journal).equals(bytes)).toBe(true);
+        expect(existsSync(f.cache + "-isolated")).toBe(false);
+        return;
+      }
+      expect(operation.status, operation.stderr).toBe(0);
+      expect(operation.stdout.startsWith(join(f.cache, "lifetime-"))).toBe(true);
+      expect(existsSync(journal)).toBe(false);
+      const checked = new DatabaseSync(database, { readOnly: true });
+      try {
+        expect(checked.prepare("SELECT sequence FROM owner").get()?.sequence).toBe(sequence);
+        expect(
+          checked.prepare("SELECT anchor_ino FROM holds WHERE anchor_path='held-000001'").get()
+            ?.anchor_ino,
+        ).toBe("1");
+      } finally {
+        checked.close();
+      }
+    },
+  );
+
+  it("drains an isolated lease after sealed primary recovery, but not while its descriptor is held", () => {
+    const f = recoveryFixture();
+    const fresh = f.anchor + ".isolated";
+    mkdirSync(fresh, { mode: 0o700 });
+    const created = createIsolatableLifetime(f, fresh);
+    expect(created.status, created.stderr).toBe(0);
+    const lease = created.stdout;
+    const owner = resolve("scripts/pr-lib/cache-lifetime.mjs");
+    const env = { ...process.env, HOME: f.home };
+    const collect = () => {
+      const r = spawnSync(requireNodeTool("node"), [owner, "collect"], { env, encoding: "utf8" });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stderr).not.toContain("Warning:");
+    };
+    const anchorFd = openSync(fresh, "r");
+    const leaseFd = openSync(lease, "r+");
+    const stdio = anchoredStdio(anchorFd);
+    stdio[7] = leaseFd;
+    try {
+      const lock = spawnSync(
+        "python3",
+        ["-I", "-B", resolve("scripts/pr-lib/cache-lifetime-process.py"), "shared", "7"],
+        { stdio, encoding: "utf8" },
+      );
+      expect(lock.status, lock.stderr).toBe(0);
+      const reg = spawnSync(
+        requireNodeTool("node"),
+        [owner, "register-lifetime", fresh, String(f.creatorPid)],
+        { stdio, env: { ...env, OPENCLAW_PR_LIFETIME_FILE: lease }, encoding: "utf8" },
+      );
+      expect(reg.status, reg.stderr).toBe(0);
+      const recovered = f.recover();
+      expect(recovered.status, recovered.stderr).toBe(0);
+      collect();
+      expect(existsSync(fresh)).toBe(true);
+      expect(existsSync(lease)).toBe(true);
+    } finally {
+      closeSync(leaseFd);
+      closeSync(anchorFd);
+    }
+    collect();
+    expect(existsSync(fresh)).toBe(false);
+    expect(existsSync(lease)).toBe(false);
+    expect(readPrCacheState(f.installation).settled).toBe(false);
+  });
+
+  it("retains holds, stages and pending leases and refuses a second ambiguous owner", () => {
+    const f = recoveryFixture(false, "stage");
+    const before = readFileSync(f.database);
+    const create = (path: string) => createIsolatableLifetime(f, path);
+    for (const path of [f.anchor, f.anchor + ".pending"]) {
+      expect(create(path).stderr).toContain("ledger owner differs");
+    }
+    const fresh = f.anchor + ".new";
+    mkdirSync(fresh, { mode: 0o700 });
+    const journal = f.database + "-journal";
+    writeFileSync(journal, "unresolved", { mode: 0o600 });
+    expect(create(fresh).stderr).toContain("journal-free");
+    expect(readFileSync(journal, "utf8")).toBe("unresolved");
+    rmSync(journal);
+    const result = create(fresh);
+    expect(result.status, result.stderr).toBe(0);
+    const isolated = f.cache + "-isolated";
+    expect(result.stdout.startsWith(join(isolated, "lifetime-"))).toBe(true);
+    const db = new DatabaseSync(join(isolated, "lifetime.sqlite"));
+    try {
+      expect(db.prepare("SELECT anchor_path FROM pending_lifetimes").get()?.anchor_path).toBe(
+        fresh,
+      );
+      db.exec("UPDATE owner SET db_ino = db_ino + 1");
+    } finally {
+      db.close();
+    }
+    expect(create(fresh).stderr).toContain("ledger owner differs");
+    expect(readFileSync(f.database).equals(before)).toBe(true);
+    expect(f.recover().status).toBe(0);
+  });
 
   it("adopts the sealed device identities, reconciles a lost reply, and retains historical holds", () => {
     const f = recoveryFixture(true);

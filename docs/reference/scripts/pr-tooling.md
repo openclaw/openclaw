@@ -634,6 +634,38 @@ numbers, inodes, owners, and modes. A device-number change can make ordinary
 commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
 
+An installed checkout whose complete wrapper inventory matches the authenticated
+workflow can run in place. For an eligible new review there,
+`OPENCLAW_PR_DEFER_CACHE_COLLECTION=1 scripts/pr review-init <PR>` skips only
+opportunistic collection. If the wrapper needs materialization, that setting
+does not skip lifetime registration. `scripts/pr workspace <PR>` reports paths;
+it does not qualify dependencies or prove that the command will run in place.
+
+A new materialized operation can still start when only the recorded device of
+both the cache directory and its database differs. The invoking wrapper must
+support isolation, and the selected workflow and authenticated bootstrap must
+use the same lifetime helper. An older pinned workflow keeps its binding; a
+mismatch never authorizes a workflow upgrade or a retry of a retained operation.
+
+Under the metadata lock, the helper checks the ledger schema and integrity and
+rejects a new anchor path already named by a hold, operation, pending lease or
+transition. It reports the retained `v3` path and registers the new operation in
+its sibling `v3-isolated`. FD 7 binds that operation to its own ledger, locks,
+installation holds and collection. The two generations cannot supply each other’s
+packages. The first frozen installation may need extra time and disk space.
+A journal on an unverified ledger, mismatched inode, unsafe path or invalid
+second owner stops admission; there is no third generation. After an interrupted
+write, the helper checks the committed owner by rolling back a private copy
+before allowing SQLite to recover a matching ledger. No copy is needed for a
+journal-free admission.
+
+Explicit hold release still targets `v3`. After verified recovery of `v3`,
+new operations use `v3` again. Existing isolated leases keep their own
+generation. Ordinary collection then checks both verified ledgers under
+separate locks, sharing the four-removal limit. It retires abandoned isolated
+resources, not live leases or the namespace itself. Recovery does not perform
+this cleanup. Never remove either directory manually.
+
 After independently inspecting the complete cache and accepting its current
 identity, an operator can adopt only its device numbers:
 
@@ -658,8 +690,12 @@ Recovery therefore performs no exit-time cache cleanup or hold settlement.
 
 The SHA-256 seals exact UTF-8 JSON bytes. The version-1 plan contains:
 
-- `version: 1`, the physical `cache` path returned by `dependencyCacheRoot()`, and
-  a nonempty `reason` recording the operator's identity decision.
+- `version: 1`, the exact physical `cache` path and a nonempty `reason` recording
+  the operator's identity decision. Name either `v3` returned by
+  `dependencyCacheRoot()` or its fixed sibling `v3-isolated`. A plan covers only
+  one generation. After a second device change, inspect and seal the sibling
+  independently. Recovery refuses a held isolated lease; wait for the consumer
+  to finish and verify the plan again. No other path or third generation is valid.
 - `before`: complete `owner`, `installations`, and `holds` row arrays. Include
   every column and preserve SQLite value types. Sort owner rows by `id`,
   installations by `key`, and holds by `entry_key`, `anchor_path`, `anchor_dev`,

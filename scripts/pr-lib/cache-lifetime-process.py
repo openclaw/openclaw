@@ -41,6 +41,22 @@ def shared(fd):
     fcntl.flock(fd, fcntl.LOCK_SH)
 
 
+def leases_idle(leases):
+    for lease in leases:
+        fd = os.open(lease["path"], os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            held = os.fstat(fd)
+            lease_file(held)
+            if not matches(held, lease["identity"]):
+                raise ValueError("changed-lease")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+    return True
+
+
 def reference(path, target):
     path = path.removesuffix(" (deleted)")
     return path == target or path.startswith(target + "/")
@@ -240,6 +256,8 @@ def batch(request):
 def main(args):
     if len(args) == 2 and args[0] == "shared":
         shared(int(args[1]))
+    elif args == ["check-idle"]:
+        print(json.dumps(leases_idle(json.load(sys.stdin))))
     elif args == ["retire"]:
         print(json.dumps(batch(json.load(sys.stdin))))
     else:

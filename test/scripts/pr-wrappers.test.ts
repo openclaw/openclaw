@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
+  closeSync,
   constants as fsConstants,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -21,7 +23,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
@@ -44,6 +46,7 @@ import {
   writeReviewArtifacts,
 } from "./pr-review-artifact-fixture.js";
 import {
+  anchoredStdio,
   copyPrWrapperSources,
   copyPrRoutingWrapperSources,
   createSettledPrCacheEntry,
@@ -2251,6 +2254,134 @@ if (process.env.PR_TEST_INSTALL_GATE) {
     expect(collected.status, collected.stderr).toBe(0);
     expect(collected.stderr).not.toContain("Warning:");
   }
+
+  itPosix(
+    "isolates a new frozen installation and recovers only the sealed generation after another device change",
+    () => {
+      const f = makeFrozenDependencyFixture();
+      const cache = join(realpathSync(f.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+      const run = () => {
+        const result = f.run();
+        expect(result.status, result.stderr).toBe(2);
+        expect(result.stderr).toContain("running wrapper code materialized from");
+        return result.stderr;
+      };
+      run();
+      const key = prCacheEntries(cache)[0]!;
+      const renumber = (root: string) => {
+        const database = join(root, "lifetime.sqlite");
+        const db = new DatabaseSync(database);
+        try {
+          db.exec(`UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1;
+                   UPDATE installations SET dev = dev + 1;
+                   UPDATE holds SET anchor_dev = anchor_dev + 1;
+                   UPDATE operation_lifetimes SET dev = dev + 1, anchor_dev = anchor_dev + 1`);
+          const operations = db.prepare("SELECT * FROM operation_lifetimes").all();
+          expect(operations).toHaveLength(1);
+          const resources = [String(operations[0]!.anchor_path), String(operations[0]!.lease_path)]
+            .toSorted((left, right) => left.localeCompare(right))
+            .map((path) => ({ path, identity: identity(path) }));
+          return {
+            version: 1,
+            cache: root,
+            reason: "Fixture device change",
+            before: {
+              ...readPrCacheRows(db),
+              operation_lifetimes: operations,
+              pending_lifetimes: [],
+              dependency_transitions: [],
+            },
+            physical: {
+              cache: identity(root),
+              database: identity(database),
+              resources,
+              installations: [{ key, ...identity(join(root, key)) }],
+            },
+          };
+        } finally {
+          db.close();
+        }
+      };
+      const path = join(cache, "lifetime.sqlite");
+      const primary = renumber(cache);
+      const before = readFileSync(path);
+      const entry = join(cache + "-isolated", key);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(run()).toContain(`Using frozen scripts/pr dependency installation: ${entry}`);
+        expect(readPrCacheState(entry).anchors).toHaveLength(1);
+        expect(readFileSync(path).equals(before)).toBe(true);
+      }
+      expect(jsonLines(f.calls)).toHaveLength(2);
+      const sibling = renumber(cache + "-isolated");
+      const database = join(sibling.cache, "lifetime.sqlite");
+      const retained = readFileSync(database);
+      const refused = f.run();
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("ledger owner differs");
+      expect(existsSync(sibling.cache + "-isolated")).toBe(false);
+      f.git(f.canonical, ["checkout", "main"]);
+      useOfficialOrigin(f);
+      const recover = (plan: typeof sibling) =>
+        runWrapper(
+          f,
+          [
+            "dependency-cache-recover",
+            ...sealPrDependencyPlan(f.root, JSON.stringify(plan), "--confirmed-operator-recovery"),
+          ],
+          "canonical",
+        );
+      const first = recover(primary);
+      expect(first.status, first.stderr).toBe(0);
+      const primaryBytes = readFileSync(path);
+      expect(readFileSync(database).equals(retained)).toBe(true);
+      for (const target of [join(f.root, "arbitrary"), sibling.cache + "-isolated"]) {
+        expect(recover({ ...sibling, cache: target }).stderr).toContain(
+          "Invalid PR dependency recovery plan",
+        );
+        expect(existsSync(target)).toBe(false);
+      }
+      const unconfirmed = runWrapper(
+        f,
+        [
+          "dependency-cache-recover",
+          ...sealPrDependencyPlan(f.root, JSON.stringify(sibling)).slice(0, 3),
+        ],
+        "canonical",
+      );
+      expect(unconfirmed.status).toBe(2);
+      expect(unconfirmed.stderr).toContain("--confirmed-operator-recovery");
+      const stale = structuredClone(sibling);
+      stale.before.owner[0]!.sequence = -1;
+      expect(recover(stale).stderr).toContain("preimage differs");
+      const lease = String(sibling.before.operation_lifetimes[0]!.lease_path);
+      const fd = openSync(lease, "r+");
+      try {
+        const stdio = anchoredStdio("ignore");
+        stdio[7] = fd;
+        const shared = spawnSync(
+          "python3",
+          ["-I", "-B", resolve("scripts/pr-lib/cache-lifetime-process.py"), "shared", "7"],
+          { stdio, encoding: "utf8" },
+        );
+        expect(shared.status, shared.stderr).toBe(0);
+        expect(recover(sibling).stderr).toContain("lifetime remains held");
+        expect(readFileSync(database).equals(retained)).toBe(true);
+      } finally {
+        closeSync(fd);
+      }
+      const result = recover(sibling);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).state).toBe("recovered");
+      const restored = readFileSync(database);
+      expect(JSON.parse(recover(sibling).stdout).state).toBe("already-recovered");
+      expect(readFileSync(database).equals(restored)).toBe(true);
+      expect(readFileSync(path).equals(primaryBytes)).toBe(true);
+      expect(readPrCacheState(entry).anchors).toEqual(
+        sibling.before.holds.map((row) => row.anchor_path),
+      );
+      expect(existsSync(lease)).toBe(true);
+    },
+  );
 
   itPosix.each(["install", "hold", "settle"])(
     "recovers the next scripts/pr invocation after SIGKILL during %s",

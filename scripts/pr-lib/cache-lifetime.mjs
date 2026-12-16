@@ -4,18 +4,21 @@ import {
   existsSync,
   closeSync,
   constants,
+  copyFileSync,
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
@@ -30,7 +33,7 @@ if (deferCacheCollection !== undefined && deferCacheCollection !== "1") {
 // Older frozen collectors recognize neither namespace. Their PID-only policy
 // cannot safely collect an operation whose supervisor exited before its children.
 export const ANCHOR_PREFIX = "openclaw-pr-anchor-v3.";
-export const dependencyCacheRoot = () => {
+export function dependencyCacheRoot() {
   let path = join(realpathSync(homedir()), ".cache/openclaw/pr-dependencies");
   const missing = [];
   while (!existsSync(path)) {
@@ -45,7 +48,26 @@ export const dependencyCacheRoot = () => {
     throw new Error(`Unsafe PR dependency cache namespace: ${cache}`);
   }
   return cache;
-};
+}
+
+const isolatedCache = (primary) => join(dirname(primary), "v3-isolated");
+
+export function operationCacheRoot() {
+  const primary = dependencyCacheRoot();
+  const lease = process.env.OPENCLAW_PR_LIFETIME_FILE;
+  if (!lease || dirname(lease) === primary) {
+    return primary;
+  }
+  const cache = isolatedCache(primary);
+  if (
+    dirname(lease) !== cache ||
+    !/^lifetime-[0-9]+-[a-f0-9-]+$/.test(basename(lease)) ||
+    !same(physicalFile(lease), fstatSync(7, { bigint: true }))
+  ) {
+    throw new Error("PR lifetime file is outside the cache or its descriptor changed");
+  }
+  return cache;
+}
 
 function directory(path) {
   const stat = lstatSync(path, { bigint: true });
@@ -195,12 +217,14 @@ function recordLifetime(context, anchor) {
     .run(anchor.path, ...identityValues(anchor), path, ...identityValues(file));
 }
 
-function createDependencyLifetime(anchor, creatorPid) {
-  const cache = dependencyCacheRoot();
-  return withDependencyCacheLock(cache, (lock) => {
+class RetainedDeviceError extends Error {}
+
+function createDependencyLifetime(anchor, creatorPid, allowIsolation) {
+  const primary = dependencyCacheRoot();
+  const create = (lock) => {
     assertAnchor(anchor);
     const context = ledger(lock);
-    const path = join(cache, `lifetime-${creatorPid}-${randomUUID()}`);
+    const path = join(context.cache, `lifetime-${creatorPid}-${randomUUID()}`);
     // Commit before creating the file: SIGKILL on either side leaves replayable
     // bootstrap intent. No dependency operation starts before shared-lock registration.
     transaction(context, () => {
@@ -210,11 +234,24 @@ function createDependencyLifetime(anchor, creatorPid) {
     });
     closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
     return path;
-  });
+  };
+  try {
+    return withCacheOwner(primary, create, true, {
+      newAnchor: allowIsolation ? anchor : undefined,
+    });
+  } catch (error) {
+    if (!(error instanceof RetainedDeviceError)) {
+      throw error;
+    }
+    const cache = isolatedCache(primary);
+    const lease = withDependencyCacheLock(cache, create);
+    console.error(`Retaining PR dependency cache ${primary} after device change; using ${cache}`);
+    return lease;
+  }
 }
 
 function registerDependencyLifetime(anchor) {
-  return withDependencyCacheLock(dependencyCacheRoot(), (lock) => {
+  return withDependencyCacheLock(operationCacheRoot(), (lock) => {
     assertAnchor(anchor);
     const context = ledger(lock);
     transaction(context, () => {
@@ -291,7 +328,45 @@ function transaction(context, operation, initialize = false) {
   }
 }
 
-function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
+function verifyJournalOwner(path, cacheIdentity, file) {
+  const scratch = mkdtempSync(join(tmpdir(), "openclaw-pr-ledger-check-"));
+  try {
+    const snapshot = join(scratch, ledgerName);
+    copyFileSync(path, snapshot, constants.COPYFILE_FICLONE);
+    const journal = snapshot + "-journal";
+    copyFileSync(path + "-journal", journal, constants.COPYFILE_FICLONE);
+    const fd = openSync(journal, constants.O_RDONLY);
+    try {
+      const trailer = Buffer.alloc(8);
+      const size = fstatSync(fd).size;
+      if (
+        size >= 16 &&
+        (readSync(fd, trailer, 0, 8, size - 8) !== 8 ||
+          trailer.equals(Buffer.from("d9d505f920a163d7", "hex")))
+      ) {
+        throw new Error("Cannot recover a PR dependency super-journal privately");
+      }
+    } finally {
+      closeSync(fd);
+    }
+    const db = new DatabaseSync(snapshot, { allowExtension: false, timeout: 0 });
+    try {
+      db.exec("PRAGMA trusted_schema=OFF");
+      assertLedgerOwner({ db, cacheIdentity, file });
+    } catch (cause) {
+      throw new Error(
+        "PR dependency admission requires a journal-free ledger for an unverified owner",
+        { cause },
+      );
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function openLedger(cache, cacheIdentity, create, { readOnly = false, recovery, newAnchor }) {
   const path = join(cache, ledgerName);
   // Opening a hot journal could repair the database before the sealed preimage
   // is checked. Explicit identity recovery never adopts unfinished SQL work.
@@ -308,6 +383,10 @@ function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
   try {
     const file = physicalFile(path);
     assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    if (!create && !readOnly && existsSync(path + "-journal")) {
+      verifyJournalOwner(path, cacheIdentity, file);
+      assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    }
     db = new DatabaseSync(path, { timeout: 0, allowExtension: false, readOnly });
     assertLedgerFiles(cache, cacheIdentity, path, file, fd);
     if (create) {
@@ -337,7 +416,7 @@ function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
     // Only the explicit sealed recovery path may admit a mismatched owner.
     // It validates the complete preimage inside its synchronous transaction.
     if (!recovery) {
-      assertLedgerOwner(context);
+      assertLedgerOwner(context, newAnchor);
       if (!readOnly) {
         db.exec(lifetimeSchema);
       }
@@ -452,7 +531,7 @@ function acquire(context, entry, anchor, fresh, stage) {
   });
 }
 
-function assertLedgerOwner(context) {
+function assertLedgerOwner(context, newAnchor) {
   // Earlier PR-format ledgers cannot distinguish a retained path from a later
   // anchor reusing its inode. Refuse that layout rather than adopting its holds.
   const expectedHoldKey = ["entry_key", "anchor_path", "anchor_dev", "anchor_ino"];
@@ -477,7 +556,38 @@ function assertLedgerOwner(context) {
     context.db.prepare("PRAGMA user_version").get().user_version !== 0 ||
     context.db.prepare("PRAGMA foreign_keys").get().foreign_keys !== 1
   ) {
-    throw new Error("PR dependency ledger owner differs; retain installations");
+    const reason = "PR dependency ledger owner differs; retain installations";
+    if (
+      newAnchor &&
+      owner &&
+      /^[0-9]+$/.test(owner.cache_dev) &&
+      owner.cache_dev === owner.db_dev &&
+      context.cacheIdentity.dev === context.file.dev &&
+      owner.cache_dev !== String(context.file.dev) &&
+      rowMatches(owner, "cache_", { ...context.cacheIdentity, dev: owner.cache_dev }) &&
+      rowMatches(owner, "db_", { ...context.file, dev: owner.db_dev })
+    ) {
+      assertRecoverySchema(context.db);
+      const tables = context.db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'")
+        .get()
+        ? ["holds", ...Object.keys(lifetimeRecoveryTables)]
+        : ["holds"];
+      const claimed = tables.some((table) =>
+        context.db.prepare(`SELECT 1 FROM ${table} WHERE anchor_path = ?`).get(newAnchor.path),
+      );
+      if (!claimed) {
+        assertLedgerFiles(
+          context.cache,
+          context.cacheIdentity,
+          context.path,
+          context.file,
+          context.fd,
+        );
+        throw new RetainedDeviceError(reason);
+      }
+    }
+    throw new Error(reason);
   }
 }
 
@@ -554,10 +664,11 @@ export function recoverDependencyCache(planPath, planSha256) {
     throw new Error("PR dependency recovery plan seal differs");
   }
   const plan = JSON.parse(bytes);
-  const cache = dependencyCacheRoot();
+  const primary = dependencyCacheRoot();
+  const cache = plan.cache;
   if (
     plan.version !== 1 ||
-    plan.cache !== cache ||
+    (cache !== primary && cache !== isolatedCache(primary)) ||
     typeof plan.reason !== "string" ||
     !plan.reason.trim() ||
     !Array.isArray(plan.before?.owner) ||
@@ -740,6 +851,14 @@ export function recoverDependencyCache(planPath, planSha256) {
           if (!isDeepStrictEqual(physical(), observed)) {
             throw new Error("PR dependency recovery identities changed before adoption");
           }
+          if (cache !== primary && additional) {
+            const leases = observed.resources.filter(
+              ({ path, identity }) => identity && resourceKinds.get(path) === "file",
+            );
+            if (leases.length && !processLifetime("check-idle", leases, context.mutexFd)) {
+              throw new Error("PR dependency lifetime remains held; retain isolated cache");
+            }
+          }
           const ownerUpdate = context.db
             .prepare(
               "UPDATE owner SET cache_dev = ?, db_dev = ? WHERE id = 1 AND cache_dev = ? AND db_dev = ?",
@@ -806,12 +925,11 @@ export function recoverDependencyCache(planPath, planSha256) {
       return { state: result, installations: plan.before.installations.length, planSha256 };
     },
     false,
-    false,
-    true,
+    { recovery: true },
   );
 }
 
-function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
+function withCacheOwner(cache, operation, initialize, options = {}) {
   let created = false;
   if (initialize) {
     mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
@@ -946,7 +1064,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     if (created && readdirSync(cache).some((name) => name !== ".metadata-lock")) {
       throw new Error("New PR dependency namespace changed before initialization");
     }
-    context = openLedger(cache, cacheIdentity, created, readOnly, recovery);
+    context = openLedger(cache, cacheIdentity, created, options);
     Object.assign(context, {
       lockPath: path,
       lockIdentity: identity,
@@ -1050,7 +1168,7 @@ export function publishDependencyCache(lock, stage, entry, anchor) {
 }
 
 function assertDependencyTargets(targets, destination) {
-  const cache = dependencyCacheRoot();
+  const cache = operationCacheRoot();
   const privateCache = dirname(cache);
   const privateTargets = targets.filter((target) => target.startsWith(`${privateCache}${sep}`));
   if (privateTargets.length === 0) {
@@ -1104,7 +1222,7 @@ function assertDependencyTargets(targets, destination) {
       }
     },
     false,
-    true,
+    { readOnly: true },
   );
 }
 
@@ -1191,12 +1309,16 @@ export function privateDependencyDonor(root, destination) {
 }
 
 export function collectUnusedDependencyCaches(lock, current = "") {
+  return collectUnused(lock, current, 4);
+}
+
+function collectUnused(lock, current, limit) {
   const context = ledger(lock);
   // Retained workflow versions call this export directly, without the wrapper sweep.
   if (deferCacheCollection === "1") {
     return [];
   }
-  let budget = 4;
+  let budget = limit;
   const pending = context.db
     .prepare("SELECT * FROM pending_lifetimes")
     .all()
@@ -1615,7 +1737,7 @@ export function readDependencyHolds() {
       return [...anchors.values()];
     },
     false,
-    true,
+    { readOnly: true },
   );
   return { cache, holds };
 }
@@ -1710,7 +1832,7 @@ export function releaseFinishedAnchor(reviewed) {
 
 export function retireAnchorDependencies(anchor, retire) {
   assertAnchor(anchor);
-  const cache = dependencyCacheRoot();
+  const cache = operationCacheRoot();
   // Startup without a private projection has nothing to release. Missing
   // ledger state can never authorize settlement of a cache installation.
   if (!lstatSync(cache, { throwIfNoEntry: false })) {
@@ -1757,13 +1879,22 @@ export function sweepDependencyCaches() {
   if (deferCacheCollection === "1") {
     return;
   }
-  const cache = dependencyCacheRoot();
+  const cache = operationCacheRoot();
   if (!lstatSync(cache, { throwIfNoEntry: false })) {
     return;
   }
-  const retired = withDependencyCacheLock(cache, (lock) => collectUnusedDependencyCaches(lock));
-  for (const path of retired) {
-    rmSync(path, { recursive: true, force: true });
+  const sibling = isolatedCache(cache);
+  const caches =
+    cache !== sibling && lstatSync(sibling, { throwIfNoEntry: false }) ? [cache, sibling] : [cache];
+  for (const existing of caches) {
+    const retired = withCacheOwner(
+      existing,
+      (lock) => collectUnused(lock, "", 4 / caches.length),
+      false,
+    );
+    for (const path of retired) {
+      rmSync(path, { recursive: true, force: true });
+    }
   }
 }
 
@@ -1771,7 +1902,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
     process.stdout.write(
-      createDependencyLifetime(claimCreatedAnchor(process.argv[3], creatorPid), creatorPid),
+      createDependencyLifetime(
+        claimCreatedAnchor(process.argv[3], creatorPid),
+        creatorPid,
+        process.argv[5] === "isolate-device",
+      ),
     );
   } else if (process.argv[2] === "register-lifetime") {
     registerDependencyLifetime(claimCreatedAnchor(process.argv[3], Number(process.argv[4])));
