@@ -139,6 +139,21 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
+  it("previews only the selected imports and preserves their original evidence", async () => {
+    const current = address("current");
+    const imported = { ...address("archive"), metadata: { threadSource: "imported" } };
+    await register([current], 1);
+    await register([{ ...current, metadata: imported.metadata }, imported], 2, undefined, {
+      preserveExisting: true,
+    });
+    const ref = imported.conversationRef;
+    expect(await registry.listConversations(scope, { conversationRefs: [ref, ref] })).toMatchObject([
+      { target: "reef:archive", importedThread: true, firstSeenAt: 2 },
+    ]);
+    expect(await registry.listConversations(scope, { conversationRefs: [] })).toEqual([]);
+    expect(await read(current.conversationRef)).not.toHaveProperty("importedThread");
+  });
+
   it("filters exact delivery coordinates without hiding ambiguous owners or changing catalogue deduplication", async () => {
     const { binding } = await fixture();
     await runWithSessionActorStorage(binding, async () => {
