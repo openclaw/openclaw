@@ -173,6 +173,22 @@ describe("createTelegramIngressMonitor", () => {
     { kind: "message", field: "text", command: "/reset", cancelled: true },
     { kind: "message", field: "text", command: "/reset", entity: "code", cancelled: false },
     { kind: "message", field: "caption", command: "/new", entity: "pre", cancelled: false },
+    {
+      kind: "message",
+      field: "text",
+      command: "/reset",
+      entity: "bold",
+      native: true,
+      cancelled: true,
+    },
+    {
+      kind: "message",
+      field: "text",
+      command: "/reset",
+      entity: "bold",
+      native: false,
+      cancelled: false,
+    },
   ])(
     "keeps deferred input replayable unless a fresh command cancels it: $kind $field $command",
     async (entry) => {
@@ -199,6 +215,9 @@ describe("createTelegramIngressMonitor", () => {
             ...("entity" in entry
               ? {
                   [field === "text" ? "entities" : "caption_entities"]: [
+                    ...("native" in entry
+                      ? [{ type: "bot_command", offset: 0, length: command.length }]
+                      : []),
                     { type: entry.entity, offset: 0, length: command.length },
                   ],
                 }
@@ -220,6 +239,8 @@ describe("createTelegramIngressMonitor", () => {
         const monitor = createTelegramIngressMonitor({
           queue,
           accountId: "default",
+          nativeCommandNames:
+            "native" in entry && entry.native ? new Map([["reset", "reset"]]) : undefined,
           getConfig: () => config,
           dispatch: async (update, lifecycle) => {
             if ((update as { update_id: number }).update_id === 1) {

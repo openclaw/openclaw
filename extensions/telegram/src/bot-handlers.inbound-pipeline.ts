@@ -43,7 +43,6 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  getTelegramTextParts,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
@@ -51,7 +50,10 @@ import {
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import {
+  resolveTelegramCommandIngressAuthorization,
+  resolveTelegramCommandText,
+} from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
@@ -223,8 +225,12 @@ export function createTelegramInboundPipeline({
           ? threadSpec.id
           : undefined;
 
-      const messageText = getTelegramTextParts(normalizedMsg).text;
       const botUsername = syntheticContext.me?.username;
+      const messageText = resolveTelegramCommandText({
+        msg: normalizedMsg,
+        botUsername,
+        nativeCommandNames: handlerParams.nativeCommandNames,
+      });
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
       const bypassTextBuffer =
         isTelegramControlLaneText({ rawText: messageText, botUsername }) ||

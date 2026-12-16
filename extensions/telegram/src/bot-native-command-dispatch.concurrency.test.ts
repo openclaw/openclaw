@@ -176,21 +176,38 @@ describe("Telegram commands during buffered message processing", () => {
     },
   );
 
-  it("does not let an unauthorized native stop cancel buffered input", async (context) => {
-    const bot = await createDebouncedBot(true, "99999");
-    const { lifetime, buffer } = bufferedHarness(context, bot);
-    try {
-      const { participant, flush } = await buffer("keep this input", 99);
+  it.for([
+    { authorized: false, code: false },
+    { authorized: true, code: true },
+  ])(
+    "keeps buffered input for non-executable stop (authorized=$authorized, code=$code)",
+    async ({ authorized, code }, context) => {
+      const bot = await createDebouncedBot(true, authorized ? String(from.id) : "99999");
+      const { lifetime, buffer } = bufferedHarness(context, bot);
+      try {
+        const { participant, flush } = await buffer("keep this input", 99);
 
-      await bot.handleUpdate({ update_id: 6002, message: groupCommand("/stop", 99) });
+        await bot.handleUpdate({
+          update_id: 6002,
+          message: {
+            ...groupCommand("/stop", 99),
+            ...(code ? { entities: [{ type: "code" as const, offset: 0, length: 5 }] } : {}),
+          },
+        });
 
-      expect(harness.replySpy).not.toHaveBeenCalled();
-      expect(participant.isSettled()).toBe(false);
-      flush();
-      await expect(participant.task).resolves.toEqual({ kind: "completed" });
-      expect(bodies()).toEqual(["keep this input"]);
-    } finally {
-      await lifetime.close();
-    }
-  });
+        expect(harness.replySpy).not.toHaveBeenCalled();
+        expect(participant.isSettled()).toBe(false);
+        (code ? takeDebounceFlush() : flush)();
+        await expect(participant.task).resolves.toEqual({ kind: "completed" });
+        if (code) {
+          expect(bodies().join("\n")).toContain("keep this input");
+          expect(bodies().join("\n")).toContain("`/stop`");
+        } else {
+          expect(bodies()).toEqual(["keep this input"]);
+        }
+      } finally {
+        await lifetime.close();
+      }
+    },
+  );
 });
