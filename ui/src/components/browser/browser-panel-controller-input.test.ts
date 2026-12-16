@@ -82,11 +82,13 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
-  it.each([false, true])(
-    "opens a submitted address in the pending new tab (reselect parent: %s)",
-    async (reselectParent) => {
+  it.each([false, "allocation", "navigation"] as const)(
+    "opens a submitted address in the pending new tab (reselect during: %s)",
+    async (reselectDuring) => {
       stubScreenshotMedia();
       const opening = createDeferred<ReturnType<typeof makeTab>>();
+      const navigating = createDeferred<void>();
+      const navigationStarted = createDeferred<void>();
       const active = makeTab("active-tab", initialUrl, "Active");
       const blank = makeTab("blank-tab", "about:blank", "");
       const visibleTabs = [active];
@@ -96,7 +98,9 @@ describe("BrowserPanel capture and input ownership", () => {
           visibleTabs.push(tab);
           return tab;
         },
-        "/navigate": (request) => {
+        "/navigate": async (request) => {
+          navigationStarted.resolve();
+          await navigating.promise;
           const tab = visibleTabs.find((candidate) => candidate.tabId === request.body?.targetId);
           if (!tab || typeof request.body?.url !== "string") {
             throw new Error("Unknown navigation target or URL");
@@ -117,10 +121,15 @@ describe("BrowserPanel capture and input ownership", () => {
       controller.beginNewTab();
       controller.urlDraft = destinationUrl;
       controller.commitUrlDraft();
-      if (reselectParent) {
+      if (reselectDuring === "allocation") {
         await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
       }
       opening.resolve(blank);
+      if (reselectDuring === "navigation") {
+        await navigationStarted.promise;
+        await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
+      }
+      navigating.resolve();
       await vi.waitFor(() =>
         expect(controller.tabs.map(({ id, url }) => ({ id, url }))).toEqual([
           { id: "active-tab", url: initialUrl },
@@ -128,11 +137,11 @@ describe("BrowserPanel capture and input ownership", () => {
         ]),
       );
       await vi.waitFor(() =>
-        expect(controller.view?.url).toBe(reselectParent ? initialUrl : destinationUrl),
+        expect(controller.view?.url).toBe(reselectDuring ? initialUrl : destinationUrl),
       );
       expect(active.url).toBe(initialUrl);
       expect(calls("/tabs/open")[0]?.body).toEqual({ url: "about:blank" });
-      expect(controller.activeTargetId).toBe(reselectParent ? "active-tab" : "blank-tab");
+      expect(controller.activeTargetId).toBe(reselectDuring ? "active-tab" : "blank-tab");
     },
   );
 

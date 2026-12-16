@@ -387,15 +387,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!client) {
         return;
       }
+      const openingNewTab = options.newTab || !panel.activeTargetId;
       const invocation = operations.beginMutation(client);
       panel.setState("loading", true);
       panel.setState("errorText", null);
       panel.setState("pendingNewTab", false);
       let previousNavigationQueued = false;
       let destinationUrl = url;
-      let shouldNavigate = !options.newTab && Boolean(panel.activeTargetId);
+      let shouldNavigate = !openingNewTab;
       try {
-        if (options.newTab || !panel.activeTargetId) {
+        if (openingNewTab) {
           const opening = { isCurrent: () => invocation.isCurrent(), url };
           pendingTab = opening;
           const tab = await openBrowserTab(client, url).finally(() => {
@@ -417,7 +418,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
                 operations.markNavigationCommitted(client, tab.id);
               });
             }
-            await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
             return;
           }
           const nextTargetId = tab?.id ?? panel.activeTargetId;
@@ -476,6 +476,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.reportError(error);
         }
       } finally {
+        if (openingNewTab && !invocation.isCurrent()) {
+          await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
+        }
         if (invocation.isCurrent()) {
           panel.setState("loading", false);
         }
