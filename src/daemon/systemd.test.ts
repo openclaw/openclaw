@@ -57,7 +57,7 @@ vi.mock("./exec-file.js", async () => {
 });
 
 import * as systemdExec from "./systemd-exec.js";
-import { resolveSystemdUnitPath } from "./systemd-service-files.js";
+import * as serviceFiles from "./systemd-service-files.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "./systemd-user-transport.js";
 import {
   findInstalledSystemdGatewayScope,
@@ -80,6 +80,7 @@ import {
   uninstallUserSystemdGatewayUnit,
 } from "./systemd.js";
 
+const { resolveSystemdUnitPath } = serviceFiles;
 const access = fs.access.bind(fs);
 const SERVICE_HOME = "/home/test";
 const MANAGED_HOME = "/tmp/openclaw-test-home";
@@ -102,6 +103,9 @@ function mockMissingBase() {
 }
 
 function mockUninstalledManager() {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   vi.spyOn(systemdExec, "execBusctlUser").mockImplementation(async (env) => ({
     code: 1,
     termination: "exit",
@@ -215,7 +219,14 @@ function failure(stderr: string, fields: Partial<Omit<ExecResult, "stderr">> = {
 }
 
 function mockSystemMarker(name = "openclaw") {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   const sourcePath = `/etc/systemd/system/${name}.service`;
+  const readFile = fs.readFile.bind(fs);
+  vi.spyOn(fs, "readFile").mockImplementation(async (...args) =>
+    args[0] === sourcePath ? "[Service]\nExecStart=/usr/bin/openclaw gateway\n" : readFile(...args),
+  );
   findSystemGatewayServicesMock.mockResolvedValueOnce([
     {
       platform: "linux",
@@ -1670,20 +1681,130 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
-  it("disables and removes the installed legacy profile unit", async () => {
-    const { env, unitPath } = await fixture("user");
-    env.OPENCLAW_PROFILE = "work";
-    const name = "openclaw-work.service";
-    const installed = path.join(path.dirname(unitPath), name);
-    await writeUnit(installed, legacyGatewayUnit("2026.6.35"));
-    execFileMock.mockResolvedValue(nativeExit());
-
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
-
-    const disable = ["--user", "disable", "--now", name];
-    expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
-    await expectFiles({ [installed]: null });
-  });
+  it.each(["gateway", "browser", "browser after gateway"])(
+    "only removes the Gateway when a legacy profile name belongs to %s",
+    async (kind) => {
+      const { env, unitPath } = await fixture("user");
+      env.OPENCLAW_PROFILE = "browser";
+      const name = "openclaw-browser.service";
+      const installed = path.join(path.dirname(unitPath), name);
+      const gateway = kind === "gateway";
+      const contents = gateway
+        ? legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway")
+        : [
+            "[Unit]",
+            "Description=OpenClaw Browser (Chrome CDP)",
+            "[Service]",
+            "ExecStart=/snap/bin/chromium --headless --no-sandbox --disable-gpu --remote-debugging-port=18800 --user-data-dir=%h/.openclaw/browser/openclaw/user-data about:blank",
+            "[Install]",
+            "WantedBy=default.target",
+          ].join("\n");
+      await writeUnit(installed, contents);
+      await writeUnit(`${installed}.bak`, contents);
+      const current = path.join(path.dirname(unitPath), "openclaw-gateway-browser.service");
+      let currentInstalled = kind === "browser after gateway";
+      if (currentInstalled) {
+        await writeUnit(
+          current,
+          legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway"),
+        );
+      }
+      const unlink = vi.spyOn(fs, "unlink");
+      if (gateway) {
+        execFileMock.mockResolvedValue(nativeExit());
+      } else {
+        const account = os.userInfo();
+        vi.spyOn(os, "userInfo").mockReturnValue({ ...account, homedir: env.HOME! });
+        const programArguments = [
+          "/snap/bin/chromium",
+          "--headless",
+          "--no-sandbox",
+          "--disable-gpu",
+          "--remote-debugging-port=18800",
+          `--user-data-dir=${env.HOME}/.openclaw/browser/openclaw/user-data`,
+          "about:blank",
+        ];
+        vi.mocked(serviceFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+          kind: "command",
+          command: { programArguments, sourcePath: installed, workingDirectory: "" },
+        });
+        mockManager({
+          programArguments,
+          fragmentPath: installed,
+          environment: [`HOME=${env.HOME}`],
+        });
+        const manager = expectDefined(
+          execFileMock.getMockImplementation(),
+          "browser manager fixture",
+        );
+        execFileMock.mockImplementation(async (command, args, options) => {
+          if (command !== "systemctl") {
+            return await manager(command, args, options);
+          }
+          if (args.includes("show-environment")) {
+            return nativeExit(`HOME=${env.HOME}\n`);
+          }
+          if (args.includes("--all") && args.includes(name)) {
+            return nativeExit(
+              [
+                `FragmentPath=${installed}`,
+                "ConsistsOf=",
+                "RequiredBy=",
+                "RequisiteOf=",
+                "BoundBy=",
+                "PropagatesStopTo=",
+                "OnSuccess=",
+                "SuccessAction=none",
+                "FailureAction=none",
+                "MainPID=4242",
+                "ActiveState=active",
+                "SubState=running",
+                "EnvironmentFiles=",
+                "OnFailure=",
+                "ExecStop=",
+                "ExecStopPost=",
+              ].join("\n"),
+            );
+          }
+          if (args.includes("--property=FragmentPath")) {
+            return nativeExit(
+              args.includes(name) ? `${installed}\n` : currentInstalled ? `${current}\n` : "",
+            );
+          }
+          if (args.includes("daemon-reload")) {
+            currentInstalled = false;
+          }
+          return nativeExit();
+        });
+      }
+      if (currentInstalled) {
+        await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+        await expectFiles({ [current]: null, [installed]: contents });
+      }
+      const warn = vi.fn();
+      const removal = uninstallSystemdService({ env, stdout: captureOutput().stdout, warn });
+      const disable = ["--user", "disable", "--now", name];
+      if (gateway) {
+        await removal;
+        expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
+      } else {
+        await expect(removal).rejects.toThrow("OpenClaw left the old service unchanged");
+        expect(execFileMock).not.toHaveBeenCalledWith("systemctl", disable, expect.anything());
+        expect(execFileMock).not.toHaveBeenCalledWith(
+          "systemctl",
+          ["--user", "stop", name],
+          expect.anything(),
+        );
+        expect(unlink).not.toHaveBeenCalledWith(installed);
+        expect(unlink).not.toHaveBeenCalledWith(`${installed}.bak`);
+        await expect(findInstalledSystemdGatewayScope(env)).resolves.toBeNull();
+      }
+      await expectFiles({
+        [installed]: gateway ? null : contents,
+        [`${installed}.bak`]: gateway ? null : contents,
+      });
+    },
+  );
 
   it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
     const { env, stateDir, unitPath } = await fixture("user");
@@ -2288,6 +2409,9 @@ describe("systemd service control", () => {
   });
 
   it("checks system ownership for the selected legacy user unit", async () => {
+    vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+      kind: "not-loaded",
+    });
     vi.spyOn(fs, "access").mockImplementation(async (target) => {
       const p = pathLikeToString(target);
       if (p.includes("/.config/systemd/user/") && p.endsWith("/openclaw-lisa.service")) {
@@ -2295,6 +2419,7 @@ describe("systemd service control", () => {
       }
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
+    vi.spyOn(fs, "readFile").mockResolvedValue("[Service]\nExecStart=/usr/bin/openclaw gateway\n");
     systemOwnership.mockRejectedValueOnce(new Error("same-name system ownership"));
     execFileMock.mockResolvedValueOnce(nativeExit());
 

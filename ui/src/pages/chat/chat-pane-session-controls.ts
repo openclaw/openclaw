@@ -360,6 +360,7 @@ export function renderChatPaneComposerControls(params: {
         modelSelectionTarget: state.sessionsResult?.defaults.modelSelectionTarget,
         modelPickerOpen: state.chatModelPickerOpenSessionKey === state.sessionKey,
         modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
+        modelSettingsPending: state.sessions.isModelPatchPending(state.sessionKey),
         modelMutationDisabledReason:
           snapshotReason ?? (modelAccess.allowed ? undefined : modelAccess.reason),
         effortMutationDisabledReason:

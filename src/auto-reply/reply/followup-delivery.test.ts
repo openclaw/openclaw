@@ -992,7 +992,7 @@ describe("deliverFollowupDecision", () => {
         expect(getExistingFollowupQueue(sessionKey)).toBe(owner.mailbox);
         const refreshed = catalog(backing);
         refreshQueuedFollowupSession({
-          key: sessionKey,
+          target: expectDefined(owner.target, "source mailbox target"),
           nextThinking: { catalog: refreshed, agentRuntime: "openclaw" },
         });
         operation.complete();

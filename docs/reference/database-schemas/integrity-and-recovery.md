@@ -1518,6 +1518,12 @@ If an upgrade also needs a schema migration, Doctor runs this repair when an
 orphan blocks its pre-migration backup, then retries the complete backup and its
 integrity checks before allowing the migration to proceed.
 
+An agent schema migration that validates `session_windows` runs the same repair
+itself on every path, including Gateway startup and update, so orphan windows no
+longer stop the Gateway from starting. It saves the same private
+`openclaw-session-window-recovery-*` backup, logs its path and the removed-window
+count as a warning, and does not scan the live database.
+
 The repair refuses unrelated foreign-key violations, checks integrity before
 commit, and rolls back deletion if repair fails. Keep the backup private: it
 contains the original orphan windows and any history they owned. No schema change
