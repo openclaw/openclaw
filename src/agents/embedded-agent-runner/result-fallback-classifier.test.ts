@@ -84,6 +84,28 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   );
 
+  it("does not retry a handled failure before a provider starts", async () => {
+    const result = {
+      payloads: [{ isError: true, text: "Authentication failed for the dream diary model." }],
+      meta: { durationMs: 1, providerStarted: false },
+    };
+    const candidates: string[] = [];
+    const outcome = await runWithModelFallback({
+      cfg: undefined,
+      provider: "external",
+      model: "primary",
+      fallbacksOverride: ["external/fallback"],
+      skipAuthProfileRuntime: true,
+      run: async (_provider, model) => {
+        candidates.push(model);
+        return result;
+      },
+      classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
+    });
+    expect(candidates).toEqual(["primary"]);
+    expect(outcome.result).toBe(result);
+  });
+
   it("keeps the requested model's reason when its fallback times out", async () => {
     const failure: unknown = await runWithModelFallback({
       cfg: undefined,

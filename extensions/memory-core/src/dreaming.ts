@@ -118,7 +118,7 @@ async function runShortTermDreamingPromotion(params: {
   const pluginConfig = params.cfg ? resolveMemoryDreamingPluginConfig(params.cfg) : undefined;
   const [
     { writeDeepDreamingReport },
-    { appendFallbackNarrativeEntry, runDreamNarrative },
+    { appendFallbackNarrativeEntry, formatDreamNarrativeFailure, runDreamNarrative },
     { runDreamingSweepPhases },
     {
       applyShortTermPromotions,
@@ -350,7 +350,10 @@ async function runShortTermDreamingPromotion(params: {
           }
         })
         .catch((error: unknown) => {
-          narrativeErrors.push(formatErrorMessage(error));
+          params.logger.warn(
+            `memory-core: dreaming narrative task failed: ${formatErrorMessage(error)}`,
+          );
+          narrativeErrors.push(formatDreamNarrativeFailure(error));
         });
       if (params.runInBackground) {
         pendingNarratives.push(narrativeTask);

@@ -1,4 +1,5 @@
 import {
+  collectErrorGraphCandidates,
   extractErrorCode,
   formatErrorMessage,
   RequestScopedSubagentRuntimeError,
@@ -56,6 +57,16 @@ function isRequestScopedSubagentRuntimeError(err: unknown): boolean {
       err.name === "RequestScopedSubagentRuntimeError" &&
       extractErrorCode(err) === SUBAGENT_RUNTIME_REQUEST_SCOPE_ERROR_CODE)
   );
+}
+
+export function formatDreamNarrativeFailure(error: unknown): string {
+  const missingAuth = collectErrorGraphCandidates(error, (entry) => [entry.cause]).some((entry) => {
+    const code = extractErrorCode(entry);
+    return code === "missing-provider-auth" || code === "missing-api-key";
+  });
+  return missingAuth
+    ? "Authentication failed for the dream diary model. Check its account in Models."
+    : "The dream diary could not be completed. Check the logs for details.";
 }
 
 function formatFallbackWriteFailure(err: unknown): string {
@@ -251,7 +262,7 @@ async function generateAndAppendDreamNarrative(
         ? "subagent runtime is request-scoped"
         : `the narrative run failed (${formatErrorMessage(error)})`,
     });
-    return { status: "degraded", error: formatErrorMessage(error) };
+    return { status: "degraded", error: formatDreamNarrativeFailure(error) };
   }
   return { status: "completed" };
 }

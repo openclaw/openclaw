@@ -140,6 +140,7 @@ async function createSweep(
   };
   setRuntimeConfigSnapshot(config);
   const narratives: CompletionInput[] = [];
+  const narrativeStarted = createDeferred<void>();
   const consolidations: CompletionInput[] = [];
   const complete = vi.fn(async (input: CompletionInput) => {
     if (!input.extraSystemPrompt?.includes("You are keeping a dream diary")) {
@@ -147,6 +148,7 @@ async function createSweep(
       return { text: "" };
     }
     narratives.push(input);
+    narrativeStarted.resolve();
     await options.narrativeGate;
     if (options.narrativeError) {
       throw options.narrativeError;
@@ -241,6 +243,7 @@ async function createSweep(
     workspaceDir,
     config,
     narratives,
+    narrativeStarted: narrativeStarted.promise,
     consolidations,
     resolveTimeout,
     logger,
@@ -337,8 +340,17 @@ describe("dreaming sweep diary publication", () => {
   );
 
   it.each([
-    { label: "completion fails", error: new Error("synthetic completion failure") },
+    {
+      label: "completion fails",
+      error: new Error("Cannot read /private/other-agent/auth-store.sqlite"),
+    },
     { label: "completion is request-scoped", error: new RequestScopedSubagentRuntimeError() },
+    {
+      label: "model sign-in is missing",
+      error: new Error("Auth lookup failed at /private/other-agent/auth-store.sqlite", {
+        cause: Object.assign(new Error("No account configured"), { code: "missing-provider-auth" }),
+      }),
+    },
   ])("writes one generic fallback when $label", async ({ error }) => {
     const publish = createDeferred<void>();
     const sweep = await createSweep({
@@ -352,16 +364,23 @@ describe("dreaming sweep diary publication", () => {
       return result;
     });
     try {
-      await vi.waitFor(() => expect(sweep.narratives).toHaveLength(1));
+      await sweep.narrativeStarted;
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(settled).toBe(false);
     } finally {
       publish.resolve();
     }
-    expect(await run).toEqual({
+    const result = await run;
+    expect(result).toEqual({
       handled: true,
       reason: "memory-core: short-term dreaming degraded",
-      reply: { text: `Dream diary generation failed: ${error.message}`, isError: true },
+      reply: { text: expect.stringMatching(/\S/), isError: true },
     });
+    expect(JSON.stringify(result)).not.toContain(error.message);
+    expect(JSON.stringify(result)).not.toContain("/private/other-agent");
+    if (!(error instanceof RequestScopedSubagentRuntimeError)) {
+      expect(logText(sweep.logger.warn)).toContain(error.message);
+    }
     expect(sweep.narratives).toHaveLength(1);
     const dreams = await sweep.readDreams();
     expect(diaryEntryCount(dreams)).toBe(1);
@@ -390,79 +409,75 @@ describe("dreaming sweep diary publication", () => {
     expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
   });
 
-  it.each([false, true])(
-    "settles the owned diary before returning with Forget=%s",
-    async (forget) => {
-      const publish = createDeferred<void>();
-      const sweep = await createSweep({ narrativeGate: publish.promise, managedBackground: true });
-      await sweep.service.start(sweep.serviceContext);
-      let stopped = false;
-      let stopping: Promise<void> | undefined;
-      let settled = false;
-      const run = sweep.run("cron").then((result) => {
-        settled = true;
-        return result;
+  it.each([false, true])("settles owned diaries with Forget=%s", async (forget) => {
+    const publish = createDeferred<void>();
+    const sweep = await createSweep({ narrativeGate: publish.promise, managedBackground: true });
+    await sweep.service.start(sweep.serviceContext);
+    let stopped = false;
+    let stopping: Promise<void> | undefined;
+    let settled = false;
+    const run = sweep.run("cron").then((result) => {
+      settled = true;
+      return result;
+    });
+    try {
+      await sweep.narrativeStarted;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      expectNarrative(sweep);
+      stopping = Promise.resolve(sweep.service.stop?.(sweep.serviceContext)).then(() => {
+        stopped = true;
       });
-      try {
-        await vi.waitFor(() => expect(sweep.narratives).toHaveLength(1));
-        expect(settled).toBe(false);
-        expectNarrative(sweep);
-        stopping = Promise.resolve(sweep.service.stop?.(sweep.serviceContext)).then(() => {
-          stopped = true;
-        });
-        if (forget) {
-          const store = await shortTermTestState.readRecallStore(
-            sweep.workspaceDir,
-            new Date(NOW_MS).toISOString(),
-          );
-          const entries = Object.values(store.entries).filter(
-            (entry) => entry.snippet === FRAGMENT,
-          );
-          expect(entries).toHaveLength(1);
-          const entryKeys = entries.map((entry) => entry.key);
-          const sessionId = "pending-diary-source";
-          await recordMemoryEntryOrigins({
-            agentId: "main",
-            origins: entryKeys.map((entryKey) => ({
-              entryKey,
-              agentId: "main",
-              sessionId,
-              sessionKey: "agent:main:main",
-              originClass: "owner",
-              observedAt: NOW_MS,
-            })),
-          });
-          const forgotten = await forgetMemoryEntries({
-            cfg: sweep.config,
-            agentId: "main",
-            sessionIds: [sessionId],
-          });
-          expect(forgotten).toMatchObject({
-            entryKeys,
-            artifacts: { shortTermEntries: 1 },
-            refusals: [],
-          });
-        }
-        const dreams = await sweep.readDreams();
-        expect(diaryEntryCount(dreams)).toBe(0);
-        expect(stopped).toBe(false);
-      } finally {
-        publish.resolve();
-        await Promise.all([run, stopping ?? sweep.service.stop?.(sweep.serviceContext)]);
-      }
-      expectHandled(await run);
-      expect(stopped).toBe(true);
-      const dreams = await sweep.readDreams();
-      expect(diaryEntryCount(dreams)).toBe(forget ? 0 : 1);
       if (forget) {
-        expect(dreams).not.toContain("The archive glowed softly, entry 1.");
-        expect(logText(sweep.logger.info)).toContain("narrative publication skipped");
-      } else {
-        expect(dreams).toContain("The archive glowed softly, entry 1.");
+        const store = await shortTermTestState.readRecallStore(
+          sweep.workspaceDir,
+          new Date(NOW_MS).toISOString(),
+        );
+        const entries = Object.values(store.entries).filter((entry) => entry.snippet === FRAGMENT);
+        expect(entries).toHaveLength(1);
+        const entryKeys = entries.map((entry) => entry.key);
+        const sessionId = "pending-diary-source";
+        await recordMemoryEntryOrigins({
+          agentId: "main",
+          origins: entryKeys.map((entryKey) => ({
+            entryKey,
+            agentId: "main",
+            sessionId,
+            sessionKey: "agent:main:main",
+            originClass: "owner",
+            observedAt: NOW_MS,
+          })),
+        });
+        const forgotten = await forgetMemoryEntries({
+          cfg: sweep.config,
+          agentId: "main",
+          sessionIds: [sessionId],
+        });
+        expect(forgotten).toMatchObject({
+          entryKeys,
+          artifacts: { shortTermEntries: 1 },
+          refusals: [],
+        });
       }
-      expect(sweep.narratives).toHaveLength(1);
-    },
-  );
+      const dreams = await sweep.readDreams();
+      expect(diaryEntryCount(dreams)).toBe(0);
+      expect(stopped).toBe(false);
+    } finally {
+      publish.resolve();
+      await Promise.all([run, stopping ?? sweep.service.stop?.(sweep.serviceContext)]);
+    }
+    expectHandled(await run);
+    expect(stopped).toBe(true);
+    const dreams = await sweep.readDreams();
+    expect(diaryEntryCount(dreams)).toBe(forget ? 0 : 1);
+    if (forget) {
+      expect(dreams).not.toContain("The archive glowed softly, entry 1.");
+      expect(logText(sweep.logger.info)).toContain("narrative publication skipped");
+    } else {
+      expect(dreams).toContain("The archive glowed softly, entry 1.");
+    }
+    expect(sweep.narratives).toHaveLength(1);
+  });
 
   it("publishes the entry when REM ingestion fills a full recall store", async () => {
     const sweep = await createSweep({ remLookbackDays: 20 });
