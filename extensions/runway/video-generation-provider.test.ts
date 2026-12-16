@@ -87,6 +87,65 @@ it("advertises only the input modes each shipped Runway model accepts", () => {
   expect(catalog?.["veo3.1"]?.modes).toEqual(["generate", "imageToVideo"]);
 });
 
+it.each([
+  ["gen4.5", "generate", 10],
+  ["gen4.5", "imageToVideo", 10],
+  ["gen4_turbo", "imageToVideo", 10],
+  ["veo3.1", "generate", 8],
+  ["veo3.1", "imageToVideo", 8],
+  ["veo3.1_fast", "generate", 8],
+  ["veo3.1_fast", "imageToVideo", 8],
+  ["veo3", "generate", 8],
+  ["veo3", "imageToVideo", 8],
+] as const)("submits %s %s at its advertised maximum", async (model, mode, expectedDuration) => {
+  const durationSeconds =
+    provider.catalogByModel?.[model]?.capabilities?.[mode]?.maxDurationSeconds;
+  assert(durationSeconds);
+  mockSuccessfulTask();
+  await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      durationSeconds,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    model,
+    duration: expectedDuration,
+  });
+});
+
+it("skips over-limit Veo before dispatch and preserves 10 seconds for Gen-4.5", async () => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    {
+      cfg: {
+        agents: {
+          defaults: {
+            mediaModels: { video: { primary: "runway/veo3.1", fallbacks: ["runway/gen4.5"] } },
+          },
+        },
+      },
+      prompt,
+      durationSeconds: 10,
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  expect(result.attempts).toEqual([
+    expect.objectContaining({ model: "veo3.1", error: expect.stringContaining("at most 8s") }),
+  ]);
+  expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    model: "gen4.5",
+    duration: 10,
+  });
+});
+
 it("registers media-only API-key onboarding alongside video generation", async () => {
   expect(captured.modelCatalogProviders).toEqual([]);
 

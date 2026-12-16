@@ -69,6 +69,7 @@ const GENERATE_CAPABILITIES = {
 function resolveVeoCapabilities(model: string) {
   const generate = {
     ...GENERATE_CAPABILITIES,
+    maxDurationSeconds: Math.max(...VEO_31_DURATION_SECONDS),
     supportsAudio: VEO_31_MODELS.has(model),
     sizes: Array.from(VEO_SIZES, (size) => size.replace(":", "x")),
     supportsSize: true,
