@@ -87,10 +87,13 @@ export async function listPersistedBundledPluginLocationBridges(options: {
     includeDisabled: true,
   });
   const channels = new Map(registry.plugins.map((plugin) => [plugin.id, plugin.channels]));
-  return bridges.map((bridge) => {
+  for (const bridge of bridges) {
     const channelIds = channels.get(bridge.bundledPluginId);
-    return channelIds?.length ? { ...bridge, channelIds } : bridge;
-  });
+    if (channelIds?.length) {
+      bridge.channelIds = channelIds;
+    }
+  }
+  return bridges;
 }
 
 export async function listPersistedBundledPluginRecoveryLocations(options: {
