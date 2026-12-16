@@ -856,7 +856,9 @@ describe("release qualification workflow authority", () => {
       const admitted =
         !step.if ||
         evaluateWorkflow(step.if.startsWith("${{") ? step.if : `\${{ ${step.if} }}`, context);
-      if (!admitted) continue;
+      if (!admitted) {
+        continue;
+      }
       const limit =
         typeof step["timeout-minutes"] === "number"
           ? step["timeout-minutes"]
@@ -1308,7 +1310,9 @@ it.each(
   if (failure === "write" || failure === "rename") {
     expect(proof.errors).toEqual(["proof-write:failed"]);
   }
-  if (failure === "cancel") expect(proof.errors).toEqual(["native-test:cancelled"]);
+  if (failure === "cancel") {
+    expect(proof.errors).toEqual(["native-test:cancelled"]);
+  }
 });
 
 it.each(["buildOnly", "gatewayOnly"] as const)(
@@ -1869,7 +1873,9 @@ it.each([
             "OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control\n",
         );
         stderr.write("fatal: Authorization: Bearer private-native-token\n");
-        if (scenario === "capability-test-timeout") throw commandFailure("ETIMEDOUT");
+        if (scenario === "capability-test-timeout") {
+          throw commandFailure("ETIMEDOUT");
+        }
         return 65;
       }
       const reader = selectedTest === IOS_RELEASE_TESTS[1];

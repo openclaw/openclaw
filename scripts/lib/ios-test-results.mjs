@@ -116,7 +116,9 @@ export function summarizeTestResultShape(value, expectedIds) {
   while (pending.length && visited < 256) {
     visited++;
     const entry = pending.shift();
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
     const node = entry;
     if (typeof node.nodeIdentifierURL === "string") {
       try {
@@ -134,7 +136,9 @@ export function summarizeTestResultShape(value, expectedIds) {
     const type =
       typeof node.nodeType === "string" && types.has(node.nodeType) ? node.nodeType : "other";
     nodeTypes[type] = (nodeTypes[type] ?? 0) + 1;
-    if (expectedIds.some((id) => id.split("/")[0] === node.name)) bundleTypes.push(type);
+    if (expectedIds.some((id) => id.split("/")[0] === node.name)) {
+      bundleTypes.push(type);
+    }
     if (type === "Test Case") {
       results.push(
         typeof node.result === "string" && outcomes.has(node.result) ? node.result : "other",
@@ -151,7 +155,9 @@ export function summarizeTestResultShape(value, expectedIds) {
     }
     if (Array.isArray(node.children)) {
       const remaining = 256 - visited - pending.length;
-      if (node.children.length > remaining) truncated = true;
+      if (node.children.length > remaining) {
+        truncated = true;
+      }
       pending.push(...node.children.slice(0, remaining));
     }
   }
