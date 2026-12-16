@@ -83,6 +83,15 @@ const profileSources = /** @type {const} */ ([
       segmentation: "endpointing",
     },
   ],
+  [
+    "AMAZON_BEDROCK_CLAUDE",
+    "extensions/amazon-bedrock/model-profiles/claude.yml",
+    {
+      provider: "amazon-bedrock",
+      classId: "openclaw:amazon-bedrock-claude-cache",
+      fallback: "cacheRetention",
+    },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   [
     "VYDRA_SPEECH",
@@ -104,6 +113,11 @@ const profileSources = /** @type {const} */ ([
       classId: "openclaw:baseten-deepseek-v4-1-flash",
       fallback: "defaultThinkingLevel",
     },
+  ],
+  [
+    "DEEPINFRA_ANTHROPIC",
+    "extensions/deepinfra/model-profiles/anthropic.yml",
+    { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
   ],
   [
     "VOLCENGINE_SPEECH",
@@ -128,12 +142,14 @@ const profileSources = /** @type {const} */ ([
   ],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  ["QWEN_TOKEN_PLAN_GLM_5_1", "extensions/qwen/model-profiles/token-plan-glm-5-1.yml"],
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  ["QWEN_TOKEN_PLAN_THINKING_ONLY", "extensions/qwen/model-profiles/token-plan-thinking-only.yml"],
   [
     "INWORLD_SPEECH",
     "extensions/inworld/model-profiles/speech.yml",
@@ -143,6 +159,7 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
+  ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml"],
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
@@ -187,7 +204,25 @@ function serverVadDefaults(vad) {
  */
 function projectAudioDefaults(association, behavior) {
   if (association.task === "speech-synthesis") {
-    return { section: "synthesis", defaults: { voice: behavior?.synthesis?.voice } };
+    const { voice, speed } = behavior?.synthesis ?? {};
+    const range = association.speed;
+    if (range === undefined) {
+      return { section: "synthesis", defaults: { voice } };
+    }
+    if (
+      !Array.isArray(range) ||
+      range.length !== 2 ||
+      !Number.isFinite(range[0]) ||
+      !Number.isFinite(range[1]) ||
+      range[0] <= 0 ||
+      range[0] > range[1]
+    ) {
+      throw new Error(`Invalid speech speed range for ${association.provider}`);
+    }
+    if (speed === undefined || speed < range[0] || speed > range[1]) {
+      throw new Error(`Missing or out-of-range speech speed for ${association.provider}`);
+    }
+    return { section: "synthesis", defaults: { voice, speed } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
     const { voice, turnDetection } = behavior?.realtime ?? {};
@@ -253,26 +288,27 @@ function projectAudioDefaults(association, behavior) {
  * @param {AudioDefaultsAssociation | ChatFallbackAssociation} association
  */
 function resolvePluginLeaf(profile, prepared, association) {
-  const { provider } = association;
+  const { provider, classId } = association;
   const task = "task" in association ? association.task : "chat";
   const kind = task === "chat" ? "profile fallback" : "audio profile";
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
-  const classes =
-    "task" in association && association.task === "speech-synthesis"
-      ? undefined
-      : [association.classId];
+  const validClass =
+    classId === undefined
+      ? task === "speech-synthesis"
+      : classId.length > 0 && classId === classId.trim();
+  const classScope = classId === undefined ? {} : { classes: [classId] };
   const applicability = {
     providers: [provider],
     runtimes: ["embedded"],
     tasks: [task],
-    ...(classes ? { classes } : {}),
+    ...classScope,
   };
-  if ((classes && !classes[0]?.trim()) || !isDeepStrictEqual(profile.appliesTo, applicability)) {
+  if (!validClass || !isDeepStrictEqual(profile.appliesTo, applicability)) {
     throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
   const resolved = resolveAgentProfileV2(
     prepared,
-    { providerId: provider, runtime: "embedded", task, ...(classes ? { classes } : {}) },
+    { providerId: provider, runtime: "embedded", task, ...classScope },
     { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
   );
   if (
