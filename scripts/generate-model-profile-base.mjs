@@ -327,6 +327,15 @@ const profileSources = /** @type {const} */ ([
   ],
   ["META_MUSE_WONDER_1_0", "extensions/meta/model-profiles/muse-wonder-1.0.yml", museDefault],
   [
+    "OPENROUTER_DEEPSEEK_V4",
+    "extensions/openrouter/model-profiles/deepseek-v4.yml",
+    {
+      provider: "openrouter",
+      classId: "openclaw:openrouter-deepseek-v4",
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
     { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },

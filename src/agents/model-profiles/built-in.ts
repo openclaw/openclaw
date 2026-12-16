@@ -43,6 +43,7 @@ import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
+import { OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE } from "./openrouter-deepseek-v4.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
@@ -113,6 +114,7 @@ const hostBindings: readonly HostBinding[] = [
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
+  [OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE, { classId: "openclaw:openrouter-deepseek-v4" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
   [
     DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
