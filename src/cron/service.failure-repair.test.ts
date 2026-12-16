@@ -115,7 +115,11 @@ describe("CronService failure repair", () => {
           ...overrides,
         });
         await f.cron.run(job.id, "force");
-        expectNotifications(f, 0, 1);
+        await f.sendCronFailureAlert.mock.calls[0]![0].onDeliverySettled({
+          delivered: true,
+          status: "delivered",
+        });
+        expectNotifications(f, 0, 1, 0);
         expect(f.sendCronFailureAlert).toHaveBeenCalledWith(
           expect.objectContaining({
             channel: "discord",
@@ -179,9 +183,9 @@ describe("CronService failure repair", () => {
       expect(f.requestHeartbeat).not.toHaveBeenCalled();
       const brief = request?.message ?? "";
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
-      expect(brief).toContain("The user was not alerted.");
+      expect(brief).toContain("Check for later runs and notices before acting.");
       expect(brief).toContain(`automations update jobId "${job.id}"`);
-      expect(brief).toContain("This is the only repair request for this failure streak.");
+      expect(brief).toContain("A later failure alert may arrive as a follow-up.");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*gmail sync/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*"kind": "agentTurn"/u);
@@ -213,6 +217,50 @@ describe("CronService failure repair", () => {
   );
 
   it(
+    "hands a delivered failure alert to the owner even while the first repair is busy",
+    repairCase(async (f) => {
+      const pending = Promise.withResolvers<void>();
+      f.runCronFailureRepair.mockReturnValueOnce(pending.promise);
+      const job = await f.addJob("sync", owned);
+      try {
+        await f.cron.run(job.id, "force");
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 1, 1, 0);
+        const alert = f.sendCronFailureAlert.mock.calls[0]![0];
+        await alert.onDeliverySettled({ delivered: true, status: "delivered" });
+        await alert.onDeliverySettled({ delivered: true, status: "delivered" });
+        expectNotifications(f, 1, 1, 1);
+        expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+          alert.payload.text,
+          expect.objectContaining({
+            jobId: job.id,
+            agentId: "main",
+            sessionKey: ownerSessionKey,
+            requireExactSessionKey: true,
+          }),
+        );
+      } finally {
+        pending.resolve();
+      }
+    }),
+  );
+
+  it(
+    "does not wake the owner for uncertain delivery or late confirmation after recovery",
+    repairCase(async (f) => {
+      const job = await f.addJob("recovered sync", owned);
+      await f.cron.run(job.id, "force");
+      await f.cron.run(job.id, "force");
+      const alert = f.sendCronFailureAlert.mock.calls[0]![0];
+      await alert.onDeliverySettled({ status: "unknown" });
+      f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+      await f.cron.run(job.id, "force");
+      await alert.onDeliverySettled({ status: "delivered", delivered: true });
+      expectNotifications(f, 1, 1, 0);
+    }),
+  );
+
+  it(
     "sends the plain alert when the owner turn cannot start",
     repairCase(async (f) => {
       f.runCronFailureRepair.mockRejectedValueOnce(new Error("owner session deleted"));
@@ -220,6 +268,11 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       await vi.waitFor(() => expectNotifications(f, 1, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "orphaned sync" failed');
+      await f.sendCronFailureAlert.mock.calls[0]![0].onDeliverySettled({
+        delivered: true,
+        status: "delivered",
+      });
+      expectNotifications(f, 1, 1, 0);
     }),
   );
 

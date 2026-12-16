@@ -136,6 +136,7 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 type CronFailureAlertNotification = {
   kind: "failure-alert";
   plainOnly?: true;
+  followUpWithOwner?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;
