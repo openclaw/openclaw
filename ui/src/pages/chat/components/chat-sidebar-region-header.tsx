@@ -452,8 +452,8 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     }
     const hosted = state().resolveHostedTab(id);
     if (hosted) {
-      await hosted.element.closeHostedTab(hosted.tabId);
-      if (!current()) {
+      const closed = await hosted.element.closeHostedTab(hosted.tabId);
+      if (closed === false || (closed === "verified" && !activeClose?.current()) || !current()) {
         return false;
       }
       await settle();

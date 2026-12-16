@@ -16,6 +16,7 @@ import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environm
 import { localPlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  releaseSessionControllerSourceTurn,
   sessionControllerMailboxes,
   submitSessionControllerTask,
   submitSessionControllerInput,
@@ -220,14 +221,63 @@ describe("Goal continuation eligibility", () => {
     f.params.result = cliSuccess;
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
-  it("observes fresh token exhaustion before scheduling another turn", () => {
+  it("checks committed spend rather than context before scheduling another turn", () => {
     const current = entry();
     current.goal!.tokenBudget = 50;
     current.totalTokens = 50;
     current.totalTokensFresh = true;
     current.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(true);
+    current.goal!.tokensUsed = 50;
     expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
     expect(current.goal!.status).toBe("active");
+  });
+  it("does not start a CLI successor after settlement limits the Goal", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    current.goal!.status = "usage_limited";
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: false } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+  it("starts the first continuation for a Goal created during an unmetered CLI fallback", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: true } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
+  });
+  it("continues a budgeted Goal after a CLI turn that reports usage", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50_000;
+    current.goal!.tokensUsed = 12_000;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: {
+        ...normal.meta,
+        executionTrace: { runner: "cli", fallbackUsed: false },
+        agentMeta: {
+          sessionId: "cli-session",
+          provider: "anthropic",
+          model: "claude",
+          usage: { input: 9_000, output: 3_000 },
+        },
+      },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
   });
   it.each([
     { meta: { aborted: true } },
@@ -420,7 +470,7 @@ describe("Goal queue custody", () => {
       goalId: "created-by-this-turn",
     });
   });
-  it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
+  it("continues past upkeep and a pending cost reply but defers to queued input", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
       target: captureSessionTarget({
@@ -433,6 +483,7 @@ describe("Goal queue custody", () => {
       start: () => {},
     });
     upkeep.catch(() => {});
+    releaseSessionControllerSourceTurn(f.reserveInput());
     expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     f.reserveInput();
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { FailoverError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -74,12 +75,43 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       expect(payload?.text).toContain(
         billing ? "billing" : "on the final model after 9 automatic retries",
       );
-      expect(payload?.text).not.toContain("221ms");
+      expect(payload?.text?.split("\n\nError details: ")[1]).toBe(
+        "rate limit exceeded. Please try again in 221ms.",
+      );
       if (billing) {
         expect(payload?.text).not.toContain("automatic retries");
       }
     },
   );
+
+  it("keeps the requested model's reason when its fallback times out", async () => {
+    const failure: unknown = await runWithModelFallback({
+      cfg: undefined,
+      provider: "external",
+      model: "primary",
+      fallbacksOverride: ["external/fallback"],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => ({
+        payloads: buildPayloads({
+          provider,
+          lastAssistant: makeAssistantMessageFixture({
+            provider,
+            model,
+            errorMessage:
+              model === "primary"
+                ? '502 {"error":{"message":"Upstream gateway failed"}}'
+                : "Request timed out.",
+          }),
+        }),
+        meta: { durationMs: 1 },
+      }),
+      classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(FailoverError);
+    expect(appendFailoverErrorDetail("⚠️ Failed.", failure)).toBe(
+      "⚠️ Failed.\n\nError details: Upstream gateway failed",
+    );
+  });
 
   it("defaults embedded cyber failover to automatic same-model retry", () => {
     expect(resolveEmbeddedCyberFailoverConfig(undefined)).toEqual({

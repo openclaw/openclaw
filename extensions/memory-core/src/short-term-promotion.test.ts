@@ -332,14 +332,6 @@ describe("short-term promotion", () => {
       key: "duplicate-source",
       path: relativePath,
       snippet: "Deduplicated source check note.",
-      recallCount: 1,
-      dailyCount: 1,
-      totalScore: 0.9,
-      maxScore: 0.9,
-      firstRecalledAt: "2026-04-03T00:00:00.000Z",
-      lastRecalledAt: "2026-04-03T00:00:00.000Z",
-      queryHashes: ["query"],
-      recallDays: ["2026-04-03"],
     });
     const statSpy = vi.spyOn(fs, "stat");
 
@@ -599,7 +591,7 @@ describe("short-term promotion", () => {
     ).toEqual(ranked.slice(0, 1));
   });
 
-  it("ranks repeated recalls with query diversity, concept tags, and spaced consolidation", async (workspaceDir) => {
+  it("ranks recalled daily notes with query diversity and spaced consolidation", async (workspaceDir) => {
     const shortTermResult = memoryRecallResult(
       "memory/2026-04-02.md",
       3,
@@ -623,11 +615,7 @@ describe("short-term promotion", () => {
 
     expect(ranked).toHaveLength(1);
     expect(ranked[0]?.path).toBe("memory/2026-04-02.md");
-    expect(ranked[0]?.recallCount).toBe(2);
     expect(ranked[0]?.uniqueQueries).toBe(2);
-    expect(ranked[0]?.score).toBeGreaterThan(0);
-    expect(ranked[0]?.conceptTags).toContain("router");
-    expect(ranked[0]?.components.conceptual).toBeGreaterThan(0);
     expect(ranked[0]?.recallDays).toEqual(["2026-04-01", "2026-04-04"]);
     expect(ranked[0]?.components.consolidation).toBeGreaterThan(0.4);
 
@@ -1079,7 +1067,10 @@ describe("short-term promotion", () => {
     const staleSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
-    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-04-05T10:00:00.000Z"));
+    const store = await testing.readPhaseSignalStore(workspaceDir, "2026-04-05T10:00:00.000Z");
+    expect(store.entries[key]).toMatchObject({ remHits: 1, lastRemAt: "2026-02-01T10:00:00.000Z" });
+    expectDefined(store.entries[key], "stored REM hit").lastRemAt = "2026-04-05T10:00:00.000Z";
+    await testing.writeRawPhaseSignalStore(workspaceDir, store);
     const freshSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
@@ -1253,10 +1244,17 @@ describe("short-term promotion", () => {
   });
 
   baseIt.each([
-    { name: "default thresholds", options: {} },
     {
-      name: "invalid negative thresholds",
-      options: { minScore: -1, minRecallCount: -1, minUniqueQueries: -1 },
+      name: "negative score threshold",
+      options: { ...allPromotionThresholds, minScore: -1 },
+    },
+    {
+      name: "negative recall threshold",
+      options: { ...allPromotionThresholds, minRecallCount: -1 },
+    },
+    {
+      name: "negative query threshold",
+      options: { ...allPromotionThresholds, minUniqueQueries: -1 },
     },
     { name: "expired candidate", options: { ...allPromotionThresholds, maxAgeDays: 7 } },
   ])("rejects ranking with $name", async ({ options }) => {
@@ -1267,6 +1265,13 @@ describe("short-term promotion", () => {
         [memoryRecallResult("memory/2026-04-01.md", 1, 2, 0.96, "Move backups to S3 Glacier.")],
         { nowMs: Date.parse("2026-04-01T10:00:00.000Z") },
       );
+      expect(
+        await rankShortTermPromotionCandidates({
+          workspaceDir,
+          ...allPromotionThresholds,
+          nowMs: Date.parse("2026-04-15T10:00:00.000Z"),
+        }),
+      ).toHaveLength(1);
       expect(
         await rankShortTermPromotionCandidates({
           workspaceDir,

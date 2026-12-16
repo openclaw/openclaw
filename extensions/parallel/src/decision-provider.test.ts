@@ -106,45 +106,48 @@ afterEach(() => vi.clearAllMocks());
 const evaluate = (input = batch, ctx = context()) =>
   buildParallelDecisionProvider().evaluate(input, ctx);
 
-it("sends the native typed request and preserves estimates, refusals, shared citations and request usage", async () => {
-  const result = await evaluate();
-  expect(fetchMock).toHaveBeenCalledOnce();
-  const options = fetchMock.mock.calls[0]![0];
-  expect(options.url).toBe("https://api.parallel.ai/v1/decisions");
-  expect(new Headers(options.init?.headers).get("x-api-key")).toBe("synthetic-parallel-key");
-  const body = options.init?.body;
-  if (typeof body !== "string") {
-    throw new Error("Expected a JSON request body");
-  }
-  expect(JSON.parse(body)).toEqual({
-    mode: "fast",
-    state: { company: "Example" },
-    questions: {
-      has_cli: { type: "noul", instructions: "Does Example have a CLI?" },
-      category: {
-        type: "choice",
-        instructions: '{"task":"Classify"}',
-        criteria: { a: "Software", b: "Other" },
+it.each([undefined, "auto"] as const)(
+  "sends native reasoning %s and preserves estimates, refusals, shared citations and request usage",
+  async (reasoning) => {
+    const result = await evaluate(batch, context(reasoning === undefined ? {} : { reasoning }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const options = fetchMock.mock.calls[0]![0];
+    expect(options.url).toBe("https://api.parallel.ai/v1/decisions");
+    expect(new Headers(options.init?.headers).get("x-api-key")).toBe("synthetic-parallel-key");
+    const body = options.init?.body;
+    if (typeof body !== "string") {
+      throw new Error("Expected a JSON request body");
+    }
+    expect(JSON.parse(body)).toEqual({
+      mode: "fast",
+      state: { company: "Example" },
+      questions: {
+        has_cli: { type: "noul", instructions: "Does Example have a CLI?" },
+        category: {
+          type: "choice",
+          instructions: '{"task":"Classify"}',
+          criteria: { a: "Software", b: "Other" },
+        },
+        fit: { type: "score", instructions: "Rate suitability", criteria: ["Low", "High"] },
+        withheld: { type: "noul", instructions: "Unknown private fact" },
       },
-      fit: { type: "score", instructions: "Rate suitability", criteria: ["Low", "High"] },
-      withheld: { type: "noul", instructions: "Unknown private fact" },
-    },
-  });
-  expect(result).toEqual({
-    status: "ok",
-    result: {
-      model: "parallel/decisions-fast",
-      answers: {
-        has_cli: { type: "boolean", probabilityTrue: 0.91 },
-        category: { type: "choice", choice: "a", probabilities: { a: 0.8, b: 0.2 } },
-        fit: { type: "score", score: 0.6, probabilities: [0.4, 0.6], confidence: null },
-        withheld: { type: "error", code: "provider-error", providerCode: "refusal" },
+    });
+    expect(result).toEqual({
+      status: "ok",
+      result: {
+        model: "parallel/decisions-fast",
+        answers: {
+          has_cli: { type: "boolean", probabilityTrue: 0.91 },
+          category: { type: "choice", choice: "a", probabilities: { a: 0.8, b: 0.2 } },
+          fit: { type: "score", score: 0.6, probabilities: [0.4, 0.6], confidence: null },
+          withheld: { type: "error", code: "provider-error", providerCode: "refusal" },
+        },
+        usage: { inputTokens: 123, outputTokens: 0, units: { unit: "requests", amount: 1 } },
+        metadata: { decisionId: "decisions_synthetic", citations: nativeResponse().citations },
       },
-      usage: { inputTokens: 123, outputTokens: 0, units: { unit: "requests", amount: 1 } },
-      metadata: { decisionId: "decisions_synthetic", citations: nativeResponse().citations },
-    },
-  });
-});
+    });
+  },
+);
 
 const unsupportedInputs: Partial<DecisionBatchV2>[] = [
   { state: { type: "image", dataUri: "data:image/png;base64,AA==" } },
@@ -198,10 +201,12 @@ it("honors the effective proxy prefix and an explicit x-api-key header", async (
 });
 
 it("does not ignore unsupported controls", async () => {
-  expect(await evaluate(batch, context({ reasoning: "on" }))).toEqual({
-    status: "unavailable",
-    reason: "unsupported-input",
-  });
+  for (const reasoning of ["on", "off"] as const) {
+    expect(await evaluate(batch, context({ reasoning }))).toEqual({
+      status: "unavailable",
+      reason: "unsupported-input",
+    });
+  }
   expect(
     await evaluate(
       batch,

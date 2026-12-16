@@ -107,9 +107,10 @@ viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
 The optional `context` supplies an untrusted reference that the composer shows
-as a removable "Working on" line naming `title`, or the dock `label` when
-`title` is omitted. It joins the next accepted send only: a send the host
-refuses keeps it attached, and each `openSession` call attaches it again.
+as a removable attachment chip labeled with `title` or, if omitted, the dock
+`label`. The reference accompanies only the next accepted send. If the host
+refuses the send, the reference stays attached. Each `openSession` call
+attaches it again.
 `page` can name a plugin page; `detail` is a flat record of string fields.
 The host retains up
 to four detail fields in sorted key order, omits empty or oversized keys,
@@ -297,7 +298,7 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/provider-catalog-live-runtime` | Private-local after July 2026; Live provider model catalog helpers for guarded `/models`-style discovery: `buildLiveModelProviderConfig`, provider-owned `projectRows`, `buildOpenAICompatibleLiveModels` (the default projection, for provider projections that refine its rows), `fetchLiveProviderModelRows`, `getCachedLiveProviderModelRows`, `fetchLiveProviderModelIds`, `LiveModelCatalogHttpError`, `clearLiveCatalogCacheForTests`, `loadBundledModelIdentityFactsResolver` (exact-match model facts from bundled first-party catalogs for routed rows), TTL cache, and static fallback |
     | `plugin-sdk/vendor-model-row-runtime` | `resolveVendorModelRow` and `VendorModelRow`: the vendor's bundled row (reasoning, input, context and output limits, compat, thinking map) for a model a provider serves under its own id, matched by canonical model key |
     | `plugin-sdk/provider-catalog-runtime` | Provider catalog augmentation runtime hook and plugin-provider registry interfaces for contract tests |
-    | `plugin-sdk/provider-catalog-shared` | Private-local after July 2026; `findCatalogTemplate`, `buildSingleProviderApiKeyCatalog`, `buildManifestModelProviderConfig`, `supportsNativeStreamingUsageCompat`, `applyProviderNativeStreamingUsageCompat` |
+    | `plugin-sdk/provider-catalog-shared` | Private-local after July 2026. Includes `findCatalogTemplate`, `buildSingleProviderApiKeyCatalog`, `buildManifestModelProviderConfig`, `applyProviderManifestModelDefaults`, `supportsNativeStreamingUsageCompat`, and `applyProviderNativeStreamingUsageCompat`. |
     | `plugin-sdk/provider-http` | Private-local after July 2026; Generic provider HTTP/endpoint capability helpers, `resolveProviderTransportSsrFPolicy` for the shared model-provider exact-origin/private-network policy, `createProviderCredentialMatcher` for exact active-credential reflection checks, provider HTTP errors, and audio transcription multipart form helpers. JSON readers accept `malformedResponseError` for caller-facing parse/object errors without remapping byte-limit, cancellation, or body-read failures. |
     | `plugin-sdk/provider-binary-stream` | Direct-reader bounded binary streams with fitting-prefix delivery and explicit overflow/release errors |
     | `plugin-sdk/provider-web-fetch-contract` | Private-local after July 2026; Narrow web-fetch config/selection contract helpers such as `enablePluginInConfig` and `WebFetchProviderPlugin` |

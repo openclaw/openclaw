@@ -1,9 +1,6 @@
-import { isSubagentEnvelopeSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
-import { logWarn } from "../../logger.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   getSharedGatewayContextResolver,
@@ -13,9 +10,7 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
-import { postSessionNotice } from "../../sessions/session-notice.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
-import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import {
   claimSessionEventOccurrenceInput,
   prepareSessionEventInput,
@@ -29,7 +24,6 @@ import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
-import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
 type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   options: SessionEventOptions & {
@@ -49,11 +43,6 @@ const BATCH_SETTLE_MS = 1_000;
 
 const BATCH_MAX_CHARS = 8_000;
 
-const MAX_TURNS_PER_MESSAGE = 20;
-
-const budgets = new Map<string, { since?: number; turns: number; noticed?: true }>();
-const PAUSED = `Paused automatic follow-ups: ${MAX_TURNS_PER_MESSAGE} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
-
 export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
@@ -68,7 +57,7 @@ export function enqueueBatchedSessionEventForHost(
     lanes.set(key, held);
     const flushed = new Promise<void>((resolve) => {
       setTimeout(resolve, BATCH_SETTLE_MS);
-    }).then(() => flush(key, held));
+    }).then(() => startGroup(key, held));
     void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
   }
   options.assertCurrent?.();
@@ -136,7 +125,7 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
       lanes.delete(key);
       return;
     }
-    setTimeout(() => void flush(key, held), BATCH_SETTLE_MS).unref?.();
+    setTimeout(() => startGroup(key, held), BATCH_SETTLE_MS).unref?.();
   };
   void receipt.settled.then(next, next);
 }
@@ -152,75 +141,6 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
     channelRouteDedupeKey(first.options.deliveryContext) ===
       channelRouteDedupeKey(member.options.deliveryContext)
   );
-}
-
-async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
-  const first = held[0];
-  if (!first) {
-    lanes.delete(key);
-    return;
-  }
-  const { agentId, sessionKey, expectedTarget } = first.options;
-  await readSessionEntryReadOnlyInWorker({
-    agentId,
-    sessionKey,
-    storePath: expectedTarget.storePath,
-  })
-    .then((entry) => {
-      const since = entry?.lastInteractionAt;
-      let budget = budgets.get(key);
-      if (!budget || budget.since !== since) {
-        budget = { since, turns: 0 };
-        budgets.set(key, budget);
-      }
-      if (
-        budget.turns < MAX_TURNS_PER_MESSAGE ||
-        isSubagentEnvelopeSession(sessionKey, { entry })
-      ) {
-        return startGroup(key, held);
-      }
-      const group = held.splice(0);
-      for (const member of group) {
-        member.ownership.release();
-      }
-      refuseSharedTurn(
-        key,
-        held,
-        group,
-        group.map((member) => member.occurrence),
-        PAUSED,
-      );
-      const { storePath } = expectedTarget;
-      if (!budget.noticed && entry?.sessionId && storePath) {
-        budget.noticed = true;
-        void runInDetachedAsyncContext(() =>
-          postSessionNotice({
-            config: getSessionEventRuntimeConfig(),
-            pluginId: "exec",
-            generation: {
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId: entry.sessionId,
-              lifecycleRevision: entry.lifecycleRevision ?? null,
-            },
-            notice: {
-              type: "system-notice",
-              text: PAUSED,
-              data: {},
-            },
-            idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,
-            deliver: {},
-          }),
-        ).then(
-          (result) =>
-            result.status === "posted" ||
-            logWarn(`exec: wake pause notice ${JSON.stringify(result)}`),
-          (error: unknown) => logWarn(`exec: wake pause notice failed: ${String(error)}`),
-        );
-      }
-    })
-    .catch(() => startGroup(key, held));
 }
 
 function startGroup(key: string, held: HeldOccurrence[]) {
@@ -333,11 +253,5 @@ function startSharedTurn(
     member.accepted.resolve(receipt.accepted);
     member.settled.resolve(receipt.settled);
   }
-  void receipt.settled.then((outcome) => {
-    const budget = budgets.get(key);
-    if (outcome.executionStarted && budget) {
-      budget.turns += 1;
-    }
-  });
   track(key, held, receipt);
 }

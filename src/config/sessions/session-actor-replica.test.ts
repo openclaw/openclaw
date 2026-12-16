@@ -243,9 +243,9 @@ it("shares identical stored skills across entries without sharing mutable reads"
   expect(Object.isFrozen(decoded)).toBe(true);
 });
 
-function hydrate({ replica, load }: Fixture, epoch = "first", sequence = 0) {
+function hydrate({ replica, load }: Fixture, epoch = "first") {
   const selected = replica.beginRead();
-  const snapshot = load(epoch, sequence);
+  const snapshot = load(epoch, 0);
   expect(selected(snapshot)).toBe(true);
   return snapshot;
 }

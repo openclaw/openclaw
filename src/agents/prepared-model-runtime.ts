@@ -623,9 +623,15 @@ async function drainPendingAuthMutations(
 ): Promise<void> {
   await authPublication.drain({
     owners,
-    publish: async (ownersToPublish, includeCredentialProviders, reuseGenerations) =>
+    publish: async (
+      ownersToPublish,
+      includeCredentialProviders,
+      reuseGenerations,
+      isBuildCurrent,
+    ) =>
       await publishPreparedModelRuntimeOwnerBatch({
         ownersToPublish,
+        isBuildCurrent,
         owners,
         agentBuildCompletions,
         buildTimeoutMs: modelRuntimeBuildTimeoutMs,

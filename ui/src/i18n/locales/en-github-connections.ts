@@ -24,7 +24,7 @@ const enGitHubConnections = {
     disconnected: "Disconnected",
     notLoaded: "Status not loaded",
     checking: "Loading account status…",
-    statusUnavailable: "Couldn’t load account status. Try again.",
+    statusUnavailable: "Couldn’t load GitHub account status.",
     manage: "Manage accounts",
     manageShort: "Manage",
     changeShort: "Change",

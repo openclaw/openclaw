@@ -18,6 +18,7 @@ import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compre
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
+import { prepareCorePluginStateReplacement } from "../plugin-state/plugin-state-store.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -1019,15 +1020,21 @@ it("retires prior archive rollup warnings on retry and readable replacement", as
     );
     const prior = { agentId, sessionFile, failedAt: 1, reason: "write failed" };
     const otherKey = JSON.stringify([state.path("other.sqlite"), sessionFile]);
-    await failures.register(otherKey, prior);
+    const seed = new Map([[otherKey, prior]]);
     for (let i = 0; i < 254; i++) {
       const unrelated =
         i === 0 ? sessionFile + "-unrelated.jsonl" : state.path(`unrelated-${i}.jsonl`);
-      await failures.register(JSON.stringify([databasePath, unrelated]), {
+      seed.set(JSON.stringify([databasePath, unrelated]), {
         ...prior,
         sessionFile: unrelated,
       });
     }
+    await prepareCorePluginStateReplacement<refreshHealth.UsageCostRefreshFailure>({
+      ownerId: "core:usage-cost-cache",
+      namespace: "refresh-failures",
+      maxEntries: 256,
+      env: state.env,
+    }).replace(seed);
     const original = await failures.entries();
     const priorKey = JSON.stringify([databasePath, sessionFile]);
     await failures.register(priorKey, prior);

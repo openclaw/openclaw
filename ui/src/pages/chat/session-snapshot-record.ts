@@ -83,7 +83,10 @@ const snapshotSchema = json.object(
           thinkingLevel: json.optionalText,
           thinkingDefault: json.optionalText,
           thinkingLevels: json.optional(
-            json.array(json.object({ id: json.text, label: json.text }), 30),
+            json.array(
+              json.object({ id: json.text, label: json.text, fallback: json.optionalBoolean }),
+              30,
+            ),
           ),
           permissionMode: json.optional(permissionModeSchema),
           defaultPermissionMode: json.optional(permissionModeSchema),

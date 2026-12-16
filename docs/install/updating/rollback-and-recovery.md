@@ -71,6 +71,11 @@ or database migrations. Once state has migrated beyond the older release's
 supported format, the supported recovery is to restore a verified pre-update
 backup with its matching OpenClaw release.
 
+If a manual or automatic rollback reuses the queue while WhatsApp replies are
+still waiting, the older version may not recover the saved group context. If it
+permanently fails a queued message, some saved group text can stay in the failed
+queue entry until normal pruning removes it.
+
 When an older Gateway service refuses newer-written config, run the newer
 OpenClaw binary or reinstall the service from that newer installation. Service
 startup ignores `OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS=1`, including
@@ -283,7 +288,8 @@ verified backup. An interrupted or refused restore is not a successful rollback.
 ### Automatic schema-neutral rollback
 
 This section describes legacy in-place updaters, not the protected release trial
-above. Their capture/restore and generation checks remain separate.
+above. Their capture/restore and generation checks remain separate. See the
+[WhatsApp queue caveat](#downgrade) when this rollback reuses the existing queue.
 
 If a newly activated package fails verification, `openclaw update` compares the
 shared and affected per-agent SQLite `user_version` values with their

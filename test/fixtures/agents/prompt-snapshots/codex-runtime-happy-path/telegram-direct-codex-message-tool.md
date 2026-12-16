@@ -247,12 +247,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 104281,
-    "roughTokens": 26071
+    "chars": 104340,
+    "roughTokens": 26085
   },
   "openClawBaseInstructions": {
-    "chars": 5974,
-    "roughTokens": 1494
+    "chars": 6141,
+    "roughTokens": 1536
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11531,
-    "roughTokens": 2883
+    "chars": 11698,
+    "roughTokens": 2925
   },
   "totalWithDynamicToolsJson": {
-    "chars": 115814,
-    "roughTokens": 28954
+    "chars": 116040,
+    "roughTokens": 29010
   },
   "userInputText": {
     "chars": 879,
@@ -329,6 +329,7 @@ A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw c
 
 ## Codex Runtime
 Commentary is the progress channel. The final message ends your turn and must stand alone, including every answer the user is still waiting for.
+Viewing an image doesn't share it. Attach requested files with `media` on a `message` send or with `MEDIA:<path>` on its own line in an automatically delivered reply.
 A user message that arrives during work steers the active task: apply corrections, answer briefly, and continue unless they cancel or replace it.
 Automatic compaction does not end a task: continue from the summary without restarting finished work or repeating delivered updates.
 Search with `rg` or `rg --files` when available. Batch independent reads in one `functions.exec` with `Promise.allSettled`; keep dependent, mutating, or approval-gated steps sequential.

@@ -166,7 +166,7 @@ export async function prepareEmbeddedRunTransport(input: {
   input.markStartupStage("model-resolution");
   input.notifyExecutionPhase("model_resolution", { provider, model: modelId });
 
-  agentHarness = selectHarness(models.effective);
+  agentHarness = nativeModelOwned ? agentHarness : selectHarness(models.effective);
   let pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";
   const preparedAuthPlan = await prepareEmbeddedRunAuthPlan({
     assertCurrent: input.assertCurrent,
@@ -248,6 +248,7 @@ export async function prepareEmbeddedRunTransport(input: {
         provider,
         modelId,
         wireModelId: models.effective.id,
+        selectedModel: models.effective,
         modelParams: models.effective.params,
         runtime: agentHarness.id,
         policy: resolveProviderModelProfilePolicy({

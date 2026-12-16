@@ -25,6 +25,9 @@ import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   normalizeExecApprovalUnavailableDecisions,
   resolveExecApprovalRequestAllowedDecisions,
+  resolveExecApprovalUnavailableDecisions,
+  resolveExecApprovalsFromFile,
+  loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
 import {
   buildSystemRunApprovalBinding,
@@ -53,11 +56,10 @@ import {
 } from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
-  handleApprovalWaitDecision,
+  createApprovalReadHandlers,
   bindApprovalRequesterMetadata,
   bindApprovalReviewerDeviceIds,
   handleApprovalResolve,
-  listVisiblePendingApprovalRequests,
   resolveApprovalDecisionParams,
   respondPendingApprovalLookupError,
   resolvePendingApprovalRecord,
@@ -78,6 +80,7 @@ export function createExecApprovalHandlers(
   manager: ExecApprovalManager,
   opts?: { forwarder?: ExecApprovalForwarder; iosPushDelivery?: ExecApprovalIosPushDelivery },
 ): GatewayRequestHandlers {
+  const read = createApprovalReadHandlers("exec", manager);
   return {
     "exec.approval.get": async (options) => {
       using authority = createApprovalRequestAuthority(options);
@@ -116,19 +119,7 @@ export function createExecApprovalHandlers(
         undefined,
       );
     },
-    "exec.approval.list": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { respond, client, context } = options;
-      const approvals = await listVisiblePendingApprovalRequests({
-        authority,
-        manager,
-        client,
-        approvalKind: "exec",
-        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
-      });
-      authority.assertCurrent();
-      respond(true, approvals, undefined);
-    },
+    "exec.approval.list": read.list,
     "exec.approval.request": defineValidatedGatewayHandler(
       "exec.approval.request",
       validateExecApprovalRequestParams,
@@ -252,9 +243,17 @@ export function createExecApprovalHandlers(
           rejectRequest("approval id already pending");
           return;
         }
-        const unavailableDecisions = normalizeExecApprovalUnavailableDecisions(
-          p.unavailableDecisions,
-        );
+        const allowAlways =
+          host === "node"
+            ? approvalContext.plan?.policySnapshot?.allowAlways
+            : resolveExecApprovalsFromFile({
+                file: await loadExecApprovalsReadOnlyAsync(),
+                agentId: effectiveAgentId ?? undefined,
+              }).agent.allowAlways;
+        const unavailableDecisions = normalizeExecApprovalUnavailableDecisions([
+          ...(p.unavailableDecisions ?? []),
+          ...resolveExecApprovalUnavailableDecisions({ allowAlways }),
+        ]);
         const cronRunExecSource =
           host === "gateway" && requestRunId ? lookupCronRunExecSource(requestRunId) : undefined;
         const cronExecutionSource =
@@ -416,22 +415,7 @@ export function createExecApprovalHandlers(
         });
       },
     ),
-    "exec.approval.waitDecision": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { params, respond, client, context } = options;
-      await handleApprovalWaitDecision({
-        authority,
-        manager,
-        inputId: params.id,
-        client,
-        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
-        respond,
-        resolveTerminalReason: (snapshot) => {
-          const runId = normalizeOptionalString(snapshot.request.runId);
-          return runId && context.chatRunState.hasAbortMarker(runId) ? "run-aborted" : undefined;
-        },
-      });
-    },
+    "exec.approval.waitDecision": read.waitDecision,
     "exec.approval.grants.list": async (options) => {
       using authority = createApprovalRequestAuthority(options);
       const { params, respond } = options;
@@ -549,35 +533,11 @@ export function createExecApprovalHandlers(
                 details: APPROVAL_ALLOW_ALWAYS_UNAVAILABLE_DETAILS,
               };
         },
-        resolveRecord: async ({
-          approvalId,
-          decision: decisionLocal,
-          resolvedBy,
-          resolver,
-          operatorReview,
-          guard,
-        }) => {
-          if (autoReviewResolution) {
-            return manager.resolveAutoReview(approvalId, resolvedBy, undefined, guard);
-          }
-          const grantOptions = {
-            guard,
-            operatorReview,
-            ...(grantExpiresAtMs !== undefined ? { grantExpiresAtMs } : {}),
-          };
-          return resolver
-            ? (
-                await manager.resolveDetailed(
-                  approvalId,
-                  decisionLocal,
-                  resolver,
-                  resolvedBy,
-                  "operator",
-                  grantOptions,
-                )
-              ).outcome === "resolved"
-            : manager.resolve(approvalId, decisionLocal, resolvedBy, grantOptions);
-        },
+        grantExpiresAtMs,
+        resolveAutoReview: (id, resolvedBy, guard) =>
+          autoReviewResolution
+            ? manager.resolveAutoReview(id, resolvedBy, undefined, guard)
+            : undefined,
         forwardResolved: (resolvedEvent) => opts?.forwarder?.handleResolved(resolvedEvent),
         forwardResolvedErrorLabel: "exec approvals: forward resolve failed",
         extraResolvedHandlers: opts?.iosPushDelivery?.handleResolved

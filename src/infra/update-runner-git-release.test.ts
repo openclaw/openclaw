@@ -22,7 +22,7 @@ import {
   readGitReleasePlacement,
 } from "./git-release.js";
 import { readPackageVersion } from "./package-json.js";
-import { acquirePackageReleaseLease } from "./package-release-lease.js";
+import { startPackageReleaseLeaseHolder } from "./package-release-lease.test-support.js";
 import { PACKAGE_RELEASES_DIR, readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import type { UpdateRunnerOptions } from "./update-runner-types.js";
 
@@ -518,12 +518,12 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
       "started by the launcher",
       async (install: HalfSwitchedInstall) => {
         await install.countStart();
-        return () => {};
+        return () => Promise.resolve();
       },
     ],
     [
       "leased by a running process",
-      async (install: HalfSwitchedInstall) => acquirePackageReleaseLease(install.unserved),
+      (install: HalfSwitchedInstall) => startPackageReleaseLeaseHolder(install.unserved),
     ],
   ])("leaves a trial whose release was %s to the launcher", async (_label, mark) => {
     const install = await halfSwitchedInstall();
@@ -533,7 +533,7 @@ describe.skipIf(process.platform === "win32")("Git release updates", () => {
       expect((await install.readTrial()).previous).toBe(install.unserved);
       expect(result.steps.some((entry) => entry.name === "git-release-placement")).toBe(false);
     } finally {
-      release();
+      await release();
     }
   });
 

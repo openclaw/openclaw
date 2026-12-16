@@ -10,6 +10,8 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
+  LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES,
+  resolveGatewayProfileSuffix,
   resolveGatewayServiceDescription,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
@@ -33,6 +35,7 @@ import {
   type GatewayServiceEnv,
   type GatewayServiceInstallArgs,
   type GatewayServiceManageArgs,
+  type GatewayServiceUninstallResult,
 } from "./service-types.js";
 import {
   isUpdateOwnedGatewayServiceCommand,
@@ -40,6 +43,7 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  expandSystemdSpecifier,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -54,11 +58,13 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
+import { uninstallUserSystemdGatewayUnit } from "./systemd-lifecycle.js";
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallEnvironment,
   resolveLegacySystemdInstallUnit,
+  resolveLegacySystemdUninstallTarget,
 } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
@@ -73,6 +79,7 @@ import {
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
   renderSystemdEnvAssignment,
+  replaceSystemdServiceExecStart,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
@@ -342,7 +349,21 @@ async function writeSystemdUnit(
         await recovery?.restore();
         return restored;
       };
+      const publishUnit = async (unit: string) => {
+        await assertSystemdInstallAllowed(env);
+        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
+        await assertSystemdInstallAllowed(env);
+      };
       const publish = async () => {
+        if (definitionTransaction?.execStartOnly) {
+          return await publishUnit(
+            replaceSystemdServiceExecStart(
+              existingUnit?.contents.toString("utf8") ?? "",
+              programArguments,
+              (word) => expandSystemdSpecifier(word, env),
+            ),
+          );
+        }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
         );
@@ -468,9 +489,7 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertSystemdInstallAllowed(env);
-        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertSystemdInstallAllowed(env);
+        await publishUnit(unit);
       };
       if (definitionTransaction) {
         await publish();
@@ -649,13 +668,14 @@ async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
 export async function uninstallSystemdService({
   env,
   stdout,
-}: GatewayServiceManageArgs): Promise<void> {
+  warn = (message: string) => stdout.write(`${message}\n`),
+}: GatewayServiceManageArgs): Promise<GatewayServiceUninstallResult> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
-  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
+  const selectedName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   const fragment = await execSystemctlUser(
     env,
-    ["show", "--property=FragmentPath", "--value", unitName],
+    ["show", "--property=FragmentPath", "--value", selectedName],
     5000,
   );
   if (
@@ -669,10 +689,25 @@ export async function uninstallSystemdService({
     );
   }
   const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
+  const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
+  const profileUnit =
+    implicitGateway && !fragmentPath && (!installed || defaultProfile)
+      ? defaultProfile
+        ? "openclaw.service"
+        : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+      : undefined;
+  const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
+  if (typeof legacy === "string") {
+    throw new Error(
+      `OpenClaw left the old service unchanged. Check it with systemctl --user status ${profileUnit}`,
+    );
+  }
+  const unitName = legacy?.unitName ?? selectedName;
   const unitPath =
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
-      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
+      : (legacy?.unitPath ?? installed?.unitPath ?? resolveSystemdUnitPath(env));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
@@ -690,6 +725,32 @@ export async function uninstallSystemdService({
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
+  }
+  if (implicitGateway && defaultProfile) {
+    for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
+      const legacyName = `${name}.service`;
+      const target = await resolveLegacySystemdUninstallTarget(env, legacyName);
+      if (typeof target === "string") {
+        const message =
+          target === "running"
+            ? "The old service is still running."
+            : "The old service was left unchanged.";
+        warn(`${message} To check it, run systemctl --user status ${legacyName}`);
+        if (target === "running") {
+          return "legacy-running";
+        }
+      } else if (target) {
+        await uninstallUserSystemdGatewayUnit({
+          env: {
+            ...env,
+            OPENCLAW_SYSTEMD_UNIT: target.unitName,
+            XDG_CONFIG_HOME: path.resolve(target.unitPath, "../../.."),
+          },
+          stdout,
+          target,
+        });
+      }
+    }
   }
 }

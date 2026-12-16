@@ -27,7 +27,10 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { SessionTranscriptMessageCommittedError } from "../../sessions/session-manager-message-error.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
-import { runWithInFlightExecWork } from "../../tool-search-scheduling.js";
+import {
+  runOutsideInFlightExecWork,
+  runWithInFlightExecWork,
+} from "../../tool-search-scheduling.js";
 import { log } from "../logger.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { joinWithRunLivenessDeadline, RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
@@ -65,7 +68,7 @@ export async function runEmbeddedAttemptSettledPhase(
 ): Promise<EmbeddedRunAttemptWithReceiptEvidence> {
   const signal = input.preparedStreamRuntime.timeout.oneShotStopSignal;
   if (!signal) {
-    return runSettledPhase(input);
+    return runOutsideInFlightExecWork(() => runSettledPhase(input));
   }
   const execution: OneShotExecution = { work: new AsyncWorkScope(), signal };
   const requestOwners = captureExecRequestOwners(input.attempt);
