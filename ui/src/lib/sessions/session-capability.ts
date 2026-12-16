@@ -65,6 +65,7 @@ export type SessionCapability = Pick<
   | "beginArchive"
   | "setInvolvement"
   | "assignOwner"
+  | "isModelPatchPending"
   | "retireModelOverride"
   | "settingsPreview"
   | "sidebarRootPreview"

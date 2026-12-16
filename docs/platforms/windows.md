@@ -1,5 +1,5 @@
 ---
-summary: "Windows Hub (recommended), Tauri desktop backup, native CLI and Gateway, WSL2, and troubleshooting"
+summary: "Windows Hub (recommended), Tauri download availability, native CLI and Gateway, WSL2, and troubleshooting"
 read_when:
   - Installing OpenClaw on Windows
   - Choosing between Windows Hub, the Tauri desktop app, native Windows, and WSL2
@@ -11,9 +11,8 @@ The native **Windows Hub** is the recommended Windows desktop app. It includes
 setup, tray status, chat, Command Center diagnostics, and Windows node
 capabilities. Its setup installs a local Gateway that runs natively on Windows
 when the PC supports it, or in an app-owned WSL distro otherwise. The cross-platform
-**Tauri desktop app** is the backup option, with local Gateways on Windows through
-bundled Bun or connections to remote Gateways. Terminal users can use the
-PowerShell installer or WSL2.
+**Tauri desktop app** has Windows source support, but its stable Windows downloads
+are paused. Terminal users can use the PowerShell installer or WSL2.
 
 <a id="alternative-windows-hub" />
 
@@ -156,15 +155,25 @@ Mode matrix:
 | on        | on         | Gateway node plus local MCP server |
 
 <a id="recommended-desktop-app-openclaw" />
+<a id="backup-tauri-desktop-app" />
 
-## Backup: Tauri desktop app
+## Tauri desktop app: Windows downloads paused
 
-The Tauri app supports **Windows and Linux** and hosts the Gateway's Control UI.
-It ships as a regular OpenClaw release asset. Download the **Windows x64 NSIS installer** named
-`OpenClaw-<version>-windows-x86_64.exe` from the
-[OpenClaw releases page](https://github.com/openclaw/openclaw/releases).
-Run it, then launch **OpenClaw** from the Start menu. Windows uses WebView2 to
-show the Control UI; the installer provisions WebView2 when necessary.
+The Tauri app hosts the Gateway's Control UI, but **regular OpenClaw releases do
+not currently publish a Windows Tauri installer**. Windows publication is
+[paused in the release workflow](https://github.com/openclaw/openclaw/blob/main/.github/workflows/linux-app-release.yml).
+Do not look for `OpenClaw-<version>-windows-x86_64.exe` or a `windows-stable`
+update channel in current stable releases. The `OpenClaw-<version>-x86_64.zip`
+asset is the Intel macOS app, not a Windows download.
+
+For a Windows install today, use the separate [Windows Hub](#recommended-windows-hub),
+the [PowerShell CLI installer](#native-windows-cli-and-gateway), or [WSL2](#wsl2-gateway).
+Windows Hub is a different app, not a repackaged Tauri installer. Opt-in Tauri
+desktop-test bundles are a development path, not the stable Windows download.
+
+The following Tauri setup notes apply only if you already have a Windows Tauri
+build. Windows uses WebView2 to show the Control UI; the installer provisions
+WebView2 when necessary.
 
 ### First launch and local Gateway
 
@@ -190,9 +199,10 @@ installer.
 
 ### Desktop app troubleshooting
 
-- **Signed runtime unavailable:** update the desktop app after a Windows-enabled
-  runtime release, or use a remote Gateway. Linux, macOS, and unsigned test
-  binaries are never substituted for a Windows release runtime.
+- **Signed runtime unavailable:** use a build with a signed Windows runtime,
+  or connect to a remote Gateway. Stable Windows Tauri downloads remain paused.
+  Linux, macOS, and unsigned test binaries are never substituted for a Windows
+  release runtime.
 - **Download or installation failed:** check your internet connection and proxy,
   then retry local setup. The error panel retains the installer diagnostics.
 - **Gateway will not start:** use the tray's Gateway controls and inspect

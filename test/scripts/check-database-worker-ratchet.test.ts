@@ -211,19 +211,21 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   expect(inspect).toHaveBeenCalledTimes(7);
 });
 
-it("isolates captured bytes and reports phases before the snapshot child exits", async () => {
+it("isolates captured bytes and reports child resources before the snapshot child exits", async () => {
   const { root, write } = sourceFixture({
     "src/runtime.ts": "executeSqliteQuerySync(query);",
   });
   const sources = loadInventorySources(root);
   write("src/runtime.ts", "executeSqliteQuerySync(query); executeSqliteQuerySync(query);");
   let running = false;
+  let scannerPid: number | undefined;
   const run = managedCommand.runManagedCommand;
   vi.spyOn(managedCommand, "runManagedCommand").mockImplementation((options) =>
     run({
       ...options,
       onReady(child) {
         running = true;
+        scannerPid = child.pid;
         child.once("exit", () => {
           running = false;
         });
@@ -233,19 +235,51 @@ it("isolates captured bytes and reports phases before the snapshot child exits",
   );
   const phases: string[] = [];
   const livePhases: string[] = [];
-  const rows = await inventoryProcess.inventoryInSubprocess(root, "", false, sources, (phase) => {
-    phases.push(phase);
-    if (running) {
-      livePhases.push(phase);
-    }
-  });
+  const resourceSamples: Readonly<Record<string, string | number>>[] = [];
+  const rows = await inventoryProcess.inventoryInSubprocess(
+    root,
+    "",
+    false,
+    sources,
+    (phase, facts) => {
+      phases.push(phase);
+      if (phase === "semantic.graph-classification" && facts) {
+        resourceSamples.push(facts);
+      }
+      if (running) {
+        livePhases.push(phase);
+      }
+    },
+  );
   expect(rows).toEqual(inventory(root, "", false, sources));
   expect(rows.map(({ file, tier, calls }) => ({ file, tier, calls: calls.length }))).toEqual([
     { file: "src/runtime.ts", tier: "T1", calls: 1 },
   ]);
   expect(phases).toContain("semantic.graph-classification");
   expect(livePhases).toContain("semantic.inputs");
+  expect(livePhases).toContain("semantic.sources-prefetch");
   expect(livePhases).toContain("semantic.graph-classification");
+  expect(scannerPid).toBeTypeOf("number");
+  expect(resourceSamples).toHaveLength(1);
+  const resources = resourceSamples[0]!;
+  expect(resources).toMatchObject({
+    scannerPid,
+    scannerRssBytes: expect.any(Number),
+    scannerHeapUsedBytes: expect.any(Number),
+    scannerHeapTotalBytes: expect.any(Number),
+    scannerHeapLimitBytes: expect.any(Number),
+    scannerExternalBytes: expect.any(Number),
+  });
+  expect(resources.scannerPid).not.toBe(process.pid);
+  for (const key of [
+    "scannerRssBytes",
+    "scannerHeapUsedBytes",
+    "scannerHeapTotalBytes",
+    "scannerHeapLimitBytes",
+  ]) {
+    expect(resources[key]).toBeGreaterThan(0);
+  }
+  expect(resources.scannerExternalBytes).toBeGreaterThanOrEqual(0);
   expect(running).toBe(false);
 });
 

@@ -35,6 +35,7 @@ import {
   OPENAI_REALTIME_CAPABILITIES,
   OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED,
   OPENAI_REALTIME_DEFAULT_MODEL,
+  OPENAI_REALTIME_DEFAULT_VOICE,
   OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   OPENAI_REALTIME_MODELS,
   OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED,
@@ -49,6 +50,8 @@ import {
   normalizeOpenAIRealtimeVoice,
   normalizeProviderConfig,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeAutoResponse,
+  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimePlatformAuth,
   resolveOpenAIQuicksilverBridgeAuth,
   type OpenAIRealtimeVoiceProviderConfig,
@@ -296,7 +299,7 @@ export function buildOpenAIRealtimeVoiceProvider(
       const voice =
         normalizeOpenAIRealtimeVoice(req.voice) ??
         normalizeOpenAIRealtimeVoice(config.voice) ??
-        "alloy";
+        OPENAI_REALTIME_DEFAULT_VOICE;
       if (req.clientControl) {
         if (!quicksilverBroker) {
           throw new Error("OpenAI realtime browser session broker is unavailable");
@@ -385,8 +388,8 @@ export function buildOpenAIRealtimeVoiceProvider(
             noise_reduction: { type: "near_field" },
             turn_detection: {
               type: "server_vad",
-              create_response: true,
-              interrupt_response: true,
+              create_response: resolveOpenAIRealtimeAutoResponse(),
+              interrupt_response: resolveOpenAIRealtimeInputInterruption(),
               threshold: req.vadThreshold ?? config.vadThreshold,
               prefix_padding_ms: req.prefixPaddingMs ?? config.prefixPaddingMs,
               silence_duration_ms: req.silenceDurationMs ?? config.silenceDurationMs,

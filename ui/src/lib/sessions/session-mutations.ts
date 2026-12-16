@@ -458,7 +458,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       host.retirePullRequestSummary(key);
       archiveState.clear(key);
       preparedWorkSessionKeys.delete(key.trim());
-      modelOverrides.set(key, undefined);
+      modelOverrides.retire(key);
     },
     patch,
     patchNow,
@@ -513,10 +513,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       return mapSessionResultRows(archived, (row) => applyPendingRow(row, sourceAgentId));
     },
+    pendingInvolvement(key: string, agentId: string) {
+      if (!involvement.hasPending()) {
+        return undefined;
+      }
+      const target = resolvePendingConversation(host.snapshot(), key, agentId);
+      return target ? involvement.read(target.identity) : undefined;
+    },
     observeArchiveState: archiveState.observe,
     observeArchiveRead: archiveState.observeRead,
     confirmArchiveState: archiveState.confirm,
     reset,
+    isModelPatchPending: modelOverrides.isPending,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
       const target = optimisticArchive.hasPending()

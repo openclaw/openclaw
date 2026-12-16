@@ -30,6 +30,10 @@ a new message.
 If the Gateway stops while an agent is processing a subagent result, the agent
 can continue from the result already saved in its chat history.
 
+Once the Gateway commits to draining for a stop or restart, it stops starting or
+automatically restarting channels, before it begins closing resources. This does
+not change how running channels clean up or how accepted replies settle.
+
 During startup, the Gateway logs an outcome for each recovery candidate under
 `restart-resume`. The summary counts resumed, skipped, and parked sessions after
 the Gateway processes their restart markers and attempts to restore retained
@@ -119,9 +123,9 @@ failure in the conversation instead of silently dropping the turn.
 When you start Import from Memory in the dashboard, the Gateway records your
 sign-in and the Memory sources you selected. After a crash, it checks your
 current access before continuing the import in the same chat.
-A running sub-agent uses the requester its run record saved at spawn. Other
-unmarked root runs have no saved requester. If the original sign-in is missing
-or access has ended, the conversation shows a refusal.
+Task and dashboard chats also save the original sign-in when the turn starts.
+A running sub-agent uses the requester its run record saved at spawn. If the
+original sign-in is missing or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the
@@ -813,8 +817,8 @@ When the requester's access has ended (its saved grant or access record is gone,
 or its profile was deleted), startup settles that child's delivery once instead of
 retrying it at every restart. The run record keeps
 the result with the delivery marked discarded. The requesting chat, and no other,
-gets one notice: "I did not deliver a background task's result. The access of the
-person who started it has ended. Ask them or a Gateway admin to restore that access,
+gets one notice: "OpenClaw did not deliver a background task's result. The access of
+the person who started it has ended. Ask them or a Gateway admin to restore that access,
 then start the task again." Results whose latest recorded time (result capture,
 end, or delivery attempt; creation time only when nothing later exists) is more
 than 7 days old settle without a notice; the Gateway logs one count per recovery

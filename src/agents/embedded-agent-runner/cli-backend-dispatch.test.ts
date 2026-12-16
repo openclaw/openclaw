@@ -19,6 +19,7 @@ import { loadCliSessionHistoryMessages } from "../cli-runner/session-history.js"
 import { isCliNativeToolCallable } from "../cli-runner/tool-policy.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { SessionManager } from "../sessions/index.js";
 import {
   makeAgentAssistantMessage,
@@ -321,6 +322,68 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
 });
 
 describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
+  it.each([
+    { automatic: false, runtime: "embedded" },
+    { automatic: true, runtime: "embedded" },
+    { automatic: false, runtime: "claude-cli" },
+  ])(
+    "passes the original selection to final CLI preparation (%j)",
+    async ({ automatic, runtime }) => {
+      const config = {
+        agents: {
+          defaults: { modelProfile: "openclaw/gpt-5" },
+          entries: { main: { modelProfile: automatic ? "auto" : undefined } },
+        },
+      };
+      const selected = prepareCandidateModelProfile({
+        config,
+        agentId: "main",
+        provider: "anthropic",
+        modelId: "claude-opus-4-8",
+        wireModelId: "claude-opus-4-8",
+        runtime,
+      });
+      resolveCliRuntimeExecutionProvider.mockReturnValue("claude-cli");
+
+      await runDispatch({
+        config,
+        agentId: "main",
+        provider: "anthropic",
+        preparedModelProfile: selected,
+        extraSystemPrompt: "Caller instructions stay.",
+      });
+
+      const dispatched = runCliAgent.mock.calls[0]?.[0];
+      expect(dispatched).toMatchObject({
+        provider: "claude-cli",
+        model: "claude-opus-4-8",
+        extraSystemPrompt: "Caller instructions stay.",
+        preparedModelProfile: {
+          selection: selected.selection,
+          modelProfile: {
+            resolved: {
+              profileId: automatic ? "openclaw/base" : "openclaw/gpt-5",
+              context: {
+                providerId: "anthropic",
+                canonicalModelId: "claude-opus-4-8",
+                wireModelId: "claude-opus-4-8",
+                runtime,
+              },
+            },
+          },
+        },
+      });
+      expect(dispatched.preparedModelProfile).toBe(selected);
+    },
+  );
+
+  it("preserves omitted and explicitly deferred profiles across dispatch", async () => {
+    await runDispatch();
+    expect(runCliAgent.mock.calls[0]?.[0]).not.toHaveProperty("preparedModelProfile");
+    await runDispatch({ preparedModelProfile: undefined });
+    expect(runCliAgent.mock.calls[1]?.[0]).toHaveProperty("preparedModelProfile", undefined);
+  });
+
   it("reads and mirrors the dispatched turn in the selected custom SQLite store", async () => {
     setRuntimeConfigSnapshot({});
     onTestFinished(clearRuntimeConfigSnapshot);

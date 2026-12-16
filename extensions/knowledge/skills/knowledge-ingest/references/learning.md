@@ -125,7 +125,10 @@ completed path with the same hash is already covered. Leave all originals intact
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file through its final page with `read`, following each
-   continuation. A daily note’s date dates its facts unless the text gives another.
+   continuation. A daily note’s filename dates the note only.
+   Keep dates stated in the text at their original precision. When a date
+   matches the filename, quote it with the claim it describes. Omit unstated
+   dates. If a date is unresolved, reread the file before completing it.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
    `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from

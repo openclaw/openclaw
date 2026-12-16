@@ -62,19 +62,6 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { buildStatusText, buildStatusReplyParts } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
-vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 vi.mock(import("../infra/session-cost-usage.js"), async (original) => ({
   ...(await original()),
   loadSessionCostSummariesFromCache: mocks.cost,
@@ -304,6 +291,95 @@ describe("prepared status", () => {
       }
     },
   );
+
+  it.each([
+    ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
+    ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
+    ["meta", "muse-spark-1.3", "muse", "high", 1],
+  ] as const)(
+    "prepares automatic reasoning only for applicable %s/%s profiles on %s",
+    async (provider, model, runtime, expected, preparations) => {
+      mocks.usage.mockResolvedValue(usageSummary(false));
+      const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+      const policy: PreparedThinkingPolicy = {
+        resolve: ({ modelProfileDefaultThinkingLevel }) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "low",
+          requestedDefaultLevel: modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        nativeRuntime: runtime === "openclaw" ? undefined : runtime,
+        reasoning: true,
+        [PREPARED_THINKING_POLICY]: policy,
+      };
+      const result = await prepared({
+        provider,
+        model,
+        resolvedHarness: runtime,
+        thinkingCatalog: [row],
+        thinkingExplicit: false,
+        resolvedThinkLevel: "low",
+      });
+      expect(result.text).toContain(`think ${expected}`);
+      expect(prepare).toHaveBeenCalledTimes(preparations);
+    },
+  );
+
+  it("still validates an explicitly named embedded profile on a native row", async () => {
+    mocks.usage.mockResolvedValue(usageSummary(false));
+    const provider = "google";
+    const model = "gemini-3.5-flash";
+    const nativeRuntime = "google-gemini-cli";
+    await expect(
+      prepared({
+        cfg: { agents: { defaults: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        provider,
+        model,
+        resolvedHarness: nativeRuntime,
+        thinkingCatalog: [{ provider, id: model, nativeRuntime, reasoning: true }],
+      }),
+    ).rejects.toThrow("Explicit profile does not apply");
+  });
+
+  it("keeps native verbosity before and after provider registration", async () => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const hasDefault = builtInProfiles.hasBuiltInReasoningDefault;
+    vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockImplementation((id, runtime) =>
+      hasDefault(id === provider ? "google" : id, runtime),
+    );
+    const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+    if (!policy?.resolveModelProfileClasses) {
+      throw new Error("Missing OpenAI model profile policy artifact");
+    }
+    const registry = createEmptyPluginRegistry();
+    registry.providers.push({
+      pluginId: provider,
+      source: "test",
+      provider: {
+        id: provider,
+        label: "OpenAI",
+        auth: [],
+        resolveModelProfileClasses: policy.resolveModelProfileClasses,
+      },
+    });
+    const activeRegistry = vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(null);
+    const status = () =>
+      prepared({
+        provider,
+        model,
+        resolvedHarness: "codex",
+        thinkingCatalog: [{ provider, id: model, nativeRuntime: "codex", reasoning: true }],
+        thinkingExplicit: false,
+        resolvedThinkLevel: "medium",
+      });
+    await expectText(status(), ["think medium", "text low"]);
+    activeRegistry.mockReturnValue(registry);
+    await expectText(status(), ["think medium", "text low"]);
+  });
 
   it.each([
     { marked: true, expected: "medium (requested high; clamped)" },

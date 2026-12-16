@@ -244,7 +244,7 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-export type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
 
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
