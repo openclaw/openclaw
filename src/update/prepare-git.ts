@@ -21,6 +21,7 @@ import {
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { resolvePrefix } from "./store.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
@@ -71,6 +72,23 @@ async function selectIrohArtifact(
   }
   return {};
 }
+
+async function resolveDefaultBuildCacheRoot(releaseRoot: string, env: NodeJS.ProcessEnv) {
+  const shared = path.join(resolvePrefix(env), ".artifacts", "build-all-cache");
+  try {
+    await fs.mkdir(shared, { recursive: true });
+    const probe = await fs.mkdtemp(path.join(shared, ".write-probe-"));
+    try {
+      await fs.writeFile(path.join(probe, "probe"), "1");
+    } finally {
+      await fs.rm(probe, { recursive: true, force: true });
+    }
+    return shared;
+  } catch {
+    return path.join(releaseRoot, ".artifacts", "build-all-cache");
+  }
+}
+
 export async function prepareGit(params: {
   checkout: string;
   runningRoot: string;
@@ -79,17 +97,22 @@ export async function prepareGit(params: {
   replayedRoot?: string;
   node: string;
   timeoutMs: number;
+  env?: NodeJS.ProcessEnv;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
+  const baseEnv = params.env ?? process.env;
   const env = {
-    ...resolveGitUpdateCommandEnv(process.env),
+    ...resolveGitUpdateCommandEnv(baseEnv),
+    BUILD_ALL_CACHE_ROOT: baseEnv.BUILD_ALL_CACHE_ROOT?.trim()
+      ? baseEnv.BUILD_ALL_CACHE_ROOT
+      : undefined,
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
   let reason = "worktree-failed";
@@ -133,6 +156,10 @@ export async function prepareGit(params: {
   try {
     if (!params.replayedRoot) {
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
+    }
+    if (!env.BUILD_ALL_CACHE_ROOT) {
+      reason = "build-failed";
+      env.BUILD_ALL_CACHE_ROOT = await resolveDefaultBuildCacheRoot(releaseRoot, baseEnv);
     }
     const run = async (
       name: string,

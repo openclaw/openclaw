@@ -167,6 +167,7 @@ it.each([
       trigger: "cli",
       before: { version: servingVersion },
     });
+    const env = { ...process.env, BUILD_ALL_CACHE_ROOT: path.join(root, "caller-cache") };
     const built = vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
       expect(params).toMatchObject({ checkout, sha, runningRoot: await fs.realpath(serving) });
       expect(await readUpdateLock(prefix)).toMatchObject({ runId });
@@ -183,8 +184,13 @@ it.each([
       channel: "dev",
       firstDevSwitch: { reapplyLocalOverrides: true },
       node,
+      env,
     });
-    expect(built).toHaveBeenCalledOnce();
+    expect(built).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ BUILD_ALL_CACHE_ROOT: env.BUILD_ALL_CACHE_ROOT }),
+      }),
+    );
     const trial = await readTrial(prefix);
     if (trial) {
       releaseRoot = path.resolve(prefix, trial.target);
