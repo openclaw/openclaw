@@ -113,7 +113,12 @@ function missingHandoffGoal(
       continue;
     }
     const anchor = readHandoffAnchor(message);
-    if (record.idle || !anchor || anchor.goalEntryIds.length >= limits.maxEvents) {
+    if (
+      record.idle ||
+      !anchor ||
+      anchor.checkpoint ||
+      anchor.goalEntryIds.length >= limits.maxEvents
+    ) {
       break;
     }
     const ids = anchor.goalEntryIds;
