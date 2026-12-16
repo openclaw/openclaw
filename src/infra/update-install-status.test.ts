@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   git: vi.fn<typeof import("./git-exec.js").executeGitCommand>(),
 }));
 vi.mock("./openclaw-root.js", () => ({ resolveOpenClawPackageRoot: mocks.root }));
+// mock-isolation: Count receipt reads across Git retries without starting the SQLite worker.
 vi.mock("./restart-sentinel.js", () => ({ readVerifiedGitUpdateReceipt: mocks.receipt }));
 vi.mock("./git-exec.js", async (original) => ({
   ...(await original<typeof import("./git-exec.js")>()),
