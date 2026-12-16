@@ -2681,7 +2681,10 @@ function leaseMayOutliveRun(commandArgs: string[]) {
 }
 
 function sshTransportOwnerOptions() {
-  const { text } = checkedOutput(binary, ["__ssh-transport-owner", "--help"]);
+  const { status, text } = checkedOutput(binary, ["__ssh-transport-owner", "--help"]);
+  if (status === 124) {
+    return null;
+  }
   if (!/^usage: crabbox __ssh-transport-owner\b/mu.test(text)) {
     return undefined;
   }
@@ -4382,6 +4385,7 @@ if (normalizedArgs[0] === "run" && isBrokeredWsl2RemoteTarget(normalizedArgs, pr
 }
 
 const childEnv = { ...process.env };
+delete childEnv[sshTransportOwnerEnv];
 if (sourceCapsule?.configPath) {
   childEnv.CRABBOX_CONFIG = sourceCapsule.configPath;
 }
@@ -4491,9 +4495,11 @@ if (sourceStaging?.recorded) {
       ? sshTransportOwner
         ? ""
         : "the Crabbox SSH transport owner did not start"
-      : sshTransport && leaseMayOutliveRun(normalizedArgs)
-        ? `${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun`
-        : "";
+      : ownerOptions === null
+        ? "checking for the Crabbox SSH transport owner timed out"
+        : sshTransport && leaseMayOutliveRun(normalizedArgs)
+          ? `${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun`
+          : "";
     if (ownerFailure) {
       console.error(`[crabbox] ${ownerFailure}. The run was not started.`);
       await preparationCheckpoint();
@@ -4507,7 +4513,9 @@ if (sourceStaging?.recorded) {
           command: childInvocation.command,
           args: childInvocation.args,
           cwd: childCwd,
-          env: { ...childEnv, [sshTransportOwnerEnv]: sshTransportOwner?.path },
+          env: sshTransportOwner
+            ? { ...childEnv, [sshTransportOwnerEnv]: sshTransportOwner.path }
+            : childEnv,
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
