@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
-import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
+import {
+  GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+  GATEWAY_SUPERVISOR_EXIT_MARGIN_MS,
+} from "../../gateway-shutdown-budget.mjs";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
@@ -290,7 +293,7 @@ if (!gatewayRun) {
       if (child?.connected) child.send({ type: "openclaw.trial", trial: current }, () => {});
     });
     child.on("error", (error) => console.error("openclaw: Gateway child failed: " + error.message));
-    child.once("exit", (code, signal) => {
+    child.once("exit", function (code, signal) {
       clearTimeout(killTimer); killTimer = undefined;
       clearTimeout(budgetTimer);
       child = undefined;
@@ -303,11 +306,13 @@ if (!gatewayRun) {
       }
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) {
-        if (signal && process.platform !== "win32") {
+        const finish = () => {
+          if (!signal || process.platform === "win32") process.exit(exitCode);
           process.off(signal, shutdown);
-          return process.kill(process.pid, signal);
-        }
-        process.exit(exitCode);
+          process.kill(process.pid, signal);
+        };
+        this.once("close", () => process.stderr.write("", finish));
+        return setTimeout(finish, ${GATEWAY_SUPERVISOR_EXIT_MARGIN_MS});
       }
       const current = readChildTrial();
       if (current?.phase !== "trial" && code !== null && code > 0 && code === usageExitCode) process.exit(code);
