@@ -446,9 +446,10 @@ const profileSources = /** @type {const} */ ([
     "ZAI_GLM_53",
     "extensions/zai/model-profiles/glm-5-3.yml",
     {
-      selector: {
-        canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
-      },
+      provider: "zai",
+      canonicalModelId: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+      defaultThinkingLevels: ["low", "high", "max"],
+      fallback: "defaultThinkingLevel",
     },
   ],
   [
@@ -1210,22 +1211,29 @@ export async function generateModelProfileModules(sources = profileSources) {
           `Unsupported default thinking level for ${resolved.profileId}: ${JSON.stringify(value)}`,
         );
       }
-      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly) {
+      const byModel = "defaultThinkingLevels" in manifestDefault && "fallback" in manifestDefault;
+      if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly || byModel) {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
         if (outputs.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
         }
-        outputs.set(
-          target,
-          await formatDefaultTable(
-            target,
-            [
-              header,
-              `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
-              "",
-            ].join("\n"),
-          ),
-        );
+        const symbol = `${exportStem}_${suffix}`;
+        let declaration = `export const ${symbol} = ${JSON.stringify(value)} as const;`;
+        if (byModel) {
+          // Match the host selector exactly. A family prefix here would silently
+          // change the fallback for unregistered models and previews.
+          const modelDefaults = pluginSelectors(manifestDefault, source).map((selector) => {
+            if (!("canonicalModelId" in selector)) {
+              throw new Error(`Expected exact models for profile fallback: ${source}`);
+            }
+            return [selector.canonicalModelId, value];
+          });
+          const levels = manifestDefault.defaultThinkingLevels
+            .map((level) => JSON.stringify(level))
+            .join(" | ");
+          declaration = `export const ${symbol}S: ReadonlyMap<string, ${levels}> = new Map(${JSON.stringify(modelDefaults)} as const);`;
+        }
+        outputs.set(target, await formatDefaultTable(target, [header, declaration, ""].join("\n")));
         // Config, transport and audio consumers run outside model selection.
         // Publishing their scalar as a selectable chat profile would change routing.
         if (audio || manifestDefault.pluginOnly) {
