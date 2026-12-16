@@ -203,7 +203,7 @@ jobs:
           coreutils_prefix="$(brew --prefix coreutils)"
           "$bash_prefix/bin/bash" --noprofile --norc -c 'test "${BASH_VERSINFO[0]}" -ge 5'
           export PATH="/bin:$PATH:$bash_prefix/bin:$coreutils_prefix/libexec/gnubin"
-          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ios-release-e2e-build.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
+          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ios-release-e2e-build.test.ts test/scripts/stable-release-source-workflow.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           pnpm check:workflows
           pnpm deadcode:unused-files

@@ -81,9 +81,15 @@ describe("stable client compatibility release wiring", () => {
       expect(
         steps.find((step: { name?: string }) => step.name === "Prepare stable Gateway selection")
           .if,
-      ).toBe("inputs.client_sha == ''");
+      ).toBe(
+        platform === "ios"
+          ? "inputs.client_sha == '' && inputs.capability_fidelity != true"
+          : "inputs.client_sha == ''",
+      );
       const nativeRun = steps.find((step: { name?: string }) =>
-        step.name?.startsWith("Qualify "),
+        platform === "ios"
+          ? step.name === "Run native qualification"
+          : step.name?.startsWith("Qualify "),
       ).run;
       expect(JSON.stringify(steps)).not.toContain("pnpm --dir .openclaw/tmp/candidate-gateway");
       expect(nativeRun).toContain("--client-root");
