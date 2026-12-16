@@ -267,7 +267,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   concurrentBoardReads?: "transcript-only",
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
-  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
+  sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
   targetReadKeys?: readonly string[],
 ): Promise<T> {
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
@@ -300,13 +300,13 @@ async function runAgentDatabasePathWriteAdmission<T>(
         throw new Error("Agent database target changed before write admission");
       }
     };
-    const lane = sessionAppend?.lane;
+    const lane = sessionWrite?.lane;
     const keys =
       targetReadKeys ??
-      (lane && sessionAppend
+      (lane && sessionWrite
         ? [
-            `pg-session-id:${sessionAppend.sessionId}`,
-            `pg-session-key:${sessionAppend.sessionKey.toLowerCase()}`,
+            `pg-session-id:${sessionWrite.sessionId}`,
+            `pg-session-key:${sessionWrite.sessionKey.toLowerCase()}`,
           ]
         : concurrentBoardReads
           ? getDatabaseEngineInput("agent")
@@ -325,7 +325,9 @@ async function runAgentDatabasePathWriteAdmission<T>(
           sharedKeys: targetReadKeys ? targetReadBarriers : undefined,
           resource: lane
             ? {
-                alternatives: ["pg-session-lane:0", "pg-session-lane:1"],
+                alternatives: lane.canUsePeer
+                  ? ["pg-session-lane:0", "pg-session-lane:1"]
+                  : ["pg-session-lane:0"],
                 acquire: (key) => lane.acquire(key === "pg-session-lane:0" ? 0 : 1),
               }
             : undefined,
@@ -443,7 +445,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
   priority?: "background",
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
-  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
+  sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
 ): Promise<T> {
   if (priority === "background") {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
@@ -473,7 +475,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
         concurrentBoardReads,
         true,
         undefined,
-        sessionAppend,
+        sessionWrite,
       ),
     caller,
     worker,

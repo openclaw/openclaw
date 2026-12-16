@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { isMainThread } from "node:worker_threads";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { IncognitoSessionMissingError } from "../../state/incognito-session-error.js";
@@ -193,14 +195,30 @@ async function appendPreparedSessionTranscriptTurn(
       );
     })
   ) {
-    return appendSessionTurnInWorker(resolved, options, context, (messages) =>
-      appendPreparedSessionTranscriptTurn(
-        { ...scope, storePath: resolved.path, env: resolved.env },
-        { ...options, messages },
-        assertOwnedWrite,
-        true,
-      ),
-    );
+    const append = () =>
+      appendSessionTurnInWorker(resolved, options, context, (messages) =>
+        appendPreparedSessionTranscriptTurn(
+          { ...scope, storePath: resolved.path, env: resolved.env },
+          { ...options, messages },
+          assertOwnedWrite,
+          true,
+        ),
+      );
+    if (inputActor || !getDatabaseEngineInput("agent")) {
+      return append();
+    }
+    // An async PostgreSQL transcript writer can outlive the run that was
+    // stopped. Drain must observe it until native settlement and publication.
+    const release = beginLifecycleWriteCustody("session-transcript");
+    let failure: unknown;
+    try {
+      return await append();
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      release(failure);
+    }
   }
   if (memory || inputActor) {
     throw new Error("Actor transcript turns require preparation outside the transaction");

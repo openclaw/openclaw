@@ -87,7 +87,7 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
-  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
+  sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -149,7 +149,7 @@ export async function withSessionEntryWorker<T>(
     if (operationMode === "write") {
       assertAgentSessionWriteAdmission(options);
     }
-    sessionAppend?.lane?.assertCurrent();
+    sessionWrite?.lane?.assertCurrent();
     execution.assertCurrent();
     assertCurrent();
     preparedReadClaim?.assertCurrent();
@@ -158,7 +158,7 @@ export async function withSessionEntryWorker<T>(
   const source: AgentDatabaseRequestExecutionSource = {
     workspaceEvidence,
     readCustody,
-    sessionAppend,
+    sessionWrite,
     assertCurrent: assertHeld,
     createAdmission(binding) {
       assertNativeCurrent = () => binding.assertCurrent();
@@ -265,8 +265,8 @@ export async function withSessionEntryWorker<T>(
       preparation = opened.prepared;
       await preparation.prepare();
     }
-    if (sessionAppend) {
-      sessionAppend.lane = retainedExecution?.reserveSessionLane?.();
+    if (sessionWrite) {
+      sessionWrite.lane = retainedExecution?.reserveSessionLane?.();
     }
     const value =
       operationMode === "prepared-read"
@@ -295,18 +295,20 @@ export async function withSessionEntryWorker<T>(
               };
               return withWriterReads(undefined, () => run(writingExecution, source, context));
             },
-            undefined,
+            sessionWrite?.kind === "terminal-cancellation"
+              ? { operationLabel: "session-entry-target.patch" }
+              : undefined,
             signal,
             undefined,
             undefined,
             concurrentBoardReads,
-            sessionAppend,
+            sessionWrite,
           );
     outcome = { ok: true, value };
   } catch (error) {
     outcome = { ok: false, error };
   } finally {
-    sessionAppend?.lane?.release();
+    sessionWrite?.lane?.release();
   }
   const cleanupErrors: unknown[] = [];
   const acquired = await captured;

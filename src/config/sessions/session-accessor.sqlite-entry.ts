@@ -1,6 +1,7 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
+import { takeTerminalCancellationTarget } from "../../sessions/terminal-cancellation-save.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteWithYieldingAdmission } from "../../state/openclaw-agent-db-transaction.js";
 import {
@@ -8,6 +9,7 @@ import {
   openOpenClawAgentDatabase,
   withOpenClawAgentDatabaseRuntime,
 } from "../../state/openclaw-agent-db.js";
+import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
@@ -259,10 +261,15 @@ export async function applySessionEntryTargetOperation(
   operation: SessionEntryPatchOperation,
   options: SqliteSessionEntryPatchOptions = {},
 ): Promise<SessionEntry | null | void> {
-  const entry = await patchSessionEntryTargetInScope(scope, structuredClone(operation), {
-    workerGuard: {},
-    ...options,
-  });
+  const entry = await patchSessionEntryTargetInScope(
+    scope,
+    structuredClone(operation),
+    {
+      workerGuard: {},
+      ...options,
+    },
+    takeTerminalCancellationTarget(operation),
+  );
   if (options.result !== "none") {
     return entry;
   }
@@ -272,6 +279,7 @@ async function patchSessionEntryTargetInScope(
   scope: SessionEntryTargetPatchScope,
   update: SqliteSessionEntrySnapshotPatchParams["update"],
   options: SqliteSessionEntryPatchOptions,
+  cancellation?: SqliteSessionEntrySnapshotPatchParams["cancellation"],
 ): Promise<SessionEntry | null> {
   const memory = patchSessionActorEntryInScope(
     { ...scope, sessionKey: scope.target.canonicalKey },
@@ -291,6 +299,7 @@ async function patchSessionEntryTargetInScope(
   const patch = (resolved: ResolvedSqliteScope, sharedWriteReserved = false) =>
     patchSqliteSessionEntrySnapshot({
       operationLabel: "session-entry-target.patch",
+      cancellation,
       capturedSource: source,
       validateCanonicalKeys: true,
       options,
@@ -407,7 +416,17 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
+  let cancellation = params.cancellation;
+  type Scoped = {
+    execution: NonNullable<typeof options.retainedExecution>;
+    sessionWrite: NonNullable<AgentDatabaseRequestExecutionSource["sessionWrite"]>;
+    assertCurrent(): void;
+  };
+  const workerPatch = (
+    source: PreparedSessionSourceAuthority,
+    assertSource?: () => void,
+    scoped?: Scoped,
+  ) =>
     patchSessionEntryInWorker({
       database: { ...databaseOptions, path: databasePath },
       expectedCreationIdentity: targetIdentity,
@@ -415,7 +434,11 @@ async function patchSqliteSessionEntrySnapshot(
         typeof captured?.databaseIdentity === "string" ? captured.databaseIdentity : undefined,
       agentId: resolved.agentId,
       selection: params.selection,
-      assertCurrent: () => assertCurrent?.(),
+      assertCurrent: () => {
+        assertCurrent?.();
+        cancellation?.assertCurrent();
+        scoped?.assertCurrent();
+      },
       guard: options.workerGuard,
       assertCommitAllowed: () => {
         options.assertCommitAllowed?.();
@@ -423,7 +446,8 @@ async function patchSqliteSessionEntrySnapshot(
       },
       shouldCommit: options.shouldCommit,
       preparedSource: source,
-      retainedExecution: options.retainedExecution ?? creatingExecution,
+      retainedExecution: scoped?.execution ?? options.retainedExecution ?? creatingExecution,
+      sessionWrite: scoped?.sessionWrite,
       reduction:
         typeof params.update === "function"
           ? undefined
@@ -445,6 +469,18 @@ async function patchSqliteSessionEntrySnapshot(
               shouldCommitIf: options.workerGuard?.shouldCommitIf,
               conversation: options.workerGuard?.conversation,
               ensureIdentitySource,
+              ...(cancellation
+                ? {
+                    terminalCancellation: {
+                      source: cancellation.source,
+                      sessionId: cancellation.sessionId,
+                      runId: cancellation.runId,
+                      lifecycleRevision: cancellation.lifecycleRevision,
+                      sessionKey: cancellation.sessionKey,
+                      lifecycleGeneration: cancellation.lifecycleGeneration,
+                    },
+                  }
+                : {}),
             },
       prepare,
       onCommitted: options.onCommitted,
@@ -454,7 +490,99 @@ async function patchSqliteSessionEntrySnapshot(
       return result.entry;
     });
   const sourceAssertion = options.workerGuard?.source;
-  const pendingCommit = runExclusiveSqliteSessionWrite(
+  async function runAdmittedPatch(
+    ...args: Parameters<typeof runExclusiveSqliteSessionWrite<SessionEntry | null>>
+  ) {
+    const exclusive = () => runExclusiveSqliteSessionWrite(...args);
+    const terminal = cancellation;
+    if (!terminal) {
+      return exclusive();
+    }
+    const ordinary = async () => {
+      cancellation = undefined;
+      if (typeof params.update !== "function" && params.update.kind === "lifecycle") {
+        params.update.lifecycle.visibleActivityAt = await terminal.readOriginalActivity();
+      }
+      return exclusive();
+    };
+    terminal.assertCurrent();
+    if (
+      terminal.source.agentId !== captured?.agentId ||
+      terminal.source.path !== captured?.path ||
+      terminal.source.databaseBirthtime !== captured?.databaseBirthtime ||
+      !captured ||
+      terminal.path !== databasePath ||
+      captured.databaseIdentity !== terminal.source.databaseIdentity ||
+      typeof captured.databaseIdentity !== "string" ||
+      params.sessionKey !== terminal.sessionKey ||
+      typeof params.update === "function" ||
+      params.update.kind !== "lifecycle" ||
+      options.retainedExecution ||
+      creatingExecution ||
+      options.fallbackEntry ||
+      options.consumePendingReset ||
+      options.providerReviewMutation ||
+      params.selection.kind !== "target" ||
+      params.selection.target.storeKeys.length !== 1 ||
+      params.selection.target.storeKeys[0] !== terminal.sessionKey
+    ) {
+      throw new Error("Terminal cancellation changed its admitted target");
+    }
+    if (!useWorker) {
+      return ordinary();
+    }
+    const execution = captureOpenClawAgentDatabaseExecution(databaseOptions, {
+      expectedIdentity: {
+        kind: "file",
+        physicalIdentity: captured.databaseIdentity,
+        birthtime: captured.databaseBirthtime,
+        nativeLocation: databasePath,
+      },
+    });
+    try {
+      const generation = execution.capturePreparedGenerationClaim();
+      if (!generation) {
+        return await ordinary();
+      }
+      const check = () => {
+        terminal.assertCurrent();
+        generation.assertCurrent();
+        const file = execution.fileIdentity;
+        if (
+          file?.physicalIdentity !== captured.databaseIdentity ||
+          file?.birthtime !== captured.databaseBirthtime ||
+          file?.nativeLocation !== databasePath
+        ) {
+          throw new Error("Terminal cancellation changed its physical generation");
+        }
+      };
+      check();
+      const source = await prepareSessionSourceAuthority(sourceAssertion);
+      if (
+        source.nativeSource ||
+        source.hasOpaqueCheck ||
+        source.checks.length ||
+        source.workspaceEvidence?.length ||
+        source.readCustody?.length ||
+        source.transaction
+      ) {
+        await source.release?.();
+        return await ordinary();
+      }
+      return await workerPatch(source, undefined, {
+        execution,
+        assertCurrent: check,
+        sessionWrite: {
+          kind: "terminal-cancellation",
+          sessionId: terminal.sessionId,
+          sessionKey: terminal.sessionKey,
+        },
+      });
+    } finally {
+      await execution.release();
+    }
+  }
+  const pendingCommit = runAdmittedPatch(
     resolved,
     async () => {
       if (useWorker) {

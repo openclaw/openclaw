@@ -62,6 +62,7 @@ import {
   isSessionControllerInputWaitingForLocalModel,
   stopSession,
 } from "../sessions/session-controller.stop.js";
+import { captureRpcCancellationPublication } from "../sessions/terminal-cancellation-save.js";
 import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
@@ -385,6 +386,7 @@ export function abortChatRunById(
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
     expectedEntry?: RpcSourceRef;
+    selectedLifecycleRevision?: string;
     pendingInputEndCause?: "user-stop";
     preserveTerminal?: boolean;
     presentation?: ReturnType<typeof captureChatRunAbortPresentation>;
@@ -410,6 +412,13 @@ export function abortChatRunById(
         sessionId: identity.sessionId,
         agentId: identity.agentId,
       });
+  const publishCancellation =
+    terminal &&
+    params.expectedEntry === active &&
+    params.diagnosticReason === "user-stop" &&
+    stopReason === "rpc"
+      ? captureRpcCancellationPublication(active, runId, params.selectedLifecycleRevision)
+      : undefined;
   const priorRetirement = active.input.retirementRequested;
   const priorOperationResult = active.input.claim?.operation?.result;
   const { message, liveTextGroup } =
@@ -540,24 +549,30 @@ export function abortChatRunById(
     }
   }
   if (!params.preserveTerminal) {
-    terminal?.publish({
-      phase: "end",
-      status: "cancelled",
-      aborted: true,
-      stopReason,
-      ...(active.adapter.toolErrorSummary
-        ? { toolErrorSummary: active.adapter.toolErrorSummary }
-        : {}),
-      startedAt: !executionStarted ? undefined : (getRpcSourceStartedAt(active) ?? 0),
-      ...(!executionStarted
-        ? {
-            executionStarted: false,
-            providerStarted: false,
-            ...(stopReason === "timeout" ? { timeoutPhase: "queue" } : {}),
-          }
-        : {}),
-      endedAt: Date.now(),
-    });
+    const publish = () =>
+      terminal?.publish({
+        phase: "end",
+        status: "cancelled",
+        aborted: true,
+        stopReason,
+        ...(active.adapter.toolErrorSummary
+          ? { toolErrorSummary: active.adapter.toolErrorSummary }
+          : {}),
+        startedAt: !executionStarted ? undefined : (getRpcSourceStartedAt(active) ?? 0),
+        ...(!executionStarted
+          ? {
+              executionStarted: false,
+              providerStarted: false,
+              ...(stopReason === "timeout" ? { timeoutPhase: "queue" } : {}),
+            }
+          : {}),
+        endedAt: Date.now(),
+      });
+    if (publishCancellation) {
+      publishCancellation(publish);
+    } else {
+      publish();
+    }
   }
   if (
     !params.preserveTerminal &&

@@ -212,6 +212,8 @@ export function createDormantSessionObserverRun(
 }
 
 export type SessionObserverDeps = {
+  /** The primary write retained for this exact RPC cancellation, if observed. */
+  observedCancellationSave?: (event: AgentEventPayload) => Promise<void> | undefined;
   onChanged?: (target: { key: string; agentId: string; storePath: string }) => void;
   getConfig: () => OpenClawConfig;
   subscribers: SessionMessageSubscriberRegistry;

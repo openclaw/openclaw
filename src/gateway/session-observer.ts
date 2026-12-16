@@ -176,6 +176,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   });
 
   const synthesizeTerminalDigest = createSessionObserverTerminalPublisher({
+    observedCancellationSave: deps.observedCancellationSave,
     dormantRuns,
     readSession:
       deps.readSession ??

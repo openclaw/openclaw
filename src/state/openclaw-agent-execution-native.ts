@@ -656,7 +656,7 @@ export function createAgentDatabaseNativeGeneration(
     }
     if (
       !peerParent &&
-      source.sessionAppend &&
+      source.sessionWrite &&
       createIfMissing &&
       nativeIdentity &&
       !purpose &&
@@ -708,7 +708,7 @@ export function createAgentDatabaseNativeGeneration(
         }
       }
     }
-    const lane = source.sessionAppend?.lane;
+    const lane = source.sessionWrite?.lane;
     lane?.assertCurrent();
     if (lane?.index === 1 && !peerParent && !createIfMissing) {
       const peer = sessionPeer;
@@ -743,9 +743,19 @@ export function createAgentDatabaseNativeGeneration(
   return {
     reserveSessionLane() {
       assertCurrent();
-      if (!sessionPeer?.isPrepared() || closing || preparingPeer) {
+      if (
+        closing ||
+        purpose ||
+        creationClaim ||
+        !preparationPublished ||
+        !nativeIdentity ||
+        (creatingIdentity &&
+          (!creatingIdentity.key.startsWith("path:") ||
+            creatingIdentity.canonicalPath !== nativeIdentity.nativeLocation))
+      ) {
         return undefined;
       }
+      const canUsePeer = !preparingPeer && sessionPeer?.isPrepared() === true;
       let index: 0 | 1 | undefined;
       let held = true;
       const current = () => {
@@ -755,11 +765,15 @@ export function createAgentDatabaseNativeGeneration(
         assertCurrent();
       };
       return {
+        canUsePeer,
         get index() {
           return index;
         },
         acquire(selected) {
           current();
+          if (selected === 1 && !canUsePeer) {
+            throw new Error("Session writer peer was not admitted");
+          }
           if (index !== undefined) {
             throw new Error("Session writer lane is already held");
           }

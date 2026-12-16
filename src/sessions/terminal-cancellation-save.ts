@@ -1,0 +1,205 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { SessionEntryPatchOperation } from "../config/sessions/session-entry-patch-operation.js";
+import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import { isUnsharedTerminalTarget } from "../config/sessions/terminal-cancellation-preimage.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import { getAgentRunContext, getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+  getRpcSourceLifecycleGeneration,
+  isRpcSourceExecuting,
+  type RpcSourceRef,
+} from "./session-controller.rpc-sources.js";
+
+type Owner = {
+  runId: string;
+  sessionId: string;
+  sessionKey: string;
+  agentId: string;
+  path: string;
+  lifecycleGeneration: string;
+  lifecycleRevision: string;
+  assertCurrent(): void;
+};
+const publishing = new AsyncLocalStorage<Owner>();
+const operations = new WeakMap<
+  SessionEntryPatchOperation,
+  Owner & {
+    source: CapturedSessionEntryReadSource;
+    readOriginalActivity: () => Promise<number | undefined>;
+  }
+>();
+
+export function captureRpcCancellationPublication(
+  ref: RpcSourceRef,
+  runId: string,
+  revision: string | undefined,
+) {
+  if (
+    !getDatabaseEngineInput("agent") ||
+    !revision ||
+    !isRpcSourceExecuting(ref) ||
+    ref.input.protocolRunId !== runId
+  ) {
+    return undefined;
+  }
+  const claim = ref.input.claim;
+  const operation = claim?.operation;
+  const context = getAgentRunContext(runId);
+  const lifecycleGeneration = getRpcSourceLifecycleGeneration(ref);
+  const id = getRpcSourceIdentity(ref);
+  const gateway = getGatewayContextResolver(ref.input);
+  if (
+    !claim ||
+    !operation ||
+    !context ||
+    !lifecycleGeneration ||
+    context.lifecycleGeneration !== lifecycleGeneration ||
+    !id.agentId ||
+    !id.sessionId ||
+    !id.storePath ||
+    !id.sessionKey.startsWith(`agent:${id.agentId}:`) ||
+    context.sessionKey !== id.sessionKey ||
+    context.sessionId !== id.sessionId ||
+    context.agentId !== id.agentId ||
+    getRpcSourceForGateway(runId, gateway) !== ref
+  ) {
+    return undefined;
+  }
+  const owner: Owner = {
+    runId,
+    sessionId: id.sessionId,
+    sessionKey: id.sessionKey,
+    agentId: id.agentId,
+    path: id.storePath,
+    lifecycleGeneration,
+    lifecycleRevision: revision,
+    assertCurrent() {
+      const current = getRpcSourceIdentity(ref);
+      if (
+        getAgentRunLifecycleGeneration() !== lifecycleGeneration ||
+        getAgentRunContext(runId) !== context ||
+        context.lifecycleGeneration !== lifecycleGeneration ||
+        context.sessionId !== id.sessionId ||
+        context.sessionKey !== id.sessionKey ||
+        context.agentId !== id.agentId ||
+        ref.input.protocolRunId !== runId ||
+        getRpcSourceForGateway(runId, gateway) !== ref ||
+        ref.input.claim !== claim ||
+        claim.operation !== operation ||
+        getRpcSourceLifecycleGeneration(ref) !== lifecycleGeneration ||
+        !ref.input.abortSignal.aborted ||
+        current.sessionId !== id.sessionId ||
+        current.sessionKey !== id.sessionKey ||
+        current.agentId !== id.agentId ||
+        current.storePath !== id.storePath
+      ) {
+        throw new Error("Terminal cancellation lost its run or session owner");
+      }
+    },
+  };
+  return (publish: () => void) => publishing.run(owner, publish);
+}
+
+// Identifies this publisher's definitive event only. No write authority is
+// transferred to observers; they may wait for that event's primary save.
+export function isCapturedRpcCancellationEvent(event: {
+  runId: string;
+  sessionId?: string;
+  sessionKey?: string;
+  agentId?: string;
+  lifecycleGeneration?: string;
+  stream: string;
+  data: Record<string, unknown>;
+}): boolean {
+  const owner = publishing.getStore();
+  return (
+    owner !== undefined &&
+    event.stream === "lifecycle" &&
+    event.data.phase === "end" &&
+    event.data.status === "cancelled" &&
+    event.data.aborted === true &&
+    event.data.stopReason === "rpc" &&
+    event.runId === owner.runId &&
+    event.sessionId === owner.sessionId &&
+    event.sessionKey === owner.sessionKey &&
+    event.agentId === owner.agentId &&
+    event.lifecycleGeneration === owner.lifecycleGeneration
+  );
+}
+
+export function captureTerminalCancellationTarget(
+  event: {
+    runId?: string;
+    sessionId?: string;
+    lifecycleGeneration?: string;
+    data?: { phase?: unknown; status?: unknown; aborted?: unknown; stopReason?: unknown };
+  },
+  selection: {
+    agentId: string;
+    canonicalKey: string;
+    storeKeys: readonly string[];
+    capturedReadSource?: CapturedSessionEntryReadSource;
+    entry?: SessionEntry;
+  },
+) {
+  const owner = publishing.getStore(),
+    source = selection.capturedReadSource,
+    entry = selection.entry;
+  if (
+    !owner ||
+    !source ||
+    !entry ||
+    !isUnsharedTerminalTarget(entry) ||
+    typeof source.databaseIdentity !== "string" ||
+    !source.databaseBirthtime ||
+    source.path !== owner.path ||
+    source.agentId !== owner.agentId ||
+    selection.agentId !== owner.agentId ||
+    selection.canonicalKey !== owner.sessionKey ||
+    selection.storeKeys.length !== 1 ||
+    selection.storeKeys[0] !== owner.sessionKey ||
+    entry.sessionId !== owner.sessionId ||
+    entry.lifecycleRevision !== owner.lifecycleRevision ||
+    entry.activeWriterRunId !== owner.runId ||
+    entry.lifecycleRunId !== owner.runId ||
+    event.runId !== owner.runId ||
+    event.sessionId !== owner.sessionId ||
+    event.lifecycleGeneration !== owner.lifecycleGeneration ||
+    event.data?.phase !== "end" ||
+    event.data.status !== "cancelled" ||
+    event.data.aborted !== true ||
+    event.data.stopReason !== "rpc"
+  ) {
+    return undefined;
+  }
+  owner.assertCurrent();
+  return (
+    operation: SessionEntryPatchOperation,
+    readOriginalActivity: () => Promise<number | undefined>,
+  ) => {
+    if (
+      operation.kind !== "lifecycle" ||
+      operation.lifecycle.event.data !== event.data ||
+      operation.lifecycle.event.runId !== owner.runId ||
+      operation.lifecycle.event.sessionId !== owner.sessionId ||
+      operation.lifecycle.lifecycleRevision !== owner.lifecycleRevision
+    ) {
+      throw new Error("Terminal cancellation operation differs from its reserved event");
+    }
+    operations.set(operation, {
+      ...owner,
+      source: Object.freeze({ ...source }),
+      readOriginalActivity,
+    });
+  };
+}
+
+export function takeTerminalCancellationTarget(operation: SessionEntryPatchOperation) {
+  const accepted = operations.get(operation);
+  operations.delete(operation);
+  return accepted;
+}

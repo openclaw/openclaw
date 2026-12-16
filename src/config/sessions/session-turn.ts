@@ -153,7 +153,7 @@ export async function appendSessionTurnInWorker(
         !message.shouldAppendInTransaction &&
         !message.predicate,
     );
-  const sessionAppend: AgentDatabaseRequestExecutionSource["sessionAppend"] =
+  const sessionWrite: AgentDatabaseRequestExecutionSource["sessionWrite"] =
     fixedMessages &&
     getDatabaseEngineInput("agent") &&
     !options.voiceTranscript &&
@@ -178,7 +178,7 @@ export async function appendSessionTurnInWorker(
         !append.message.openclawAbort &&
         !Object.hasOwn(append.message, "__openclaw"),
     )
-      ? { sessionKey: scope.sessionKey, sessionId: options.expectedSessionId }
+      ? { kind: "append", sessionKey: scope.sessionKey, sessionId: options.expectedSessionId }
       : undefined;
   const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
@@ -233,7 +233,7 @@ export async function appendSessionTurnInWorker(
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,
-      sessionAppend,
+      sessionWrite,
       agentId: scope.agentId,
       assertCurrent,
       candidateKind: "session-turn",
@@ -588,7 +588,7 @@ export async function appendSessionTurnInWorker(
               commit(() =>
                 worker.execute({
                   type: "session.turn.commit",
-                  input: sessionAppend?.lane ? { ...plan, postgresSessionAppend: true } : plan,
+                  input: sessionWrite?.lane ? { ...plan, postgresSessionAppend: true } : plan,
                 }),
               ),
           ),

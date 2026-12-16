@@ -14,6 +14,7 @@ import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 
 export function createSessionObserverTerminalPublisher(params: {
   dormantRuns: Map<string, DormantSessionObserverRun>;
+  observedCancellationSave?: SessionObserverDeps["observedCancellationSave"];
   readSession: (
     sessionKey: string,
     agentId: string,
@@ -45,6 +46,15 @@ export function createSessionObserverTerminalPublisher(params: {
       return;
     }
     try {
+      // The digest is derived from durable state. Its ordered read must not
+      // reserve the store ahead of the primary cancellation write it describes.
+      const save = source.event && params.observedCancellationSave?.(source.event);
+      if (save) {
+        await save;
+        if (!stillCurrent()) {
+          return;
+        }
+      }
       const digest = await synthesizeSessionObserverTerminalDigest({
         source,
         dormant,

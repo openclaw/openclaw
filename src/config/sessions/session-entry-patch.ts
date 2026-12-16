@@ -82,6 +82,7 @@ export async function patchSessionEntryInWorker(params: {
   shouldCommit?: () => boolean;
   guard?: SessionEntryPatchGuard;
   preparedSource?: PreparedSessionSourceAuthority;
+  sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"];
   reduction?: SessionEntryPatchReduction;
   prepare(snapshot: SqliteLifecycleTargetSnapshot): Promise<SessionEntryPatchCommit | undefined>;
   onCommitted?: SessionEntryPatchCommitObserver;
@@ -156,6 +157,18 @@ export async function patchSessionEntryInWorker(params: {
       source?.assertCurrent();
     },
     assertCandidate: (candidate) => {
+      const terminal = params.reduction?.terminalCancellation;
+      if (
+        terminal &&
+        (!candidate.applied ||
+          !candidate.entry ||
+          candidate.entry.sessionId !== terminal.sessionId ||
+          candidate.entry.lifecycleRevision !== terminal.lifecycleRevision ||
+          candidate.entry.status !== "killed" ||
+          candidate.entry.lastRunId !== terminal.runId)
+      ) {
+        throw new Error("Terminal cancellation candidate differs from its admitted destination");
+      }
       if (candidate.refusedSource) {
         sourceChecks[candidate.refusedSource.index]?.refuse(candidate.refusedSource.facts);
         throw new Error("Session source refusal omitted its prepared assertion");
@@ -316,7 +329,24 @@ export async function patchSessionEntryInWorker(params: {
         };
       }
       committing = true;
-      return commit(() => worker.execute({ type: "session.entry.patch.commit", input: prepared }));
+      return commit(() =>
+        worker.execute({
+          type: "session.entry.patch.commit",
+          input:
+            params.sessionWrite?.kind === "terminal-cancellation" &&
+            params.sessionWrite.lane &&
+            "terminalCancellation" in prepared &&
+            prepared.terminalCancellation
+              ? {
+                  ...prepared,
+                  terminalCancellation: {
+                    ...prepared.terminalCancellation,
+                    sessionTransaction: true,
+                  },
+                }
+              : prepared,
+        }),
+      );
     },
     onAcknowledged(committed, fileIdentity) {
       if (committed.applied && committed.entry && committed.publication) {
@@ -398,7 +428,7 @@ export async function runSessionEntryWorkerOperation<
   decodeCandidate?: (candidate: Candidate) => void;
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
-  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"];
+  sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"];
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
   nativeSettlement?: {
@@ -503,10 +533,15 @@ export async function runSessionEntryWorkerOperation<
               }
               acknowledged ||= matchesReceipt(settlement.admitted.admission.committed?.facts);
               unknown =
+                (params.sessionWrite?.kind === "terminal-cancellation" &&
+                  nativeSettlement.kind !== "completed") ||
                 settlement.admitted.admission.settlement?.kind !== "completed" ||
                 (unknown && !acknowledged);
             }
-            const committed = acknowledged ? settlement.candidate : undefined;
+            const commitKnown =
+              params.sessionWrite?.kind !== "terminal-cancellation" ||
+              (settlement.admitted !== undefined && !unknown);
+            const committed = acknowledged && commitKnown ? settlement.candidate : undefined;
             if (committed) {
               params.onAgentCommitReceipt?.(committed);
             }
@@ -650,6 +685,6 @@ export async function runSessionEntryWorkerOperation<
     undefined,
     params.workspaceEvidence,
     params.readCustody,
-    params.sessionAppend,
+    params.sessionWrite,
   );
 }
