@@ -13,7 +13,7 @@ import {
   linkSync,
   rmSync,
 } from "node:fs";
-import { mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress } from "node:zlib";
@@ -67,11 +67,24 @@ export function hasTrajectoryLog(database: string, sessionId: string) {
   return existsSync(trajectoryLogPath(database, sessionId));
 }
 
-export async function trajectoryLogFiles(database: string) {
+export function trajectoryLogFiles(database: string) {
+  return listLogFiles(database, "committed");
+}
+
+export function trajectoryFilesForDeletion(database: string) {
+  return listLogFiles(database, "deletion");
+}
+
+async function listLogFiles(database: string, purpose: "committed" | "deletion") {
   const directory = database + ".trajectories";
   try {
+    if (purpose === "deletion" && !(await lstat(directory)).isDirectory()) {
+      return [];
+    }
+    const pattern =
+      purpose === "deletion" ? /^[a-f0-9]{64}\.log(?:\.tmp)?$/ : /^[a-f0-9]{64}\.log$/;
     return (await readdir(directory, { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && /^[a-f0-9]{64}\.log$/.test(entry.name))
+      .filter((entry) => entry.isFile() && pattern.test(entry.name))
       .map((entry) => path.join(directory, entry.name));
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
