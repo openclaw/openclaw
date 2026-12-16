@@ -161,7 +161,6 @@ export const STATE_SCHEMA_MIGRATION_READ_TABLES: Record<StateMigrationKind, read
   "operator-approvals-system-agent": ["operator_approvals"],
   "session-watch-cursor-provenance-v4": ["session_watch_cursors"],
   get "strict-tables-v3"() {
-    // Only a pre-STRICT database needs the full canonical table list for read compatibility.
     return (strictReadTables ??= getCanonicalSqliteTableNames(OPENCLAW_STATE_SCHEMA_SQL));
   },
 };

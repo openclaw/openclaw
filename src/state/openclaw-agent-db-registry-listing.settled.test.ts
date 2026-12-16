@@ -79,7 +79,6 @@ it("reads an admitted registry without enumerating the canonical schema on cold 
     const { db } = stateDatabase.openOpenClawStateDatabase(options);
     db.exec(`INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at, size_bytes)
       VALUES ('worker', 'agent.sqlite', 1, 10, NULL)`);
-    // Schema initialization legitimately uses the DDL. Measure the reader import and its query.
     split.mockClear();
     tableNames.mockClear();
     const rows = runSqliteReadOperationSync(db, () => {
