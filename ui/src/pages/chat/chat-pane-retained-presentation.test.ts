@@ -180,6 +180,55 @@ describe("chat pane retained presentation lifecycle", () => {
     },
   );
 
+  it.each([
+    ["input", "agent:research:main", "global"],
+    ["input", "global", "agent:research:main"],
+    ["initial admission", "agent:research:main", "global"],
+    ["initial admission", "global", "agent:research:main"],
+  ] as const)("keeps selected-agent Versions through %s from %s to %s", async (entry, from, to) => {
+    const fixture = createMountedPanes(
+      [{ key: from, agentId: "research", kind: "direct", updatedAt: 1 }],
+      "research",
+    );
+    const pane = fixture.mount(from);
+    await pane.updateComplete;
+    await vi.dynamicImportSettled();
+    const agentsList = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "global" as const,
+      agents: [{ id: "main" }, { id: "research" }],
+    };
+    fixture.context.agents.state.agentsList = agentsList;
+    pane.state.agentsList = agentsList;
+    expect(pane.state.assistantAgentId).toBe("research");
+    const rows = [{ leafEntryId: "selected", headline: "Selected", active: true, messageCount: 1 }];
+    const list = vi.spyOn(pane.state.sessions, "listBranches").mockResolvedValue(rows);
+    const close = vi.fn();
+    pane.onHeaderVersionsOpenChange(true, close);
+    await vi.waitFor(() => expect(getChatBranchesQueryState(pane.state).status).toBe("ready"));
+    const receipt = getChatBranchesQueryState(pane.state);
+
+    const navigate = (key: string) => {
+      if (entry === "input") {
+        pane.sessionKey = key;
+        pane.synchronizeInputs({ sessionKey: true });
+      } else {
+        pane.setPaneSessionKey(key);
+      }
+    };
+    navigate(to);
+    await vi.dynamicImportSettled();
+    expect(pane.state.sessionKey).toBe(to);
+    expect(close).not.toHaveBeenCalled();
+    expect(getChatBranchesQueryState(pane.state)).toBe(receipt);
+    expect(displayedChatSessionBranches(pane.state)).toEqual(rows);
+    expect(list).toHaveBeenCalledOnce();
+
+    navigate("agent:other:main");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it.each(["recovery", "client"] as const)(
     "renews visible Versions after %s changes and rejects the old reply",
     async (change) => {

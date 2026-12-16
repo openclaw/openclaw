@@ -20,6 +20,7 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey, scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
   parseAgentSessionKey,
+  resolveUiConversationIdentity,
   scopedSessionArtifactKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
@@ -497,7 +498,15 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     if (!nextSessionKey) {
       return null;
     }
-    if (!uiConversationMatches(state, state.sessionKey, nextSessionKey)) {
+    // Navigation carries the selected global owner, unlike an unscoped event.
+    if (
+      !uiConversationMatches(
+        state,
+        state.sessionKey,
+        nextSessionKey,
+        resolveUiConversationIdentity(state, nextSessionKey).agentId,
+      )
+    ) {
       this.forgetMobilePresentation();
     }
     state.sessionKey = nextSessionKey;
