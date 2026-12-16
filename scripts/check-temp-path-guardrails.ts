@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import pMap, { pMapSkip } from "p-map";
+import { pMapIterable, pMapSkip } from "p-map";
 import * as ts from "typescript/ast";
 import { listRepoFilesSync } from "./check-file-utils.js";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
@@ -95,11 +95,11 @@ function listTrackedRuntimeSourceFiles(repoRoot: string): string[] {
   }).map((relativePath) => path.join(repoRoot, relativePath));
 }
 
-async function readRuntimeSourceFiles(
+function readRuntimeSourceFiles(
   repoRoot: string,
   absolutePaths: string[],
-): Promise<RuntimeSourceGuardrailFile[]> {
-  return await pMap(
+): AsyncIterable<RuntimeSourceGuardrailFile> {
+  return pMapIterable(
     absolutePaths,
     async (absolutePath) => {
       try {
@@ -111,18 +111,18 @@ async function readRuntimeSourceFiles(
         return pMapSkip;
       }
     },
-    { concurrency: FILE_READ_CONCURRENCY, stopOnError: false },
+    { concurrency: FILE_READ_CONCURRENCY },
   );
 }
 
 async function main() {
   const repoRoot = process.cwd();
-  const files = await readRuntimeSourceFiles(repoRoot, listTrackedRuntimeSourceFiles(repoRoot));
+  const files = readRuntimeSourceFiles(repoRoot, listTrackedRuntimeSourceFiles(repoRoot));
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const offenders: string[] = [];
   const weakRandomMatches: string[] = [];
 
-  for (const file of files) {
+  for await (const file of files) {
     const source = file.source;
     const mightContainWeakRandom = source.includes("Date.now") && source.includes("Math.random");
     if (

@@ -17,6 +17,7 @@ it("reports unsafe runtime paths without mistaking quoted delimiters or test fix
     "src/nested.ts": 'path.join(os.tmpdir(), choose(")", { close: ["]"] }), `run-${id}`);',
     "src/escaped.ts": 'path.join(os.tmpdir(), choose("escaped \\" quote, )"), `run-${id}`);',
     "extensions/probe/random.ts": "const id = Date.now() + Math.random();",
+    "src/both.ts": "path.join(os.tmpdir(), `run-${id}`); Date.now() + Math.random();",
     "src/safe.ts": [
       'path.join(os.tmpdir(), "literal ${id}, (");',
       'path.join(other(")"), `run-${id}`);',
@@ -49,11 +50,12 @@ it("reports unsafe runtime paths without mistaking quoted delimiters or test fix
   expect(rejected.stdout).toBe("");
   expect(rejected.stderr.replaceAll("\\", "/")).toBe(
     "Dynamic os.tmpdir()/path.join() template paths found:\n" +
-      "- src/comment-text.ts\n- src/concatenated.ts\n- src/dynamic.ts\n- src/escaped.ts\n- src/nested.ts\n" +
-      "Weak Date.now()+Math.random() same-line IDs found:\n- extensions/probe/random.ts\n",
+      "- src/both.ts\n- src/comment-text.ts\n- src/concatenated.ts\n- src/dynamic.ts\n- src/escaped.ts\n- src/nested.ts\n" +
+      "Weak Date.now()+Math.random() same-line IDs found:\n- extensions/probe/random.ts\n- src/both.ts\n",
   );
 
   for (const file of [
+    "src/both.ts",
     "src/dynamic.ts",
     "src/comment-text.ts",
     "src/concatenated.ts",
