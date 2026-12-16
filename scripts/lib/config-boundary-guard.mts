@@ -182,8 +182,10 @@ const BROAD_CONFIG_RUNTIME_GUARDS = [
 export function collectDeprecatedInternalConfigApiViolations({
   repoRoot = DEFAULT_REPO_ROOT,
 }: { repoRoot?: string } = {}) {
+  const srcRoot = resolve(repoRoot, "src");
   const extensionsRoot = resolve(repoRoot, "extensions");
-  const ambientRuntimeConfigPrefixes = [
+  const gatewayServerMethodsRoot = resolve(srcRoot, "gateway/server-methods");
+  const ambientRuntimeConfigRoots = [
     "src/gateway",
     "src/auto-reply",
     "src/agents",
@@ -191,7 +193,7 @@ export function collectDeprecatedInternalConfigApiViolations({
     "src/mcp",
     "src/plugins/runtime",
     "src/config/sessions",
-  ].map((entry) => `${entry}/`);
+  ].map((entry) => resolve(repoRoot, entry));
 
   const violations: string[] = [];
   const sourceCache = new Map<string, string>();
@@ -218,13 +220,9 @@ export function collectDeprecatedInternalConfigApiViolations({
     }
   };
 
-  const extensionFiles = collectTypeScriptFiles(extensionsRoot).map((filePath) => ({
-    filePath,
-    relPath: repoRelative(repoRoot, filePath),
-  }));
-  const productionExtensionFiles = extensionFiles.filter(({ relPath }) =>
-    isProductionExtensionFile(relPath),
-  );
+  const productionExtensionFiles = collectTypeScriptFiles(extensionsRoot)
+    .map((filePath) => ({ filePath, relPath: repoRelative(repoRoot, filePath) }))
+    .filter(({ relPath }) => isProductionExtensionFile(relPath));
   scan(productionExtensionFiles, DEPRECATED_RUNTIME_API_GUARDS);
   scan(productionExtensionFiles, BROAD_CONFIG_RUNTIME_GUARDS);
 
@@ -253,23 +251,9 @@ export function collectDeprecatedInternalConfigApiViolations({
     findLineNumbers,
   );
 
-  const repoFiles = repoCodeRoots(repoRoot).flatMap((root) =>
-    root === extensionsRoot
-      ? extensionFiles
-      : collectTypeScriptFiles(root).map((filePath) => ({
-          filePath,
-          relPath: repoRelative(repoRoot, filePath),
-        })),
-  );
-  const filesInScope = (prefix: string) => {
-    const files = repoFiles.filter(({ relPath }) => relPath.startsWith(prefix));
-    return files.length > 0
-      ? files
-      : collectTypeScriptFiles(resolve(repoRoot, prefix)).map((filePath) => ({
-          filePath,
-          relPath: repoRelative(repoRoot, filePath),
-        }));
-  };
+  const repoFiles = repoCodeRoots(repoRoot)
+    .flatMap(collectTypeScriptFiles)
+    .map((filePath) => ({ filePath, relPath: repoRelative(repoRoot, filePath) }));
 
   const nonCompatFiles = repoFiles.filter(({ relPath }) => !COMPAT_CONFIG_API_FILES.has(relPath));
   const productionFiles = nonCompatFiles.filter(
@@ -288,7 +272,11 @@ export function collectDeprecatedInternalConfigApiViolations({
     ],
   );
 
-  scan(nonCompatFiles, [
+  const legacyConfigImportFiles = nonCompatFiles.filter(({ filePath }) => {
+    const source = readSource(filePath);
+    return source.includes("loadConfig") || source.includes("writeConfigFile");
+  });
+  scan(legacyConfigImportFiles, [
     {
       pattern:
         /(?<=\b(?:import|export)\s+(?:type\s+)?\{[^}]*)\b(?:loadConfig|writeConfigFile)\b(?=[^}]*\}\s+from\s+["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["'])/,
@@ -347,9 +335,9 @@ export function collectDeprecatedInternalConfigApiViolations({
   );
 
   scan(
-    filesInScope("src/gateway/server-methods/").filter(
-      ({ relPath }) => !isTestOrHarnessFile(relPath),
-    ),
+    collectTypeScriptFiles(gatewayServerMethodsRoot)
+      .map((filePath) => ({ filePath, relPath: repoRelative(repoRoot, filePath) }))
+      .filter(({ relPath }) => !isTestOrHarnessFile(relPath)),
     [
       {
         pattern:
@@ -363,8 +351,12 @@ export function collectDeprecatedInternalConfigApiViolations({
     })),
   );
 
-  for (const { filePath, relPath } of ambientRuntimeConfigPrefixes
-    .flatMap(filesInScope)
+  for (const { filePath, relPath } of ambientRuntimeConfigRoots
+    .flatMap(collectTypeScriptFiles)
+    .map((filePathLocal) => ({
+      filePath: filePathLocal,
+      relPath: repoRelative(repoRoot, filePathLocal),
+    }))
     .filter(
       ({ relPath: relPathLocal }) =>
         !isTestOrHarnessFile(relPathLocal) &&
