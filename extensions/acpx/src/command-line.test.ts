@@ -57,7 +57,7 @@ it.each([
 
 it("keeps a built-in default that acpx launches from the installed binary", () => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-acpx-bin-"));
-  const opencode = [...AGENT_ARGV_REGISTRY.opencode];
+  const opencode = [...(AGENT_ARGV_REGISTRY.opencode ?? [])];
   vi.stubEnv("PATH", path.join(bin, "missing"));
   expect(withNpmPackagePrefix(opencode, "/state/acpx")).toEqual([
     "npx",
