@@ -106,7 +106,7 @@ const authoredExecApprovalPolicySchema = persistedExecApprovalPolicySchema.exten
   askFallback: trimmedExecSecuritySchema.optional(),
 });
 const authoredExecAllowlistObjectSchema = persistedExecAllowlistEntrySchema.extend({
-  id: z.string().min(1).optional(),
+  id: z.string().optional(),
   commandText: z.string().optional(),
 });
 const authoredExecAllowlistEntrySchema = z
@@ -265,7 +265,10 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
       reason = "expected a non-empty string or an object with a non-empty pattern";
       break;
     case "too_small":
-      reason = "expected a non-empty string";
+      reason =
+        detail.origin === "number"
+          ? "expected a non-negative number"
+          : "expected a non-empty string";
       break;
     case "custom":
       if (issuePath.at(-1) === "pattern") {

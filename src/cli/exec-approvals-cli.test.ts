@@ -657,6 +657,14 @@ describe("exec approvals CLI", () => {
       payload: { defauts: { security: "deny" } },
       expectedError: "Invalid exec approvals JSON (document: contains unsupported fields).",
     },
+    {
+      label: "negative MCP grant timestamp",
+      payload: {
+        agents: { main: { mcpTools: [{ ...createMcpToolGrant("read_page"), addedAt: -1 }] } },
+      },
+      expectedError:
+        "Invalid exec approvals JSON (agents entry #1.mcpTools[0].addedAt: expected a non-negative number).",
+    },
   ])(
     "rejects $label in approvals set before saving or touching existing policy",
     async ({ payload, expectedError }) => {
@@ -697,6 +705,7 @@ describe("exec approvals CLI", () => {
           note: "agent-note",
           allowlist: [
             "/usr/bin/uname",
+            { id: "", pattern: "/usr/bin/true" },
             { id: "rule-1", pattern: "/usr/bin/echo", note: "echo" },
             {
               id: "rule-1",
@@ -716,10 +725,11 @@ describe("exec approvals CLI", () => {
     expect(localSnapshot.file.agents?.main).toMatchObject({ note: "agent-note" });
     expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
       expect.objectContaining({ pattern: "/usr/bin/uname" }),
+      expect.objectContaining({ pattern: "/usr/bin/true", id: expect.stringMatching(/\S+/) }),
       expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/echo", note: "echo" }),
       expect.objectContaining({ id: "rule-1", pattern: "/usr/bin/rg", note: "search" }),
     ]);
-    expect(localSnapshot.file.agents?.main?.allowlist?.[2]).not.toHaveProperty("commandText");
+    expect(localSnapshot.file.agents?.main?.allowlist?.[3]).not.toHaveProperty("commandText");
     expect(localSnapshot.file.agents?.main?.mcpTools).toEqual([retainedGrant]);
   });
 
