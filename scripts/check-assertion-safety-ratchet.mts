@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
+import type { Diagnostic } from "typescript/sync";
 import {
   createNativeTypeScriptParser,
   type NativeTypeScriptParser,
@@ -137,19 +138,33 @@ export function countUnsafeAssertions(
   source: string,
   filePath: string,
   sourceFile: ts.SourceFile,
-  parser: NativeTypeScriptParser,
+  diagnostics: readonly Diagnostic[],
 ) {
   const repoPath = filePath.replaceAll("\\", "/");
   if (isDeclarationFile(repoPath)) {
     return 0;
   }
-  const diagnostic = parser.getSyntacticDiagnostics(sourceFile.fileName)[0];
+  const diagnostic = diagnostics[0];
   if (diagnostic) {
     const position = diagnostic.pos;
     const line = sourceFile.getLineAndCharacterOfPosition(position).line + 1;
     throw new Error(`${filePath}:${line}: ${diagnostic.text}`);
   }
   return scanAssertionNodes(source, sourceFile);
+}
+
+function readBatchSyntacticDiagnostics(
+  parser: NativeTypeScriptParser,
+  sources: readonly ts.SourceFile[],
+) {
+  const diagnostics = parser.getSyntacticDiagnostics();
+  const names = new Set(sources.map((source) => source.fileName));
+  if (diagnostics.some((diagnostic) => !diagnostic.fileName || !names.has(diagnostic.fileName))) {
+    // The API permits unattributed diagnostics; retain scoped reads for that response.
+    return (fileName: string) => parser.getSyntacticDiagnostics(fileName);
+  }
+  const byFile = Map.groupBy(diagnostics, (diagnostic) => diagnostic.fileName);
+  return (fileName: string): readonly Diagnostic[] => byFile.get(fileName) ?? [];
 }
 
 function scanAssertionNodes(
@@ -234,9 +249,16 @@ export function collectCurrentAssertionSafetyCounts(
       names.add(fileName);
       batch.push({ fileName, text });
     }
-    for (const [index, sourceFile] of parser.parseSourceFiles(batch).entries()) {
+    const parsed = parser.parseSourceFiles(batch);
+    const diagnosticsForFile = readBatchSyntacticDiagnostics(parser, parsed);
+    for (const [index, sourceFile] of parsed.entries()) {
       const [filePath, source] = sources[offset + index]!;
-      const count = countUnsafeAssertions(source, filePath, sourceFile, parser);
+      const count = countUnsafeAssertions(
+        source,
+        filePath,
+        sourceFile,
+        diagnosticsForFile(sourceFile.fileName),
+      );
       if (count > 0) {
         counts.set(filePath, count);
       }
@@ -373,9 +395,10 @@ export function collectAssertionSafetyReport(root: string, ref: string) {
           return { fileName: file.path, text };
         }),
       );
+      const diagnosticsForFile = readBatchSyntacticDiagnostics(parser, parsed);
       for (const [index, sourceFile] of parsed.entries()) {
         const file = batch[index]!;
-        file.diagnostics = parser.getSyntacticDiagnostics(sourceFile.fileName).map((diagnostic) => {
+        file.diagnostics = diagnosticsForFile(sourceFile.fileName).map((diagnostic) => {
           const position = sourceFile.getLineAndCharacterOfPosition(diagnostic.pos);
           return {
             line: position.line + 1,
@@ -466,11 +489,12 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
         maxBuffer: GIT_MAX_BUFFER,
         stdio: ["ignore", "pipe", "ignore"],
       });
+      const sourceFile = parser.parseSourceFile(filePath, source);
       return countUnsafeAssertions(
         source,
         filePath,
-        parser.parseSourceFile(filePath, source),
-        parser,
+        sourceFile,
+        parser.getSyntacticDiagnostics(sourceFile.fileName),
       );
     },
     messages: {

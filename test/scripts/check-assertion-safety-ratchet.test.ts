@@ -23,7 +23,13 @@ const sha256 = (source: string | Buffer) => createHash("sha256").update(source).
 afterAll(() => parser.close());
 
 function count(source: string, fileName = "src/example.ts") {
-  return countAssertions(source, fileName, parser.parseSourceFile(fileName, source), parser);
+  const sourceFile = parser.parseSourceFile(fileName, source);
+  return countAssertions(
+    source,
+    fileName,
+    sourceFile,
+    parser.getSyntacticDiagnostics(sourceFile.fileName),
+  );
 }
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -150,6 +156,28 @@ describe("check-assertion-safety-ratchet", () => {
     expect(currentCounts(root)).toEqual(new Map(files.map((file) => [file, 1])));
     expect(() => currentCounts(root, { staged: true })).toThrow(
       `Could not read staged source ${conflictedFiles[0]}`,
+    );
+  });
+
+  it("keeps every malformed-file diagnostic across report batches", () => {
+    const broken = "const a = ; const b = ;\n";
+    const files = sourceFiles(36, (index) =>
+      index === 3 || index === 33 ? broken : firstAssertion,
+    );
+    const root = fileFixture({ ...files, [baselineFile]: "" }, true);
+    const report = assertionReport(root, "HEAD");
+    expect(report.complete).toBe(false);
+    expect(report.coverage).toMatchObject({ parsed: 34, failed: 2, unvisited: 0 });
+    expect(report.files.filter((file) => file.status === "parse-error")).toMatchObject(
+      ["src/source-03.ts", "src/source-33.ts"].map((file) => ({
+        path: file,
+        counted: null,
+        diagnostics: [broken.indexOf(";"), broken.lastIndexOf(";")].map((position) => ({
+          line: 1,
+          column: position + 1,
+          message: "Expression expected.",
+        })),
+      })),
     );
   });
 
