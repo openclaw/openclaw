@@ -52,6 +52,7 @@ import {
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
+import { resolveTelegramNativeCommandBody } from "./ingress.js";
 import type { TelegramCachedMessageNode, TelegramReplyChainEntry } from "./message-cache-codec.js";
 import type { TelegramResolvedMedia } from "./message-cache-persistence.js";
 import {
@@ -113,6 +114,7 @@ function resolveRetainedTelegramMedia(params: {
 }
 
 export function createTelegramMessagePipeline({
+  nativeCommandNames,
   cfg,
   accountId,
   ownerAgentId,
@@ -230,10 +232,17 @@ export function createTelegramMessagePipeline({
     };
     for (const source of [entries, refreshed]) {
       const parts = assemble(source.map((entry) => entry.msg));
+      const primary = source[0]?.msg;
       const text = projectChannelCommandText(
         renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
       );
       if (
+        (typeof primary?.text === "string" &&
+          resolveTelegramNativeCommandBody({
+            msg: { ...primary, text: parts.text, entities: parts.entities },
+            nativeCommandNames,
+            botUsername,
+          }) !== undefined) ||
         (botUsername &&
           hasLeadingBotCommandAddressedToOtherBot(
             { text: parts.text, entities: parts.entities },

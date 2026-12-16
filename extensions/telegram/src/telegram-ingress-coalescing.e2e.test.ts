@@ -26,6 +26,10 @@ import {
   voiceUpdate,
 } from "./telegram-ingress-coalescing.test-support.js";
 
+const nativeSkillCommands = [
+  { name: "buffer_skill", skillName: "buffer-skill", description: "Fixture skill" },
+];
+
 const downstreamTurns = vi.hoisted(() =>
   vi.fn(
     async (
@@ -414,6 +418,7 @@ describe("Telegram durable ingress coalescing", () => {
     "forward",
     "forwarded command",
     "album",
+    "native skill caption",
     "slash path",
     "leading slash path",
     "shortened fragment",
@@ -421,7 +426,11 @@ describe("Telegram durable ingress coalescing", () => {
     "refreshes pre-flush edits for $0 without dispatching late edits",
     async (kind, { signal }) => {
       const { monitor } = await createMonitor({
+        ...(kind === "native skill caption" ? { skillCommands: nativeSkillCommands } : {}),
         config: {
+          ...(kind === "native skill caption"
+            ? { commands: { native: true, nativeSkills: true } }
+            : {}),
           messages: { groupChat: { visibleReplies: "automatic" } },
           channels: {
             telegram: {
@@ -435,7 +444,7 @@ describe("Telegram durable ingress coalescing", () => {
         },
       });
       useIngressTimers();
-      const photo = kind === "album";
+      const photo = kind === "album" || kind === "native skill caption";
       const forwarded = kind === "forward" || kind === "forwarded command";
       const fragment = kind === "shortened fragment";
       const originalText = fragment ? `${"x".repeat(4093)}fix` : "Friday";
@@ -447,7 +456,9 @@ describe("Telegram durable ingress coalescing", () => {
             ? "/tmp is the working directory"
             : kind === "forwarded command"
               ? "/think high"
-              : "Monday";
+              : kind === "native skill caption"
+                ? "/buffer_skill"
+                : "Monday";
       const original = photo
         ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
         : forwarded
@@ -465,7 +476,12 @@ describe("Telegram durable ingress coalescing", () => {
           ...message,
           edit_date: message.date,
           ...(photo
-            ? { caption: text }
+            ? {
+                caption: text,
+                ...(kind === "native skill caption" && text === editedText
+                  ? { caption_entities: [{ type: "bot_command" as const, offset: 0, length: 13 }] }
+                  : {}),
+              }
             : {
                 text,
                 ...(fragment && text === editedText
@@ -510,6 +526,9 @@ describe("Telegram durable ingress coalescing", () => {
         if (photo) {
           expect(turn.media).toHaveLength(2);
         }
+        if (kind === "native skill caption") {
+          expect(turn.CommandSource).toBeUndefined();
+        }
         if (kind === "forwarded command") {
           expect(turn.CommandInterpretationSuppressed).toBe(true);
         }
@@ -526,6 +545,7 @@ describe("Telegram durable ingress coalescing", () => {
 
   it.for([
     "command",
+    "native skill",
     "other bot",
     "inline directive",
     "multiline directive",
@@ -534,7 +554,9 @@ describe("Telegram durable ingress coalescing", () => {
     "unauthorized sender",
   ] as const)("keeps the buffered original for a pre-flush $0 edit", async (kind, { signal }) => {
     const { monitor } = await createMonitor({
+      ...(kind === "native skill" ? { skillCommands: nativeSkillCommands } : {}),
       config: {
+        ...(kind === "native skill" ? { commands: { native: true, nativeSkills: true } } : {}),
         agents: {
           entries: {
             main: {},
@@ -584,26 +606,32 @@ describe("Telegram durable ingress coalescing", () => {
           text:
             kind === "command"
               ? "/reset"
-              : kind === "other bot"
-                ? "/start@OtherBot"
-                : kind === "inline directive"
-                  ? "/etc/openclaw /think high"
-                  : kind === "multiline directive"
-                    ? "/debug show\n/think high"
-                    : kind === "group prefix"
-                      ? "RoboClaw /think high"
-                      : kind === "routed model alias"
-                        ? `${mention} /route-model`
-                        : "Monday",
+              : kind === "native skill"
+                ? "/buffer_skill"
+                : kind === "other bot"
+                  ? "/start@OtherBot"
+                  : kind === "inline directive"
+                    ? "/etc/openclaw /think high"
+                    : kind === "multiline directive"
+                      ? "/debug show\n/think high"
+                      : kind === "group prefix"
+                        ? "RoboClaw /think high"
+                        : kind === "routed model alias"
+                          ? `${mention} /route-model`
+                          : "Monday",
           ...(kind === "command"
             ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
-            : kind === "other bot"
-              ? { entities: [{ type: "bot_command" as const, offset: 0, length: 15 }] }
-              : kind === "unauthorized sender"
-                ? { from: { id: 222, is_bot: false, first_name: "Other" } }
-                : kind === "routed model alias"
-                  ? { entities: [{ type: "mention" as const, offset: 0, length: mention.length }] }
-                  : {}),
+            : kind === "native skill"
+              ? { entities: [{ type: "bot_command" as const, offset: 0, length: 13 }] }
+              : kind === "other bot"
+                ? { entities: [{ type: "bot_command" as const, offset: 0, length: 15 }] }
+                : kind === "unauthorized sender"
+                  ? { from: { id: 222, is_bot: false, first_name: "Other" } }
+                  : kind === "routed model alias"
+                    ? {
+                        entities: [{ type: "mention" as const, offset: 0, length: mention.length }],
+                      }
+                    : {}),
         },
       });
       await monitor.waitForIdle();
@@ -795,41 +823,70 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
-  it("applies the latest same-second DM caption edit only to the original photo", async ({
-    signal,
-  }) => {
-    const { monitor } = await createMonitor();
-    const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
-    const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
-    const message = { ...original.message, media_group_id: undefined };
-    const edit = (update_id: number, caption: string, photo = message.photo) => ({
-      update_id,
-      edited_message: { ...message, edit_date: message.date, caption, photo },
-    });
-    monitor.start();
-    try {
-      await monitor.admit({ update_id: original.update_id, message });
-      await withinTest(headDispatched.promise, signal);
-      await monitor.admit(edit(803, "Latest"));
-      await monitor.waitForIdle();
-      await monitor.admit(edit(802, "Earlier"));
-      await monitor.waitForIdle();
-      expect(downstreamTurns).toHaveBeenCalledOnce();
-      const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
-      expect(turn.RawBody).toBe("Old");
-      expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
-      const replacement = photoUpdate({ updateId: 804, messageId: 2 }).message.photo;
-      await monitor.admit(edit(804, "Replacement", replacement));
-      await monitor.waitForIdle();
-      expect(await lifecycle?.readQueuedEdit?.()).toBe("Old");
-      releaseHead.resolve();
-      await withinTest(monitor.waitForDeferredClaims(), signal);
-      await tombstones(801, 802, 803, 804);
-    } finally {
-      releaseHead.resolve();
-      await monitor.stop();
-    }
-  });
+  it.for(["immediate", "buffered"] as const)(
+    "applies the latest same-second $0 DM caption edit only to its captured photo",
+    async (kind, { signal }) => {
+      const buffered = kind === "buffered";
+      const { monitor } = await createMonitor();
+      const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
+      if (buffered) {
+        useIngressTimers();
+      }
+      const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
+      const message = {
+        ...original.message,
+        media_group_id: undefined,
+        ...(buffered
+          ? {
+              forward_origin: forwardedPhotoUpdate({ updateId: 801, messageId: 1 }).message
+                .forward_origin,
+            }
+          : {}),
+      };
+      const latestUpdateId = buffered ? 804 : 803;
+      const capturedCaption = buffered ? "Buffered" : "Old";
+      const edit = (update_id: number, caption: string, photo = message.photo) => ({
+        update_id,
+        edited_message: { ...message, edit_date: message.date, caption, photo },
+      });
+      monitor.start();
+      try {
+        await monitor.admit({ update_id: original.update_id, message });
+        if (buffered) {
+          await monitor.waitForIdle();
+          await monitor.admit(edit(802, "Buffered"));
+          await monitor.waitForIdle();
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        await withinTest(headDispatched.promise, signal);
+        await monitor.admit(edit(latestUpdateId, "Latest"));
+        await monitor.waitForIdle();
+        await monitor.admit(edit(latestUpdateId - 1, "Earlier"));
+        await monitor.waitForIdle();
+        expect(downstreamTurns).toHaveBeenCalledOnce();
+        const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
+        expect(turn.RawBody).toBe(capturedCaption);
+        expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
+        const replacement = photoUpdate({ updateId: latestUpdateId + 1, messageId: 2 }).message
+          .photo;
+        await monitor.admit(edit(latestUpdateId + 1, "Replacement", replacement));
+        await monitor.waitForIdle();
+        expect(await lifecycle?.readQueuedEdit?.()).toBe(capturedCaption);
+        releaseHead.resolve();
+        await withinTest(monitor.waitForDeferredClaims(), signal);
+        await tombstones(
+          801,
+          ...(buffered ? [802] : []),
+          latestUpdateId - 1,
+          latestUpdateId,
+          latestUpdateId + 1,
+        );
+      } finally {
+        releaseHead.resolve();
+        await monitor.stop();
+      }
+    },
+  );
 
   it("keeps a later album alive and ordered behind a slowly adopting album", async ({ signal }) => {
     const { monitor } = await createMonitor({ adoptionStallTimeoutMs: 1_000 });
