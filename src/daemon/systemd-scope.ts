@@ -287,7 +287,7 @@ type SystemdGatewayCommand = GatewayServiceCommandConfig & {
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
-  options?: SystemdDiscoveryOptions,
+  options?: SystemdDiscoveryOptions & GatewayServiceReadOptions,
 ): Promise<SystemdGatewayCommand | null> {
   let command: GatewayServiceCommandConfig | null;
   const { onAccountMismatch, ...readOptions } = options ?? {};
@@ -489,10 +489,23 @@ export async function resolveLegacySystemdUninstallTarget(
   }
 
   const target: SystemdServiceReadTarget = { scope: "user", unitName, unitPath };
-  const command = await readSystemdGatewayCommand(env, target);
+  let effectiveExecutable: string | undefined;
+  const command = await readSystemdGatewayCommand(
+    env,
+    target,
+    defaultGateway
+      ? {
+          inspectStateIdentity: true,
+          onEffectiveExecutable: (executable) => {
+            effectiveExecutable = executable;
+          },
+        }
+      : undefined,
+  );
   if (
     command?.sourcePath !== unitPath ||
     command.stateIdentityUnverified ||
+    (defaultGateway && effectiveExecutable !== command.programArguments[0]) ||
     hasGatewayServiceLauncherOverride(command) ||
     (defaultGateway &&
       ((!normalizeHomeDirValue(command.environment?.HOME) &&
@@ -593,10 +606,7 @@ export async function resolveLegacySystemdUninstallTarget(
       .some(
         (line) =>
           selector.test(line) ||
-          (defaultGateway &&
-            (line.startsWith("NODE_OPTIONS=") ||
-              (!normalizeHomeDirValue(command.environment.HOME) &&
-                line.startsWith("USERPROFILE=")))) ||
+          (defaultGateway && line.startsWith("NODE_OPTIONS=")) ||
           (!command.environment.HOME && line.startsWith("HOME=") && line !== `HOME=${home}`),
       )
   ) {

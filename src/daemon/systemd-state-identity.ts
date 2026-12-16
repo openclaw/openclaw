@@ -52,6 +52,7 @@ export async function canResolveSystemdStateFromHost(
   query: SystemdBusQuery,
   destination: string,
   unitPath: string,
+  accountHome?: string,
 ): Promise<boolean> {
   try {
     const isolation = await query(
@@ -92,7 +93,10 @@ export async function canResolveSystemdStateFromHost(
       isStringArray(passEnvironment) &&
       !passEnvironment.some(selectsState) &&
       isStringArray(managerEnvironment) &&
-      !managerEnvironment.some(selectsState)
+      !managerEnvironment.some(
+        (value) =>
+          selectsState(value) && (accountHome === undefined || value !== `HOME=${accountHome}`),
+      )
     );
   } catch {
     return false;
