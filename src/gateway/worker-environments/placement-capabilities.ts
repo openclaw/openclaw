@@ -1,16 +1,21 @@
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import type { GatewayAgentRuntime } from "../../shared/session-types.js";
 import type {
   WorkerPlacementExecutionMode,
   WorkerSessionPlacementRecord,
 } from "./placement-record.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 export function resolveWorkerPlacementRuntimeChangeError(
   placement: Pick<WorkerSessionPlacementRecord, "executionMode" | "state">,
-  executionMode: WorkerPlacementExecutionMode | undefined,
+  next: ReturnType<typeof resolveWorkerPlacementCapabilities>,
   sessionLabel = "Session",
+  deviceFolder = false,
 ): string | undefined {
+  const { executionMode } = next;
+  if (deviceFolder && next.devicePlacement?.sandboxExec !== true) {
+    return `${sessionLabel} runs in a device folder, which only OpenClaw runtimes support while placement is ${placement.state}. Select an OpenClaw model, or move the session back to the Gateway first.`;
+  }
   if (executionMode === placement.executionMode) {
     return undefined;
   }
@@ -21,13 +26,13 @@ export function resolveWorkerPlacementRuntimeChangeError(
 
 export function resolveWorkerPlacementCapabilities(runtime: string): {
   executionMode?: WorkerPlacementExecutionMode;
-  devicePlacement?: NonNullable<GatewayAgentRuntime["devicePlacement"]>;
+  devicePlacement?: WorkerDevicePlacementRequirement;
 } {
   const runtimeId = runtime.trim();
   if (runtimeId === OPENCLAW_AGENT_RUNTIME_ID) {
     return {
       executionMode: "remote-exec",
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false, sandboxExec: true },
     };
   }
   const placement = getRegisteredAgentHarness(runtimeId)?.harness.cloudPlacement;

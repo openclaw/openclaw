@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { sanitizeEnvVars } from "../agents/sandbox/sanitize-env-vars.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import type { ExecSecurity } from "../infra/exec-approvals.js";
+import { nodeSandboxExecIsolationError } from "../infra/node-runner-inventory.js";
 import { isPathInside } from "../infra/path-guards.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.node-host.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
@@ -21,16 +22,25 @@ import type { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 const MAX_PENDING_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_INPUT_MESSAGES = 64;
 
-async function readNodeExecSecurity(agentId: string | undefined): Promise<ExecSecurity> {
+type NodeSandboxExecPolicy = { security: ExecSecurity; isolation?: string };
+
+async function readNodeSandboxExecPolicy(
+  agentId: string | undefined,
+): Promise<NodeSandboxExecPolicy> {
   const cfg = await captureRuntimeConfigAsyncReader()();
-  return resolveNodeExecConfigPolicy({ cfg, agentId }).security;
+  return {
+    security: resolveNodeExecConfigPolicy({ cfg, agentId }).security,
+    isolation: cfg.nodeHost?.workerRuns?.isolation,
+  };
 }
 
 export async function runNodeWorkerSandboxExec(params: {
   paramsJSON?: string | null;
   io: OpenClawPluginNodeHostCommandIo;
   workspace: Pick<NodeWorkerWorkspaceRuntime, "acquireManagedWorkspaceAsync">;
-  readExecSecurity?: (agentId: string | undefined) => ExecSecurity | Promise<ExecSecurity>;
+  readPolicy?: (
+    agentId: string | undefined,
+  ) => NodeSandboxExecPolicy | Promise<NodeSandboxExecPolicy>;
 }): Promise<NodeWorkerSandboxExecExit> {
   const { io } = params;
   const frames = io.frames;
@@ -39,9 +49,13 @@ export async function runNodeWorkerSandboxExec(params: {
   }
   const request = parseNodeWorkerSandboxExecRequest(params.paramsJSON);
   const agentId = parseAgentSessionKey(request.sessionKey)?.agentId;
-  const readExecSecurity = params.readExecSecurity ?? readNodeExecSecurity;
+  const readPolicy = params.readPolicy ?? readNodeSandboxExecPolicy;
   const assertExecAllowed = async () => {
-    if ((await readExecSecurity(agentId)) === "deny") {
+    const policy = await readPolicy(agentId);
+    if (policy.isolation !== undefined && policy.isolation !== "none") {
+      throw new Error(`UNAVAILABLE: ${nodeSandboxExecIsolationError(policy.isolation)}`);
+    }
+    if (policy.security === "deny") {
       throw new Error("SYSTEM_RUN_DISABLED: node-local exec policy is security=deny");
     }
   };

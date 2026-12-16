@@ -12,6 +12,7 @@ import {
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
+  resolveNodeSandboxExecIssue,
   resolveNodeWorkerExecutionIssue,
   type NodeRunnerInventoryIssue,
   type NodeRunnerInventoryDeclaration,
@@ -222,10 +223,8 @@ export function collectNodeRunnerCatalogState(params: {
     }
     const issue =
       resolveNodeRunnerInventoryIssue(current, state.runnerInventoryByConn) ??
-      (params.requireWorkerExecution &&
-      proof?.workerHost.enabled &&
-      proof.workerHost.sandboxExec !== NODE_WORKER_SANDBOX_EXEC_VERSION
-        ? NODE_RUNNER_UPDATE_REQUIRED_ISSUE
+      (params.requireWorkerExecution && proof?.workerHost.enabled
+        ? resolveNodeSandboxExecIssue(proof.workerHost)
         : undefined);
     if (issue) {
       issuesByNodeId.set(node.nodeId, [issue]);

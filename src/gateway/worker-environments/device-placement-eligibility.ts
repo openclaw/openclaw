@@ -1,10 +1,8 @@
 import { availableWorkerSlots } from "../../../packages/gateway-protocol/src/worker-capacity.js";
-import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import {
-  NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
-  NODE_WORKER_SANDBOX_EXEC_VERSION,
+  resolveNodeSandboxExecIssue,
   type NodeRunnerInventoryIssue,
 } from "../../infra/node-runner-inventory.js";
 import {
@@ -18,6 +16,7 @@ import type {
 } from "../node-registry-private.js";
 import { readNodeSessionWithheldCommands } from "../node-registry.js";
 import { deviceUnavailableText, resolveDeviceWorkerAvailability } from "./device-provider.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 type DevicePlacementEligibility =
   | { ok: true; availableSlots: number; node: NodeWorkerSupervisorNodeProof }
@@ -65,7 +64,7 @@ export async function resolveDevicePlacementEligibility(params: {
   environmentService: object | undefined;
   deviceId: string;
   runtimeId?: string;
-  requirement: DevicePlacementRequirement | undefined;
+  requirement: WorkerDevicePlacementRequirement | undefined;
   config: OpenClawConfig;
   currentNode?: {
     nodeId: string;
@@ -89,11 +88,11 @@ export async function resolveDevicePlacementEligibility(params: {
     return { ok: false, error: deviceUnavailableText(deviceId, availability) };
   }
   const node = availability.node;
-  if (
-    params.runtimeId === OPENCLAW_AGENT_RUNTIME_ID &&
-    node.workerHost.sandboxExec !== NODE_WORKER_SANDBOX_EXEC_VERSION
-  ) {
-    const issue = NODE_RUNNER_UPDATE_REQUIRED_ISSUE;
+  const sandboxIssue = requirement.sandboxExec
+    ? resolveNodeSandboxExecIssue(node.workerHost)
+    : undefined;
+  if (sandboxIssue) {
+    const issue = sandboxIssue;
     return {
       ok: false,
       error: deviceUnavailableText(deviceId, { available: false, issue }),

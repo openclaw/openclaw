@@ -381,7 +381,9 @@ export function startNodeHostConnection({
                 : {}),
               ...(process.platform !== "win32" &&
               gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC)
-                ? { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
+                ? prepared.workerIsolation
+                  ? { sandboxExecIsolation: prepared.workerIsolation }
+                  : { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
                 : {}),
               ...(prepared.localMcpEnabled &&
               gatewayCapabilities.has(WORKER_LOCAL_MCP_PROTOCOL_FEATURE)

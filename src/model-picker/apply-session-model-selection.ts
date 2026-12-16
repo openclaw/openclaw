@@ -309,8 +309,9 @@ export async function applySessionModelSelectionInternal(
       nextEntry.sessionId && placement && placement.state !== "local"
         ? resolveWorkerPlacementRuntimeChangeError(
             placement,
-            resolveWorkerPlacementCapabilities(placementRuntime(params.cfg, nextEntry))
-              .executionMode,
+            resolveWorkerPlacementCapabilities(placementRuntime(params.cfg, nextEntry)),
+            undefined,
+            nextEntry.deviceFolder !== undefined,
           )
         : undefined;
     return (

@@ -26,6 +26,7 @@ async function prepareRuntimePatch(
   provider: string,
   model: string,
   current: () => ReturnType<typeof activePlacement>,
+  deviceFolder?: { deviceId: string; path: string },
 ) {
   const { sessionId } = current();
   const key = `agent:main:${sessionId}`;
@@ -42,7 +43,13 @@ async function prepareRuntimePatch(
         }),
       },
     },
-    entry: { sessionId, updatedAt: 0, providerOverride: provider, modelOverride: model },
+    entry: {
+      sessionId,
+      updatedAt: 0,
+      providerOverride: provider,
+      modelOverride: model,
+      ...(deviceFolder ? { deviceFolder } : {}),
+    },
     key,
     patch: { key, model: `${provider}/${model}` },
     sessionKey: key,
@@ -261,7 +268,7 @@ it.each([
     "openclaw",
     {
       executionMode: "remote-exec",
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false, sandboxExec: true },
     },
   ],
 ] as const)("resolves CLI placement with runtime override %s", (agentRuntimeOverride, expected) => {
@@ -331,6 +338,31 @@ it("sessions.patch rejects incompatible worker-turn runtimes", async () => {
     );
   } finally {
     prepared.release();
+  }
+});
+
+it("sessions.patch keeps device-folder placements on runtimes with node sandbox support", async () => {
+  registerHarness("device-harness", { autoSelection: { providerIds: ["device-harness"] } });
+  const placement = activePlacement("s7", { executionMode: "remote-exec" });
+  const folder = { deviceId: "device-1", path: "/Users/dev/project" };
+  const toRemoteHarness = await prepareRuntimePatch(
+    "device-harness",
+    "model-x",
+    () => placement,
+    folder,
+  );
+  const toOpenClaw = await prepareRuntimePatch(
+    "some-provider",
+    "some-model",
+    () => placement,
+    folder,
+  );
+  try {
+    expect(toRemoteHarness.validate()).toContain("runs in a device folder");
+    expect(toOpenClaw.validate()).toBeUndefined();
+  } finally {
+    toRemoteHarness.release();
+    toOpenClaw.release();
   }
 });
 

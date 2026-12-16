@@ -1,5 +1,4 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { workerWorkspaceDurabilitySchema } from "../../plugins/worker-retention.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
@@ -30,6 +29,7 @@ import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import { runWorkerProjectLifecycle } from "./project-setup-script.js";
 import { syncSessionRepositoryWorkspace } from "./repository-workspace-startup.js";
 import type {
+  WorkerDevicePlacementRequirement,
   WorkerPlacementAuthorization,
   WorkerPlacementDispatchRequest,
 } from "./service-contract.js";
@@ -44,11 +44,11 @@ export type WorkerDevicePlacementRequirementResolver = (
     WorkerPlacementDispatchRequest,
     "sessionId" | "sessionKey" | "agentId" | "executionMode"
   >,
-) => Promise<DevicePlacementRequirement>;
+) => Promise<WorkerDevicePlacementRequirement>;
 
 type WorkerNodePlacementAdmission = {
   node: NodeWorkerSupervisorNodeProof;
-  requirement: DevicePlacementRequirement;
+  requirement: WorkerDevicePlacementRequirement;
 };
 
 export function createWorkerPlacementDispatchStartup(options: {

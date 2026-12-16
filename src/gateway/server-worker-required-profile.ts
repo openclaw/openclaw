@@ -92,7 +92,11 @@ export function createRequiredWorkerSessionPreparation(options: {
             requiredProfile: required,
             runSetupScript: false,
             readNativeCredential,
-            devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+            devicePlacement: {
+              requiredNodeCommands: [],
+              consumesWorkerSlot: false,
+              sandboxExec: true,
+            },
           },
           assertCurrent,
           authorizeDispatch: assertPolicyCurrent,

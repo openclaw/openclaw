@@ -574,7 +574,11 @@ describe("sessions.dispatch", () => {
           profileId,
           machineClass: "large",
           os: "os-a",
-          devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+          devicePlacement: {
+            requiredNodeCommands: [],
+            consumesWorkerSlot: false,
+            sandboxExec: true,
+          },
         }),
         expect.any(Function),
         expect.any(Function),

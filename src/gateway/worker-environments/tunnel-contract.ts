@@ -12,6 +12,16 @@ import type {
 } from "./workspace-reconcile.js";
 export type { WorkerTunnelStatus } from "@openclaw/gateway-protocol";
 
+export const RETRYABLE_NODE_WORKER_TRANSPORT_CODES: ReadonlySet<string> = new Set([
+  "DISCONNECTED",
+  "NOT_CONNECTED",
+  "PAIRING_CHANGED",
+  "PRIVATE_DIALECT_UNAVAILABLE",
+  "ROUTE_CHANGED",
+  "TIMEOUT",
+  "UNAVAILABLE",
+]);
+
 export async function joinWorkerTunnelStops(operations: readonly (Promise<void> | undefined)[]) {
   const outcomes = await Promise.allSettled(
     operations.filter((operation) => operation !== undefined),

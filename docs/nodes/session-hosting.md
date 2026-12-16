@@ -547,6 +547,10 @@ instead.
 
 ### Restrict Linux worker filesystem access
 
+OpenClaw-runtime sessions don't run on nodes with `"filesystem"` or
+`"container"` isolation yet; the Gateway refuses the placement and names this
+setting. Codex sessions are unaffected.
+
 Set `nodeHost.workerRuns.isolation` to `"filesystem"` to restrict the worker
 process and its descendants before the worker runtime starts. This mode requires
 Linux with Landlock ABI 3 or later and the packaged native process helpers.

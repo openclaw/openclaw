@@ -7,7 +7,7 @@ import {
 import {
   createNodeRunnerInventoryIssueError,
   NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
-  NODE_WORKER_SANDBOX_EXEC_VERSION,
+  resolveNodeSandboxExecIssue,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
@@ -39,7 +39,6 @@ import {
 } from "../../worker/workspace-git-policy.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { measureGatewayCloseStep } from "../restart-trace.js";
-import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./node-launch-adapter.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import { findNodeWorker } from "./node-worker-discovery.js";
 import { nodeWorkerGatewayNamespace } from "./node-worker-gateway-namespace.js";
@@ -61,6 +60,7 @@ import {
 } from "./node-worker-workspace-drain.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
+import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./tunnel-contract.js";
 import {
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,
@@ -566,11 +566,14 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       const signal = AbortSignal.any([entry.abortController.signal, request.signal]);
       const { node, transport } = await findNode(entry, signal);
       authorize();
-      if (
-        node.workerHost.sandboxExec !== NODE_WORKER_SANDBOX_EXEC_VERSION ||
-        !transport.openDuplex
-      ) {
-        throw createNodeRunnerInventoryIssueError(node.nodeId, NODE_RUNNER_UPDATE_REQUIRED_ISSUE);
+      const sandboxIssue =
+        resolveNodeSandboxExecIssue(node.workerHost) ??
+        (transport.openDuplex ? undefined : NODE_RUNNER_UPDATE_REQUIRED_ISSUE);
+      if (sandboxIssue || !transport.openDuplex) {
+        throw createNodeRunnerInventoryIssueError(
+          node.nodeId,
+          sandboxIssue ?? NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
+        );
       }
       let started = false;
       const channel = await transport.openDuplex({

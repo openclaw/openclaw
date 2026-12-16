@@ -38,7 +38,11 @@ vi.mock("../../config/config.js", async (importOriginal) => {
 
 const tempDirs = useStateDatabaseTempDirs();
 const CODEX_COMMAND = "codex.exec-server.stdio.v1";
-const OPENCLAW_DEVICE_REQUIREMENT = { requiredNodeCommands: [], consumesWorkerSlot: false };
+const OPENCLAW_DEVICE_REQUIREMENT = {
+  requiredNodeCommands: [],
+  consumesWorkerSlot: false,
+  sandboxExec: true,
+} as const;
 const CODEX_DEVICE_REQUIREMENT = {
   requiredNodeCommands: [CODEX_COMMAND],
   consumesWorkerSlot: false,
@@ -52,6 +56,9 @@ const OPENCLAW_REQUEST = {
 function deviceProof(
   available = 2,
   commands = ["system.run", CODEX_COMMAND],
+  sandbox: { sandboxExec?: 1; sandboxExecIsolation?: "filesystem" | "container" } = {
+    sandboxExec: 1,
+  },
 ): NodeWorkerSupervisorNodeProof {
   return createNodeWorkerBundleTestNode({
     nodeId: "device-1",
@@ -62,6 +69,7 @@ function deviceProof(
       capacity: { total: 2, available },
       capturedExecPolicy: true,
       promptContext: 1,
+      ...sandbox,
     },
     commands,
   });
@@ -618,6 +626,38 @@ describe("device worker placement dispatch", () => {
     });
 
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining(error) });
+  });
+
+  it.each([
+    ["a node without sandbox exec", {}, "run openclaw update, then reconnect"],
+    [
+      "a container-isolated node",
+      { sandboxExecIsolation: "container" as const },
+      'nodeHost.workerRuns.isolation="container"',
+    ],
+  ])("refuses OpenClaw placement on %s without a runtime id", async (_name, sandbox, error) => {
+    const service = {};
+    bindDeviceWorkerAvailability(service, async () => ({
+      available: true,
+      node: deviceProof(2, undefined, sandbox),
+    }));
+
+    await expect(
+      resolveDevicePlacementEligibility({
+        environmentService: service,
+        deviceId: "device-1",
+        requirement: OPENCLAW_DEVICE_REQUIREMENT,
+        config: {},
+      }),
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining(error) });
+    await expect(
+      resolveDevicePlacementEligibility({
+        environmentService: service,
+        deviceId: "device-1",
+        requirement: CODEX_DEVICE_REQUIREMENT,
+        config: { gateway: { nodes: { commands: { allow: [CODEX_COMMAND] } } } },
+      }),
+    ).resolves.toMatchObject({ ok: true });
   });
 
   it("never hands a descriptor to a same-version local worker with the older strict parser", async () => {

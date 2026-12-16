@@ -121,8 +121,9 @@ function resolveSessionWorkerPlacementPatchError(
   }
   return resolveWorkerPlacementRuntimeChangeError(
     placement,
-    runtime.executionMode,
+    runtime,
     `Session ${params.key}`,
+    params.entry?.deviceFolder !== undefined,
   );
 }
 

@@ -21,7 +21,6 @@ scenario:
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - src/gateway/worker-environments/node-workspace-retain-coordinator.ts
-    - src/gateway/worker-environments/node-launch-adapter.ts
     - src/gateway/device-worker-revocation.ts
     - src/node-host/node-worker-bundle-installer.ts
     - src/node-host/node-worker-supervisor.ts

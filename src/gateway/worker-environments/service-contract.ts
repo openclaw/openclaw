@@ -224,6 +224,10 @@ export type WorkerEnvironmentServiceContract = {
   stopTunnel(environmentId: string, ownerEpoch?: number): Promise<void>;
 };
 
+export type WorkerDevicePlacementRequirement = DevicePlacementRequirement & {
+  sandboxExec?: true;
+};
+
 export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdentity & {
   profileId: string;
   executionMode: WorkerPlacementExecutionMode;
@@ -231,7 +235,7 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
   runSetupScript?: boolean;
   reusePreparedSetup?: true;
   readNativeCredential?: GitHubCredentialReader;
-  devicePlacement?: DevicePlacementRequirement;
+  devicePlacement?: WorkerDevicePlacementRequirement;
   idempotencyKey?: string;
   deviceId?: string;
   machineClass?: string;

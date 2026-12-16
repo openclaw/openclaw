@@ -2781,7 +2781,6 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "src/gateway/worker-environments/local-workspace-projection.test.ts",
   "src/gateway/worker-environments/node-bootstrap-bundled-mcp.test.ts",
   "src/gateway/worker-environments/node-enrollment.test.ts",
-  "src/gateway/worker-environments/node-launch-adapter.test.ts",
   "src/gateway/worker-environments/node-workspace-transfer-revocation.test.ts",
   "src/gateway/worker-environments/placement-change-snapshot.test.ts",
   "src/gateway/worker-environments/placement-dispatch-authority.test.ts",

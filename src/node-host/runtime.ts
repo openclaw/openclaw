@@ -306,6 +306,11 @@ export async function prepareNodeHostRuntime(params?: {
     preparedWorkspacesEnabled: workerRunsEnabled && params?.ephemeral === true,
     ...(localMcpEnabled ? { localMcpEnabled: true as const } : {}),
     nativeInferenceEnabled: workerRunsEnabled && nativeInferenceSnapshot !== undefined,
+    ...(workerRunsEnabled &&
+    config.nodeHost?.workerRuns?.isolation !== undefined &&
+    config.nodeHost.workerRuns.isolation !== "none"
+      ? { workerIsolation: config.nodeHost.workerRuns.isolation }
+      : {}),
     ...(commandAllowlist ? { restrictedSurface: true as const } : {}),
     ...(workerHostingDisabledReason ? { workerHostingDisabledReason } : {}),
     initialInventory: createNodeHostInventory(skills, pluginNodeHost.nodePluginTools),

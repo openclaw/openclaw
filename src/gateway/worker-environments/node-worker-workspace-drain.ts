@@ -18,10 +18,10 @@ import type {
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
 import { measureGatewayCloseStep } from "../restart-trace.js";
-import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./node-launch-adapter.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import type { NodeWorkerWorkspaceBinding } from "./node-worker-tunnel.types.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
+import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./tunnel-contract.js";
 import {
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,

@@ -43,6 +43,29 @@ export const NODE_RUNNER_UPDATE_REQUIRED_ISSUE = {
 export type NodeRunnerInventoryIssue =
   | typeof NODE_RUNNER_UPDATE_REQUIRED_ISSUE
   | { code: "worker-host-unavailable"; message: string };
+
+export function nodeSandboxExecIsolationError(isolation: string): string {
+  return (
+    `This device runs sessions with nodeHost.workerRuns.isolation="${isolation}", ` +
+    'which OpenClaw device sessions don\'t support. Set it to "none" on this device, ' +
+    "or run the session on the Gateway."
+  );
+}
+
+export function resolveNodeSandboxExecIssue(workerHost: {
+  sandboxExec?: number;
+  sandboxExecIsolation?: string;
+}): NodeRunnerInventoryIssue | undefined {
+  if (workerHost.sandboxExec === NODE_WORKER_SANDBOX_EXEC_VERSION) {
+    return undefined;
+  }
+  return workerHost.sandboxExecIsolation
+    ? {
+        code: "worker-host-unavailable",
+        message: nodeSandboxExecIsolationError(workerHost.sandboxExecIsolation),
+      }
+    : NODE_RUNNER_UPDATE_REQUIRED_ISSUE;
+}
 const CapacitySnapshot = z.transform((value, context) => {
   const capacity = parseWorkerCapacity(value);
   if (!capacity) {
@@ -90,10 +113,12 @@ const WorkerHost = z
       nativeInference: z.literal(NODE_WORKER_NATIVE_INFERENCE_VERSION).optional(),
       promptContext: z.literal(NODE_WORKER_PROMPT_CONTEXT_VERSION).optional(),
       sandboxExec: z.literal(NODE_WORKER_SANDBOX_EXEC_VERSION).optional(),
+      sandboxExecIsolation: z.enum(["filesystem", "container"]).optional(),
     }).refine(
       (host) =>
         (host.bundleStatus === undefined || host.bundleRetention !== undefined) &&
-        (host.capacity.reclaimableIdle === undefined || host.idleRetention === true),
+        (host.capacity.reclaimableIdle === undefined || host.idleRetention === true) &&
+        (host.sandboxExec === undefined || host.sandboxExecIsolation === undefined),
     ),
   ])
   .transform((host) => {

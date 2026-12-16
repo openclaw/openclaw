@@ -81,7 +81,11 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   devices.bindNodeTransport(transport);
   bindDeviceWorkerAvailability(environmentService, devices.resolveAvailability);
   const isPlacementCurrent = createDevicePlacementAuthority(() => transport);
-  const openclawRequirement = { requiredNodeCommands: [], consumesWorkerSlot: false };
+  const openclawRequirement = {
+    requiredNodeCommands: [],
+    consumesWorkerSlot: false,
+    sandboxExec: true as const,
+  };
   const codexRequirement = { requiredNodeCommands: [CODEX_COMMAND], consumesWorkerSlot: false };
   const eligible = { ok: true, candidates: [{ deviceId: "node-1", availableSlots: 2 }] };
   const publish = async (sandboxExec = false) => {
