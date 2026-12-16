@@ -74,6 +74,7 @@ export function resolveCliAssistantRows(params: {
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
+  commentary?: boolean;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
@@ -94,19 +95,18 @@ export function resolveCliAssistantRows(params: {
     (params.finalMessageText || receipt)
       ? {
           text: params.finalMessageText ?? "",
+          commentary: false,
           cliSessionId: params.cliSessionId,
           externalId: checkpointId,
         }
-      : !params.sourceReplyWasDelivered &&
-          params.finalMessageText !== "" &&
-          !output.pendingNativeText
+      : !params.sourceReplyWasDelivered && !output.pendingNativeText
         ? replies.at(-1)
         : undefined;
   return {
-    text:
-      params.sourceReplyWasDelivered || params.finalMessageText === ""
-        ? ""
-        : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+    text: params.sourceReplyWasDelivered
+      ? ""
+      : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+    commentary: terminal?.commentary,
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),

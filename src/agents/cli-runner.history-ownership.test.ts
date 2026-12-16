@@ -66,6 +66,7 @@ it.each([true, false])(
           text: "Checking the manifest now.",
           cliSessionId: "native",
           externalId: "note-uuid",
+          commentary: true,
           timestamp: 1,
         });
       }
@@ -92,7 +93,7 @@ it.each([true, false])(
           : {
               openclawStreamFallback: {
                 source: "segment",
-                itemId: "cli-assistant:silent-run:interim:native:note-uuid",
+                itemId: "cli-assistant:silent-run",
               },
             }),
       },
@@ -361,114 +362,124 @@ it.each([
   },
 );
 
-it("keeps an accepted post-tool answer in mixed cumulative native history", async () => {
-  const { target, context } = await prepareHistoryRun("mixed-held", "mixed-held-run");
-  const replies: CliNativeReply[] = [];
-  const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
-  const note = { type: "text", text: "Checking." };
-  const tool = { type: "tool_use", id: "read", name: "Read", input: {} };
-  const answer = { type: "text", text: "The answer is 42." };
-  const snapshot = (uuid: string, content: unknown[], id = "parent") => ({
-    type: "assistant",
-    uuid,
-    message: { id, role: "assistant", stop_reason: null, content },
-  });
-  parser.push(
-    joinJsonlFrames(
-      { type: "system", subtype: "init", session_id: "native-mixed" },
-      snapshot("note", [note]),
-      snapshot("tool", [note, tool]),
-      snapshot("answer", [note, tool, answer]),
-      { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
-      snapshot("final", [{ type: "text", text: "Done." }], "child"),
-      { type: "result", subtype: "success", result: "Done." },
-      "",
-    ),
-  );
-  parser.finish();
-  execute.mockImplementationOnce(async (_context, _session, options) => {
-    for (const reply of replies) {
-      options?.onNativeReply?.(reply);
-    }
-    return parser.getOutput();
-  });
-  await runPreparedCliAgent(context);
-  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
-  expect(history).toHaveLength(4);
-  expect(history.slice(0, 2)).toMatchObject([
-    { __openclaw: { externalId: "note" }, openclawStreamFallback: { source: "segment" } },
-    { __openclaw: { externalId: "tool" }, openclawStreamFallback: { source: "segment" } },
-  ]);
-  expect(history[2]).toMatchObject({
-    __openclaw: { externalId: "answer" },
-    content: [{ text: note.text + answer.text }],
-  });
-  expect(history[2]).not.toHaveProperty("openclawStreamFallback");
-  expect(history[3]).toMatchObject({ content: [{ text: "Done." }] });
-  expect(history[3]).not.toHaveProperty("openclawStreamFallback");
-});
+it.each([false, true])(
+  "keeps a mixed native answer (separate tool snapshot=%s)",
+  async (separateToolSnapshot) => {
+    const { target, context } = await prepareHistoryRun("mixed-held", "mixed-held-run");
+    const replies: CliNativeReply[] = [];
+    const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+    const note = { type: "text", text: "Checking." };
+    const tool = { type: "tool_use", id: "read", name: "Read", input: {} };
+    const answer = { type: "text", text: "The answer is 42." };
+    const snapshot = (uuid: string, content: unknown[], id = "parent") => ({
+      type: "assistant",
+      uuid,
+      message: { id, role: "assistant", stop_reason: null, content },
+    });
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native-mixed" },
+        snapshot("note", [note]),
+        ...(separateToolSnapshot ? [snapshot("tool", [note, tool])] : []),
+        snapshot("answer", [note, tool, answer]),
+        { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
+        snapshot("final", [{ type: "text", text: "Done." }], "child"),
+        { type: "result", subtype: "success", result: "Done." },
+        "",
+      ),
+    );
+    parser.finish();
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      for (const reply of replies) {
+        options?.onNativeReply?.(reply);
+      }
+      return parser.getOutput();
+    });
+    await runPreparedCliAgent(context);
+    const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+    const noteCount = separateToolSnapshot ? 2 : 1;
+    expect(history).toHaveLength(noteCount + 2);
+    expect(history.slice(0, noteCount)).toMatchObject([
+      { __openclaw: { externalId: "note" }, openclawStreamFallback: { source: "segment" } },
+      ...(separateToolSnapshot
+        ? [{ __openclaw: { externalId: "tool" }, openclawStreamFallback: { source: "segment" } }]
+        : []),
+    ]);
+    expect(history[noteCount]).toMatchObject({
+      __openclaw: { externalId: "answer" },
+      content: [{ text: note.text + answer.text }],
+    });
+    expect(history[noteCount]).not.toHaveProperty("openclawStreamFallback");
+    expect(history[noteCount + 1]).toMatchObject({ content: [{ text: "Done." }] });
+    expect(history[noteCount + 1]).not.toHaveProperty("openclawStreamFallback");
+  },
+);
 
 it.each([
-  { transformed: false, interrupted: false, yielded: false },
-  { transformed: true, interrupted: false, yielded: false },
-  { transformed: false, interrupted: true, yielded: false },
-  { transformed: false, interrupted: false, yielded: true },
-])("settles Claude history safely: %j", async ({ transformed, interrupted, yielded }) => {
-  const { target, context } = await prepareHistoryRun("ownership", "owner-run");
-  const replacements = [{ from: "Done", to: "Finished" }];
-  const parsed: CliOutput = {
-    text: "Checking now\nChecking inputs\nDone",
-    rawFinalText: "Done",
-    sessionId: "native-session",
-    resumeCheckpointId: "final-uuid",
-    ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
-    ...(yielded ? { yielded: true } : {}),
-  };
-  execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
-  if (transformed) {
-    context.backendResolved.textTransforms = { output: replacements };
-  }
-  await runPreparedCliAgent(context);
-  const local = (await loadTranscriptEvents(target)).flatMap((event) =>
-    typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
-  );
-  expect(local).toHaveLength(1);
-  if (interrupted || yielded) {
+  { transformed: false, interrupted: false, yielded: false, emptyFinal: false },
+  { transformed: true, interrupted: false, yielded: false, emptyFinal: false },
+  { transformed: false, interrupted: true, yielded: false, emptyFinal: false },
+  { transformed: false, interrupted: false, yielded: true, emptyFinal: false },
+  { transformed: false, interrupted: true, yielded: false, emptyFinal: true },
+])(
+  "settles Claude history safely: %j",
+  async ({ transformed, interrupted, yielded, emptyFinal }) => {
+    const { target, context } = await prepareHistoryRun("ownership", "owner-run");
+    const replacements = [{ from: "Done", to: "Finished" }];
+    const parsed: CliOutput = {
+      text: "Checking now\nChecking inputs\nDone",
+      rawFinalText: emptyFinal ? "" : "Done",
+      sessionId: "native-session",
+      resumeCheckpointId: "final-uuid",
+      ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
+      ...(yielded ? { yielded: true } : {}),
+    };
+    execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
+    if (transformed) {
+      context.backendResolved.textTransforms = { output: replacements };
+    }
+    await runPreparedCliAgent(context);
+    const local = (await loadTranscriptEvents(target)).flatMap((event) =>
+      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+    );
+    expect(local).toHaveLength(1);
+    if (interrupted || yielded) {
+      expect(local[0]).toMatchObject({
+        content: [{ type: "text", text: "Checking now\nChecking inputs\nDone" }],
+      });
+      expect(local[0]).not.toHaveProperty("__openclaw.externalId");
+      return;
+    }
     expect(local[0]).toMatchObject({
-      content: [{ type: "text", text: "Checking now\nChecking inputs\nDone" }],
-    });
-    expect(local[0]).not.toHaveProperty("__openclaw.externalId");
-    return;
-  }
-  expect(local[0]).toMatchObject({
-    content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
-    __openclaw: {
-      importedFrom: "claude-cli",
-      cliSessionId: "native-session",
-      externalId: "final-uuid",
-    },
-  });
-  const index = new MemoryCliSessionHistoryIndex();
-  index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
-  const startedAt = Date.now() - 10_000;
-  for (const [offset, uuid, text] of [
-    [0, "progress-uuid", "Checking now"],
-    [1, "second-progress-uuid", "Checking inputs"],
-    [2, "final-uuid", "Done"],
-  ] as const) {
-    index.appendImported({
-      role: "assistant",
-      content: [{ type: "text", text }],
-      timestamp: startedAt + offset * 1000,
+      content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
       __openclaw: {
         importedFrom: "claude-cli",
         cliSessionId: "native-session",
-        externalId: uuid,
+        externalId: "final-uuid",
       },
     });
-  }
-  index.finish();
-  expect(index.count).toBe(3);
-  expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
-  index.close();
-});
+    const index = new MemoryCliSessionHistoryIndex();
+    index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
+    const startedAt = Date.now() - 10_000;
+    for (const [offset, uuid, text] of [
+      [0, "progress-uuid", "Checking now"],
+      [1, "second-progress-uuid", "Checking inputs"],
+      [2, "final-uuid", "Done"],
+    ] as const) {
+      index.appendImported({
+        role: "assistant",
+        content: [{ type: "text", text }],
+        timestamp: startedAt + offset * 1000,
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId: uuid,
+        },
+      });
+    }
+    index.finish();
+    expect(index.count).toBe(3);
+    expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
+    index.close();
+  },
+);

@@ -80,19 +80,26 @@ describe("Claude CLI Stop hook outcomes", () => {
     parser.finish();
     expect(completed).toEqual(["Ready now."]);
     expect(
-      [...replies.values()].map(({ externalId, heldAnswer }) => [externalId, heldAnswer === true]),
+      [...replies.values()].map(({ externalId, commentary }) => [externalId, commentary === true]),
     ).toEqual([
-      ["first-note", false],
-      ["first-answer-start", true],
-      ["first-answer-end", true],
-      ["repeat-note", false],
-      ["repeat-answer-start", true],
-      ["repeat-answer-end", true],
+      ["first-note", true],
+      ["first-answer-start", false],
+      ["first-answer-end", false],
+      ["repeat-note", true],
+      ["repeat-answer-start", false],
+      ["repeat-answer-end", false],
     ]);
     for (const text of ["Different answer.", "Checking."]) {
       parser.push(
         joinJsonlFrames(
-          ...message("progress", "Checking.", "tool_use"),
+          claudeStreamEvent({ type: "message_start", message: { id: "progress" } }),
+          ...textBlock("progress", "Checking.", "progress-row", 0),
+          claudeBlockStart(
+            { type: "tool_use", id: `progress-${text}`, name: "Read", input: {} },
+            1,
+          ),
+          claudeBlockStop(1),
+          ...end("tool_use"),
           claudeStreamEvent({ type: "message_start", message: { id: "missing-snapshot" } }),
           claudeTextDelta(text),
           ...end("end_turn"),
@@ -100,7 +107,7 @@ describe("Claude CLI Stop hook outcomes", () => {
           "",
         ),
       );
-      expect(replies.get("progress-row")).not.toHaveProperty("heldAnswer");
+      expect(replies.get("progress-row")).toMatchObject({ commentary: true });
     }
   });
 

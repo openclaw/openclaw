@@ -261,7 +261,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
-  heldAnswer?: true;
+  commentary?: boolean;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   /** The switch view this run's reseed was served; the final reply records it. */
@@ -323,7 +323,7 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
-              heldAnswer: reply.heldAnswer,
+              commentary: reply.commentary,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -355,10 +355,7 @@ export async function persistCliAssistantTranscript(params: {
         : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
-  const commentary =
-    !usageOnly &&
-    (narration || (params.interim && !params.heldAnswer)) &&
-    params.stopReason === "stop";
+  const commentary = !usageOnly && (narration || params.commentary) && params.stopReason === "stop";
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };

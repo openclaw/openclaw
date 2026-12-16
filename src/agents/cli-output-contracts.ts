@@ -30,7 +30,7 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
-  heldAnswer?: true;
+  commentary?: boolean;
   line?: number;
   sourceText?: string;
   messageId?: string;

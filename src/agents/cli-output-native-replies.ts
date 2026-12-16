@@ -43,8 +43,19 @@ export function createClaudeNativeReplies(
         replies.clear();
       }
     },
+    markCommentary(exceptExternalId?: string) {
+      for (const candidate of replies.values()) {
+        if (candidate.reply.externalId !== exceptExternalId && !candidate.reply.commentary) {
+          candidate.reply = { ...candidate.reply, commentary: true };
+          callbacks.onNativeReply?.(candidate.reply);
+        }
+      }
+    },
     acceptHeldAnswer(text: string) {
       const candidates = [...replies.values()];
+      if (!candidates.some(({ reply }) => reply.commentary)) {
+        return;
+      }
       const acceptedText = candidates.reduce(
         (current, { sourceText }) =>
           sourceText.startsWith(current) ? sourceText : current + sourceText,
@@ -56,8 +67,11 @@ export function createClaudeNativeReplies(
       ) {
         return;
       }
-      for (const { reply } of candidates) {
-        callbacks.onNativeReply?.({ ...reply, heldAnswer: true });
+      for (const candidate of candidates) {
+        if (candidate.reply.commentary) {
+          candidate.reply = { ...candidate.reply, commentary: false };
+          callbacks.onNativeReply?.(candidate.reply);
+        }
       }
     },
     flushCommentary(visibleLength: number) {

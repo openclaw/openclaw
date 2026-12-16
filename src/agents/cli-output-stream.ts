@@ -624,6 +624,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         const atToolBoundary =
           claudeStreamJson &&
           (!assistant || claudeSnapshotEndsAtTool(assistant.content, tool.toolCallId));
+        if (claudeStreamJson) {
+          nativeReplies.markCommentary(atToolBoundary ? undefined : nativeId);
+        }
         if (atToolBoundary) {
           const offset = Math.max(coveredThrough, currentMessageStart);
           if (trackMissingText && offset < assistantText.length) {
