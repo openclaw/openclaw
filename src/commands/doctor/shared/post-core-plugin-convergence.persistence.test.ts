@@ -441,7 +441,8 @@ it.for([
       await seedInstalledPluginIndex(
         {
           broken: { ...records.broken, version: "1.0.0" },
-          current: records.current,
+          // Same artifact with an older install timestamp is not an update.
+          current: { ...records.current, installedAt: "2026-01-01T00:00:00.000Z" },
           renamed: { ...records.renamed, version: "1.0.0" },
           updated: { ...records.updated, version: "1.0.0" },
         },

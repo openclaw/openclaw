@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { readConfigFileSnapshotForWrite } from "../../../config/config.js";
 import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
@@ -18,6 +17,7 @@ import {
 import { copyPluginInstallTransactionRequest } from "../../../plugins/install-transaction.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../../plugins/installed-plugin-index-records.js";
 import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/installed-plugin-npm-roots.js";
+import { artifactKey } from "../../../plugins/installs.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
 import {
@@ -225,7 +225,9 @@ async function runPostCorePluginConvergenceWithLease(
   );
   let config = recovered.config;
   const updatedPluginIds = recordsBeforeRepair
-    ? Object.keys(records).filter((id) => !isDeepStrictEqual(records[id], recordsBeforeRepair[id]))
+    ? Object.keys(records).filter(
+        (id) => artifactKey(records[id]) !== artifactKey(recordsBeforeRepair[id]),
+      )
     : [];
   if (updatedPluginIds.length > 0) {
     try {
