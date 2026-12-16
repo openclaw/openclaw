@@ -54,7 +54,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
   const reply = msg.reply_to_message;
   const replyCreated = reply?.forum_topic_created;
-  const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
+  const historicalImplicit = replyCreated?.is_name_implicit === true;
   const current = replyCreated
     ? await getTopicMetadata(chatId, threadId, scope, params.observedBy)
     : undefined;

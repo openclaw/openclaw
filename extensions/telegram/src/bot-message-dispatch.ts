@@ -37,7 +37,7 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
-import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
+import { getTelegramTextParts, resolveTelegramReplyId, TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
   buildTelegramNativeQuoteCandidate,
@@ -315,7 +315,7 @@ export const dispatchTelegramMessage = async (
     },
   };
 
-  let shouldLabelDmTopic = false;
+  let shouldLabelTopic = false;
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
   let turnDispatched: boolean | undefined;
@@ -323,8 +323,18 @@ export const dispatchTelegramMessage = async (
     !dispatchContext.isGroup &&
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
+  const labelConfig = isDmTopic
+    ? resolveAutoTopicLabelConfig(dispatchContext.groupConfig?.autoTopicLabel, telegramCfg.autoTopicLabel)
+    : dispatchContext.isGroup &&
+        dispatchContext.threadSpec.scope === "forum" &&
+        dispatchContext.threadSpec.id != null &&
+        dispatchContext.threadSpec.id !== TELEGRAM_GENERAL_TOPIC_ID &&
+        dispatchContext.topicNameSource === "automatic" &&
+        telegramCfg.actions?.editForumTopic !== false
+      ? resolveAutoTopicLabelConfig(dispatchContext.groupConfig?.autoTopicLabel, false)
+      : null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
-  if (isDmTopic) {
+  if (labelConfig && !isRoomEvent && !dispatchContext.ctxPayload.CommandSource) {
     try {
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
@@ -332,11 +342,11 @@ export const dispatchTelegramMessage = async (
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
-          direct: true,
+          direct: isDmTopic,
         });
-        topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
+        topicNameBeforeLabel = (isDmTopic ? dispatchContext.ctxPayload.ThreadLabel : dispatchContext.ctxPayload.TopicName) ?? entry?.topicName;
         const intent = dispatchContext.topicNameSource;
-        shouldLabelDmTopic =
+        shouldLabelTopic =
           !entry?.label?.trim() &&
           intent !== "explicit" &&
           (intent === "automatic" ||
@@ -506,8 +516,9 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  const scheduleDmTopicLabel = () => {
-    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
+  const scheduleTopicLabel = () => {
+    const topicThreadId = dispatchContext.threadSpec.id;
+    if (!labelConfig || !shouldLabelTopic || topicThreadId == null) {
       return;
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
@@ -516,21 +527,14 @@ export const dispatchTelegramMessage = async (
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
     );
-    const autoTopicConfig = resolveAutoTopicLabelConfig(
-      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
-        ? dispatchContext.groupConfig.autoTopicLabel
-        : undefined,
-      telegramCfg.autoTopicLabel,
-    );
-    if (!autoTopicConfig || !userMessage.trim()) {
+    if (!userMessage.trim()) {
       return;
     }
-    const topicThreadId = dispatchContext.threadSpec.id!;
     void runInDetachedAsyncContext(async () => {
       try {
         const label = await generateTopicLabel({
           userMessage,
-          prompt: autoTopicConfig.prompt,
+          prompt: labelConfig.prompt,
           maxLength: 128,
           cfg,
           agentId: dispatchContext.route.agentId,
@@ -547,7 +551,7 @@ export const dispatchTelegramMessage = async (
           topicNameScope,
         );
         if (
-          observed?.implicitName === false ||
+          (isDmTopic ? observed?.implicitName === false : observed?.implicitName !== true) ||
           (observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
@@ -565,11 +569,13 @@ export const dispatchTelegramMessage = async (
           topicThreadId,
           { name: label },
           topicNameScope,
+          "edit",
+          dispatchContext.accountId,
         );
         await context.turn.recordInboundSession({
           storePath: context.turn.storePath,
           sessionKey: dispatchContext.ctxPayload.SessionKey,
-          ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
+          ctx: { ...dispatchContext.ctxPayload, ...(isDmTopic ? { ThreadLabel: label } : { TopicName: label }) },
           createIfMissing: false,
           onRecordError: context.turn.record.onRecordError,
         });
@@ -579,7 +585,7 @@ export const dispatchTelegramMessage = async (
       }
     });
   };
-  scheduleDmTopicLabel();
+  scheduleTopicLabel();
   if (statusReactionController) {
     finalizeStatusInBackground(
       turn.agentRunFailed ||

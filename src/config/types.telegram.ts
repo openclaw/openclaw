@@ -102,6 +102,7 @@ export type TelegramTopicConfig = Omit<CommonChannelGroupConfig, "tools" | "tool
 
 export type TelegramGroupConfig = Omit<TelegramTopicConfig, "agentId"> &
   Pick<CommonChannelGroupConfig, "tools" | "toolsBySender"> & {
+    autoTopicLabel?: AutoTopicLabelConfig;
     topics?: Record<string, TelegramTopicConfig>;
   };
 

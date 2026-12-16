@@ -97,7 +97,20 @@ const TelegramTopicSchema = z
   })
   .strict();
 
+const AutoTopicLabelSchema = z
+  .union([
+    z.boolean(),
+    z
+      .object({
+        enabled: z.boolean().optional(),
+        prompt: z.string().optional(),
+      })
+      .strict(),
+  ])
+  .optional();
+
 const TelegramGroupSchema = buildGroupEntrySchema({
+  autoTopicLabel: AutoTopicLabelSchema,
   requireMentionInBotThreads: z.boolean().optional(),
   ingest: z.boolean().optional(),
   disableAudioPreflight: z.boolean().optional(),
@@ -111,18 +124,6 @@ type OptionalTelegramGroupsSchema = z.ZodOptional<
 >;
 const TelegramGroupsSchema: OptionalTelegramGroupsSchema = z
   .record(z.string(), TelegramGroupSchema.optional())
-  .optional();
-
-const AutoTopicLabelSchema = z
-  .union([
-    z.boolean(),
-    z
-      .object({
-        enabled: z.boolean().optional(),
-        prompt: z.string().optional(),
-      })
-      .strict(),
-  ])
   .optional();
 
 const TelegramDirectSchema = z

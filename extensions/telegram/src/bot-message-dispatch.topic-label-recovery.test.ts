@@ -19,6 +19,7 @@ import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicMetadata,
   resolveTelegramDirectTopicNameCacheScope,
+  resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -33,6 +34,59 @@ const replyWith = (text: string) =>
     await dispatcherOptions.deliver({ text }, { kind: "final" });
     return { queuedFinal: true };
   });
+
+describeTelegramDispatch("Forum topic labels", () => {
+  afterEach(() => vi.restoreAllMocks());
+  it.each([
+    { intent: "automatic", configured: true, implicit: true, id: 12, enabled: true, expected: true },
+    { intent: "renamed during generation", configured: true, implicit: true, id: 12, enabled: true, expected: false },
+    { intent: "service event", configured: true, implicit: true, id: 12, enabled: true, expected: false },
+    { intent: "inherited DM default", configured: undefined, implicit: true, id: 12, enabled: true, expected: false },
+    { intent: "manual", configured: true, implicit: false, id: 12, enabled: true, expected: false },
+    { intent: "unknown", configured: true, implicit: undefined, id: 12, enabled: true, expected: false },
+    { intent: "General", configured: true, implicit: true, id: 1, enabled: true, expected: false },
+    { intent: "disabled edits", configured: true, implicit: true, id: 12, enabled: false, expected: false },
+  ])("honors $intent naming on the first message", async ({ intent, configured, implicit, id, enabled, expected }) => {
+    replyWith("Done");
+    const chatId = -10042;
+    const scope = resolveTelegramTopicNameCacheScope({ cfg: {}, accountId: "default", direct: false });
+    const title = "Existing";
+    await updateTopicMetadata(chatId, id, { name: title, implicitName: implicit }, scope);
+    const renamed = intent === "renamed during generation";
+    generateTopicLabel.mockImplementation(async () => {
+      if (renamed) {
+        await updateTopicMetadata(chatId, id, { name: "Human title" }, scope);
+      }
+      return "Review";
+    });
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const context = createContext({
+      isGroup: true, chatId, topicNameSource: implicit == null ? undefined : implicit ? "automatic" : "explicit",
+      groupConfig: { autoTopicLabel: configured },
+      threadSpec: { id, scope: "forum" },
+      resolvedThreadId: id, replyThreadId: id,
+      ctxPayload: {
+        ...(intent === "service event" ? { InboundEventKind: "room_event" as const } : {}),
+        SessionKey: `agent:default:telegram:group:${chatId}:topic:${id}`,
+        ChatType: "group", TopicName: title, RawBody: "Review the build",
+      },
+    });
+    const turn = new AsyncWorkScope();
+    await turn.track(() => dispatchWithContext({ context, bot, streamMode: "off", telegramCfg: { autoTopicLabel: true, actions: { editForumTopic: enabled } } }));
+    await turn.drain();
+    if (!expected) {
+      expect(generateTopicLabel).toHaveBeenCalledTimes(renamed ? 1 : 0);
+      expect(edit).not.toHaveBeenCalled();
+      if (renamed) {
+        expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
+      }
+      return;
+    }
+    expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Review");
+    expect(edit).toHaveBeenCalledWith(chatId, id, { name: "Review" });
+  });
+});
 
 describeTelegramDispatch("DM topic label recovery", () => {
   afterEach(() => vi.restoreAllMocks());

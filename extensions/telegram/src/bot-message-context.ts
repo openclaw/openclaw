@@ -311,6 +311,7 @@ export const buildTelegramMessageContext = async ({
   if (isForum && threadSpec.scope === "forum" && resolvedThreadId != null) {
     const topic = await resolveTopicMetadata(resolvedThreadId);
     topicName = topic.topicName;
+    topicNameSource = topic.nameSource;
     isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
   }
   if (!isGroup && isDmTopic && dmThreadId != null) {
