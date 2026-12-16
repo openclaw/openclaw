@@ -10,6 +10,7 @@ import {
   DEMO_PLUGIN_ARCHIVE_ENTRIES,
 } from "./clawhub.test-support.js";
 import * as installer from "./install.js";
+import { artifactKey } from "./installs.js";
 import {
   acceptCapabilities,
   singleInstallConfig,
@@ -63,6 +64,10 @@ async function mockRelease(
       ...(options.incompatible ? { compatibility: { pluginApiRange: ">=2099.1.1" } } : {}),
     }),
   );
+  vi.spyOn(packages, "fetchClawHubPackageVersion").mockResolvedValue({
+    package: { name: "demo", displayName: "Demo", family },
+    version: { version, createdAt: 0, changelog: "" },
+  });
   const trust = clawHubSecurityResponse("demo", version, {
     blockedFromDownload: options.blocked ?? false,
   });
@@ -139,6 +144,32 @@ it("retains a verified bundle without a package.json on repeated updates", async
       }
       config = result.config;
     }
+  });
+});
+
+it("populates a retained bundle receipt once without treating presentation as a new artifact", async () => {
+  await withPluginState("clawhub-retain-display", async (state) => {
+    const { config } = await prepareBundle(state);
+    const old = config.plugins?.installs?.demo;
+    vi.mocked(packages.fetchClawHubPackageVersion).mockResolvedValue({
+      package: { name: "demo", displayName: "Latest", family: "bundle-plugin" },
+      version: {
+        version: "1.2.4",
+        createdAt: 0,
+        changelog: "",
+        pluginManifestSummary: { presentation: { displayName: "Release name" } },
+      },
+    });
+    const updated = await updateNpmInstalledPlugins({ config });
+    const saved = updated.config.plugins?.installs?.demo;
+    expect(updated.changed).toBe(true);
+    expect(saved?.clawhubReleasePresentation?.displayName).toBe("Release name");
+    expect(artifactKey(saved)).toEqual(artifactKey(old));
+    expect((await updateNpmInstalledPlugins({ config: updated.config })).changed).toBe(false);
+    vi.mocked(packages.fetchClawHubPackageVersion).mockRejectedValue(new Error("offline"));
+    const offline = await updateNpmInstalledPlugins({ config: updated.config });
+    expect(offline.changed).toBe(false);
+    expect(offline.config.plugins?.installs?.demo).toEqual(saved);
   });
 });
 

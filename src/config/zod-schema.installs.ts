@@ -1,4 +1,19 @@
 import { z } from "zod";
+import { normalizeCatalogIconUrl } from "../shared/catalog-icon-url.js";
+import { RecommendedPromptsSchema } from "./zod-schema.recommended-prompts.js";
+
+const presentationText = (max: number) =>
+  z.string().trim().min(1).max(max).optional().catch(undefined);
+
+export const ClawHubReleasePresentationSchema = z.object({
+  packageName: z.string().min(1),
+  version: z.string().min(1),
+  displayName: presentationText(256),
+  shortDescription: presentationText(2_048),
+  longDescription: presentationText(16_384),
+  iconUrl: z.string().transform(normalizeCatalogIconUrl).optional().catch(undefined),
+  recommendedPrompts: RecommendedPromptsSchema.optional().catch(undefined),
+});
 
 const InstallSourceSchema = z.union([
   z.literal("npm"),
@@ -74,6 +89,7 @@ const SourceSnapshotDigestsSchema = z
 
 export const StrictPluginInstallRecordSchema = z.object({
   ...InstallRecordShape,
+  clawhubReleasePresentation: ClawHubReleasePresentationSchema.optional().catch(undefined),
   source: z.union([InstallSourceSchema, z.literal("marketplace")]),
   contextEngineIdsByPlugin: z.record(z.string().min(1), z.array(z.string().min(1))).optional(),
   marketplaceName: z.string().optional(),

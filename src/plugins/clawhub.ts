@@ -34,6 +34,7 @@ import {
   type ClawHubPackageArtifactResolverResponse,
   type ClawHubPackageCompatibility,
   type ClawHubPackageDetail,
+  type ClawHubPackageVersion,
   type ClawHubPackageClawPackSummary,
   type ClawHubResolvedArtifact,
 } from "../infra/clawhub-packages.js";
@@ -66,6 +67,10 @@ import {
   logClawHubPackageSummary,
   type PluginInstallLogger,
 } from "./clawhub-presentation.js";
+import {
+  parseClawHubReleasePresentation,
+  type ClawHubReleasePresentation,
+} from "./clawhub-release-presentation.js";
 import { prepareClawHubInstalledRetention } from "./clawhub-retained-install.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
@@ -108,6 +113,7 @@ type ClawHubArtifactResolverVersion = NonNullable<
 
 type ClawHubInstallArtifactDecision = {
   version: string;
+  presentation?: ClawHubReleasePresentation;
   compatibility?: ClawHubPackageCompatibility | null;
   verification: ClawHubArchiveVerification | null;
   clawpack?: ClawHubPackageArtifactSummary | ClawHubPackageClawPackSummary | null;
@@ -355,6 +361,7 @@ async function resolveCompatiblePackageVersion(params: {
     );
   }
   let artifactResponse: ClawHubPackageArtifactResolverResponse;
+  let versionDetail: ClawHubPackageVersion | undefined;
   try {
     artifactResponse = await fetchClawHubPackageArtifact({
       name: params.detail.package?.name ?? "",
@@ -370,7 +377,7 @@ async function resolveCompatiblePackageVersion(params: {
       error.requestPath.endsWith("/artifact")
     ) {
       try {
-        const versionDetail = await fetchClawHubPackageVersion({
+        versionDetail = await fetchClawHubPackageVersion({
           name: params.detail.package?.name ?? "",
           version: requestedVersion,
           baseUrl: params.baseUrl,
@@ -415,14 +422,14 @@ async function resolveCompatiblePackageVersion(params: {
   let versionEndpointCompatibility: ClawHubPackageCompatibility | null = null;
   if (!artifactVersion.compatibility && resolvedVersion !== latestVersion) {
     try {
-      const selectedVersion = await fetchClawHubPackageVersion({
+      versionDetail ??= await fetchClawHubPackageVersion({
         name: params.detail.package?.name ?? "",
         version: resolvedVersion,
         baseUrl: params.baseUrl,
         token: params.token,
         timeoutMs: params.timeoutMs,
       });
-      versionEndpointCompatibility = selectedVersion.version?.compatibility ?? null;
+      versionEndpointCompatibility = versionDetail.version?.compatibility ?? null;
     } catch (error) {
       return mapClawHubRequestError(error, {
         stage: "version",
@@ -430,6 +437,23 @@ async function resolveCompatiblePackageVersion(params: {
         version: resolvedVersion,
       });
     }
+  }
+  const pkg = params.detail.package;
+  let presentation: ClawHubReleasePresentation | undefined;
+  if (pkg?.family === "bundle-plugin") {
+    versionDetail ??= await fetchClawHubPackageVersion({
+      name: pkg.name,
+      version: resolvedVersion,
+      baseUrl: params.baseUrl,
+      token: params.token,
+      timeoutMs: Math.min(params.timeoutMs ?? 5_000, 5_000),
+    }).catch(() => undefined);
+    presentation = parseClawHubReleasePresentation({
+      response: versionDetail,
+      packageName: pkg.name,
+      version: resolvedVersion,
+      baseUrl: params.baseUrl,
+    });
   }
   const compatibility =
     artifactVersion.compatibility ?? versionEndpointCompatibility ?? packageCompatibilityFallback;
@@ -458,6 +482,7 @@ async function resolveCompatiblePackageVersion(params: {
     ok: true,
     version: resolvedVersion,
     compatibility,
+    presentation,
     verification: verificationState.ok
       ? (verificationState.verification ??
         resolveTopLevelLegacyArchiveVerification(artifactResponse.artifact))
@@ -884,6 +909,10 @@ export async function installPluginFromClawHub(
         clawhubPackage: canonicalPackageName,
         clawhubFamily,
         clawhubChannel: pkg.channel,
+        ...(versionState.presentation &&
+        (!installResult.version || installResult.version === versionState.version)
+          ? { clawhubReleasePresentation: versionState.presentation }
+          : {}),
         version: installResult.version ?? versionState.version,
         integrity: archive.integrity,
         resolvedAt: new Date().toISOString(),

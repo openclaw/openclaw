@@ -245,6 +245,11 @@ export type ClawHubPackageVersion = {
     createdAt: number;
     changelog: string;
     icon?: string | null;
+    pluginManifestSummary?: {
+      presentation?: { displayName?: string; shortDescription?: string; longDescription?: string };
+      recommendedPrompts?: string[];
+      icon?: string | null;
+    } | null;
     distTags?: string[];
     files?: Array<{
       path: string;

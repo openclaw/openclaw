@@ -1,18 +1,11 @@
 import { LruCache } from "../infra/lru-cache.js";
+import { normalizeCatalogIconUrl } from "../shared/catalog-icon-url.js";
+
+export { normalizeCatalogIconUrl };
 
 const MAX_CATALOG_ICON_URLS = 1_024;
 
 const catalogIconUrls = new LruCache<string>(MAX_CATALOG_ICON_URLS);
-
-export function normalizeCatalogIconUrl(value: string): string | undefined {
-  if (!value || value.length > 2_048) {
-    return undefined;
-  }
-  const url = URL.parse(value);
-  return url?.protocol === "https:" && url.hostname && !url.username && !url.password && !url.hash
-    ? url.href
-    : undefined;
-}
 
 export function registerClawHubCatalogIconUrls(values: Iterable<string | undefined>): void {
   for (const value of values) {

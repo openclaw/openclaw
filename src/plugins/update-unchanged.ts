@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -81,20 +82,32 @@ export async function reconcileUnchangedUpdate(params: {
   };
 }
 
-export function reconcileRetainedSpec(
+export function reconcileRetainedClawHubRecord(
   config: OpenClawConfig,
   pluginId: string,
   record: UpdatablePluginInstallRecord,
   recordSpec: string | undefined,
+  presentation: UpdatablePluginInstallRecord["clawhubReleasePresentation"],
 ): OpenClawConfig {
-  if (recordSpec === undefined || recordSpec === record.spec) {
+  const spec = recordSpec ?? record.spec;
+  if (
+    spec === record.spec &&
+    (!presentation || isDeepStrictEqual(record.clawhubReleasePresentation, presentation))
+  ) {
     return config;
   }
   return {
     ...config,
     plugins: {
       ...config.plugins,
-      installs: { ...config.plugins?.installs, [pluginId]: { ...record, spec: recordSpec } },
+      installs: {
+        ...config.plugins?.installs,
+        [pluginId]: {
+          ...record,
+          spec,
+          ...(presentation ? { clawhubReleasePresentation: presentation } : {}),
+        },
+      },
     },
   };
 }

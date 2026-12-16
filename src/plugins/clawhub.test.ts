@@ -217,6 +217,49 @@ beforeEach(() => {
   );
 });
 
+it.each(["available", "offline", "wrong-version", "wrong-package"])(
+  "installs a pinned bundle independently of presentation availability: %s",
+  async (scenario) => {
+    const version = "2026.3.22";
+    mocks.parseSpec.mockReturnValue({ name: "demo", version });
+    mocks.latestVersion.mockReturnValue("2026.4.1");
+    mockPackage({ family: "bundle-plugin", displayName: "Latest release name" });
+    mocks.fetchArtifact.mockResolvedValue({
+      version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+    });
+    if (scenario === "offline") {
+      mocks.fetchVersion.mockRejectedValue(new Error("version metadata unavailable"));
+    } else {
+      mocks.fetchVersion.mockResolvedValue({
+        package: { family: "bundle-plugin", name: scenario === "wrong-package" ? "other" : "demo" },
+        version: {
+          version: scenario === "wrong-version" ? "2026.4.1" : version,
+          pluginManifestSummary: { presentation: { displayName: "Pinned name" } },
+        },
+      });
+    }
+    mocks.installArchive.mockResolvedValue({
+      ok: true,
+      pluginId: "demo",
+      targetDir: "/tmp/demo",
+      version,
+    });
+    const result = await installDemo();
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    expect(mocks.fetchVersion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "demo", version }),
+    );
+    expect(result.clawhub.clawhubReleasePresentation).toEqual(
+      scenario === "available"
+        ? { packageName: "demo", version, displayName: "Pinned name" }
+        : undefined,
+    );
+  },
+);
+
 it("restores missing dependencies without replacing the retained ClawHub plugin", async () => {
   const entries = {
     ...DEMO_PLUGIN_ARCHIVE_ENTRIES,

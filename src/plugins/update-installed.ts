@@ -87,7 +87,7 @@ import {
   resolveRecordedClawHubPackage,
   runPluginUpdateWithClawHubLease,
 } from "./update-template-lifecycle.js";
-import { reconcileRetainedSpec, reconcileUnchangedUpdate } from "./update-unchanged.js";
+import { reconcileRetainedClawHubRecord, reconcileUnchangedUpdate } from "./update-unchanged.js";
 
 export async function updateNpmInstalledPlugins(
   params: UpdateInstalledPluginsParams,
@@ -647,7 +647,13 @@ async function runInstalledPluginUpdate(
 
     const nextVersion = result.version ?? (await readInstalledPackageVersion(result.targetDir));
     if (record.source === "clawhub" && "unchanged" in result && result.unchanged) {
-      const retainedConfig = reconcileRetainedSpec(next, pluginId, record, recordSpec);
+      const retainedConfig = reconcileRetainedClawHubRecord(
+        next,
+        pluginId,
+        record,
+        recordSpec,
+        result.clawhub.clawhubReleasePresentation,
+      );
       changed ||= retainedConfig !== next;
       next = retainedConfig;
     } else {

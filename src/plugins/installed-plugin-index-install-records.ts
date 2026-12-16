@@ -42,6 +42,9 @@ export function extractPluginInstallRecordsFromInstalledPluginIndex(
   for (const [pluginId, record] of Object.entries(parsed)) {
     setPluginInstallRecordMapEntry(records, pluginId, {
       ...record,
+      ...(record.clawhubReleasePresentation
+        ? { clawhubReleasePresentation: structuredClone(record.clawhubReleasePresentation) }
+        : {}),
       ...(record.clawhubTrustReasons
         ? { clawhubTrustReasons: [...record.clawhubTrustReasons] }
         : {}),
