@@ -667,8 +667,8 @@ Files search is case-insensitive, including the Greek sigma forms `Σ`, `σ`, an
 `ς`. Search comparison leaves saved filenames and file contents unchanged;
 punctuation and spaces inside the query still match literally.
 
-When a reply file in the current session is too large to attach, its card offers **Find in Files**.
-This searches the current session's Files using the filename as a hint. Choose
+When a reply file is too large to attach, its card offers **Find in Files** if it has a filename
+and you can search the current session’s Files. This uses the filename as a search hint. Choose
 the intended file by its folder, then use **Download file**. The search does not
 select a same-named file automatically or grant access to a moved, deleted, or
 restricted file. Existing attachment limits stay in effect.

@@ -33,7 +33,7 @@ it.each(["port", "orphan-window repair"])(
       Promise.resolve().then(async () =>
         operation === "port"
           ? descriptor.inspectSqliteSource!(db)
-          : repairDoctorSessionWindowOrphans(db, "retained.sqlite", () => {}),
+          : repairDoctorSessionWindowOrphans(db, "retained.sqlite", () => {}, true),
       ),
     ).rejects.toThrow(
       /Agent schema markers disagree.*stop the Gateway.*preserve the state directory.*openclaw backup restore <archive\.tar\.gz> --target <fresh-directory>.*repair-and-recovery#agent-schema-markers-disagree/,

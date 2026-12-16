@@ -48,6 +48,9 @@ const BUNDLED_SDK_EXPORTS: Record<string, Record<string, string[]>> = {
       "isProtectedPluginRoutePathFromContext",
     ],
   },
+  "openclaw/plugin-sdk/provider-http": {
+    "packages/ai/src/providers/google-vertex-endpoint.ts": ["resolveGoogleVertexOrigin"],
+  },
   "openclaw/plugin-sdk/channel-mention-gating": {
     "src/channels/mention-gating.ts": ["resolveBotThreadMentionPolicy"],
   },
