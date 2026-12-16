@@ -292,9 +292,8 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
       }
       const filename = path.join(dist, entry.name);
       const source = await fs.readFile(filename, "utf8");
-      const present = Array.from(bundledModuleRegions(source), (match) => match[1]).filter(
-        (owner) => owners.includes(owner),
-      );
+      const regions = new Set(Array.from(bundledModuleRegions(source), ([, owner]) => owner));
+      const present = owners.filter((owner) => regions.has(owner));
       if (present.length) {
         chunks[pathToFileURL(filename).href] = present;
       }
