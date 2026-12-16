@@ -541,9 +541,15 @@ directory. Directories are removed only when empty.
 
 Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
 directly and cannot use LFS pointers. Creation stops before replacing files
-if an LFS rule matches an artifact being written. Remove the matching rule or
-use a separate repository, then create and verify a new backup. LFS rules for
-unrelated files can stay in place.
+when a matching `filter=lfs` rule and a configured `filter.lfs.process` or
+`filter.lfs.clean` command apply. A rule alone or a rule for unrelated files
+does not block creation.
+
+Edit or override the matching rule in the working tree, or use a separate
+backup repository. If you delete a committed `.gitattributes` file, commit its
+deletion before retrying. Staging the deletion alone leaves the rule visible
+in the private index OpenClaw builds from `HEAD`. Create and verify a new backup
+after changing the rule.
 
 OpenClaw checks all selected scopes before refreshing or pruning. An existing
 file that would collide with a new backup artifact without belonging to the

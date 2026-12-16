@@ -231,11 +231,14 @@ async function prepareGitBackupPaths(
     input: files.join("\0") + "\0",
   });
   const fields = attributes.split("\0");
-  for (let index = 0; index < fields.length; index += 3) {
-    if (fields[index + 2] === "lfs") {
-      throw new Error(
-        `Git LFS tracks ${fields[index]}. OpenClaw cannot restore backups from LFS pointers. Remove the matching LFS rule or use a separate backup repository.`,
-      );
+  const lfsPath = fields.find((_, index) => index % 3 === 0 && fields[index + 2] === "lfs");
+  if (lfsPath) {
+    for (const key of ["filter.lfs.process", "filter.lfs.clean"]) {
+      if (await requireGit(repositoryPath, ["config", "--default=", "--get", key], { env })) {
+        throw new Error(
+          `Git LFS tracks ${lfsPath}. OpenClaw cannot restore backups from LFS pointers. Edit or override the rule in the working tree, commit the deletion of the attributes file, or use a separate backup repository.`,
+        );
+      }
     }
   }
   return [...new Set([...files, ...paths("previousFiles")])];
@@ -291,7 +294,6 @@ async function commitGitBackup(params: {
         timeoutMs: gitBackupContentTimeout(bytes),
       },
     );
-    // The private index still describes the original HEAD after copying and staging large tables.
     await assertHeadUnchanged();
     const changed = await runGit(params.repositoryPath, ["diff", "--cached", "--quiet"], { env });
     if (changed.code === 0) {

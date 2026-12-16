@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -16,6 +17,7 @@ import { createGitBackup, restoreGitBackupRef, verifyGitBackupRef } from "./git-
 import {
   expectDatabaseRows,
   gitBackupRepository,
+  withBackupStateEnv,
   writeBackupManifest,
 } from "./git-backup.test-support.js";
 import {
@@ -76,23 +78,40 @@ async function fixture(all = true) {
   return { ...repository, global, agent, repoFile, backup, updateAgent, restore };
 }
 
-it("refuses Git LFS on a backup table before replacing the previous snapshot", async () => {
-  const { backup, commit, git, repoFile, updateAgent, write } = await fixture(false);
-  await write(".gitattributes", "*.mp4 filter=lfs\n");
-  await backup();
-  const table = "agents/main/tables/payload.jsonl";
-  const previous = await fs.readFile(repoFile(table), "utf8");
-  updateAgent();
-  const rules = "agents/main/.gitattributes";
-  await write(rules, "tables/*.jsonl filter=lfs\n");
-  await commit("Track agent tables", rules);
-  await git("rm", rules);
-  const head = await git("rev-parse", "HEAD");
+it("only refuses matching LFS rules when a check-in driver is configured", async () => {
+  await withBackupStateEnv(
+    { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
+    async () => {
+      const { backup, commit, git, repoFile, updateAgent, write } = await fixture(false);
+      await write(".gitattributes", "*.mp4 filter=lfs\n");
+      await git("config", "filter.lfs.clean", "git-lfs clean -- %f");
+      await backup();
+      await git("config", "--unset", "filter.lfs.clean");
 
-  await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
-  expect(await git("rev-parse", "HEAD")).toBe(head);
-  expect(await git("diff", "--cached", "--name-only")).toBe(rules);
-  await expectContents(repoFile(table), previous);
+      const rules = "agents/main/.gitattributes";
+      await write(rules, "tables/*.jsonl filter=lfs\n");
+      await commit("Track agent tables", rules);
+      await git("rm", rules);
+      await expect(backup()).resolves.toMatchObject({ noChanges: true });
+      const table = "agents/main/tables/payload.jsonl";
+      const previous = await fs.readFile(repoFile(table), "utf8");
+      expect(await git("show", `HEAD:${table}`)).toBe(previous.trim());
+      const head = await git("rev-parse", "HEAD");
+      updateAgent();
+
+      for (const [key, command] of [
+        ["filter.lfs.process", "git-lfs filter-process"],
+        ["filter.lfs.clean", "git-lfs clean -- %f"],
+      ] as const) {
+        await git("config", key, command);
+        await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+        await git("config", "--unset", key);
+        expect(await git("rev-parse", "HEAD")).toBe(head);
+        expect(await git("diff", "--cached", "--name-only")).toBe(rules);
+        await expectContents(repoFile(table), previous);
+      }
+    },
+  );
 });
 
 it("refuses to commit over an operator change made while copying a table", async () => {
