@@ -54,6 +54,7 @@ type StopSample = {
   window?: { begin: number; end: number };
   postgres?: ReturnType<typeof diffPostgresWork>;
   host?: ReturnType<typeof selectStopHostWindow>;
+  cpuProfile?: Record<string, unknown>;
   before?: StopRow;
   final?: StopRow;
 };
@@ -63,6 +64,7 @@ export async function runGatewayStopBenchmark(
     entry: string;
     holdMs: number;
     warm: boolean;
+    profileOutput?: string;
     timeoutMs: number;
     connect(params: {
       port: number;
@@ -253,6 +255,7 @@ export async function runGatewayStopBenchmark(
       env: {
         OPENCLAW_BENCH_POSTGRES_CONNECTION: connection.href,
         OPENCLAW_BENCH_STOP_OBSERVATIONS: observationDirectory,
+        OPENCLAW_BENCH_STOP_CPU_PROFILE: options.profileOutput ? "1" : undefined,
         OPENCLAW_NO_RESPAWN: "1",
         OPENCLAW_SKIP_CRON: "1",
         OPENCLAW_SKIP_CHANNELS: "1",
@@ -331,6 +334,36 @@ export async function runGatewayStopBenchmark(
       cleanup.clientClosed = true;
     });
     phases.push("client-connected");
+    const controlProfile = async (action: "start" | "stop", sequence: number) => {
+      const request = path.join(observationDirectory, `${gatewayPid}.profile-request.json`);
+      await fs.writeFile(request + ".tmp", JSON.stringify({ action, sequence }), { mode: 0o600 });
+      await fs.rename(request + ".tmp", request);
+      const response = await poll(
+        async () => {
+          try {
+            const value: unknown = JSON.parse(
+              await fs.readFile(
+                path.join(observationDirectory, `${gatewayPid}.profile-reply.json`),
+                "utf8",
+              ),
+            );
+            assert(value && typeof value === "object", "Invalid profile response");
+            return value as Record<string, unknown>;
+          } catch (error) {
+            if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+              return undefined;
+            }
+            throw error;
+          }
+        },
+        (value) => value?.sequence === sequence,
+      );
+      assert(
+        response && response.pid === gatewayPid && response.ok === true,
+        `CPU profile failed: ${typeof response?.error === "string" ? response.error : "missing identity"}`,
+      );
+      return response;
+    };
     let schema: string | undefined;
     const rpc: GatewayRpc = (method, params, timeoutMs) => {
       if (active) {
@@ -400,6 +433,11 @@ export async function runGatewayStopBenchmark(
       sample.before = await row();
       assert.equal(sample.before.writer, sample.runId);
       assert.notEqual(sample.before.status, "killed");
+      let profiling = false;
+      if (options.profileOutput && phase === "sample") {
+        await controlProfile("start", 1);
+        profiling = true;
+      }
       const windowBegin = monotonicMicros();
       const beforeWork = await snapshot();
       const control = new Client({ connectionString: dsn, application_name: prefix + "-holder" });
@@ -524,6 +562,10 @@ export async function runGatewayStopBenchmark(
         sample.final = await row();
         sample.window = { begin: windowBegin, end: monotonicMicros() };
         sample.postgres = diffPostgresWork(beforeWork, await snapshot());
+        if (profiling) {
+          sample.cpuProfile = await controlProfile("stop", 2);
+          profiling = false;
+        }
         assert.equal(sample.final.status, "killed");
         assert.equal(sample.final.run, sample.runId);
         assert.equal(sample.providerRequests, 1);
@@ -531,6 +573,11 @@ export async function runGatewayStopBenchmark(
         assert.equal(sample.abortedEvents, 1);
       } finally {
         try {
+          if (profiling) {
+            await controlProfile("stop", 2).catch((error: unknown) =>
+              errors.push(reportError(error)),
+            );
+          }
           try {
             await release;
           } finally {
@@ -559,6 +606,13 @@ export async function runGatewayStopBenchmark(
       const observations: unknown = JSON.parse(
         await fs.readFile(path.join(observationDirectory, `${gatewayPid}-0.json`), "utf8"),
       );
+      if (options.profileOutput) {
+        await fs.cp(observationDirectory, path.resolve(options.profileOutput), {
+          recursive: true,
+          errorOnExist: true,
+          force: false,
+        });
+      }
       for (const sample of samples) {
         assert(sample.window, "Benchmark work window missing");
         sample.host = selectStopHostWindow(
@@ -599,6 +653,8 @@ export async function runGatewayStopBenchmark(
     databaseVersion,
     phaseAttribution:
       "host reservation/worker events, sampled process and main-thread resources, per-role server planning/execution/explicit COMMIT totals, and observed row-origin lock waits; layers are not additive",
+    diagnosticProfiling: Boolean(options.profileOutput),
+    profileOutput: options.profileOutput ? path.resolve(options.profileOutput) : undefined,
     performanceQualification: false,
   };
 }

@@ -279,7 +279,7 @@ type FailedBenchmarkAttempt = Extract<BenchmarkAttempt, { status: "failure" }> &
 };
 
 type CliOptions = GatewayBenchRuntimeOptions & {
-  stopCancellation?: { holdMs: number; warm: boolean };
+  stopCancellation?: { holdMs: number; warm: boolean; cpuProfile?: true };
   controlUiLoad?: ControlUiLoadOptions & {
     cgroupParent: string;
     transpilerCache: string;
@@ -371,6 +371,7 @@ const BOOLEAN_FLAGS = new Set([
   "--postgres",
   "--stop-cancel",
   "--stop-cancel-warm",
+  "--stop-cpu-profile",
   "--control-plane",
   "--no-diagnostics-timeline",
   "--activity-summary-diagnostics",
@@ -485,7 +486,9 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
   };
   if (
     !flags.has("--stop-cancel") &&
-    (flags.has("--stop-hold-ms") || flags.has("--stop-cancel-warm"))
+    (flags.has("--stop-hold-ms") ||
+      flags.has("--stop-cancel-warm") ||
+      flags.has("--stop-cpu-profile"))
   ) {
     throw new CliArgumentError("Stop options require --stop-cancel");
   }
@@ -493,6 +496,7 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
     const allowed = new Set([
       "--stop-cancel",
       "--stop-cancel-warm",
+      "--stop-cpu-profile",
       "--stop-hold-ms",
       "--postgres",
       "--entry",
@@ -514,9 +518,13 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
         "Stop workload requires --postgres --runs 1 --warmup 0; interleave independent invocations",
       );
     }
+    if (flags.has("--stop-cpu-profile") && !options.output) {
+      throw new CliArgumentError("Stop CPU profiles require --output for retained artifacts");
+    }
     options.stopCancellation = {
       holdMs: boundedInt("--stop-hold-ms", 1750, 5000, true),
       warm: flags.has("--stop-cancel-warm"),
+      ...(flags.has("--stop-cpu-profile") ? { cpuProfile: true as const } : {}),
     };
     return options;
   }
@@ -701,6 +709,7 @@ Options:
   --stop-cancel          Private PostgreSQL Stop case; one invocation per comparison arm
   --stop-hold-ms <n>     Release unrelated writer after 0–5000ms (default: 1750)
   --stop-cancel-warm     Run one uncontended cancellation before the sample
+  --stop-cpu-profile     Diagnostic main/Worker profiles; requires --output, not a timing arm
   --stream-chunk-delay-ms <n> Mock-provider delay between stream chunks (default: ${MOCK_RESPONSE_CHUNK_DELAY_MS})
   --activity-summary-diagnostics Retain bounded passive recap states/errors (mock only; changes logging, not performance proof)
   --visible-observer Mark subscribed clients visible to exercise session observation
@@ -3725,6 +3734,7 @@ async function main(): Promise<void> {
     const result = await runGatewayStopBenchmark({
       ...options,
       ...options.stopCancellation,
+      profileOutput: options.stopCancellation.cpuProfile ? `${options.output}.profiles` : undefined,
       connect: ({ port, token, deadlineAt, onEvent }) =>
         connectGateway(port, deadlineAt, protocolVersion, false, onEvent, false, token),
     });

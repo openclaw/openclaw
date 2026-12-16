@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { Profiler } from "node:inspector";
 import { createServer as createRawServer, type Socket } from "node:net";
@@ -2187,6 +2187,22 @@ it("cancels dispatch readiness promptly instead of waiting for a later ready eve
 });
 
 describe("Stop benchmark options", () => {
+  it("requires retained output for a separate diagnostic CPU capture", () => {
+    expect(() => testing.parseOptions(["--stop-cpu-profile"])).toThrow();
+    expect(() =>
+      testing.parseOptions(["--stop-cancel", "--postgres", "--stop-cpu-profile"]),
+    ).toThrow();
+    expect(
+      testing.parseOptions([
+        "--stop-cancel",
+        "--postgres",
+        "--stop-cpu-profile",
+        "--output",
+        "/tmp/stop-profile.json",
+      ]).stopCancellation,
+    ).toEqual({ holdMs: 1750, warm: false, cpuProfile: true });
+  });
+
   it("keeps ordinary benchmark defaults unchanged", () => {
     expect(testing.parseOptions([]).stopCancellation).toBeUndefined();
   });
@@ -2361,3 +2377,26 @@ describe("Stop benchmark phase accounting", () => {
     expect(() => selectStopHostWindow(capture(), 246, 110, 400)).toThrow();
   });
 });
+
+it.skipIf(process.platform !== "linux")(
+  "profiles nested workers once despite repeated preload imports",
+  async () => {
+    const root = await mkdtemp("/tmp/session-stop-");
+    try {
+      const result = spawnSync(testNodeExecPath, ["test/fixtures/bench-stop-profiling.mjs", root], {
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      const captured = JSON.parse(result.stdout.trim());
+      expect(captured.complete).toBe(true);
+      expect(captured.joined).toBe(true);
+      expect(
+        captured.stopped.capture.workers.map((worker: { threadId: number }) => worker.threadId),
+      ).toEqual(expect.arrayContaining([captured.ids.outer, captured.ids.inner]));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
