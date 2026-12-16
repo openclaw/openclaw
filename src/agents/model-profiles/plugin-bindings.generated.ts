@@ -28,6 +28,7 @@ import { META_MUSE_SPARK_STANDARD_MODEL_PROFILE } from "./meta-muse-spark-standa
 import { META_MUSE_WONDER_1_0_MODEL_PROFILE } from "./meta-muse-wonder-1-0.generated.js";
 import { MINIMAX_M3_MODEL_PROFILE } from "./minimax-m3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
+import { MISTRAL_API_REASONING_MODEL_PROFILE } from "./mistral-api-reasoning.generated.js";
 import { MISTRAL_LARGE_4_MODEL_PROFILE } from "./mistral-large-4.generated.js";
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
 import { MISTRAL_SMALL_4_MODEL_PROFILE } from "./mistral-small-4.generated.js";
@@ -115,6 +116,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4-0" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3-flash" }],
+  [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-4" }],
+  [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-1-flash-1017" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3-flash" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3-flashx" }],
