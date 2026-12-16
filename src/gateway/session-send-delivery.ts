@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-type SessionSendDeliveryEndpoint = {
+export type SessionSendDeliveryEndpoint = Readonly<{
   agentId: string;
   sessionKey: string;
   sessionId: string;
   lifecycleRevision?: string;
-};
+}>;
 
 type SessionSendDelivery = {
   version: 1;

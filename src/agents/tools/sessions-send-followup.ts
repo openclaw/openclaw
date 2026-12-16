@@ -126,13 +126,12 @@ export async function dispatchSessionsSendFollowup(
     options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
     options.requesterAgentId === params.sendParams.agentId &&
     getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
+  const worker = params.ownerRequest && replyContext.requester?.orchestratorWorker;
   const request =
     !("ok" in active) &&
     (registryTurn ||
       ownSessionCompletion ||
-      (replyContext.replyMode === "one-way" &&
-        (options.ownChild ||
-          (params.ownerRequest && replyContext.requester?.orchestratorWorker)))) &&
+      (replyContext.replyMode === "one-way" && (options.ownChild || worker))) &&
     sameRequester
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
@@ -144,7 +143,7 @@ export async function dispatchSessionsSendFollowup(
           targetSessionKey: params.sessionStoreTarget.canonicalKey,
         })
       : undefined;
-  if (request && params.ownerRequest && replyContext.requester?.orchestratorWorker) {
+  if (request && worker) {
     request.workerRequester = instance;
   }
   const assertCurrent = () => request?.custody.assertCurrent();

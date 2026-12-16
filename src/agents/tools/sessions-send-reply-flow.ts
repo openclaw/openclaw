@@ -4,7 +4,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { OrchestratorWorker } from "../../gateway/server-methods/client-types.js";
+import type { SessionSendDeliveryEndpoint } from "../../gateway/session-send-delivery.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -226,7 +226,7 @@ type SessionsSendReplyContext = Omit<
 >;
 
 export function prepareSessionsSendReplyContext(params: {
-  orchestratorWorker?: OrchestratorWorker;
+  orchestratorWorker?: SessionSendDeliveryEndpoint;
   callerOwnsCompletion: boolean;
   requesterIsSubagent: boolean;
   ownedTask: boolean;

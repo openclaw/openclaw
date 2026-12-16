@@ -8,18 +8,12 @@ import type { RuntimePluginToolGrant } from "../../plugins/runtime/tool-grant.js
 import type { ScheduledRequesterCeiling } from "../scheduled-requester-ceiling.types.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import type { TrustedSessionCreation } from "../session-creation-provenance.js";
+import type { SessionSendDeliveryEndpoint } from "../session-send-delivery.js";
 
 export type GatewayAgentRunTaskOwner = "plugin_subagent" | "native_subagent";
 
-export type OrchestratorWorker = Readonly<{
-  agentId: string;
-  sessionKey: string;
-  sessionId: string;
-  lifecycleRevision?: string;
-}>;
-
 export type TrustedAgentToolCaller = Readonly<{
-  orchestratorWorker?: OrchestratorWorker;
+  orchestratorWorker?: SessionSendDeliveryEndpoint;
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;

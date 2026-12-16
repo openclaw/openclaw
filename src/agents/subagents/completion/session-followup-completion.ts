@@ -39,35 +39,24 @@ function isSelfSend(request: FollowupRequest | FollowupCompletionRequest) {
 }
 
 export function commandWaitScope(runId: string | undefined) {
-  if (!runId) {
-    return undefined;
-  }
-  const owner =
-    state.executions.get(runId) ??
-    Array.from(state.executions.values()).find((candidate) => candidate.ownsCommandWake(runId));
+  const owner = runId && SessionFollowupCompletion.forYield(runId);
   if (!owner) {
     return undefined;
   }
   return {
     signal: owner.signal,
-    acceptsLaunch:
-      "workerRequester" in owner.request && owner.request.workerRequester
-        ? (launcher: string | undefined) => launcher === runId
-        : undefined,
+    acceptsLaunch: owner.request.workerRequester
+      ? (launcher: string | undefined) => launcher === runId
+      : undefined,
   };
 }
+
 export function hasPendingWorkerReply(instance: FollowupRequest["workerRequester"]): boolean {
   if (!instance) {
     return false;
   }
   for (const owner of state.executions.values()) {
-    const request = owner.request;
-    if (
-      "workerRequester" in request &&
-      request.workerRequester === instance &&
-      owner.accepted &&
-      !owner.signal.aborted
-    ) {
+    if (owner.request.workerRequester === instance && owner.accepted && !owner.signal.aborted) {
       return true;
     }
   }
@@ -100,24 +89,13 @@ export function promoteFollowupYield(params: {
   entries: readonly SubagentRunRecord[];
   rearmGeneration: number | undefined;
 }) {
-  if (params.rearmGeneration === undefined) {
-    return;
-  }
-  const direct = state.executions.get(params.requesterTurnRunId);
-  if (direct) {
-    direct.promoteYield(params.requesterTurnRunId, params.entries, params.rearmGeneration);
-    return;
-  }
-  for (const owner of state.executions.values()) {
-    if (owner.claimWorkerWake(params.requesterTurnRunId, params.entries)) {
-      owner.promoteYield(
-        owner.runId,
-        params.entries,
-        params.rearmGeneration,
-        params.requesterTurnRunId,
-      );
-      return;
-    }
+  const { requesterTurnRunId, entries, rearmGeneration } = params;
+  if (rearmGeneration !== undefined) {
+    SessionFollowupCompletion.forYield(requesterTurnRunId)?.promoteYield(
+      requesterTurnRunId,
+      entries,
+      rearmGeneration,
+    );
   }
 }
 export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () => T): T {
@@ -125,13 +103,6 @@ export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () =
   const invoke = () => state.successors.run(successor, run);
   const custody = successor.owner.request.custody;
   return custody.run ? custody.run(invoke) : invoke();
-}
-
-function commandFailure(): FollowupReply {
-  return {
-    status: "error",
-    error: "The command did not resume the chat. Check its result before running it again.",
-  };
 }
 
 export class SessionFollowupCompletion<
@@ -163,6 +134,23 @@ export class SessionFollowupCompletion<
     this.execution = { runId: request.runId, settled: createDeferredCore(), yielded: false };
     this.revoked = () => this.close(new Error("Followup completion authority was revoked."));
     void this.result.promise.catch(() => {});
+  }
+
+  static forYield(runId: string) {
+    const direct = state.executions.get(runId);
+    if (direct) {
+      return direct;
+    }
+    for (const owner of state.executions.values()) {
+      if (owner.ownsCommandWake(runId)) {
+        return owner;
+      }
+    }
+    return undefined;
+  }
+
+  private ownsCommandWake(runId: string) {
+    return this.command?.hasWake((wake) => wake === runId);
   }
 
   static bind<Source extends FollowupRequest | FollowupCompletionRequest>(
@@ -226,12 +214,7 @@ export class SessionFollowupCompletion<
     if (!this.ownsExecution(runId)) {
       return;
     }
-    if (
-      this.cohorts.size &&
-      this.terminal &&
-      "workerRequester" in this.request &&
-      this.request.workerRequester
-    ) {
+    if (this.cohorts.size && this.request.workerRequester) {
       this.retainWorkerAnswer();
     }
     this.execution.finished = true;
@@ -256,8 +239,7 @@ export class SessionFollowupCompletion<
     if (
       this.signal.aborted ||
       !this.execution.finished ||
-      (this.command &&
-        (!this.terminal || ("workerRequester" in this.request && this.request.workerRequester))) ||
+      (this.command && (!this.terminal || this.request.workerRequester)) ||
       (!this.terminal && (!this.execution.yielded || this.cohorts.size > 0))
     ) {
       return;
@@ -288,28 +270,6 @@ export class SessionFollowupCompletion<
       throw new Error("Followup no longer owns this accepted execution.");
     }
   }
-  ownsCommandWake(runId: string) {
-    for (const wake of this.command?.pendingWakes() ?? []) {
-      if (wake === runId) {
-        return true;
-      }
-    }
-    return false;
-  }
-  claimWorkerWake(runId: string, entries: readonly SubagentRunRecord[]) {
-    if (
-      !("workerRequester" in this.request && this.request.workerRequester) ||
-      !entries.length ||
-      entries.some((entry) => entry.requesterSessionKey !== this.request.targetSessionKey) ||
-      !this.command ||
-      !this.ownsCommandWake(runId)
-    ) {
-      return false;
-    }
-    this.command.recordChildYield(runId);
-    this.retainWorkerAnswer();
-    return true;
-  }
   retireWorkerYield(requesterRunId: string, generation: number | undefined, error: string) {
     if (this.signal.aborted) {
       return;
@@ -323,14 +283,22 @@ export class SessionFollowupCompletion<
       }
     }
   }
-  promoteYield(
-    runId: string,
-    entries: readonly SubagentRunRecord[],
-    generation: number,
-    requesterRunId = runId,
-  ) {
+  promoteYield(requesterRunId: string, entries: readonly SubagentRunRecord[], generation: number) {
     this.assertCurrent();
-    if (!this.ownsExecution(runId) || this.terminal || entries.length === 0) {
+    if (!this.ownsExecution(requesterRunId)) {
+      if (
+        !this.request.workerRequester ||
+        !this.command ||
+        !this.ownsCommandWake(requesterRunId) ||
+        !entries.length ||
+        entries.some((entry) => entry.requesterSessionKey !== this.request.targetSessionKey)
+      ) {
+        return;
+      }
+      this.command.recordChildYield(requesterRunId);
+      this.retainWorkerAnswer();
+    }
+    if (this.terminal || entries.length === 0) {
       throw new Error("Followup yield does not own the committed completion cohort.");
     }
     this.cohorts.add({ entries, generation, requesterRunId });
@@ -412,7 +380,7 @@ export class SessionFollowupCompletion<
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded) {
-      const worker = "workerRequester" in this.request && this.request.workerRequester;
+      const worker = this.request.workerRequester;
       this.workerVisible ||= Boolean(
         worker && (reply.sourceReplyDelivered || reply.workerReplyVisible),
       );
@@ -421,18 +389,21 @@ export class SessionFollowupCompletion<
       if (this.command) {
         this.command.resume(runId, mode);
       } else if (worker || selfSend) {
-        const command = waitForExecYieldWake(
+        this.command = waitForExecYieldWake(
           runId,
           this.request.targetSessionKey,
           this.signal,
           mode,
           selfSend,
         );
-        this.command = command;
-        void command?.settled.then((completed) => {
+        void this.command?.settled.then((completed) => {
           this.command = undefined;
-          if (!command.reservesOnly() && !completed) {
-            this.failure ??= commandFailure();
+          if (!completed) {
+            this.failure ??= {
+              status: "error",
+              error:
+                "The command did not resume the chat. Check its result before running it again.",
+            };
           }
           this.workerVisible ||= Boolean(worker && completed === true);
           this.publishIfComplete();

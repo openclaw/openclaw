@@ -40,7 +40,10 @@ export type FollowupRequest = {
   requesterAuthority?: FollowupRequesterAuthority | undefined;
   completion?: FollowupCompletionOwner<FollowupRequest>;
 };
-export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
+export type FollowupCompletionRequest = Pick<
+  FollowupRequest,
+  "runId" | "targetSessionKey" | "workerRequester"
+> & {
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;
 };

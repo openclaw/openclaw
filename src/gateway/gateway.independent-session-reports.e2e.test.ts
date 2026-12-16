@@ -15,21 +15,37 @@ import {
   gateway,
   gatewayContext,
   observeProofSteeringAdmission,
+  proofSend,
   registerProofModelScript,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
 
 enableProofSessionOrchestrator("research");
 
-async function start(sessionKey: string, message: string) {
-  const run = await gateway.client.request<{ runId: string }>("chat.send", {
-    sessionKey,
-    message,
-    idempotencyKey: randomUUID(),
-  });
-  const outcome = await waitForProofRun(run.runId);
-  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+async function start(sessionKey: string, message: string, releaseWorker?: () => void) {
+  try {
+    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message,
+      idempotencyKey: randomUUID(),
+    });
+    const outcome = await waitForProofRun(runId);
+    expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  } finally {
+    releaseWorker?.();
+  }
   await expectProofIdle();
+}
+
+async function visibleAnswers(sessionKey: string) {
+  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+    limit: 80,
+  });
+  return messages
+    .filter(isRecord)
+    .filter((message) => message.role === "assistant" && message.display !== false)
+    .map((message) => JSON.stringify(message.content));
 }
 
 it("keeps only contained creation available after steering", async ({ signal }) => {
@@ -175,7 +191,6 @@ it.each(["", "Approved chart."])(
     const reviewed = await image("research");
     const release = Promise.withResolvers<void>();
     let worker: string | undefined;
-    let sent = false;
     const notices: string[] = [];
     registerProofModelScript(marker, async ({ prompt, modelInput, tools, result }) => {
       if (!tools.length) {
@@ -189,58 +204,25 @@ it.each(["", "Approved chart."])(
         notices.push(modelInput);
         return { text: `${caption ? caption + "\n" : ""}MEDIA:${reviewed}` };
       }
-      if (!worker && typeof result?.sessionKey === "string") {
-        worker = result.sessionKey;
-      }
       if (!worker) {
-        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
-      }
-      if (!sent) {
-        sent = true;
-        return {
-          tool: {
-            name: "sessions_send",
-            args: {
-              sessionKey: worker,
-              message: `${marker}_DRAW`,
-              mode: "followup",
-              timeoutSeconds: 0,
-            },
-          },
-        };
+        if (typeof result?.sessionKey !== "string") {
+          return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+        }
+        worker = result.sessionKey;
+        return proofSend(worker, `${marker}_DRAW`, "followup");
       }
       return {
         tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the chart." } },
       };
     });
-    try {
-      const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
-        sessionKey: coordinator,
-        message: `${marker}_START`,
-        idempotencyKey: randomUUID(),
-      });
-      expect(await waitForProofRun(runId)).toMatchObject({ status: "ok" });
-    } finally {
-      release.resolve();
-    }
-    await expectProofIdle();
+    await start(coordinator, `${marker}_START`, release.resolve);
     assert(worker);
-    const visible = async (sessionKey: string) =>
-      (
-        await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-          sessionKey,
-          limit: 40,
-        })
-      ).messages
-        .filter(isRecord)
-        .filter((m) => m.role === "assistant" && m.display !== false)
-        .map((m) => JSON.stringify(m.content));
     const charts = (messages: string[]) =>
       messages.filter((text) => text.includes("/api/chat/media/outgoing/"));
-    expect.soft(charts(await visible(worker))).toHaveLength(1);
+    expect.soft(charts(await visibleAnswers(worker))).toHaveLength(1);
     expect.soft(notices).toEqual([expect.stringContaining("Worker turn finished. Session:")]);
     expect(notices.join("")).not.toContain(draft);
-    const owner = await visible(coordinator);
+    const owner = await visibleAnswers(coordinator);
     const answers = charts(owner);
     expect.soft(answers).toHaveLength(1);
     if (caption) {
@@ -256,7 +238,6 @@ it("continues after the owner turn and replies after the worker chat is archived
   const release = Promise.withResolvers<void>();
   let worker: string | undefined;
   let workerSessionId: string | undefined;
-  let sent = false;
   let followed = false;
   let delivery: unknown;
   let yieldRefusal: unknown;
@@ -300,17 +281,7 @@ it("continues after the owner turn and replies after the worker chat is archived
       ) {
         if (!attemptedRedirect) {
           attemptedRedirect = true;
-          return {
-            tool: {
-              name: "sessions_send",
-              args: {
-                sessionKey: unrelated.key,
-                message: `${marker}_REDIRECT`,
-                mode: "followup",
-                timeoutSeconds: 0,
-              },
-            },
-          };
+          return proofSend(unrelated.key, `${marker}_REDIRECT`, "followup");
         }
         if (!attemptedNewRoot) {
           redirect = result ?? { error: output };
@@ -332,39 +303,16 @@ it("continues after the owner turn and replies after the worker chat is archived
         }
         answers.push("draft");
         followed = true;
-        return {
-          tool: {
-            name: "sessions_send",
-            args: {
-              sessionKey: worker,
-              message: `${marker}_SECOND`,
-              mode: "followup",
-              timeoutSeconds: 0,
-            },
-          },
-        };
+        return proofSend(worker, `${marker}_SECOND`, "followup");
       }
-      if (!worker && typeof result?.sessionKey === "string") {
+      if (!worker) {
+        if (typeof result?.sessionKey !== "string") {
+          return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+        }
         assert(typeof result.sessionId === "string");
         worker = result.sessionKey;
         workerSessionId = result.sessionId;
-      }
-      if (!worker) {
-        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
-      }
-      if (!sent) {
-        sent = true;
-        return {
-          tool: {
-            name: "sessions_send",
-            args: {
-              sessionKey: worker,
-              message: `${marker}_FIRST`,
-              mode: "followup",
-              timeoutSeconds: 0,
-            },
-          },
-        };
+        return proofSend(worker, `${marker}_FIRST`, "followup");
       }
       if (!delivery) {
         delivery = result;
@@ -379,40 +327,23 @@ it("continues after the owner turn and replies after the worker chat is archived
   const unrelated = await gateway.client.request<{ key: string }>("sessions.create", {
     agentId: "main",
   });
-  try {
-    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey: coordinator,
-      message: `${marker}_START`,
-      idempotencyKey: randomUUID(),
-    });
-    expect(await waitForProofRun(runId)).toMatchObject({ status: "ok" });
-  } finally {
-    release.resolve();
-  }
-  await expectProofIdle();
+  await start(coordinator, `${marker}_START`, release.resolve);
   expect(delivery).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
   expect(yieldRefusal).toBeUndefined();
   expect(answers).toEqual(["draft", "final"]);
   expect(inspected.size).toBe(2);
-  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-    sessionKey: coordinator,
-    limit: 80,
-  });
-  const visible = history.messages
-    .filter(isRecord)
-    .filter((m) => m.role === "assistant" && m.display !== false)
-    .map((m) => JSON.stringify(m.content));
+  const visible = await visibleAnswers(coordinator);
   expect(visible.filter((text) => text.includes("The revised draft passed review."))).toHaveLength(
     1,
   );
-  expect(visible.filter((text) => text.includes("Continuing"))).toHaveLength(0);
-  expect(
-    visible.some(
-      (text) =>
-        text.includes("Read the conversation with sessions_history") ||
-        text.includes(`${marker}_FINAL`),
-    ),
-  ).toBe(false);
+  for (const hidden of [
+    "Continuing",
+    "Read the conversation with sessions_history",
+    `${marker}_DRAFT`,
+    `${marker}_FINAL`,
+  ]) {
+    expect(visible.join("\n")).not.toContain(hidden);
+  }
   expect(redirect).toMatchObject({
     error: expect.stringContaining("only continue its original conversation"),
   });
@@ -512,17 +443,11 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       }
       if (step === "ASSIGN" || step === "OTHER") {
         const own = step === "ASSIGN";
-        return {
-          tool: {
-            name: "sessions_send",
-            args: {
-              sessionKey: own ? results.get("EMPTY")?.sessionKey : manual.key,
-              message: `${marker}_${own ? "BRIEF" : "UNRELATED"}`,
-              mode: "followup",
-              timeoutSeconds: 0,
-            },
-          },
-        };
+        return proofSend(
+          own ? results.get("EMPTY")?.sessionKey : manual.key,
+          `${marker}_${own ? "BRIEF" : "UNRELATED"}`,
+          "followup",
+        );
       }
       if (step === "SEND" || step === "RELAY") {
         const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;

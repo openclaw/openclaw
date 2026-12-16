@@ -6,6 +6,7 @@ import {
   expectProofIdle,
   gateway,
   gatewayContext,
+  proofSend,
   registerProofModelScript,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
@@ -44,17 +45,7 @@ export function testInlineWorkerReply(agent: string, reason: string, mode?: "rev
           return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
         }
         worker = result.sessionKey;
-        return {
-          tool: {
-            name: "sessions_send",
-            args: {
-              sessionKey: worker,
-              message: `${marker}_TASK`,
-              timeoutSeconds: 0,
-              mode: "followup",
-            },
-          },
-        };
+        return proofSend(worker, `${marker}_TASK`, "followup");
       }
       receipt ??= result;
       return { text: "Sent" };
