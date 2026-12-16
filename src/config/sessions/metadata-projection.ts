@@ -290,7 +290,9 @@ export function projectSessionMetaPatch(params: {
   if (!groupPatch && !origin) {
     return metadataPatch;
   }
-  const existingOrigin = sessionDeliveryOrigin(metadataPatch?.delivery ? metadataPatch : params.existing);
+  const existingOrigin = sessionDeliveryOrigin(
+    metadataPatch?.delivery ? metadataPatch : params.existing,
+  );
   const nextProvider = origin?.provider;
   const nextOwnsExternalRoute = Boolean(
     nextProvider &&
