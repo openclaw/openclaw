@@ -149,6 +149,7 @@ const profileSources = /** @type {const} */ ([
     "extensions/minimax/model-profiles/speech.yml",
     { provider: "minimax", task: "speech-synthesis", speed: [0.5, 2] },
   ],
+  ["VERCEL_CLAUDE_OPUS_4_6", "extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
@@ -165,7 +166,7 @@ const profileSources = /** @type {const} */ ([
   [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
-    { provider: "volcengine", task: "speech-synthesis" },
+    { provider: "volcengine", task: "speech-synthesis", speed: [0.2, 3] },
   ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
@@ -223,7 +224,7 @@ const profileSources = /** @type {const} */ ([
   [
     "OPENROUTER_SPEECH",
     "extensions/openrouter/model-profiles/speech.yml",
-    { provider: "openrouter", task: "speech-synthesis" },
+    { provider: "openrouter", task: "speech-synthesis", outputFormats: ["mp3", "pcm"] },
   ],
 ]);
 
