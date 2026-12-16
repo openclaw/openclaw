@@ -47,6 +47,14 @@ const COMMAND_PREVIEW_WITH_DETAILS_MAX_LENGTH = 80;
 const COMMAND_CWD_MAX_LENGTH = 80;
 // A long cwd keeps its root and its leaf; together they tell directories apart.
 const COMMAND_CWD_END_LENGTH = 38;
+// Characters the Gateway would escape or that render invisibly. Escaping them here keeps the
+// cwd line within its length cap after Gateway sanitizing.
+const COMMAND_CWD_HIDDEN_CHAR = String.raw`\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00a0\u034f\u115f\u1160\u1680\u2000-\u200a\u202f\u205f\u3000\u3164\ufe00-\ufe0f\uffa0\u{e0100}-\u{e01ef}`;
+const COMMAND_CWD_NEEDS_QUOTING_RE = new RegExp(
+  String.raw`[${COMMAND_CWD_HIDDEN_CHAR}]|^["\s]|\s$|\s\s`,
+  "u",
+);
+const COMMAND_CWD_ESCAPED_CHAR_RE = new RegExp(String.raw`[ ${COMMAND_CWD_HIDDEN_CHAR}]`, "gu");
 const APPROVAL_PREVIEW_SCAN_MAX_LENGTH = 4096;
 const APPROVAL_PREVIEW_OMITTED = "[preview truncated or unsafe content omitted]";
 const CONCRETE_TOOL_AUTO_APPROVAL_METHODS = new Set([
@@ -479,19 +487,21 @@ function buildApprovalContext(params: {
             ? `Reason: ${APPROVAL_PREVIEW_OMITTED}`
             : `Request method: ${params.method}`);
   // Codex sends cwd on every non-network command approval. Name it when the command does not
-  // run in the turn's own directory, ahead of the command so the length cap keeps it. A path
-  // with invisible characters or edge spaces is shown quoted and escaped, so distinct
-  // directories never render alike.
+  // run in the turn's own directory, ahead of the command so the length cap keeps it. The full
+  // path is shown; one with hidden characters or significant spaces is quoted with every space
+  // and hidden character escaped, so distinct directories never render alike.
   const requestedCwd = kind === "exec" ? readString(params.requestParams, "cwd") : undefined;
   const shownCwd =
     !requestedCwd || requestedCwd === params.defaultCwd
       ? undefined
-      : /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|^\s|\s$/u.test(requestedCwd)
-        ? JSON.stringify(requestedCwd).replace(
-            /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-            (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`,
-          )
-        : formatApprovalDisplayPath(requestedCwd);
+      : COMMAND_CWD_NEEDS_QUOTING_RE.test(requestedCwd)
+        ? `"${requestedCwd
+            .replace(/["\\]/g, "\\$&")
+            .replace(
+              COMMAND_CWD_ESCAPED_CHAR_RE,
+              (char) => `\\u{${char.codePointAt(0)?.toString(16).toUpperCase()}}`,
+            )}"`
+        : requestedCwd;
   const cwdLines =
     shownCwd === undefined
       ? []

@@ -173,6 +173,18 @@ describe("Codex native command approval scopes", () => {
     expect(lines[2]?.length).toBeLessThanOrEqual(85);
     expect(lines[3]).toBe("Command: node --version");
   });
+
+  it("escapes wide spaces in a command directory before applying its length cap", async () => {
+    const { request } = await requestCommandApproval({
+      availableDecisions: ["accept", "cancel"],
+      cwd: `/srv/a${"\u2002".repeat(65)}b`,
+    });
+    const [cwdLine, commandLine] = request?.description.split("\n") ?? [];
+    expect(cwdLine).toMatch(/^CWD: "\/srv\/a(\\u\{2002\})+.*\.\.\..*\\u\{2002\}b"$/);
+    expect(cwdLine).toMatch(/^[\x20-\x7e]+$/);
+    expect(cwdLine?.length).toBeLessThanOrEqual(85);
+    expect(commandLine).toBe("Command: node --version");
+  });
 });
 
 describe("Codex approval request lifetime", () => {
