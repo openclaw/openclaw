@@ -425,14 +425,15 @@ export async function admitChatSend(
         );
         if (
           request.takeDictationAudio &&
-          (cfg.cloudWorkers?.requiredProfile ||
+          (!latestSessionId ||
+            cfg.cloudWorkers?.requiredProfile ||
             (placement && placement.state !== "local") ||
             acpMeta ||
-            latestEntry?.pluginOwnerId ||
-            (latestEntry?.agentHarnessId !== undefined &&
+            latestEntry.pluginOwnerId ||
+            (latestEntry.agentHarnessId !== undefined &&
               latestEntry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID))
         ) {
-          throw new Error("Dictation audio requires a local agent chat session.");
+          throw new Error("Dictation audio requires an existing local agent chat session.");
         }
         const idleForInput =
           (localInput ||

@@ -512,7 +512,7 @@ it.each(["insert", "dismiss"])(
   },
 );
 
-async function mountRecordedDictation(draft: string) {
+async function mountRecordedDictation(draft: string, fresh = false) {
   const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
   mockMicrophone().mockResolvedValue(audioFixture().stream);
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
@@ -523,6 +523,7 @@ async function mountRecordedDictation(draft: string) {
       dictationIncludeAudio: true,
       selectedSession: {
         key: "main",
+        sessionId: fresh ? undefined : "established",
         kind: "direct",
         updatedAt: 1,
         modelProvider: "voice",
@@ -557,10 +558,11 @@ async function mountRecordedDictation(draft: string) {
 
 it.each([
   { draft: "", partial: "", audio: true },
+  { draft: "", partial: "", audio: false, fresh: true },
   { draft: "old draft", partial: "", audio: false },
   { draft: "", partial: "/help", audio: false },
-])("keeps direct Send consistent with the live label for %j", async ({ draft, partial, audio }) => {
-  const { view, status } = await mountRecordedDictation(draft);
+])("matches direct Send to the live label for %j", async ({ draft, partial, audio, fresh }) => {
+  const { view, status } = await mountRecordedDictation(draft, fresh);
   if (partial) {
     for (const [listener] of view.addEventListener.mock.calls) {
       listener({
@@ -626,6 +628,7 @@ it("shows direct Send audio eligibility while listening and drops it at the clip
 it("automatically includes unchanged dictation only on eligible sessions", async () => {
   const selectedSession = {
     key: "main",
+    sessionId: "established",
     kind: "direct" as const,
     updatedAt: 1,
     modelProvider: "voice",
@@ -661,6 +664,7 @@ it("automatically includes unchanged dictation only on eligible sessions", async
   const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
   await waitForSolid(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
   for (const session of [
+    { ...selectedSession, sessionId: undefined },
     { ...selectedSession, agentRuntime: { id: "codex", source: "session" as const } },
     { ...selectedSession, thinkingLevel: "persistent" },
     { ...selectedSession, invitedAccess: "send" as const, sharingRole: "member" as const },

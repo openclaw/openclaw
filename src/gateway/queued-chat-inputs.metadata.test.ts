@@ -69,11 +69,12 @@ function expectStarted(response: Awaited<ReturnType<Fixture["send"]>>) {
   );
 }
 
-async function createFixture(sessionKey?: string, active = true) {
+async function createFixture(sessionKey?: string, active = true, emptyTranscript = false) {
   const profile = ensureProfileForEmail("queued-metadata-author@example.test");
   setDisplayName(profile.id, "Queued author");
   const fixture = await createBrowserFollowupFixture({
     active,
+    emptyTranscript,
     preserveContent: true,
     sessionKey,
     createdActor: { type: "human", source: "profile", id: profile.id },
@@ -130,20 +131,49 @@ async function retireOriginalInputs(fixture: Fixture) {
   };
 }
 
+async function createDictationFixture(active: boolean) {
+  const { fixture } = await createFixture("agent:main:dashboard:dictation", active, true);
+  fixture.client.connect.client = {
+    ...fixture.client.connect.client,
+    id: "openclaw-control-ui",
+    mode: "webchat",
+  };
+  const audio = Buffer.from([...pcm16WavHeader(2, DICTATION_SAMPLE_RATE_HZ), 1, 2]).toString(
+    "base64",
+  );
+  fixture.params.dictationAudio = audio;
+  return fixture;
+}
+
+it("requires an established chat for audio but admits a text-only first message", async () => {
+  await using fixture = await createDictationFixture(false);
+  const sessionKey = "agent:main:first-message";
+  const first = { ...fixture.params, sessionKey, sessionId: undefined };
+  const response = await fixture.send(undefined, {}, first);
+  expect(response).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ message: expect.stringContaining("existing local agent chat") }),
+  );
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  expectStarted(
+    await fixture.send(
+      undefined,
+      {},
+      {
+        ...first,
+        dictationAudio: undefined,
+        idempotencyKey: "first-text",
+      },
+    ),
+  );
+});
+
 it.each([true, false])(
   "admits recorded dictation only when idle and never replays the transcript (active: %s)",
   async (active) => {
-    const created = await createFixture("agent:main:dashboard:dictation", active);
-    await using fixture = created.fixture;
-    fixture.client.connect.client = {
-      ...fixture.client.connect.client,
-      id: "openclaw-control-ui",
-      mode: "webchat",
-    };
-    const audio = Buffer.from([...pcm16WavHeader(2, DICTATION_SAMPLE_RATE_HZ), 1, 2]).toString(
-      "base64",
-    );
-    fixture.params.dictationAudio = audio;
+    await using fixture = await createDictationFixture(active);
+    const audio = fixture.params.dictationAudio!;
     using _ = vi.spyOn(localInput, "isLocalChatInputAdmission").mockReturnValue(false);
     const response = await fixture.send(undefined, {});
     if (active) {

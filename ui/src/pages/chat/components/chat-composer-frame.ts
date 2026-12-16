@@ -124,9 +124,10 @@ export function createChatComposerContext(
   const session = props.selectedSession;
   const liveAudio = props.dictationIncludeAudio ? voice.dictation.liveAudio : undefined;
   const hasAudio = liveAudio ?? currentRecording?.audio;
-  const recordingRoute = hasAudio
-    ? resolveSessionModelRuntimeEntry(props.modelCatalog, session)
-    : undefined;
+  const recordingRoute =
+    hasAudio && session?.sessionId
+      ? resolveSessionModelRuntimeEntry(props.modelCatalog, session)
+      : undefined;
   const includesAudio = Boolean(
     hasAudio &&
     uploadsEnabled(props.uploadConfig) &&
