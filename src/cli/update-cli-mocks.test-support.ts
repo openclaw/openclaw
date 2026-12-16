@@ -84,6 +84,11 @@ const nodeServiceCommand = vi.hoisted(() => vi.fn<() => Promise<unknown>>(async 
 const nodeServiceRuntime = vi.hoisted(() =>
   vi.fn<() => Promise<unknown>>(async () => ({ status: "stopped" })),
 );
+const nodeOnlyInstallation = vi.hoisted(() => vi.fn<() => Promise<boolean>>(async () => false));
+vi.mock("../update/installation-identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../update/installation-identity.js")>()),
+  isNodeOnlyUpdateInstallation: nodeOnlyInstallation,
+}));
 const retainUpdateRuntime = vi.hoisted(() => vi.fn<RetainUpdateRuntime>());
 const systemdPolicy = vi.hoisted(() =>
   vi.fn<typeof import("../daemon/systemd-maintenance.js").prepareSystemdGatewayMaintenance>(),
@@ -688,6 +693,7 @@ export {
   commandTransport,
   managedUpdateHandoff,
   candidateCheck,
+  nodeOnlyInstallation,
   nodeServiceCommand,
   nodeServiceRuntime,
   retainUpdateRuntime,

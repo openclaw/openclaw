@@ -13,6 +13,7 @@ export function registerCandidateAdmissionTests(f: CandidateAdmissionFixture) {
     expectNoSideEffects,
     serviceStop,
     candidateCheck,
+    nodeOnlyInstallation,
     nodeServiceCommand,
     nodeServiceRuntime,
   } = f;
@@ -44,13 +45,18 @@ export function registerCandidateAdmissionTests(f: CandidateAdmissionFixture) {
 
   it("candidate admission: refuses a live same-state node host before staging", async () => {
     const { stages } = await prepare();
+    nodeOnlyInstallation.mockResolvedValue(true);
     nodeServiceCommand.mockResolvedValueOnce({
       programArguments: ["node", "openclaw.mjs", "node", "run"],
       environment: { OPENCLAW_SERVICE_KIND: "node" },
     });
     nodeServiceRuntime.mockResolvedValueOnce({ status: "running", pid: 5151 });
 
-    await update();
+    try {
+      await update();
+    } finally {
+      nodeOnlyInstallation.mockResolvedValue(false);
+    }
 
     expect(stages).toEqual([]);
     expect(lastWriteJsonCall()).toMatchObject({
