@@ -304,6 +304,17 @@ describe("applyPluginAutoEnable core", () => {
       [{ id: "matrix", channels: ["matrix"] }],
     ],
     [
+      "disabled channel with saved settings and a different plugin id",
+      { channels: { apn: { enabled: false, someKey: "value" } }, plugins: { allow: ["slack"] } },
+      [{ id: "apn-channel", channels: ["apn"] }],
+    ],
+    [
+      "disabled channel with a padded key and configured package state",
+      { channels: { " cache-channel ": { enabled: false, someKey: "value" } } },
+      [{ id: "cache-channel-plugin", channels: ["cache-channel"] }],
+      { CACHE_CHANNEL_TOKEN: "configured" },
+    ],
+    [
       "globally disabled plugins",
       slackConfig({
         enabled: false,

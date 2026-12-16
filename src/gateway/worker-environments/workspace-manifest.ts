@@ -9,7 +9,6 @@ import {
   MAX_WORKSPACE_MANIFEST_BYTES,
   WorkspaceResultLimitError,
 } from "./workspace-inventory-limits.js";
-import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import { projectWorkspaceEntries, buildCacheInputPaths } from "./workspace-path-exclusions.js";
 
 export type WorkerWorkspaceManifestEntry =
@@ -200,10 +199,9 @@ function validateAndProjectEntries(
     if (previous >= entry.path) {
       throw new Error("Worker workspace manifest paths are not unique and sorted");
     }
-    for (const ancestor of workspacePathAncestors(entry.path)) {
-      if (byPath.get(ancestor)?.type !== "directory") {
-        throw new Error("Worker workspace manifest entry has a non-directory parent");
-      }
+    const separator = entry.path.lastIndexOf("/");
+    if (separator >= 0 && byPath.get(entry.path.slice(0, separator))?.type !== "directory") {
+      throw new Error("Worker workspace manifest entry has a non-directory parent");
     }
     recordBudget(entry);
     byPath.set(entry.path, entry);

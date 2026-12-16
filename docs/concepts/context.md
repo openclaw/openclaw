@@ -276,7 +276,8 @@ Unchanged state snapshots are omitted from new carriers when earlier history
 already contains them. Existing carriers remain unchanged.
 
 The system prompt contains the instructions for interpreting runtime context.
-Prompt updates append without changing the pinned system prompt.
+Edited instructions (workspace files, skills, permissions) replace the system
+prompt on the next request instead of arriving as messages.
 Provider plugins cannot opt out of runtime-context retention. Their legacy
 `appendOnlyRuntimeContext` and `inHistorySystemUpdates` fields are deprecated
 no-ops.
