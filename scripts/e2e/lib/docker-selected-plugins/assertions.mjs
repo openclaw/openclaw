@@ -144,14 +144,21 @@ if (!onnxSelected && onnxPackages.length) {
     "--ignore-scripts",
     "--omit=dev",
   ];
-  const shared = JSON.parse(execFileSync("npm", args, { cwd: "/app/", encoding: "utf8" }));
-  for (const manifest of onnxPackages) {
-    const dir = fs.realpathSync(path.dirname(manifest));
-    assert(
-      shared.some((pkg) => pkg.realpath === dir),
-      `unexpected onnxruntime-node without a runtime owner: ${manifest}`,
-    );
+  const unowned = new Set(onnxPackages.map((file) => fs.realpathSync(path.dirname(file))));
+  const modules = fs.globSync("/app/dist/extensions/*/node_modules");
+  for (const cwd of ["/app/", ...modules.map((dir) => path.dirname(dir))]) {
+    const shared = JSON.parse(execFileSync("npm", args, { cwd, encoding: "utf8" }));
+    for (const pkg of shared) {
+      unowned.delete(pkg.realpath);
+    }
+    if (unowned.size === 0) {
+      break;
+    }
   }
+  assert(
+    unowned.size === 0,
+    `unexpected onnxruntime-node without a runtime owner: ${[...unowned]}`,
+  );
 }
 
 console.log(`Selected-plugin runtime proof passed (${process.arch})`);
