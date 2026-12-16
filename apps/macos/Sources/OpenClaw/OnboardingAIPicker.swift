@@ -140,9 +140,11 @@ struct OnboardingAIPicker {
         }
         self.moreAuthOptions = authOptions.filter { !usedOptions.contains($0.id) }
         self.localInstalls = Self.llamaFirst(localInstalls) { $0.brandId ?? $0.id }
+        // The detector calls Claude Code claude-cli; the download catalog calls it claude-code.
+        let detectedToolIDs = Set(candidates.map { $0.kind == "claude-cli" ? "claude-code" : $0.kind })
         self.otherInstalls = recommendedInstalls.filter { install in
             let id = (install.brandId ?? install.id).lowercased()
-            return !Self.isLocalProvider(id) && !idle.contains(id) && !candidates.contains { $0.kind == install.id }
+            return !Self.isLocalProvider(id) && !idle.contains(id) && !detectedToolIDs.contains(install.id)
         }
     }
 

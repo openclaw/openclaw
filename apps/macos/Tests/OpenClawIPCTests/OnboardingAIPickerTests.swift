@@ -150,6 +150,32 @@ struct OnboardingAIPickerTests {
         #expect(found.localInstalls.map(\.id) == ["lmstudio"])
     }
 
+    @Test func `detected CLI tools hide only their own catalog downloads`() throws {
+        let installs: [Model.RecommendedInstall] = try Self.decode("""
+        [
+          {"id":"claude-code","brandId":"claude","label":"Claude Code","hint":"",
+           "website":"https://code.claude.com/docs/en/quickstart","icon":""},
+          {"id":"codex-cli","brandId":"openai","label":"Codex CLI","hint":"",
+           "website":"https://developers.openai.com/codex/cli/","icon":""}
+        ]
+        """)
+        let candidates: [Model.Candidate] = try Self.decode("""
+        [
+          {"kind":"claude-cli","brandId":"claude","label":"Claude Code","detail":"installed","modelRef":"claude-cli/sonnet"},
+          {"kind":"codex-cli","brandId":"openai","label":"Codex","detail":"installed","modelRef":"openai/default"},
+          {"kind":"existing-model","brandId":"openai","label":"Current model","detail":"saved","modelRef":"openai/default"}
+        ]
+        """)
+        func downloads(for candidate: Model.Candidate) -> [String] {
+            OnboardingAIPicker(
+                candidates: [candidate], authOptions: [], manualProviders: [], prepareOptions: [],
+                recommendedInstalls: installs).otherInstalls.map(\.id)
+        }
+        #expect(downloads(for: candidates[0]) == ["codex-cli"])
+        #expect(downloads(for: candidates[1]) == ["claude-code"])
+        #expect(downloads(for: candidates[2]) == ["claude-code", "codex-cli"])
+    }
+
     @Test func `setup choices alone are not detections and distinguish connecting from downloading`() throws {
         let prepareOptions: [Model.PrepareOption] = try Self.decode("""
         [
