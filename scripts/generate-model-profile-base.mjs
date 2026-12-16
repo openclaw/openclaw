@@ -236,6 +236,7 @@ const profileSources = /** @type {const} */ ([
     "extensions/xiaomi/model-profiles/speech.yml",
     { provider: "xiaomi", task: "speech-synthesis" },
   ],
+  ["XIAOMI_MIMO_2_6_PRO", "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_4_MAX", "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml"],
