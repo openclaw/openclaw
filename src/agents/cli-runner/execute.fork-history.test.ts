@@ -1,4 +1,4 @@
-import { unlink } from "node:fs/promises";
+import { unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
@@ -152,14 +152,19 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   const png = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
   const middlePng = createSolidPngBuffer(1, 1, { r: 0, g: 255, b: 0 });
   const middle = checkpoint === "reply" ? await saveMediaBuffer(middlePng, "image/png") : undefined;
+  const saved = middle ? await saveMediaBuffer(png, "image/png") : undefined;
   let requesterId: string | undefined;
-  if (middle) {
-    const saved = await saveMediaBuffer(png, "image/png");
+  if (middle && saved) {
     const message = {
       ...makeUserMessage(captioned ? openingRequest : "", Date.now()),
       __openclaw: screenshotMedia(captioned ? [saved.id, middle.id] : [saved.id]),
     };
     requesterId = await SessionManager.appendMessageToTranscriptAsync(parent, message);
+    const correction = {
+      ...makeUserMessage("Use only the screenshot immediately before this message", Date.now()),
+      __openclaw: { steerTargetRunId: context.params.runId },
+    };
+    await SessionManager.appendMessageToTranscriptAsync(parent, correction);
   }
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
@@ -251,6 +256,16 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   );
   if (requesterId) {
     assert(middle);
+    assert(saved);
+    rememberCliForkRequester(
+      {
+        agentId: target.agentId,
+        canonicalKey: target.sessionKey,
+        readSource: { agentId: target.agentId, path: target.storePath },
+      },
+      target,
+      { userEntryId: requesterId, run: context.params.admittedRunContext.operationalRunInstance },
+    );
     const middleImage = {
       type: "image",
       mimeType: "image/png",
@@ -314,14 +329,21 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       expect(opening.resumeContext).toContain("[Image attachment]");
     }
     const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
-    Object.assign(context, rejected);
-    context.openClawHistoryPrompt = context.params.prompt;
-    const retry = (code?: string) =>
+    Object.assign(
+      context,
+      rejected,
+      await prepareCliSessionHistoryInput({
+        messages: rejected.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    const retry = (code?: string, reason: "session_expired" | "timeout" = "session_expired") =>
       runCliRecovery({
         context,
         executeAttempt: async (sessionId, options) => {
           if (sessionId) {
-            throw new FailoverError("cannot resume fork", { reason: "session_expired", code });
+            throw new FailoverError("cannot resume fork", { reason, code });
           }
           return executePreparedCliRun(
             {
@@ -340,9 +362,20 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         finishDeliveredFailure: async () => undefined,
         onTerminalFailure: async () => {},
       });
-    for (const code of ["cli_resume_at_unsupported", undefined]) {
-      await retry(code);
+    for (const [code, reason] of [
+      ["cli_resume_at_unsupported", "session_expired"],
+      [undefined, "session_expired"],
+      ["cli_no_output_timeout", "timeout"],
+    ] as const) {
+      await retry(code, reason);
       const replacement = execute.mock.calls.at(-1)?.[0];
+      const imageReference = rejected.freshForkImageContext?.match(/\[Image message \d+\]/u)?.[0];
+      assert(imageReference);
+      expect(replacement?.prompt.indexOf(imageReference)).toBeGreaterThanOrEqual(0);
+      expect(replacement?.prompt.indexOf(imageReference)).toBeLessThan(
+        replacement?.prompt.indexOf("Use only the screenshot immediately before this message") ??
+          -1,
+      );
       expect(replacement?.promptContext?.forkInputImages).toEqual(opening.forkImages);
       expect(replacement?.promptContext?.prependContext).toContain(
         captioned ? '"images":[1,2]' : '"images":[1]',
@@ -354,6 +387,37 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
       );
     }
+    await Promise.all([unlink(saved.path), unlink(middle.path)]);
+    const unavailable = await fresh("session-expired", target, requesterId, binding.sessionId);
+    const unavailablePrompt = "Read the unavailable screenshots";
+    await executePreparedCliRun(
+      {
+        ...context,
+        ...unavailable,
+        ...(await prepareCliSessionHistoryInput({
+          messages: unavailable.reseedMessages,
+          prompt: unavailablePrompt,
+          workspaceDir: dir,
+        })),
+        params: {
+          ...context.params,
+          prompt: unavailablePrompt,
+          cliSessionResumeAt: undefined,
+          forkCliSessionOnResume: false,
+        },
+      },
+      undefined,
+      { forkImages: unavailable.forkImages },
+    );
+    const unavailableRequest = execute.mock.lastCall?.[0];
+    expect(unavailableRequest?.promptContext?.appendContext).toContain(
+      "Attached screenshots in order: none.",
+    );
+    expect(unavailableRequest?.promptContext?.prependContext).toContain("[Image message ");
+    if (captioned) {
+      expectOpeningRequest(unavailableRequest);
+    }
+    await Promise.all([writeFile(saved.path, png), writeFile(middle.path, middlePng)]);
     assert(rejected.freshForkImageContext);
     context.openClawHistoryPrompt = rejected.freshForkImageContext;
     context.beforeModelRequest = async ({ prompt }) => ({ prompt });
@@ -380,7 +444,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
     const run = context.params.admittedRunContext.operationalRunInstance;
     for (const steerTargetRunId of ["another-run", run.runId]) {
-      const saved = await saveMediaBuffer(
+      const steerImage = await saveMediaBuffer(
         steerTargetRunId === run.runId ? steerPng : png,
         "image/png",
       );
@@ -389,7 +453,9 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         __openclaw: {
           steerTargetRunId,
           ...screenshotMedia(
-            !captioned && steerTargetRunId === run.runId ? [middle.id, saved.id] : [saved.id],
+            !captioned && steerTargetRunId === run.runId
+              ? [middle.id, steerImage.id]
+              : [steerImage.id],
           ),
         },
       };
