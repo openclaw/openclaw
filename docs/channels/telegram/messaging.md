@@ -272,7 +272,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     OpenClaw preserves explicit session labels and titles you or the bot chose. When Telegram marks a title as automatic, OpenClaw can replace it after your first message and retry if naming fails.
 
-    Older versions saved topic names without recording whether you chose them. After an upgrade, OpenClaw treats a cached DM title of `New Thread` with no recorded choice as the old placeholder. Set a session label to keep that title. New explicit names are preserved, including `New Thread`.
+    If all that remains in the cache or session is the DM title `New Thread`, OpenClaw treats it as the old placeholder. An explicit choice in the topic cache takes precedence. To keep that exact title even after the cache evicts it, set a session label.
 
     - `false` disables automatic naming.
     - `true` uses the built-in naming prompt.

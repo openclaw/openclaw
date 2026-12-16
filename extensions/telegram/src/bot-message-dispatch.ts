@@ -337,7 +337,9 @@ export const dispatchTelegramMessage = async (
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
         shouldLabelDmTopic =
           !entry?.label?.trim() &&
-          (dispatchContext.implicitTopicName ?? (!topicNameBeforeLabel && !entry?.systemSent));
+          (dispatchContext.implicitTopicName ??
+            (topicNameBeforeLabel === "New Thread" ||
+              (!topicNameBeforeLabel && !entry?.systemSent)));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -543,8 +545,8 @@ export const dispatchTelegramMessage = async (
           topicNameScope,
         );
         if (
-          observed &&
-          (observed.implicitName === false || observed.name !== topicNameBeforeLabel)
+          observed?.implicitName === false ||
+          (observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;

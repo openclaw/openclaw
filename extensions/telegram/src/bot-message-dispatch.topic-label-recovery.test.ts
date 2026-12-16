@@ -131,12 +131,13 @@ describeTelegramDispatch("DM topic label recovery", () => {
 
   it.each([
     { source: "v2026.12.13", retry: true },
+    { source: "surviving session", retry: true },
     { source: "explicit", retry: false },
-  ])("handles the same New Thread title from $source after restart", async ({ retry }) => {
+  ])("handles the same New Thread title from $source after restart", async ({ source, retry }) => {
     const store = createContext().turn.storePath;
     const scope = resolveTelegramDirectTopicNameCacheScope(store, "default");
     const name = "New Thread";
-    if (retry) {
+    if (source === "v2026.12.13") {
       const hash = createHash("sha256")
         .update(store + "\u0000telegram-account:default")
         .digest("hex")
@@ -146,7 +147,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         maxEntries: 2_048,
       });
       await legacy.register("123:777", { name, updatedAt: 123 });
-    } else {
+    } else if (source === "explicit") {
       await updateTopicMetadata(123, 777, { name }, scope);
     }
     resetTelegramTopicNameCacheForTest();
@@ -162,7 +163,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       scope,
       threadId: 777,
     });
-    expect(topic.topicName).toBe(name);
+    expect(topic.topicName).toBe(source === "surviving session" ? undefined : name);
     mockDefaultSessionEntry({ sessionId: "s1", systemSent: true, topicName: name });
     replyWith("Done");
     generateTopicLabel.mockResolvedValue("Invoice review");
