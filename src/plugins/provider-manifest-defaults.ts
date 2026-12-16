@@ -18,11 +18,19 @@ const manifestDefaults = Symbol("manifestDefaults");
 type DefaultOrigin = { [profileDefaultOrigin]?: ProfileDefaultSource };
 type DefaultsCarrier = { [manifestDefaults]?: PluginManifestModelDefaults };
 
-export function hasProfileDefaultOrigin(
-  compat: { defaultThinkingLevel?: string } | null | undefined,
-): boolean {
+type ProfileCompat = { defaultThinkingLevel?: string } | null | undefined;
+
+function profileDefaultSource(compat: ProfileCompat) {
   // SAFETY: Read only the optional private symbol issued or restored by this module.
-  return Boolean((compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin]);
+  return (compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin];
+}
+
+export function hasProfileDefaultOrigin(compat: ProfileCompat): boolean {
+  return Boolean(profileDefaultSource(compat));
+}
+
+export function isCatalogOnlyProfileDefault(compat: ProfileCompat): boolean {
+  return profileDefaultSource(compat)?.scope === "catalog";
 }
 
 export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
@@ -50,13 +58,17 @@ export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | un
 export function prepareProviderManifestModelDefaults(params: {
   pluginId: string;
   origin: string;
+  officialProviders?: readonly string[];
   providerCatalogEntry?: string;
   providerDiscoverySource?: string;
   modelCatalog?: ModelCatalog;
 }): { modelCatalog?: ModelCatalog; defaults?: PluginManifestModelDefaults } {
   const { modelCatalog, providerCatalogEntry, providerDiscoverySource } = params;
+  const bundled = params.origin === "bundled";
   if (
-    params.origin !== "bundled" ||
+    (!bundled &&
+      ((params.origin !== "global" && params.origin !== "config") ||
+        !params.officialProviders?.length)) ||
     !modelCatalog?.providers ||
     (providerCatalogEntry === undefined
       ? providerDiscoverySource !== undefined
@@ -66,11 +78,17 @@ export function prepareProviderManifestModelDefaults(params: {
   }
   const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
   const selected = associations.filter((entry) => {
-    if (entry.pluginId !== params.pluginId || entry.providerCatalogEntry !== providerCatalogEntry) {
+    if (
+      entry.pluginId !== params.pluginId ||
+      (bundled || providerCatalogEntry === undefined
+        ? entry.providerCatalogEntry
+        : entry.packagedProviderCatalogEntry) !== providerCatalogEntry ||
+      (!bundled && !params.officialProviders?.includes(entry.provider))
+    ) {
       return false;
     }
     const models = modelCatalog.providers?.[entry.provider]?.models;
-    if (providerCatalogEntry !== undefined) {
+    if (bundled && providerCatalogEntry !== undefined) {
       return models?.some((model) => model.id === entry.model);
     }
     const rows = models?.filter((model) => model.id === entry.model);
@@ -93,7 +111,9 @@ export function prepareProviderManifestModelDefaults(params: {
       .map((entry) => {
         const compat = Object.freeze({
           defaultThinkingLevel: entry.defaultThinkingLevel,
-          [profileDefaultOrigin]: Object.freeze({ ...entry }),
+          [profileDefaultOrigin]: Object.freeze(
+            bundled ? { ...entry } : { ...entry, scope: "catalog" as const },
+          ),
         });
         return Object.freeze({ id: entry.model, compat });
       });
@@ -165,8 +185,7 @@ export function captureProfileDefaultSources(
   return Object.freeze([
     ...new Set(
       targets.flatMap((target) => {
-        // SAFETY: Read only the optional private symbol; absence produces no captured source.
-        const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+        const source = profileDefaultSource(target);
         return source ? [source] : [];
       }),
     ),
@@ -179,8 +198,7 @@ export function captureProfileDefaultBindings(
 ): readonly ProfileDefaultBinding[] {
   const indices = new Map(sources.map((source, index) => [source, index]));
   return [...new Set(targets)].flatMap((target) => {
-    // SAFETY: Read only the optional private symbol, then require its exact captured identity.
-    const source = (target as DefaultOrigin | undefined)?.[profileDefaultOrigin];
+    const source = profileDefaultSource(target);
     if (!source || !target) {
       return [];
     }

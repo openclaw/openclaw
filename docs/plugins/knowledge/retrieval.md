@@ -29,7 +29,8 @@ ranked search never proves that an inventory is complete.
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
-Without `mode`, a miss on all words retries with any non-stopword. Common English
+Without `mode`, a miss on all words retries with any non-stopword. Records matching
+every non-stopword rank first in that retry. BM25 orders each group. Common English
 words such as `where`, `is`, and `the` alone return no default hits. Explicit modes
 never retry. A match through [superseded wording](#superseded-wording) prevents
 the retry. `knowledge_grep` reports the retry as `queryMode: "any"`; the shared
@@ -78,8 +79,8 @@ finds the current answer.
 - `kind`, `type`, `tag`, and date filters apply to the returned current record,
   not to the earlier record that matched. Earlier records rank only among those
   whose current record passes the filters.
-- Replacements come after every direct match, ranked by the earlier record's
-  BM25 score, then ID. A record that is already a direct match, or reached from
+- Replacements come after every direct match. The same ranking applies to the
+  earlier records, with ties ordered by ID. A record already matched directly or reached from
   a better-ranked earlier record, appears once.
 - `via` identifies the earlier record that matched by ID and revision. In the
   complete hits the Control UI receives, these hits also have
@@ -108,6 +109,7 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 - Citation hashes identify the searched revision. Compare hashes before relying
   on a later read.
 
+The shared memory provider applies a requested minimum score before pagination.
 BM25 weights are title 8, aliases 6, body 1. Scores are positive and only
 comparable within one query, filter set, and corpus snapshot. Scope and filters
 are applied before corpus statistics, so other scopes cannot affect rank, counts,

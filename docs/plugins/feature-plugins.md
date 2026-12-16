@@ -103,8 +103,9 @@ it is not a persistent configuration setting.
 
 Customization controls are the first section in **Plugins → Advanced**. If a
 workspace replacement hides navigation, open
-`/settings/plugins?tab=advanced` under your Control UI base URL to choose Built-in; plugin settings
-always use the built-in workspace.
+`/settings/plugins?tab=advanced` under your Control UI base URL to choose Built-in.
+Plugin settings, first-run model setup, and Custodian onboarding always use the
+built-in workspace. Leaving setup restores the selected workspace.
 
 The project has three public SDK imports:
 
@@ -276,13 +277,15 @@ own artwork, omit `icon` and declare a
 [manifest navigation SVG](/plugins/manifest/surfaces#controlui-reference); it
 replaces the `plug` fallback for every entry without a built-in name or emoji.
 
-Set a navigation item's `parent` to another navigation ID in the same plugin to
-show it nested while the parent or a child destination is active; children only
-appear as top-level entries when pinned. Set `defaultVisible: false` to offer an
-item in **Customize**, and call `host.ui.pinNavigation(id)` after registering it
-to append an ordinary saved sidebar pin. Pinning is a no-op for an unknown or
-already pinned ID; call it for a user action such as creation, not on every
-catalog refresh, so a later manual removal stays removed.
+Users can pin top-level destinations to the rail from **Pages**.
+Set `parent` to another navigation ID in the same plugin to group child destinations.
+Opening the parent or a child shows the group in the sidebar.
+To pin a child on desktop, hover over it in that section and choose **Pin**.
+`defaultVisible` doesn’t pin a destination.
+
+After registration, call `host.ui.pinNavigation(id)` in response to a user action.
+The call ignores unknown or already pinned IDs. Pinning on every catalog refresh
+would undo a user’s decision to unpin a shortcut.
 
 Navigation items can supply `actions` with an `id`, `label`, optional `icon` and
 `destructive` flag, and a `run` callback. The sidebar opens these actions on
@@ -519,8 +522,8 @@ Check `host.dock` before offering a dock action. From a mounted view, use
 the named conversation alongside your plugin page. `label` supplies the dock
 tab title; the optional `context` is `{ page, title?, detail? }`, where `page`
 can be your plugin page id, `title` labels it, and `detail` contains string
-reference fields. The composer shows it as a removable "Working on" line for the
-next message.
+reference fields. The composer shows the reference as a removable attachment
+chip for the next message.
 
 The host reuses the Home dock's placement controls, chat pane, drafts, and
 attachments. Page navigation keeps the conversation dock open; ending the
@@ -973,9 +976,28 @@ together after initialization succeeds. Disposing a registration before that
 point also cancels its pending selection. Invalid selections reject the new
 activation without retiring the preceding working UI.
 
-Selected replacements survive a successful revision when the contribution
-still exists for that surface. Unregistering the contribution, removing its
-plugin, or reconnecting clears the choice; reusing an ID does not restore it.
+If **Customize UI** already shows the view you want, select **Keep on reload**
+beside it. Changing the selection also records your choice for this connection.
+Once you confirm a choice, plugin defaults cannot switch you to another
+view, even on reload.
+
+After activation, the selected plugin can return its own surface to
+**Built-in** by calling `host.ui.selectReplacement(surface, null)` from the
+plugin host or the mounted view. Reserve this call for recovery.
+
+- If you chose or confirmed the plugin view, **Built-in** becomes your choice
+  for this connection. You can change it in **Customize UI**.
+- If the plugin selected the view by default and you never confirmed it,
+  **Built-in** appears temporarily. The plugin can select its default again
+  on reload.
+
+The first recovery account can become available after you choose a view.
+The choice carries over when the same plugin registers the same view for
+that surface from the same source. Removing the plugin, unregistering the
+view, or switching between bundled and Gateway-served assets clears that
+plugin choice. If the new activation lacks access to its assets, choose
+the view again after access returns. Reconnecting or changing accounts
+clears all choices, including **Built-in**.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new

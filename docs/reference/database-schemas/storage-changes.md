@@ -2560,6 +2560,16 @@ before opening a replacement generation, so transient lifecycle contention does
 not permanently disable history eviction. Cleanup rechecks the original database
 identity and request authority; it never replays the failed operation. Explicit
 resource revocation remains terminal. Schemas, retention, and update behavior are unchanged.
+
+The Gateway keeps up to four idle agent database workers ready for reuse.
+If an eviction fails, the warning identifies the affected agent. Its worker
+no longer counts toward the four reusable slots. The same owner keeps the
+failed generation and lease until cleanup succeeds.
+
+A failed close can retire a shared SQLite worker. The other agents on that
+worker reopen their databases on the next request. Agents on surviving
+workers keep their prepared databases without retrying the failed cleanup.
+
 Successful pooled-agent close relays its recorded WAL checkpoint after native and
 lease cleanup settle. The original generation and physical database identities
 fence that observation, and the budget owner releases deferral only for a newer
@@ -3552,3 +3562,12 @@ one), and the occurrence's admitted owner bit.
   check. Sessions spawned by the older Gateway behave as before this change.
 
 There is no SQL migration, table, column, index, or schema-version change.
+
+## Fork conversation scope
+
+A new fork of a channel group or channel session stores its room as
+`forkSource.conversationScope` (`{ channel, kind, id }`) in
+`session_nodes.entry_json`, written once by the shared fork-source builder.
+Scheduled runs the fork owns read it for the room's tool policy; public entries
+omit it. Older forks have none (no backfill), and older Gateways ignore it. No
+SQL or schema change.

@@ -25,9 +25,13 @@ const { createFixture } = await vi.hoisted(
 afterEach(() => vi.unstubAllEnvs());
 
 describe("attempt prepared cache preference", () => {
-  it.each(["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const)(
-    "composes %s preference without replacing the provider stream",
-    async (route) => {
+  it.each(
+    (["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const).flatMap(
+      (route) => (["none", "long"] as const).map((retention) => ({ route, retention })),
+    ),
+  )(
+    "composes $route $retention preference without replacing the provider stream",
+    async ({ route, retention }) => {
       vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
       await withOpenClawTestState({ label: "attempt-cache-preference" }, async (testState) => {
         let observed: StreamOptions | undefined;
@@ -69,7 +73,7 @@ describe("attempt prepared cache preference", () => {
                   common: {
                     behavior: {
                       chat: {
-                        defaults: { cache: route === "absent" ? {} : { retention: "long" } },
+                        defaults: { cache: route === "absent" ? {} : { retention } },
                       },
                     },
                   },
@@ -120,7 +124,7 @@ describe("attempt prepared cache preference", () => {
         });
         const session = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
         bindStreamLlmRuntime(session.agent.streamFn!, defaultLlmRuntime);
-        await prepareEmbeddedAttemptTransport({
+        const transport = await prepareEmbeddedAttemptTransport({
           attempt: fixture.input.attempt,
           session,
           settingsManager: createAutoCompactionSettings(),
@@ -140,12 +144,15 @@ describe("attempt prepared cache preference", () => {
           await session.agent.streamFn!(model, { messages: [] }, { sessionId: "cache-session" })
         ).result();
         expect(providerStream).toHaveBeenCalledOnce();
+        expect(transport.effectivePromptCacheRetention).toBeUndefined();
         expect(observed?.cacheRetention).toBeUndefined();
         expect(observed?.cacheRetentionDefault).toBe(
-          route === "matched" || route === "aliased" ? "long" : undefined,
+          route === "matched" || route === "aliased" ? retention : undefined,
         );
         expect(request?.prompt_cache_options).toEqual(
-          route === "matched" || route === "aliased" ? { ttl: "30m" } : undefined,
+          retention === "long" && (route === "matched" || route === "aliased")
+            ? { ttl: "30m" }
+            : undefined,
         );
       });
     },

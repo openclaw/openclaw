@@ -86,7 +86,7 @@ export type ModelCatalogEntry = {
 
 export const modelCatalogCache = new WeakMap<ModelCatalogClient, ModelCatalogCache>();
 
-export const modelCatalogObservers = new WeakMap<
+const modelCatalogObservers = new WeakMap<
   ModelCatalogClient,
   Set<(update: ModelCatalogCacheUpdate) => void>
 >();

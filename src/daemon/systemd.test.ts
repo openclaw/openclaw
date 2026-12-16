@@ -57,7 +57,7 @@ vi.mock("./exec-file.js", async () => {
 });
 
 import * as systemdExec from "./systemd-exec.js";
-import { resolveSystemdUnitPath } from "./systemd-service-files.js";
+import * as serviceFiles from "./systemd-service-files.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "./systemd-user-transport.js";
 import {
   findInstalledSystemdGatewayScope,
@@ -80,6 +80,7 @@ import {
   uninstallUserSystemdGatewayUnit,
 } from "./systemd.js";
 
+const { resolveSystemdUnitPath } = serviceFiles;
 const access = fs.access.bind(fs);
 const SERVICE_HOME = "/home/test";
 const MANAGED_HOME = "/tmp/openclaw-test-home";
@@ -102,6 +103,9 @@ function mockMissingBase() {
 }
 
 function mockUninstalledManager() {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   vi.spyOn(systemdExec, "execBusctlUser").mockImplementation(async (env) => ({
     code: 1,
     termination: "exit",
@@ -215,7 +219,14 @@ function failure(stderr: string, fields: Partial<Omit<ExecResult, "stderr">> = {
 }
 
 function mockSystemMarker(name = "openclaw") {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   const sourcePath = `/etc/systemd/system/${name}.service`;
+  const readFile = fs.readFile.bind(fs);
+  vi.spyOn(fs, "readFile").mockImplementation(async (...args) =>
+    args[0] === sourcePath ? "[Service]\nExecStart=/usr/bin/openclaw gateway\n" : readFile(...args),
+  );
   findSystemGatewayServicesMock.mockResolvedValueOnce([
     {
       platform: "linux",
@@ -1670,20 +1681,130 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
-  it("disables and removes the installed legacy profile unit", async () => {
-    const { env, unitPath } = await fixture("user");
-    env.OPENCLAW_PROFILE = "work";
-    const name = "openclaw-work.service";
-    const installed = path.join(path.dirname(unitPath), name);
-    await writeUnit(installed, legacyGatewayUnit("2026.6.35"));
-    execFileMock.mockResolvedValue(nativeExit());
-
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
-
-    const disable = ["--user", "disable", "--now", name];
-    expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
-    await expectFiles({ [installed]: null });
-  });
+  it.each(["gateway", "browser", "browser after gateway"])(
+    "only removes the Gateway when a legacy profile name belongs to %s",
+    async (kind) => {
+      const { env, unitPath } = await fixture("user");
+      env.OPENCLAW_PROFILE = "browser";
+      const name = "openclaw-browser.service";
+      const installed = path.join(path.dirname(unitPath), name);
+      const gateway = kind === "gateway";
+      const contents = gateway
+        ? legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway")
+        : [
+            "[Unit]",
+            "Description=OpenClaw Browser (Chrome CDP)",
+            "[Service]",
+            "ExecStart=/snap/bin/chromium --headless --no-sandbox --disable-gpu --remote-debugging-port=18800 --user-data-dir=%h/.openclaw/browser/openclaw/user-data about:blank",
+            "[Install]",
+            "WantedBy=default.target",
+          ].join("\n");
+      await writeUnit(installed, contents);
+      await writeUnit(`${installed}.bak`, contents);
+      const current = path.join(path.dirname(unitPath), "openclaw-gateway-browser.service");
+      let currentInstalled = kind === "browser after gateway";
+      if (currentInstalled) {
+        await writeUnit(
+          current,
+          legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway"),
+        );
+      }
+      const unlink = vi.spyOn(fs, "unlink");
+      if (gateway) {
+        execFileMock.mockResolvedValue(nativeExit());
+      } else {
+        const account = os.userInfo();
+        vi.spyOn(os, "userInfo").mockReturnValue({ ...account, homedir: env.HOME! });
+        const programArguments = [
+          "/snap/bin/chromium",
+          "--headless",
+          "--no-sandbox",
+          "--disable-gpu",
+          "--remote-debugging-port=18800",
+          `--user-data-dir=${env.HOME}/.openclaw/browser/openclaw/user-data`,
+          "about:blank",
+        ];
+        vi.mocked(serviceFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+          kind: "command",
+          command: { programArguments, sourcePath: installed, workingDirectory: "" },
+        });
+        mockManager({
+          programArguments,
+          fragmentPath: installed,
+          environment: [`HOME=${env.HOME}`],
+        });
+        const manager = expectDefined(
+          execFileMock.getMockImplementation(),
+          "browser manager fixture",
+        );
+        execFileMock.mockImplementation(async (command, args, options) => {
+          if (command !== "systemctl") {
+            return await manager(command, args, options);
+          }
+          if (args.includes("show-environment")) {
+            return nativeExit(`HOME=${env.HOME}\n`);
+          }
+          if (args.includes("--all") && args.includes(name)) {
+            return nativeExit(
+              [
+                `FragmentPath=${installed}`,
+                "ConsistsOf=",
+                "RequiredBy=",
+                "RequisiteOf=",
+                "BoundBy=",
+                "PropagatesStopTo=",
+                "OnSuccess=",
+                "SuccessAction=none",
+                "FailureAction=none",
+                "MainPID=4242",
+                "ActiveState=active",
+                "SubState=running",
+                "EnvironmentFiles=",
+                "OnFailure=",
+                "ExecStop=",
+                "ExecStopPost=",
+              ].join("\n"),
+            );
+          }
+          if (args.includes("--property=FragmentPath")) {
+            return nativeExit(
+              args.includes(name) ? `${installed}\n` : currentInstalled ? `${current}\n` : "",
+            );
+          }
+          if (args.includes("daemon-reload")) {
+            currentInstalled = false;
+          }
+          return nativeExit();
+        });
+      }
+      if (currentInstalled) {
+        await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+        await expectFiles({ [current]: null, [installed]: contents });
+      }
+      const warn = vi.fn();
+      const removal = uninstallSystemdService({ env, stdout: captureOutput().stdout, warn });
+      const disable = ["--user", "disable", "--now", name];
+      if (gateway) {
+        await removal;
+        expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
+      } else {
+        await expect(removal).rejects.toThrow("OpenClaw left the old service unchanged");
+        expect(execFileMock).not.toHaveBeenCalledWith("systemctl", disable, expect.anything());
+        expect(execFileMock).not.toHaveBeenCalledWith(
+          "systemctl",
+          ["--user", "stop", name],
+          expect.anything(),
+        );
+        expect(unlink).not.toHaveBeenCalledWith(installed);
+        expect(unlink).not.toHaveBeenCalledWith(`${installed}.bak`);
+        await expect(findInstalledSystemdGatewayScope(env)).resolves.toBeNull();
+      }
+      await expectFiles({
+        [installed]: gateway ? null : contents,
+        [`${installed}.bak`]: gateway ? null : contents,
+      });
+    },
+  );
 
   it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
     const { env, stateDir, unitPath } = await fixture("user");
@@ -1751,6 +1872,22 @@ describe("systemd service install and uninstall", () => {
     ["shared", false],
     ["profile", true],
     ["profile-xdg", false],
+    ["default-xdg", false],
+    ["default-stale-xdg", false],
+    ["default-old-properties", false],
+    ["default-active-file", false],
+    ["default-inactive-file", false],
+    ["default-runtime-env", false],
+    ["default-unset-home", false],
+    ["default-manager-home", false],
+    ["default-bun", false],
+    ["default-runtime-preload", false],
+    ["default-manager-options", false],
+    ["default-launch-options", false],
+    ["default-dotenv-config", false],
+    ["default-argv-zero", false],
+    ["default-bind-paths", false],
+    ["default-extension-dirs", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
@@ -1771,10 +1908,37 @@ describe("systemd service install and uninstall", () => {
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
       const namedProfile = kind === "profile-xdg";
-      const name = namedProfile ? "openclaw-work.service" : "clawdbot-gateway.service";
+      const defaultProfile = kind.startsWith("default-");
+      const defaultRemoval =
+        kind === "default-xdg" || kind === "default-stale-xdg" || kind === "default-old-properties";
+      const externalConfig = namedProfile || kind === "default-xdg";
+      const activeFile = kind === "active-file" || kind === "default-active-file";
+      const name = namedProfile
+        ? "openclaw-work.service"
+        : defaultProfile
+          ? "openclaw.service"
+          : "clawdbot-gateway.service";
       if (namedProfile) {
         env.OPENCLAW_PROFILE = "work";
+      }
+      if (namedProfile || defaultProfile) {
         env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
+      }
+      if (kind === "default-xdg") {
+        const home = path.join(tempDirs.make("home-alias-"), "home");
+        await fs.symlink(env.HOME!, home, "junction");
+        env.HOME = home;
+      }
+      const stateEnvPath = path.join(env.HOME!, ".openclaw", ".env");
+      if (kind === "default-dotenv-config") {
+        env.OPENCLAW_CONFIG_PATH = path.join(env.HOME!, ".openclaw", "openclaw.json");
+        await writeUnit(stateEnvPath, `OPENCLAW_CONFIG_PATH=${env.HOME}/other-config.json\n`);
+      } else if (kind === "default-stale-xdg") {
+        await writeUnit(stateEnvPath, "OPENCLAW_GATEWAY_TOKEN=fixture-token\n");
+      }
+      const shellUnit = resolveSystemdUnitPath(env);
+      if (kind === "default-stale-xdg") {
+        await writeUnit(shellUnit, "stale shell-path definition");
       }
       const account = os.userInfo();
       vi.spyOn(os, "userInfo").mockReturnValue({
@@ -1784,6 +1948,9 @@ describe("systemd service install and uninstall", () => {
       const readFile = fs.readFile.bind(fs);
       vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
         if (args[0] === "/proc/4242/environ") {
+          if (kind === "default-launch-options") {
+            return `HOME=${env.HOME}\0NODE_OPTIONS=--import=${path.join(env.HOME!, "other.mjs")}\0`;
+          }
           return kind === "removed-setting" ? "OPENCLAW_STATE_DIR=/work\0" : `HOME=${env.HOME}\0`;
         }
         return await readFile(...args);
@@ -1793,18 +1960,24 @@ describe("systemd service install and uninstall", () => {
         await fs.rmdir(dir);
         await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
       }
-      const configHome = namedProfile
+      const configHome = externalConfig
         ? tempDirs.make("xdg config-")
         : path.join(env.HOME!, "other config");
       const legacy = path.join(
-        kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
+        kind === "custom" || externalConfig ? path.join(configHome, "systemd/user") : dir,
         name,
       );
       const stale = path.join(dir, name);
       if (kind === "custom") {
         await writeUnit(stale, "unrelated unit");
       }
-      const stopped = ["foreign", "manager-home", "failed"].includes(kind);
+      const stopped =
+        ["foreign", "manager-home", "failed"].includes(kind) ||
+        (defaultProfile &&
+          !defaultRemoval &&
+          !activeFile &&
+          kind !== "default-launch-options" &&
+          kind !== "default-dotenv-config");
       const restarting = kind === "auto-restart";
       const packageRoot = path.join(env.HOME!, "package");
       const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
@@ -1824,13 +1997,57 @@ describe("systemd service install and uninstall", () => {
         JSON.stringify({ name: historical ? "clawdbot" : "openclaw" }),
       );
       await writeUnit(entry, "");
-      const owned = [process.execPath, entry, "gateway"];
+      const serviceEnvFile = path.join(env.HOME!, "gateway.env");
+      if (kind === "default-inactive-file") {
+        await writeUnit(serviceEnvFile, `OPENCLAW_STATE_DIR=${env.HOME}/.openclaw\\\n-other\n`);
+      }
+      const runtimeEnv = path.join(env.HOME!, "other.env");
+      if (kind === "default-runtime-env") {
+        await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
+      }
+      const runtimeModule = path.join(env.HOME!, "other.mjs");
+      if (
+        kind === "default-runtime-preload" ||
+        kind === "default-manager-options" ||
+        kind === "default-launch-options"
+      ) {
+        await writeUnit(runtimeModule, 'process.env.OPENCLAW_STATE_DIR = "/other/state";\n');
+      }
+      if (kind === "default-bun") {
+        await writeUnit(path.join(env.HOME!, ".env"), "OPENCLAW_STATE_DIR=/other/state\n");
+      }
+      const owned = [
+        kind === "default-bun"
+          ? "/usr/bin/bun"
+          : defaultProfile
+            ? "/usr/bin/node"
+            : process.execPath,
+        ...(kind === "default-runtime-env"
+          ? [`--env-file=${runtimeEnv}`]
+          : kind === "default-runtime-preload"
+            ? ["--import", runtimeModule]
+            : []),
+        entry,
+        "gateway",
+      ];
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = ["owned", "historical", "custom", "profile-xdg"].includes(kind);
+      const removed =
+        ["owned", "historical", "custom", "profile-xdg"].includes(kind) || defaultRemoval;
       const definition =
-        `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
+        `[Service]\nExecStart=${kind === "default-argv-zero" ? "@/usr/bin/true " : ""}${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
+        (kind === "default-bind-paths"
+          ? `BindPaths=${env.HOME}/other-state:${env.HOME}/.openclaw\n`
+          : "") +
+        (kind === "default-inactive-file" ? `EnvironmentFile=${serviceEnvFile}\n` : "") +
+        (kind === "default-extension-dirs" ? "ExtensionDirectories=/other/extension\n" : "") +
+        (kind === "default-unset-home"
+          ? "Environment=USERPROFILE=/other/home\nUnsetEnvironment=HOME\n"
+          : kind === "default-manager-home"
+            ? "UnsetEnvironment=HOME\n"
+            : "") +
+        (kind === "default-bun" ? `WorkingDirectory=${env.HOME}\n` : "") +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
       await writeUnit(legacy, definition);
       await writeUnit(`${legacy}.bak`, "previous definition");
@@ -1839,13 +2056,20 @@ describe("systemd service install and uninstall", () => {
       }
       mockManager({
         programArguments: effective,
+        executable: kind === "default-argv-zero" ? "/usr/bin/true" : undefined,
         fragmentPath: legacy,
+        environmentFiles: kind === "default-inactive-file" ? [[serviceEnvFile, false]] : [],
         environment:
           kind === "profile" || namedProfile
             ? ["OPENCLAW_PROFILE=work"]
             : kind === "clawdbot-config"
               ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
-              : [],
+              : kind === "default-unset-home"
+                ? ["USERPROFILE=/other/home"]
+                : [],
+        unsetEnvironment:
+          kind === "default-unset-home" || kind === "default-manager-home" ? ["HOME"] : [],
+        workingDirectory: kind === "default-bun" ? env.HOME : undefined,
       });
       const manager = expectDefined(execFileMock.getMockImplementation(), "manager fixture");
       execFileMock.mockImplementation(async (command, args, options) => {
@@ -1853,13 +2077,26 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
-          if (namedProfile) {
+          if (externalConfig) {
             return nativeExit(`XDG_CONFIG_HOME=$'${configHome}'\n`);
           }
           if (kind === "manager-home") {
             return nativeExit("HOME=/other/home");
           }
+          if (kind === "default-manager-home") {
+            return nativeExit("USERPROFILE=/other/home\n");
+          }
+          if (kind === "default-manager-options") {
+            return nativeExit(`NODE_OPTIONS=--import=${runtimeModule}\n`);
+          }
           return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
+        }
+        if (
+          name !== "openclaw.service" &&
+          args.includes("show") &&
+          args.includes("openclaw.service")
+        ) {
+          return failure("Unit openclaw.service could not be found.");
         }
         if (args.includes("show") && args.includes(name)) {
           if (args.includes("--property=ExecMainStartTimestamp")) {
@@ -1881,11 +2118,31 @@ describe("systemd service install and uninstall", () => {
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
               `MainPID=${stopped || restarting ? 0 : 4242}`,
-              `ActiveState=${kind === "failed" ? "failed" : stopped ? "inactive" : kind === "active-file" || restarting ? "activating" : "active"}`,
-              `SubState=${stopped ? "dead" : restarting ? "auto-restart" : kind === "active-file" ? "start-post" : "running"}`,
-              `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
+              `ActiveState=${kind === "failed" ? "failed" : stopped ? "inactive" : activeFile || restarting ? "activating" : "active"}`,
+              `SubState=${stopped ? "dead" : restarting ? "auto-restart" : activeFile ? "start-post" : "running"}`,
+              `EnvironmentFiles=${kind === "default-inactive-file" ? serviceEnvFile : activeFile ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
+              ...(defaultProfile
+                ? [
+                    "PAMName=",
+                    "RootDirectory=",
+                    "RootImage=",
+                    `BindPaths=${kind === "default-bind-paths" ? `${env.HOME}/other-state:${env.HOME}/.openclaw` : ""}`,
+                    "BindReadOnlyPaths=",
+                    "TemporaryFileSystem=",
+                    "MountImages=",
+                    "ExtensionImages=",
+                    ...(kind === "default-old-properties"
+                      ? []
+                      : [
+                          `ExtensionDirectories=${kind === "default-extension-dirs" ? "/other/extension" : ""}`,
+                        ]),
+                    "PrivateTmp=no",
+                    "ProtectHome=no",
+                    "PassEnvironment=",
+                  ]
+                : []),
             ].join("\n"),
           );
         }
@@ -1903,6 +2160,8 @@ describe("systemd service install and uninstall", () => {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
         await expect(uninstall).rejects.toThrow(name);
+      } else if (defaultProfile && !defaultRemoval) {
+        await expect(uninstall).rejects.toThrow("OpenClaw left the old service unchanged.");
       } else if (kind === "active-file" || restarting) {
         await expect(uninstall).resolves.toBe("legacy-running");
       } else if (kind === "failed") {
@@ -1914,6 +2173,7 @@ describe("systemd service install and uninstall", () => {
       await expectFiles({
         [unitPath]: null,
         ...(kind === "custom" ? { [stale]: "unrelated unit" } : {}),
+        ...(kind === "default-stale-xdg" ? { [shellUnit]: "stale shell-path definition" } : {}),
         [legacy]: removed ? null : definition,
         [`${legacy}.bak`]: removed ? null : "previous definition",
       });
@@ -2149,6 +2409,9 @@ describe("systemd service control", () => {
   });
 
   it("checks system ownership for the selected legacy user unit", async () => {
+    vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+      kind: "not-loaded",
+    });
     vi.spyOn(fs, "access").mockImplementation(async (target) => {
       const p = pathLikeToString(target);
       if (p.includes("/.config/systemd/user/") && p.endsWith("/openclaw-lisa.service")) {
@@ -2156,6 +2419,7 @@ describe("systemd service control", () => {
       }
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
+    vi.spyOn(fs, "readFile").mockResolvedValue("[Service]\nExecStart=/usr/bin/openclaw gateway\n");
     systemOwnership.mockRejectedValueOnce(new Error("same-name system ownership"));
     execFileMock.mockResolvedValueOnce(nativeExit());
 

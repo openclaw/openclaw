@@ -95,6 +95,50 @@ function runBundledManifest(
   return result;
 }
 
+it("skips UI inventories while planning a Node-only PR", () => {
+  const probe = path.join(tempDirs.make("ci-ui-inventory-probe-"), "probe.mjs");
+  writeFileSync(
+    probe,
+    `import cp from 'node:child_process';
+     import { syncBuiltinESMExports } from 'node:module';
+     const spawn = cp.spawnSync;
+     let queries = 0;
+     cp.spawnSync = (...args) => {
+       if (args[0] === 'git' && args[1].some((arg) => arg.endsWith('ui/src'))) queries++;
+       return spawn(...args);
+     };
+     syncBuiltinESMExports();
+     process.on('exit', () => console.log('ui-inventory-queries:' + queries));`,
+  );
+  const uiPlan = pathToFileURL(path.resolve("scripts/lib/ci-ui-test-plan.mts")).href;
+  const manifest = runBundledManifest({
+    historicalCompatibility: false,
+    eventName: "pull_request",
+    changedPaths: ["src/utils.test.ts"],
+    selectedTestTargets: ["src/utils.test.ts"],
+    uiTestGroupsSource: `export {
+      createUiTestShardGroups,
+      createUiRealGatewayTestShards,
+    } from ${JSON.stringify(uiPlan)};`,
+    uiRealGatewayShards: false,
+    changedPlannerSource: `
+      export const hasUiE2eAffectingChange = () => false;
+      export const createChangedNodeTestShards = () => [];
+    `,
+    scopeEnv: {
+      NODE_OPTIONS: `--import=${pathToFileURL(probe).href}`,
+      OPENCLAW_CI_RUN_UI_TESTS: "false",
+      OPENCLAW_CI_RUN_WINDOWS: "false",
+    },
+  });
+  const queries = [...manifest.output.matchAll(/ui-inventory-queries:(\d+)/gu)].map((match) =>
+    Number(match[1]),
+  );
+  expect(new Set(queries)).toEqual(new Set([0]));
+  expect(manifest.outputs.run_ui_tests).toBe("false");
+  expect(manifest.outputs.run_ui_e2e).toBe("false");
+});
+
 const volumeFullPlan = (
   changedPaths: string[],
   runnerBackend?: "blacksmith",
@@ -533,6 +577,7 @@ function renderCiGateEnvironment(
     reuse_browser_extension_build: "false",
     reuse_control_ui_i18n_setup: "false",
     shared_sdk_declarations: "false",
+    share_docker_package: "false",
     compatibility_target: "false",
     release_scope: "full",
     ...context.preflightOutputs,
@@ -690,6 +735,7 @@ function runRunnerProfileFixture(options: {
   ciShape?: "default" | "main";
   qualificationDispatch?: boolean;
   boatLimits?: unknown;
+  forceColor?: string;
   targetSupportsRunson?: boolean;
   targetSupportsContract: boolean;
 }) {
@@ -752,6 +798,7 @@ function runRunnerProfileFixture(options: {
                 `globalThis.fetch = async () => ({ ok: true, json: async () => (${JSON.stringify(options.boatLimits)}) });`,
               )}`,
             }),
+        ...(options.forceColor === undefined ? {} : { FORCE_COLOR: options.forceColor }),
       },
     });
     const outputs = Object.fromEntries(
@@ -2756,9 +2803,9 @@ describe("ci workflow guards", () => {
       ) as Array<{
         vitest_max_workers: number;
       }>;
-      expect(controlRows).toHaveLength(release ? 12 : 9);
+      expect(controlRows).toHaveLength(release ? 12 : 10);
       expect(controlRows.reduce((total, row) => total + row.vitest_max_workers, 0)).toBe(
-        release ? 24 : 36,
+        release ? 24 : 40,
       );
       for (const family of [
         "run_build_artifacts",
@@ -2827,6 +2874,7 @@ describe("ci workflow guards", () => {
         repository: "openclaw/openclaw",
         runAttempt: 1,
         preflightOutputs: manifest.outputs,
+        steps: { shared_package: { outputs: {} } },
       };
       for (const job of ["checks-node-compat"]) {
         const expression = workflow.jobs[job].if;
@@ -5826,6 +5874,39 @@ describe("ci workflow guards", () => {
     }
   });
 
+  it.each([
+    { expected: "0", boatLimits: undefined },
+    {
+      expected: "20",
+      boatLimits: {
+        teamId: "fixture-org",
+        canStart: true,
+        starts: {
+          day: { limit: 2400, used: 0, remaining: 2400 },
+          hour: { limit: 600, used: 0, remaining: 600 },
+          minute: { limit: 90, used: 0, remaining: 90 },
+        },
+      },
+    },
+  ])("writes a plain Boat job budget under forced color: $expected", ({ boatLimits, expected }) => {
+    const result = runRunnerProfileFixture({
+      configuredProfile: "boat",
+      eventName: "pull_request",
+      targetSupportsContract: true,
+      boatLimits,
+      forceColor: "1",
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs).toMatchObject({
+      runner_profile: "github",
+      node_runner_backend: "github",
+      effective_runner_backend: "github",
+      placement_runner_backend: "github",
+      boat_node_job_limit: expected,
+    });
+    expect(result.output).toContain(`Boat admission: up to ${expected} Node jobs;`);
+  });
+
   it("routes retained Boat plans and retries without pilot exceptions", () => {
     const admitted = runRunnerProfileFixture({
       configuredProfile: "boat",
@@ -6644,9 +6725,13 @@ describe("ci workflow guards", () => {
     }
   });
 
-  it.each(["restore-main", "save-main", "publish-run", "restore-run"])(
-    "computes the %s SDK identity only in its authoritative operation",
-    (mode) => {
+  it.each(
+    ["restore-main", "save-main", "publish-run", "restore-run"].flatMap((mode) =>
+      ["restore", "off"].map((cacheMode) => ({ mode, cacheMode })),
+    ),
+  )(
+    "computes the $mode SDK identity only when needed with cache $cacheMode",
+    ({ mode, cacheMode }) => {
       const action = readWorkflow(".github/actions/sdk-declarations/action.yml");
       const root = tempDirs.make("sdk-action-identity-");
       const bin = path.join(root, "bin");
@@ -6673,7 +6758,12 @@ describe("ci workflow guards", () => {
           env: {
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
-            SDK_OPERATION: mode,
+            ...Object.fromEntries(
+              Object.entries(step.env ?? {}).map(([name, value]) => [
+                name,
+                String(evaluateWorkflow(value, { inputs: { mode, "cache-mode": cacheMode } })),
+              ]),
+            ),
             SDK_NODE_CALLS: calls,
             GITHUB_OUTPUT: output,
           },
@@ -6683,6 +6773,11 @@ describe("ci workflow guards", () => {
       };
       run("identity");
       expect(steps.identity.outputs).toMatchObject({ enabled: "true" });
+      if (mode === "restore-main" && cacheMode === "off") {
+        expect(existsSync(calls)).toBe(false);
+        expect(evaluateWorkflow(action.outputs["cache-key"].value, { steps })).toBeFalsy();
+        return;
+      }
       if (mode !== "restore-main") {
         expect(existsSync(calls)).toBe(false);
         run(mode === "publish-run" ? "pack" : mode === "save-main" ? "main-pack" : "restore");
@@ -6699,6 +6794,48 @@ describe("ci workflow guards", () => {
       }
     },
   );
+
+  it.each([
+    ["1", 1, true],
+    ["1", 2, false],
+    ["", 1, false],
+  ] as const)(
+    "admits SDK transfers only from attempt %s into attempt %s",
+    (attempt, current, expected) => {
+      const action = readWorkflow(".github/actions/sdk-declarations/action.yml");
+      for (const name of [
+        "Download current-run SDK declarations",
+        "Admit current-run SDK declarations",
+      ]) {
+        const step = requiredWorkflowStep(action.runs.steps, name);
+        expect(
+          evaluateWorkflowCondition(step.if, {
+            repository: "openclaw/openclaw",
+            eventName: "workflow_dispatch",
+            runAttempt: current,
+            inputs: { mode: "restore-run", "artifact-attempt": attempt },
+            steps: { identity: { outputs: { enabled: "true" } } },
+          }),
+          name,
+        ).toBe(expected);
+      }
+    },
+  );
+
+  it("binds both SDK lint consumers to the producer's run attempt", () => {
+    const workflow = readCiWorkflow();
+    expect(workflow.jobs["check-extension-package-boundary"].outputs.artifact_attempt).toBe(
+      "${{ github.run_attempt }}",
+    );
+    for (const job of ["check-lint-hosted-core-shard", "check-lint-hosted-extension-shard"]) {
+      const restore = workflow.jobs[job].steps.find(
+        (step: WorkflowStep) => step.with?.mode === "restore-run",
+      );
+      expect(restore.with["artifact-attempt"]).toBe(
+        "${{ needs.check-extension-package-boundary.outputs.artifact_attempt }}",
+      );
+    }
+  });
 
   it("moves the existing boundary row into the SDK producer without widening the PR job graph", () => {
     const common = {
@@ -13574,7 +13711,7 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const gate = workflow.jobs["ci-gate"];
     const requiredJobs = ["preflight", "security-fast"];
-    const transitiveJobs = new Set(["qa-smoke-runtime"]);
+    const transitiveJobs = new Set(["qa-smoke-runtime", "node-worker-seed"]);
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
@@ -13592,6 +13729,7 @@ describe("ci workflow guards", () => {
       "checks-fast-channel-contracts-shard",
       "checks-node-compat",
       "checks-node-core-test-nondist-shard",
+      "checks-node-core-test-shared-shard",
       "check-shard",
       "check-lint-hosted-core-shard",
       "check-lint-hosted-extension-shard",
@@ -13611,6 +13749,7 @@ describe("ci workflow guards", () => {
       "android-screenshots",
       "android-access-native",
       "docker-seed-e2e",
+      "docker-seed-e2e-shared",
       "published-driver-update",
       "postgres-conformance",
       "schema-reader-floor",
@@ -14145,6 +14284,7 @@ describe("ci workflow guards", () => {
           "ios-screenshot-capture",
           "ios-screenshot-evidence",
           "android-screenshots",
+          "docker-seed-e2e-shared",
         ].includes(job)
           ? false
           : selected;
@@ -14662,4 +14802,23 @@ it.each([
     scopeEnv: { OPENCLAW_CI_RUN_SKILLS_PYTHON: "true" },
   });
   expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(expected);
+});
+
+it.skipIf(process.platform === "win32").each([
+  { shared: false, result: "success", exit: 0 },
+  { shared: false, result: "failure", exit: 1 },
+  { shared: false, result: "skipped", exit: 1 },
+  { shared: true, result: "success", exit: 0 },
+  { shared: true, result: "failure", exit: 1 },
+  { shared: true, result: "skipped", exit: 1 },
+])("requires the selected Docker lane: %j", ({ shared, result, exit }) => {
+  const results = renderCiGateEnvironment(
+    { preflightOutputs: { share_docker_package: String(shared) } },
+    {
+      "docker-seed-e2e": shared ? "skipped" : result,
+      "docker-seed-e2e-shared": shared ? result : "skipped",
+    },
+  );
+  const outcome = runCiGateFixture(results);
+  expect(outcome.status, `${outcome.stdout}\n${outcome.stderr}`).toBe(exit);
 });
