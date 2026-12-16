@@ -36,7 +36,8 @@ export default defineSingleProviderPluginEntry({
           ctx,
           providerId: PROVIDER_ID,
           discoveryMode: "strict",
-          buildProvider: () => buildDeepSeekProvider(ctx.manifestModelDefaults),
+          buildProvider: buildDeepSeekProvider,
+          manifestModelDefaults: ctx.manifestModelDefaults,
         });
       },
       staticRun: async (ctx) => ({ provider: buildDeepSeekProvider(ctx.manifestModelDefaults) }),

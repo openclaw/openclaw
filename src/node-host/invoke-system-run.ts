@@ -603,6 +603,7 @@ async function evaluateSystemRunPolicyPhase(
     shellCommand: parsed.shellPayload,
     policy,
     segments,
+    segmentSatisfiedBy,
   });
   if (plannedAllowlistArgv === null) {
     return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");

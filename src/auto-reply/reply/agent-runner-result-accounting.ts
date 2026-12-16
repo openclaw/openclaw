@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
+import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
@@ -9,6 +10,7 @@ import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-p
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
@@ -24,7 +26,10 @@ import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
-import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
+import type {
+  AgentTurnCompaction,
+  AgentTurnExecutionResult,
+} from "./agent-runner-execution.types.js";
 import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
@@ -40,6 +45,7 @@ const modelFallbackLog = createSubsystemLogger("model-fallback");
 type AgentTurnAccountingContext = Pick<
   FinalizeReplyAgentRunInput,
   | "activeSessionEntry"
+  | "admittedGoalBudget"
   | "activeSessionStore"
   | "blockReplyPipeline"
   | "cfg"
@@ -89,6 +95,28 @@ export async function accountAgentTurnCompaction(params: {
     }
   }
   return count;
+}
+
+export function prepareRejectedGoalUsage(params: {
+  outcome: AgentTurnExecutionResult["outcome"];
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
+  followupRun: AgentTurnAccountingContext["followupRun"];
+}): SessionActorReducer | undefined {
+  if (
+    params.outcome.kind !== "rejected" ||
+    !hasRunEntryGoalUsage(params.outcome) ||
+    !params.admittedGoalBudget ||
+    params.followupRun.run.scheduledAutomation ||
+    shouldPreserveUserFacingSessionStateForInputProvenance(params.followupRun.run.inputProvenance)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "goal-usage",
+    admitted: params.admittedGoalBudget,
+    tokens: params.outcome.goalUsageUnavailable ? undefined : params.outcome.goalTokens,
+    updatedAt: Date.now(),
+  };
 }
 
 export async function accountAgentTurn(context: AgentTurnAccountingContext) {
@@ -441,6 +469,20 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
   if (completion) {
+    const { admittedGoalBudget } = context;
+    if (
+      admittedGoalBudget &&
+      hasRunEntryGoalUsage(execution) &&
+      !preserveUserFacingSessionState &&
+      !followupRun.run.scheduledAutomation
+    ) {
+      completion.patch({
+        kind: "goal-usage",
+        admitted: admittedGoalBudget,
+        tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
+        updatedAt: Date.now(),
+      });
+    }
     if (
       !usageParams.preserveRuntimeModel &&
       !preserveUserFacingSessionState &&
@@ -537,6 +579,7 @@ export async function accountFollowupTurn(params: {
   turn: AdmittedFollowupTurn;
   defaults: FollowupRunnerParams;
   execution: FollowupExecutionResult;
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
   completion?: AgentTurnCompletion;
 }) {
   const { turn, defaults, execution, completion } = params;
@@ -548,6 +591,14 @@ export async function accountFollowupTurn(params: {
       sessionStore: turn.sessionStore,
       replyOperation: turn.operation,
     });
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: settled,
+      admittedGoalBudget: params.admittedGoalBudget,
+      followupRun: turn.queued,
+    });
+    if (goalUsage) {
+      completion?.patch(goalUsage);
+    }
     return undefined;
   }
   if (turn.queued.goalContinuation) {
@@ -561,6 +612,7 @@ export async function accountFollowupTurn(params: {
     ) ?? "off";
   const accounting = await accountAgentTurn({
     activeSessionEntry: turn.session.current(),
+    admittedGoalBudget: params.admittedGoalBudget,
     activeSessionStore: turn.sessionStore,
     blockReplyPipeline: null,
     cfg: turn.config,

@@ -573,6 +573,7 @@ export async function buildPreparedCompactionRuntime(
         messageToolHints,
         sandboxInfo,
         tools: promptTools,
+        capabilityToolNames: [...promptAllowedToolNames],
         contextFiles,
         bootstrapTruncationNotice,
         activeProjectKeys,

@@ -54,6 +54,7 @@ import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-princip
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { resolveStartupRestartMarker } from "./session-restart-resume-discovery.js";
 import {
   prepareAgentRestartRecovery,
   resumeMarkedSessions,
@@ -207,7 +208,7 @@ it.for(["current-writer", undefined] as const)(
         log: { warn },
       });
       const refusal =
-        "OperatorRefusalError: I did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+        "OperatorRefusalError: OpenClaw did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
       expect(warn).toHaveBeenCalledWith(
         `Skipped restart resume for ${target.sessionKey}: ${refusal} ${JSON.stringify({
           sessionId: "unavailable-source",
@@ -222,13 +223,69 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           details: { error: refusal },
         },
       });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
     }),
 );
+
+it.each([
+  "matching",
+  "different run",
+  "different incarnation",
+  "different writer",
+  "successor",
+  "explicitly unavailable",
+  "shell source",
+])("selects the original subagent requester for an incomplete restart marker (%s)", (custody) => {
+  const runId = "interrupted-child";
+  const sessionId = "child-session";
+  const lifecycleRevision = "child-generation";
+  const marker = {
+    sourceRunId: runId,
+    ...(custody === "explicitly unavailable" && {
+      operatorSource: { kind: "unavailable", reason: "no-source" } as const,
+    }),
+  };
+  const retained = createSubagentRunRecord({
+    runId: custody === "different run" ? "older-child" : runId,
+    taskRunId: custody === "successor" ? "original-task" : runId,
+    childSessionIdentity: {
+      sessionId,
+      lifecycleRevision: custody === "different incarnation" ? "previous" : lifecycleRevision,
+    },
+    requesterOperatorSource: recordedRestartSource,
+  });
+
+  expect(
+    resolveStartupRestartMarker(
+      {
+        sessionId,
+        lifecycleRevision,
+        updatedAt: 1,
+        status: "killed",
+        lastRunId: runId,
+        ...(custody === "different writer" && { activeWriterRunId: "later-writer" }),
+        ...(custody === "shell source" && {
+          pendingShellCalls: {
+            runId,
+            calls: [{ key: "shell-call", callId: "shell-call" }],
+            notice: {
+              channel: "test",
+              to: "test-destination",
+              operatorSource: { kind: "unavailable", reason: "no-source" },
+            },
+          },
+        }),
+        resumeAfterRestart: marker,
+      },
+      true,
+      { retained, parked: undefined, skip: "subagent", windows: undefined },
+    ).marker,
+  ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
+});
 
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -680,7 +737,7 @@ it.each([
               "run-failed-before-reply",
             ]);
             expect(report.ok && report.value?.content).toContain(
-              "I did not resume this run after the Gateway restarted.",
+              "OpenClaw did not resume this run after the Gateway restarted.",
             );
           }
         } else {

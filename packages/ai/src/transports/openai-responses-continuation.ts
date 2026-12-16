@@ -57,6 +57,7 @@ const RUN_HEADERS = new Set([
   "x-openclaw-turn-attempt",
   "x-openclaw-session-id",
   "x-client-request-id",
+  "x-request-id",
 ]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &

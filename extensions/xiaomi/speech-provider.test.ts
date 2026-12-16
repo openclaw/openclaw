@@ -5,10 +5,22 @@ import { createSpeechDirectivePolicy } from "../test-support/speech-directive-po
 import { createClosedChunkStream } from "../test-support/streaming-error-response.js";
 
 const transcodeMock = vi.hoisted(() => vi.fn());
+const profileFixture = vi.hoisted(() => vi.fn<() => { voice: string } | undefined>());
+
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get XIAOMI_SPEECH_DEFAULTS() {
+      return profileFixture() ?? actual.XIAOMI_SPEECH_DEFAULTS;
+    },
+  };
+});
 
 // mock-isolation: Capture speech transcoding without invoking ffmpeg.
 vi.mock("openclaw/plugin-sdk/media-runtime", () => ({ transcodeAudioBufferToOpus: transcodeMock }));
 
+import capabilityCatalog from "./capability-catalog.js";
 import { buildXiaomiSpeechProvider } from "./speech-provider.js";
 
 const provider = buildXiaomiSpeechProvider();
@@ -69,6 +81,73 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+it("uses the generated voice on the wire without changing the advertised voices", async () => {
+  vi.stubEnv("XIAOMI_TTS_VOICE", "");
+  profileFixture.mockReturnValueOnce({ voice: "fixture-voice" });
+  mockAudioResponse();
+  await synthesize({ providerConfig: { apiKey: "sk-test", model: "mimo-v2.5-tts" } });
+  expect(JSON.parse(requestInit()!.body as string).audio.voice).toBe("fixture-voice");
+  expect(provider.voices).not.toContain("fixture-voice");
+});
+
+it("keeps capability listing, the MiMo alias, and absent optional speech hooks", async () => {
+  const voices = ["mimo_default", "default_zh", "default_en", "Mia", "Chloe", "Milo", "Dean"];
+  expect(capabilityCatalog.speechProviders.map(({ id, aliases }) => ({ id, aliases }))).toEqual([
+    { id: "xiaomi", aliases: ["mimo"] },
+  ]);
+  expect(provider.defaultModel).toBe("mimo-v2.5-tts");
+  expect(provider.models).toEqual(["mimo-v2.5-tts", "mimo-v2.5-tts-voicedesign"]);
+  expect(provider.voices).toEqual(voices);
+  expect(await provider.listVoices!({})).toEqual(voices.map((id) => ({ id, name: id })));
+  expect(provider.resolveTalkConfig).toBeUndefined();
+  expect(provider.resolveTalkOverrides).toBeUndefined();
+  expect(provider.streamSynthesize).toBeUndefined();
+  expect(provider.synthesizeTelephony).toBeUndefined();
+});
+
+it.each([
+  [{}, "", {}, "mimo_default"],
+  [{ xiaomi: { voice: "  " } }, "  ", { voice: " " }, "mimo_default"],
+  [{ mimo: { voiceId: "default_zh" } }, "", {}, "default_zh"],
+  [{ xiaomi: {}, mimo: { voice: "Mia" } }, "", {}, "mimo_default"],
+  [{}, "  default_en  ", {}, "default_en"],
+  [{ xiaomi: { voice: "Chloe" } }, "Mia", {}, "Chloe"],
+  [{ xiaomi: { voice: "Chloe" } }, "Mia", { voiceId: "Milo" }, "Milo"],
+  [{ xiaomi: { speakerVoiceId: "Dean", voice: "Chloe" } }, "Mia", {}, "Dean"],
+  [
+    { xiaomi: { voice: "Chloe" } },
+    "Mia",
+    { speakerVoice: "Dean", speakerVoiceId: "Milo", voice: "default_en", voiceId: "default_zh" },
+    "Dean",
+  ],
+] as const)(
+  "preserves voice precedence at the request boundary %#",
+  async (providers, envVoice, overrides, voice) => {
+    for (const name of ["XIAOMI_BASE_URL", "XIAOMI_TTS_MODEL", "XIAOMI_TTS_FORMAT"]) {
+      vi.stubEnv(name, "");
+    }
+    vi.stubEnv("XIAOMI_TTS_VOICE", envVoice);
+    const before = structuredClone({ providers, overrides });
+    const config = { ...resolveConfig(providers), apiKey: "sk-test" };
+    const configBefore = structuredClone(config);
+    mockAudioResponse();
+    const result = await synthesize({ providerConfig: config, providerOverrides: overrides });
+    expect(JSON.parse(requestInit()!.body as string)).toEqual({
+      model: "mimo-v2.5-tts",
+      messages: [{ role: "assistant", content: "Hello from OpenClaw." }],
+      audio: { format: "mp3", voice },
+    });
+    expect(result).toEqual({
+      audioBuffer: Buffer.from("fake-mp3-audio"),
+      outputFormat: "mp3",
+      fileExtension: ".mp3",
+      voiceCompatible: false,
+    });
+    expect({ providers, overrides }).toEqual(before);
+    expect(config).toEqual(configBefore);
+  },
+);
 
 it.each(["audio-file", "voice-note"] as const)("synthesizes %s", async (target) => {
   const voiceNote = target === "voice-note";

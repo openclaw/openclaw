@@ -14,6 +14,7 @@ import {
   AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH,
   OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS,
   OPENAI_REALTIME_DEFAULT_MODEL,
+  OPENAI_REALTIME_DEFAULT_VOICE,
   buildOpenAIRealtimeGaSessionPolicy,
   buildOpenAIRealtimeTurnDetectionConfig,
   normalizeOpenAIRealtimeTools,
@@ -136,7 +137,7 @@ export abstract class OpenAIRealtimeProtocol {
           this.azureRealtimeApi ? AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH : undefined,
         ),
         vadThreshold: cfg.vadThreshold,
-        voice: cfg.voice ?? "alloy",
+        voice: cfg.voice ?? OPENAI_REALTIME_DEFAULT_VOICE,
       });
     if (this.azureRealtimeApi === "ga") {
       const { model: _model, reasoning: _reasoning, ...azureSession } = session;
@@ -159,7 +160,7 @@ export abstract class OpenAIRealtimeProtocol {
       session: {
         modalities: ["text", "audio"],
         instructions: cfg.instructions,
-        voice: cfg.voice ?? "alloy",
+        voice: cfg.voice ?? OPENAI_REALTIME_DEFAULT_VOICE,
         input_audio_format: format,
         output_audio_format: format,
         input_audio_transcription: {

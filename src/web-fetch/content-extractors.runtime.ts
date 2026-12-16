@@ -29,6 +29,7 @@ export async function extractReadableContent(params: {
             html: params.html,
             url: params.url,
             extractMode: params.extractMode,
+            signal: params.signal,
           }),
         params.signal,
         (signal) => signal.reason,

@@ -41,6 +41,7 @@ type ToolSurface = { native: string[] | undefined; mcp: string[] };
 let state: testState.OpenClawTestState;
 let config: OpenClawConfig;
 const contexts: PreparedCliRunContext[] = [];
+const loopbacks: NonNullable<Awaited<ReturnType<typeof openHarnessToolLoopback>>>[] = [];
 const admissions: PreparedAgentRunAdmission[] = [];
 const receipts: SessionEventReceipt[] = [];
 const sessionKeys: string[] = [];
@@ -110,6 +111,7 @@ afterAll(async () => {
   for (const context of contexts) {
     await context.preparedBackend.cleanup?.();
   }
+  await Promise.all(loopbacks.map((loopback) => loopback.close()));
   admissions.forEach((admission) => admission.close());
   await closeMcpLoopbackServer();
   preparation.resetCliRunnerPrepareTestDeps();
@@ -125,24 +127,45 @@ async function connectPreparedTurn(context: PreparedCliRunContext, signal: Abort
 }
 
 async function readToolSurface(context: PreparedCliRunContext, signal: AbortSignal) {
-  const response = await (await connectPreparedTurn(context, signal))("tools/list");
-  expect(response.status).toBe(200);
   return {
     native: context.params.cliToolAvailability?.native,
-    mcp: expectDefined(response.body.result?.tools, "MCP catalog")
-      .map((tool) => tool.name)
-      .toSorted(),
+    mcp: await readMcpToolNames(await connectPreparedTurn(context, signal)),
   } satisfies ToolSurface;
 }
 
-it.for<[string, string, string, string, string[] | undefined]>([
+async function readMcpToolNames(call: Awaited<ReturnType<typeof connectPreparedTurn>>) {
+  const response = await call("tools/list");
+  expect(response.status).toBe(200);
+  return expectDefined(response.body.result?.tools, "MCP catalog")
+    .map((tool) => tool.name)
+    .toSorted();
+}
+
+it.for<[string, string, string, string, string[] | undefined, ("native" | "exact")?]>([
   ["no caller cap", "exec-full", "text", "completed", undefined],
   ["a finite caller cap", "exec-capped", "text", "failed", ["exec", "process", "session_status"]],
   ["an empty CLI final", "exec-empty", "empty", "completed", undefined],
   ["a failed CLI final", "exec-failed", "failed", "failed", undefined],
+  ["an uncapped native harness", "native-full", "text", "completed", undefined, "native"],
+  [
+    "a capped native harness",
+    "native-capped",
+    "text",
+    "failed",
+    ["exec", "process", "session_status"],
+    "native",
+  ],
+  [
+    "an exact native harness",
+    "native-exact",
+    "text",
+    "failed",
+    ["exec", "process", "session_status"],
+    "exact",
+  ],
 ])(
-  "retains the CLI surface and enforces completion effects with %s",
-  async ([, sessionId, terminal, expectedStatus, toolsAllow], { signal }) => {
+  "retains the tool surface and enforces completion effects with %s",
+  async ([, sessionId, terminal, expectedStatus, toolsAllow, nativeHarness], { signal }) => {
     const sessionKey = `agent:main:${sessionId}`;
     const session = { agentId: "main", sessionKey, sessionId };
     sessionKeys.push(sessionKey);
@@ -157,7 +180,7 @@ it.for<[string, string, string, string, string[] | undefined]>([
     const runId = `${sessionId}-source`;
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-completion-test");
     admissions.push(admission);
-    const original = await prepareCliRunContext({
+    const source = {
       preparedRunAdmission: admission,
       config,
       ...session,
@@ -179,9 +202,52 @@ it.for<[string, string, string, string, string[] | undefined]>([
       runId,
       timeoutMs: 60_000,
       abortSignal: signal,
-    });
-    contexts.push(original);
-    const normalSurface = await readToolSurface(original, signal);
+    };
+    let callSource: Awaited<ReturnType<typeof connectPreparedTurn>>;
+    let normalSurface: ToolSurface;
+    if (nativeHarness) {
+      const { model, preparedRunAdmission, ...attempt } = source;
+      const loopback = expectDefined(
+        await openHarnessToolLoopback({
+          attempt: {
+            ...attempt,
+            ...(nativeHarness === "exact" &&
+              toolsAllow &&
+              projectToolGrant(exactToolGrant([...toolsAllow]))),
+            modelId: model,
+            admittedRunContext: await preparedRunAdmission.admit("embedded"),
+          },
+          config,
+          assertActive: () => admission.assertCurrent(),
+          signal,
+          options: { hostOwnedTools: ["exec", "process", "apply_patch"] },
+        }),
+        "native harness loopback",
+      );
+      loopbacks.push(loopback);
+      callSource = async (method, args, name?: string) => {
+        const response = await fetch(loopback.url, {
+          method: "POST",
+          signal,
+          headers: { ...loopback.headers, "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            ...(method === "tools/call"
+              ? { params: { name: name ?? "exec", arguments: args ?? {} } }
+              : {}),
+          }),
+        });
+        return { status: response.status, body: await mcp.readMcpPayload(response) };
+      };
+      normalSurface = { native: [], mcp: await readMcpToolNames(callSource) };
+    } else {
+      const original = await prepareCliRunContext(source);
+      contexts.push(original);
+      callSource = await connectPreparedTurn(original, signal);
+      normalSurface = await readToolSurface(original, signal);
+    }
     expect(normalSurface).toEqual({
       native: [],
       mcp: toolsAllow ?? expect.arrayContaining(["exec", "session_status"]),
@@ -235,9 +301,7 @@ it.for<[string, string, string, string, string[] | undefined]>([
       });
     const receiptIndex = receipts.length;
     try {
-      const response = await (
-        await connectPreparedTurn(original, signal)
-      )("tools/call", {
+      const response = await callSource("tools/call", {
         command: "echo exec-completion-proof",
         background: true,
       });
@@ -270,72 +334,6 @@ it.for<[string, string, string, string, string[] | undefined]>([
     }
   },
 );
-
-it("preserves an exact native tool grant on a background completion turn", async ({ signal }) => {
-  const sessionId = "native-exact";
-  const sessionKey = `agent:main:${sessionId}`;
-  const runId = `${sessionId}-source`;
-  sessionKeys.push(sessionKey);
-  const sessionEntry = {
-    sessionId,
-    lifecycleRevision: "original",
-    updatedAt: Date.now(),
-    sessionStartedAt: Date.now(),
-    permissionMode: "full" as const,
-  };
-  await replaceSessionEntry({ agentId: "main", sessionKey }, sessionEntry);
-  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-completion-test");
-  admissions.push(admission);
-  const names = ["exec", "process", "session_status"];
-  const loopback = expectDefined(
-    await openHarnessToolLoopback({
-      attempt: {
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        sessionEntry,
-        runId,
-        admittedRunContext: await admission.admit("embedded"),
-        workspaceDir: state.workspaceDir,
-        provider: "claude-cli",
-        modelId: "sonnet",
-        senderIsOwner: true,
-        ...projectToolGrant(exactToolGrant([...names])),
-      },
-      config,
-      signal,
-      assertActive: () => signal.throwIfAborted(),
-      options: { hostOwnedTools: ["exec", "process", "apply_patch"] },
-    }),
-    "native tool loopback",
-  );
-  const surfaces: ToolSurface[] = [];
-  using _ = vi.spyOn(cliExecution, "executePreparedCliRun").mockImplementation(async (wake) => {
-    wake.params.onExecutionPhase?.({ phase: "model_call_started" });
-    expect(wake.params.sessionKey).toBe(sessionKey);
-    surfaces.push(await readToolSurface(wake, signal));
-    return { text: "Completion observed." };
-  });
-  const receiptIndex = receipts.length;
-  try {
-    expect(loopback.toolNames.toSorted()).toEqual(names);
-    const response = await mcp.sendLoopbackToolCall({
-      headers: loopback.headers,
-      name: "exec",
-      args: { command: "echo exec-completion-proof", background: true },
-    });
-    expect((await mcp.readOkMcpPayload(response)).result?.isError).toBe(false);
-    await withinTest(waitForExecScope(sessionKey), signal);
-    const receipt = expectDefined(receipts[receiptIndex], "native background completion");
-    await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
-      status: "completed",
-      executionStarted: true,
-    });
-    expect(surfaces).toEqual([{ native: [], mcp: names }]);
-  } finally {
-    await loopback.close();
-  }
-});
 
 it("keeps the original request's process custody across CLI loopback callbacks", async ({
   signal,

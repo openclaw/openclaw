@@ -41,25 +41,25 @@
   margin-top: 8px;
   max-width: 440px;
   padding: 12px;
-}
-.chat-context-attachment__body p {
-  font-size: 11px;
-  margin: 0 0 10px;
-}
-.chat-context-attachment__body p:last-child {
-  margin: 10px 0 0;
-}
-.chat-context-attachment__body dl {
-  display: grid;
-  gap: 8px 12px;
-  grid-template-columns: auto minmax(0, 1fr);
-  margin: 0 0 12px;
-}
-.chat-context-attachment__body dd {
-  color: var(--text);
-  margin: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  & p {
+    font-size: 11px;
+    margin: 0 0 10px;
+  }
+  & p:last-child {
+    margin: 10px 0 0;
+  }
+  & dl {
+    display: grid;
+    gap: 8px 12px;
+    grid-template-columns: auto minmax(0, 1fr);
+    margin: 0 0 12px;
+  }
+  & dd {
+    color: var(--text);
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
 }
 .chat-context-attachment__technical {
   border-top: 1px solid var(--border);

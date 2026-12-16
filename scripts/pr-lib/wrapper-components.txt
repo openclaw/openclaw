@@ -452,6 +452,7 @@ src/agents/worktrees/registry-read.ts
 src/agents/worktrees/registry-run-end.ts
 src/agents/worktrees/registry-run-end.worker.ts
 src/agents/worktrees/registry.ts
+src/agents/worktrees/repository-errors.ts
 src/agents/worktrees/repository-paths.ts
 src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
@@ -1192,6 +1193,7 @@ src/infra/git-path-quote.ts
 src/infra/git-release-paths.ts
 src/infra/git-repository-repair.ts
 src/infra/git-root.ts
+src/infra/git-transport-policy.ts
 src/infra/git-worker-context.ts
 src/infra/git-worker-contract.ts
 src/infra/git-worker.ts
@@ -2863,6 +2865,7 @@ src/agents/failover/context-overflow-tables.ts
 src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
+src/agents/failover/provider-access-failure.ts
 src/agents/failover/request-error-facets.ts
 src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts

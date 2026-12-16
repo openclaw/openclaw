@@ -508,7 +508,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEventToolRunContext(params),
+              ...buildEventToolRunContext(params).surface,
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,

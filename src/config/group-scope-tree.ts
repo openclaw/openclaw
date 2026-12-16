@@ -120,6 +120,7 @@ export function resolveScopeToolsPolicy(
         : resolveToolsBySender({
             toolsBySender: node.toolsBySender,
             senderId: params.senderId,
+            senderAliases: params.senderAliases,
             senderName: params.senderName,
             senderUsername: params.senderUsername,
             senderE164: params.senderE164,

@@ -78,7 +78,7 @@ export function runEventFixture(
 }
 
 export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
-  return buildEmbeddedAttemptToolRunContext({
+  const { runtimeToolAllowlist, ...context } = buildEmbeddedAttemptToolRunContext({
     ...params,
     fastMode: createEmbeddedRunProgressController({
       attempt: params,
@@ -88,6 +88,13 @@ export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
     model:
       params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
   });
+  return {
+    runtimeToolAllowlist,
+    surface: {
+      ...context,
+      runtimeToolAllowlist: Array.isArray(runtimeToolAllowlist) ? runtimeToolAllowlist : undefined,
+    },
+  };
 }
 
 export async function openEventToolHost(
@@ -136,10 +143,7 @@ export async function openEventToolHost(
   });
   const tools = applyEmbeddedAttemptToolsAllow(
     createToolSurface({
-      ...toolRunContext,
-      runtimeToolAllowlist: Array.isArray(toolRunContext.runtimeToolAllowlist)
-        ? toolRunContext.runtimeToolAllowlist
-        : undefined,
+      ...toolRunContext.surface,
       config: params.config,
       agentId: params.agentId,
       sessionId: params.sessionId,
