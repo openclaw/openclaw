@@ -74,6 +74,7 @@ function projectPendingApproval(
       pluginTitle: presentation.title,
       pluginDescription: presentation.description,
       pluginDetail: presentation.detail,
+      pluginHasReviewEvidence: presentation.hasReviewEvidence === true,
       pluginSeverity: presentation.severity,
       pluginId: presentation.pluginId ?? null,
     };

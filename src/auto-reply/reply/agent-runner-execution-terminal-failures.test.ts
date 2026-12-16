@@ -287,7 +287,9 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
   const text = JSON.stringify(result);
   expect(text).toContain("recovery is disabled");
   assert(result.kind === "success");
-  expect(result.runResult.payloads?.[0]?.text).not.toContain("221ms");
+  expect(result.runResult.payloads?.[0]?.text).toMatch(
+    /\n\nError details: rate limit exceeded\. Please try again in 221ms\.$/u,
+  );
 });
 
 it("preserves retry exhaustion through external thrown failures", async () => {

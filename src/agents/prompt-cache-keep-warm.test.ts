@@ -19,6 +19,7 @@ import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
+import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -1684,7 +1685,13 @@ describe("keep-warm eligibility", () => {
       pings: 2,
       slot: "summary",
     },
-    { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    {
+      name: "a large session after two pings",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      persists: true,
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
@@ -2542,6 +2549,73 @@ describe("keep-warm eligibility", () => {
           if (row.slot === "summary") {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
+        }
+        if ("persists" in row) {
+          // The held summary is stored on the row, so a Gateway restart holds it again.
+          const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const stored = await readSessionEntryReadOnlyInWorker(target);
+          expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
+          expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
+          // A restart forgets what memory held; the row keeps it.
+          promptCacheKeepWarmState.held.clear();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
+          // Another value under the key (a plugin projection from before it was reserved) is
+          // never held.
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: { idleSummary: { count: 1 } },
+              row: sessionRow,
+              config: undefined,
+            }),
+          ).toBeUndefined();
+          const restored = expectDefined(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: undefined,
+            }),
+            "restored",
+          );
+          expect(restored.source.entryId).toBe(stillHeld.source.entryId);
+          expect(restored.result.summary).toBe(stillHeld.result.summary);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
+          // Compaction turned off while the Gateway runs: the next request drops the held
+          // summary and its row.
+          const disabled = { agents: { defaults: { compaction: { enabled: false } } } };
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
+          // With idle summaries turned off, a request retires a stored one instead of holding it.
+          await persistIdleSummary(stillHeld);
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: disabled,
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
         }
       } finally {
         if (pending) {

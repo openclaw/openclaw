@@ -157,6 +157,7 @@ export async function runEmbeddedAttemptPromptPhase(
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
         return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
       },
+      registerSystemPromptTransform: prepared.systemPrompt.registerSystemPromptTransform,
       prepareSystemPrompt: async (currentSystemPrompt) => {
         const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
           promptToolPolicy.current.effectiveTools,

@@ -478,7 +478,9 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   skillsLimits: AgentSkillsLimitsSchema,
   contextLimits: AgentContextLimitsSchema,
   identity: IdentitySchema,
-  groupChat: GroupChatSchema.unwrap().omit({ visibleReplies: true }).optional(),
+  groupChat: GroupChatSchema.unwrap()
+    .omit({ visibleReplies: true, providerErrorDetails: true })
+    .optional(),
   sandbox: AgentSandboxSchema,
   tools: AgentToolsSchema,
 }).strict();

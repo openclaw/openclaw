@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collectPackageDistImportErrors,
@@ -8,6 +9,7 @@ import {
   type PackageDistImportOccurrence,
   preparePackageDistJavaScript,
 } from "../../scripts/lib/package-dist-imports.mjs";
+import { resolveNodeRuntimeExecutable } from "../../src/infra/node-runtime-executable.ts";
 import { collectPackageRootImports } from "../../src/infra/package-root-imports.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -152,6 +154,40 @@ describe("collectPackageDistImports", () => {
       'import("./same.mjs")',
       ...statements.slice(4).map((statement) => statement.slice(0, -1)),
     ]);
+  });
+
+  it("delivers legacy callbacks once after a script-to-module retry", () => {
+    const notifications: string[] = [];
+    const scan = (source: string) =>
+      collectPackageDistImports({
+        files: ["dist/index.js"],
+        readText: () => source,
+        onStaticImport: (specifier) => notifications.push(`import:${specifier}`),
+        onLiteralCall: (specifier) => notifications.push(`call:${specifier}`),
+      });
+    expect(scan('import("./chunk.js"); load("./literal.js"); export {};')).toEqual([
+      { importerPath: "dist/index.js", importedPath: "dist/chunk.js" },
+    ]);
+    expect(notifications).toEqual(["import:./chunk.js", "call:./literal.js"]);
+    notifications.length = 0;
+    expect(() => scan('import("./chunk.js"); load("./literal.js"); const =;')).toThrow(SyntaxError);
+    expect(notifications).toEqual([]);
+  });
+
+  it("publishes one unique dependency-hint set after a successful parse", () => {
+    const batches: ReadonlySet<string>[] = [];
+    const scan = (source: string) =>
+      collectPackageDistImports({
+        files: ["dist/index.js"],
+        readText: () => source,
+        onDependencyHints: (hints) => batches.push(hints),
+      });
+    scan(`${'load("./hint");'.repeat(32)}import("./hint"); import("node:fs"); export {};`);
+    expect(batches.map((hints) => Array.from(hints))).toEqual([["./hint", "node:fs"]]);
+    expect(() => scan('load("./discarded"); const =;')).toThrow(SyntaxError);
+    expect(batches).toHaveLength(1);
+    scan('load("./next");');
+    expect(batches.map((hints) => Array.from(hints))).toEqual([["./hint", "node:fs"], ["./next"]]);
   });
 
   it("carries raw string import specifiers without adding templates, require calls, or URLs", () => {
@@ -514,6 +550,42 @@ describe("check-package-dist-imports", () => {
         expect(result.stderr).toContain("dist/index.mjs imports missing dist/missing.mjs");
       }
     }
+  });
+
+  it("keeps repeated dependency hints bounded while scanning a large bundle", () => {
+    const root = packageFixture({ "index.js": 'load("./dependency");\n'.repeat(400_000) });
+    const scanner = pathToFileURL(join(process.cwd(), "scripts/lib/package-dist-imports.mjs"));
+    const node = resolveNodeRuntimeExecutable({ requiredFlag: "--max-old-space-size" });
+    if (!node) {
+      throw new Error("The heap-budget test requires Node");
+    }
+    const result = spawnSync(
+      node,
+      [
+        "--max-old-space-size=32",
+        "--input-type=module",
+        "-e",
+        `import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { collectPackageDistImports } from ${JSON.stringify(scanner.href)};
+assert.equal(process.versions.bun, undefined);
+let batches = 0;
+collectPackageDistImports({
+  files: ["dist/index.js"],
+  readText: () => readFileSync(process.argv[1], "utf8"),
+  onDependencyHints: (hints) => {
+    batches++;
+    assert.deepEqual([...hints], ["./dependency"]);
+  },
+});
+assert.equal(batches, 1);`,
+        join(root, "dist/index.js"),
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.signal, result.stderr).toBeNull();
+    expect(result.status, result.stderr).toBe(0);
   });
 
   it.each([

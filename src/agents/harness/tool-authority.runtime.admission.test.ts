@@ -114,12 +114,13 @@ describe("host-prepared embedded tool authority", () => {
         senderE164: null,
         conversationId: "current-conversation",
       };
+      // Only an inherited requester origin carries these; attempt params have no such facts.
       const absentRequesterKeys: Extract<
         keyof AgentHarnessAttemptParamsV2,
-        "delegatedCreatorProfileId"
+        "delegatedCreatorProfileId" | "senderAliases"
       > extends never
-        ? readonly ["delegatedCreatorProfileId"]
-        : never = ["delegatedCreatorProfileId"];
+        ? readonly ["delegatedCreatorProfileId", "senderAliases"]
+        : never = ["delegatedCreatorProfileId", "senderAliases"];
       const capture = requesterOrigin.captureRequesterOrigin;
       const originSpy = vi
         .spyOn(requesterOrigin, "captureRequesterOrigin")

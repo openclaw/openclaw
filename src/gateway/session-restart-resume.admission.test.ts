@@ -54,6 +54,7 @@ import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-princip
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { resolveStartupRestartMarker } from "./session-restart-resume-discovery.js";
 import {
   prepareAgentRestartRecovery,
   resumeMarkedSessions,
@@ -229,6 +230,62 @@ it.for(["current-writer", undefined] as const)(
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
     }),
 );
+
+it.each([
+  "matching",
+  "different run",
+  "different incarnation",
+  "different writer",
+  "successor",
+  "explicitly unavailable",
+  "shell source",
+])("selects the original subagent requester for an incomplete restart marker (%s)", (custody) => {
+  const runId = "interrupted-child";
+  const sessionId = "child-session";
+  const lifecycleRevision = "child-generation";
+  const marker = {
+    sourceRunId: runId,
+    ...(custody === "explicitly unavailable" && {
+      operatorSource: { kind: "unavailable", reason: "no-source" } as const,
+    }),
+  };
+  const retained = createSubagentRunRecord({
+    runId: custody === "different run" ? "older-child" : runId,
+    taskRunId: custody === "successor" ? "original-task" : runId,
+    childSessionIdentity: {
+      sessionId,
+      lifecycleRevision: custody === "different incarnation" ? "previous" : lifecycleRevision,
+    },
+    requesterOperatorSource: recordedRestartSource,
+  });
+
+  expect(
+    resolveStartupRestartMarker(
+      {
+        sessionId,
+        lifecycleRevision,
+        updatedAt: 1,
+        status: "killed",
+        lastRunId: runId,
+        ...(custody === "different writer" && { activeWriterRunId: "later-writer" }),
+        ...(custody === "shell source" && {
+          pendingShellCalls: {
+            runId,
+            calls: [{ key: "shell-call", callId: "shell-call" }],
+            notice: {
+              channel: "test",
+              to: "test-destination",
+              operatorSource: { kind: "unavailable", reason: "no-source" },
+            },
+          },
+        }),
+        resumeAfterRestart: marker,
+      },
+      true,
+      { retained, parked: undefined, skip: "subagent", windows: undefined },
+    ).marker,
+  ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
+});
 
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

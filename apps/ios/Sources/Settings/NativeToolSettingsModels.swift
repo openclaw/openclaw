@@ -125,6 +125,13 @@ final class NativeToolSettingsInventory {
 struct NativeInstalledPluginsReport: Decodable {
     let plugins: [NativeInstalledPlugin]
     let mutationAllowed: Bool
+
+    func mcpPluginID(for server: String) -> String? {
+        let owners = self.plugins.filter { plugin in
+            plugin.installed && plugin.enabled && plugin.mcpAuth?.contains { $0.serverName == server } == true
+        }
+        return owners.count == 1 ? owners.first?.id : nil
+    }
 }
 
 struct NativePluginUpdateResult: Decodable {
@@ -151,6 +158,11 @@ struct NativeInstalledPlugin: Decodable, Identifiable {
     let category: String?
     let packageName: String?
     let catalogId: String?
+    struct MCPAuth: Decodable {
+        let serverName: String
+    }
+
+    let mcpAuth: [MCPAuth]?
 
     /// Bundled plugins ship with OpenClaw itself.
     var sourceLabel: String {

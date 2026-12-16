@@ -418,6 +418,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
       (!senderE164 && shouldUseFromAsSenderFallback({ from: ctx.From, chatType: ctx.ChatType })
         ? normalizeOptionalString(ctx.From)
         : undefined),
+    senderAliases: ctx.SenderAliases,
     senderName: normalizeOptionalString(ctx.SenderName),
     senderUsername: normalizeOptionalString(ctx.SenderUsername),
     senderE164,

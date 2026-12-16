@@ -140,12 +140,14 @@ export function mergeProviderModels(
           ? explicitModel.input
           : implicitModel.input;
 
-    const contextWindow =
-      asPositiveFiniteNumber(explicitModel.contextWindow) ??
-      asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow = configuredWindow ?? asPositiveFiniteNumber(implicitModel.contextWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
     const contextTokens =
       asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      asPositiveFiniteNumber(implicitModel.contextTokens);
+      (inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
+        : inheritedTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
     const maxTokens = explicitMaxTokens ?? asPositiveFiniteNumber(implicitModel.maxTokens);
     const maxTokensSource =

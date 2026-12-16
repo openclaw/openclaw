@@ -141,23 +141,22 @@ div.chat-thread:where(.chat-thread--annotations) {
   }
 }
 
-.chat-footer {
-  position: relative;
+.chat-footer,
+.creation-composer {
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+.chat-footer {
+  position: relative;
   max-height: var(--chat-footer-max-height);
   margin-top: calc(-1 * var(--chat-composer-overlap, 0px));
 }
 
 .creation-composer {
-  display: flex;
-  flex: 0 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
   max-height: var(--chat-footer-max-height, 60%);
 }
 

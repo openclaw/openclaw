@@ -187,15 +187,6 @@ describe("formatUnknownToolIdError — in-run action recovery", () => {
     expect(message).toContain("Use tool_search to find a tool");
   });
 
-  it("still gives in-run recovery when the selector matches the bound job", () => {
-    const entry = boundAutomationEntry(activeRunCapability);
-    const message = formatUnknownToolIdError("record_result", [entry], {
-      failedCallInput: { jobId: "job-current" },
-    });
-    expect(message).toContain("args.action");
-    expect(message).toContain("record_result");
-  });
-
   it("does not treat external (MCP/client) entries as action owners", () => {
     // MCP and client tools do not declare AutomationsInRunCapability, so they
     // can never be named as an in-run action owner even if their schema

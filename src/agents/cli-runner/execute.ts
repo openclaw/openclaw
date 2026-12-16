@@ -97,7 +97,6 @@ type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   promptImages?: ImageContent[];
   promptImageFailedCount?: number;
   forkImages?: ImageContent[];
-  freshForkImageContext?: string;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   onPromptPrepared?: (prompt: string) => void;
 };
@@ -170,7 +169,7 @@ export async function executePreparedCliRun(
     ? "Screenshots refer to the numbered attachments in the recovered history."
     : preparedResume || preparedFresh
       ? context.resumeContext
-      : options?.freshForkImageContext;
+      : context.freshForkImageContext;
   const { contextEngineSystemPromptAddition, promptContext: privateContext } = context;
   let prompt = attemptPrompt;
   let prependContext = privateContext?.prependContext;
@@ -512,14 +511,15 @@ export async function executePreparedCliRun(
         }
       }
       const prepareUserSettingsAttempt = context.preparedBackend.prepareUserSettingsAttempt;
+      const restricted = params.cliToolAvailability !== undefined;
       if (
         prepareUserSettingsAttempt &&
         !nodePlacement &&
-        params.cliToolAvailability === undefined &&
-        params.isolatedCompletion !== true
+        (restricted || params.isolatedCompletion !== true)
       ) {
         const userSettingsAttempt = await prepareUserSettingsAttempt({
           backendPreparedEnv: context.preparedBackend.backendPreparedEnv,
+          restricted,
           resolvePackageVersion: async () => {
             const identity = await resolveCliExecutableIdentity({
               command: backend.command,

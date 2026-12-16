@@ -5,6 +5,7 @@ import {
   createXaiRealtimeTranscriptionProviderMetadata,
   normalizeXaiRealtimeTranscriptionProviderConfig,
 } from "./capability-provider-metadata-factory.js";
+import { XAI_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 import { normalizeXaiRealtimeBaseUrl } from "./realtime-voice-config.js";
 import { xaiUserAgentHeaderFor } from "./src/xai-user-agent.js";
 
@@ -32,6 +33,8 @@ export function buildXaiRealtimeTranscriptionProvider(
     createSession: (req) => {
       const config = normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       const baseUrl = normalizeXaiRealtimeBaseUrl(config.baseUrl);
+      const endpointingMs =
+        config.endpointingMs ?? XAI_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.endpointingMs;
       const callbacks = { ...req };
       let lastTranscript: string | undefined;
       let speechStarted = false;
@@ -64,7 +67,7 @@ export function buildXaiRealtimeTranscriptionProvider(
           url.searchParams.set("sample_rate", String(config.sampleRate ?? 8000));
           url.searchParams.set("encoding", config.encoding ?? "mulaw");
           url.searchParams.set("interim_results", String(config.interimResults ?? true));
-          url.searchParams.set("endpointing", String(config.endpointingMs ?? 800));
+          url.searchParams.set("endpointing", String(endpointingMs));
           if (config.language) {
             url.searchParams.set("language", config.language);
           }

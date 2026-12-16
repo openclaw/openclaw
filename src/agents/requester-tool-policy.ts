@@ -93,6 +93,7 @@ type RequesterToolPolicyParams = {
   groupSpace?: string | null;
   accountId?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -315,6 +316,7 @@ export function resolveRequesterConversationToolPolicy(
           conversationId: requester.conversationId,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
           senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
           senderName: requester.senderName,
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
@@ -337,6 +339,7 @@ export function resolveRequesterConversationToolPolicy(
           accountId: requester.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
           senderName: requester.senderName,
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
@@ -402,6 +405,7 @@ export function resolveRequesterToolPolicies(
           sessionKey: requester.sessionKey,
           messageProvider: requester.messageProvider,
           senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
           senderName: requester.senderName,
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,

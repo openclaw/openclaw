@@ -39,7 +39,7 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createPrebuiltUiE2eVitestConfig } from "../vitest/vitest.ui-e2e-prebuilt.config.ts";
-import { uiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
+import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 import {
   exportPreflightHarness,
@@ -981,9 +981,10 @@ AFTER_CD
     const openClawKitTests = requiredWorkflowStep(macosSwift.steps, "OpenClawKit tests");
     expectIncludes(openClawKitTests?.run, [
       'if [[ "$OPENCLAWKIT_TEST_EXECUTION" == "parallel" ]]',
-      "--parallel",
+      "--experimental-maximum-parallelization-width",
       "--no-parallel",
     ]);
+    expect(openClawKitTests?.run).not.toContain("openclawkit_test_args+=(--parallel)");
   });
 
   it("keeps every path-filtered hosted gate runnable on landing-relevant events", () => {
@@ -3074,16 +3075,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("keeps release decision and drain on Blacksmith independently of global CI routing", () => {
-    const watcher = readWorkflow(".github/workflows/full-release-state-watcher.yml");
-    expect(watcher.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect(watcher.jobs.watch["timeout-minutes"]).toBe(720);
-    expect(watcher.on.workflow_call.inputs.runner_label).toEqual({
-      type: "string",
-      required: true,
-    });
-  });
-
   it.each(["release/2026.9.1"])(
     "honors trusted dispatch runner selection for check shards with context %j",
     (targetContextRef) => {
@@ -3492,7 +3483,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         caller.mode === "read-write" ||
         (typeof caller.mode === "string" && caller.mode.includes("'read-write'")),
     );
-    expect(writeAuthorizedCallers).toHaveLength(5);
+    expect(writeAuthorizedCallers).toHaveLength(6);
     expect(writeAuthorizedCallers.map(({ file, mode, step }) => [file, mode, step.name])).toEqual(
       expect.arrayContaining([
         [
@@ -3502,6 +3493,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         ],
         [".github/workflows/openclaw-npm-preflight.yml", "read-write", "Setup Node environment"],
         [".github/workflows/vitest-cache-warm.yml", "read-write", "Setup Node environment"],
+        [
+          ".github/workflows/vitest-cache-warm.yml",
+          "read-write",
+          "Setup Blacksmith worker cache publication",
+        ],
         [
           ".github/workflows/vitest-cache-warm.yml",
           "read-write",
@@ -4111,6 +4107,206 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
+  it("seeds Blacksmith workers only after an existing Boat dependency install", () => {
+    const job = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.dependencies;
+    const steps = job.steps as WorkflowStep[];
+    const install = requiredWorkflowStep(steps, "Install publisher dependencies");
+    const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    const budget = requiredWorkflowStep(steps, "Check Blacksmith worker budget");
+    const clock = requiredWorkflowStep(steps, "Record Blacksmith worker budget");
+    expect(install.id).toBe("publisher-dependencies");
+    expect(requiredWorkflowStep(steps, "Save pnpm store cache").id).toBe("publisher-store-cache");
+    expect(steps.indexOf(setup)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save pnpm store cache")),
+    );
+    expect(setup["continue-on-error"]).toBe(true);
+    expect(setup["timeout-minutes"]).toBe(3);
+    expect(setup.uses).toBe(requiredWorkflowStep(steps, "Setup Node environment").uses);
+    expect(setup.with).toEqual({
+      "semantic-checks": "true",
+      "cache-mode": "read-write",
+      "install-deps": "false",
+      "install-bun": "false",
+      "probe-exact-store-cache": "true",
+      "vitest-worker-cache": "true",
+      "vitest-worker-preset": "runtime",
+    });
+    for (const [platform, backend, environment, outcome, mode, expected] of [
+      ["linux", "boat", "self-hosted", "success", "read-write", true],
+      ["linux", "boat", "self-hosted", "skipped", "read-write", false],
+      ["linux", "boat", "self-hosted", "failure", "read-write", false],
+      ["linux", "boat", "self-hosted", "cancelled", "read-write", false],
+      ["linux", "boat", "self-hosted", "success", "restore", false],
+      ["linux", "boat", "self-hosted", "success", "off", false],
+      ["linux-hosted", "boat", "github-hosted", "success", "read-write", false],
+      ["macos", "boat", "self-hosted", "success", "read-write", false],
+      ["linux", "github", "github-hosted", "success", "read-write", false],
+      ["linux", "hybrid", "self-hosted", "success", "read-write", false],
+      ["linux", "blacksmith", "self-hosted", "success", "read-write", false],
+      ["linux", "boat", "github-hosted", "success", "read-write", false],
+    ] as const) {
+      const context = {
+        repository: "openclaw/openclaw",
+        eventName: "schedule" as const,
+        runAttempt: 1,
+        runnerBackend: backend,
+        runnerEnvironment: environment,
+        matrix: { platform },
+        steps: {
+          "setup-node-env": { outputs: { "cache-mode": mode } },
+          "publisher-dependencies": { outputs: {}, outcome },
+          "publisher-store-cache": { outputs: {}, outcome: "success" as const },
+        },
+      };
+      expect(evaluateWorkflowCondition(expectDefined(budget.if, "worker admission"), context)).toBe(
+        expected,
+      );
+      expect(evaluateWorkflowCondition(expectDefined(clock.if, "worker clock"), context)).toBe(
+        platform === "linux" && backend === "boat" && environment === "self-hosted",
+      );
+      for (const storeOutcome of ["failure", "skipped", "cancelled"] as const) {
+        expect(
+          evaluateWorkflowCondition(expectDefined(budget.if, "worker admission"), {
+            ...context,
+            steps: {
+              ...context.steps,
+              "publisher-store-cache": { outputs: {}, outcome: storeOutcome },
+            },
+          }),
+        ).toBe(false);
+      }
+      for (const override of [{ repository: "example/fork" }, { ref: "refs/heads/feature" }]) {
+        expect(evaluateWorkflowCondition(job.if, { ...context, ...override })).toBe(false);
+      }
+    }
+  });
+
+  it("leaves time for optional Blacksmith workers inside the dependency job deadline", () => {
+    const job = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.dependencies;
+    const steps = job.steps as WorkflowStep[];
+    const clock = requiredWorkflowStep(steps, "Record Blacksmith worker budget");
+    const budget = requiredWorkflowStep(steps, "Check Blacksmith worker budget");
+    const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    expect(steps[0]).toBe(clock);
+    expect(steps.indexOf(budget)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save pnpm store cache")),
+    );
+    expect(clock["continue-on-error"]).toBe(true);
+    expect(clock.run).toContain("started-at=$(date +%s)");
+    expect(budget["continue-on-error"]).toBe(true);
+    expect(budget["timeout-minutes"]).toBe(1);
+    expect(budget.env).toEqual({
+      STARTED_AT: "${{ steps.blacksmith-worker-budget.outputs.started-at }}",
+    });
+    for (const [started, ready] of [
+      ["1000", true],
+      ["761", true],
+      ["760", false],
+      ["1001", false],
+      ["", false],
+    ] as const) {
+      const root = tempDirs.make("blacksmith-worker-budget-");
+      const output = path.join(root, "output");
+      writeFileSync(output, "");
+      const result = runWorkflowShellScript(
+        `date() { printf '1000\\n'; }\n${expectDefined(budget.run, "budget script")}`,
+        { env: { ...process.env, STARTED_AT: started, GITHUB_OUTPUT: output } },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8").includes("ready=true")).toBe(ready);
+      expect(
+        evaluateWorkflowExpression(expectDefined(setup.if, "budget admission"), {
+          steps: {
+            "blacksmith-worker-budget-ready": {
+              outputs: { ready: String(ready) },
+              outcome: "success",
+            },
+          },
+        }),
+      ).toBe(ready);
+    }
+    const tail = steps.slice(
+      steps.indexOf(setup),
+      steps.indexOf(requiredWorkflowStep(steps, "Warm pinned Bun release assets")),
+    );
+    const timeout = tail.reduce((sum, step) => sum + Number(step["timeout-minutes"]), 0);
+    expect(timeout + 4 + Number(budget["timeout-minutes"])).toBeLessThan(
+      Number(job["timeout-minutes"]),
+    );
+  });
+
+  it("publishes Blacksmith worker presets independently after successful preparation", () => {
+    const workflow = readWorkflow(".github/workflows/vitest-cache-warm.yml");
+    const steps = workflow.jobs.dependencies.steps as WorkflowStep[];
+    const warmSteps = workflow.jobs.warm.steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Blacksmith worker cache publication");
+    for (const preset of ["runtime", "tooling"] as const) {
+      const prepare = requiredWorkflowStep(steps, `Prepare Blacksmith ${preset} workers`);
+      const save = requiredWorkflowStep(steps, `Save Blacksmith ${preset} workers`);
+      const existing = requiredWorkflowStep(warmSteps, `Save ${preset} compiled Vitest workers`);
+      expect(prepare["continue-on-error"]).toBe(true);
+      expect(prepare["timeout-minutes"]).toBe(preset === "runtime" ? 3 : 2);
+      expect(save["continue-on-error"]).toBe(true);
+      expect(save["timeout-minutes"]).toBe(2);
+      expect(prepare.env).toEqual({
+        NODE_OPTIONS: "--max-old-space-size=8192",
+        OPENCLAW_VITEST_WORKER_CACHE: "1",
+      });
+      expect(prepare.run).toContain(`await prepareVitestWorkerCache('${preset}')`);
+      expect(steps.indexOf(prepare)).toBeGreaterThan(steps.indexOf(setup));
+      expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(prepare));
+      expect(save.uses).toBe(CACHE_SAVE_V5);
+      expect(save.with?.path).toBe(existing.with?.path);
+      expect(save.with?.key).toBe(
+        String(existing.with?.key).replaceAll("setup-node-env", "blacksmith-worker-cache-env"),
+      );
+      if (preset === "tooling") {
+        const restore = requiredWorkflowStep(steps, "Restore Blacksmith tooling workers");
+        expect(restore["continue-on-error"]).toBe(true);
+        expect(restore["timeout-minutes"]).toBe(2);
+        expect(restore.uses).toBe(CACHE_V5);
+        expect(restore.with?.path).toBe(save.with?.path);
+        expect(restore.with?.key).toBe(save.with?.key);
+        expect(restore.with?.["restore-keys"]).toBe(
+          "${{ steps.blacksmith-worker-cache-env.outputs.vitest-worker-cache-prefix }}-tooling-\n",
+        );
+        expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(prepare));
+      }
+      for (const [setupOutcome, mode, prefix, outcome, expected] of [
+        ["success", "read-write", "worker-prefix", "success", true],
+        ["failure", "read-write", "worker-prefix", "success", false],
+        ["skipped", "read-write", "worker-prefix", "success", false],
+        ["success", "restore", "worker-prefix", "success", false],
+        ["success", "read-write", "", "success", false],
+        ["success", "read-write", "worker-prefix", "failure", false],
+        ["success", "read-write", "worker-prefix", "cancelled", false],
+        ["success", "read-write", "worker-prefix", "skipped", false],
+      ] as const) {
+        const emptyOutputs: Record<string, string> = {};
+        const context = {
+          steps: {
+            "blacksmith-worker-cache-env": {
+              outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+              outcome: setupOutcome,
+            },
+            [`blacksmith-${preset}-workers`]: {
+              outputs: emptyOutputs,
+              outcome,
+              conclusion: "success",
+            },
+          },
+        };
+        const ready = setupOutcome === "success" && mode === "read-write" && prefix !== "";
+        expect(
+          evaluateWorkflowExpression(expectDefined(prepare.if, "worker prepare"), context),
+        ).toBe(ready);
+        expect(evaluateWorkflowExpression(expectDefined(save.if, "worker publish"), context)).toBe(
+          expected,
+        );
+      }
+    }
+  });
+
   it("downloads a pnpm store only when the publisher lookup misses or is disabled", () => {
     const action = readWorkflow(".github/actions/setup-pnpm-store-cache/action.yml");
     const steps = action.runs.steps as WorkflowStep[];
@@ -4351,6 +4547,55 @@ server.listen(0, "127.0.0.1", () => {
           },
         }),
       ).toBe(expected);
+    }
+  });
+
+  it("publishes hosted tooling workers only after successful preparation", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
+      .steps as WorkflowStep[];
+    const prepare = requiredWorkflowStep(steps, "Prepare hosted tooling compiled Vitest workers");
+    const save = requiredWorkflowStep(steps, "Save hosted tooling compiled Vitest workers");
+    expect(prepare["continue-on-error"]).toBe(true);
+    expect(prepare.run).toContain("await prepareVitestWorkerCache('tooling')");
+    expect(prepare.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(steps.indexOf(prepare)).toBeGreaterThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers")),
+    );
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(prepare));
+    expect(save.uses).toBe(CACHE_SAVE_V5);
+    expect(save.with).toEqual(
+      requiredWorkflowStep(steps, "Save tooling compiled Vitest workers").with,
+    );
+    for (const [platform, mode, warm, outcome, prefix, prepares, publishes] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "cancelled", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "skipped", "worker-prefix", true, false],
+      ["linux-hosted", "restore", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "off", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome: warm },
+          "hosted-tooling-workers": { outputs: {}, outcome, conclusion: "success" },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(expectDefined(prepare.if, "tooling preparation"), context),
+      ).toBe(prepares);
+      expect(
+        evaluateWorkflowExpression(expectDefined(save.if, "tooling publication"), context),
+      ).toBe(publishes);
     }
   });
 
@@ -6139,6 +6384,10 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       const root = tempDirs.make("openclaw-hosted-lint-owner-");
       mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
       copyFileSync(
+        new URL("../../scripts/ci-check-shard.sh", import.meta.url),
+        path.join(root, ".ci-harness/scripts/ci-check-shard.sh"),
+      );
+      copyFileSync(
         new URL("../../scripts/ci-collect-checks.sh", import.meta.url),
         path.join(root, ".ci-harness/scripts/ci-collect-checks.sh"),
       );
@@ -6707,7 +6956,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       }
       expect(new Set(selectedFiles).size).toBe(selectedFiles.length);
       expect(selectedFiles.toSorted()).toEqual(
-        (prebuilt ? uiE2eRealGatewayTestFiles : frozenRealGatewayFiles)
+        (prebuilt ? getUiE2eRealGatewayTestFiles() : frozenRealGatewayFiles)
           .filter(
             (file) =>
               file !== desktop &&
@@ -6719,7 +6968,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
           .toSorted(),
       );
       if (releaseTier === false) {
-        expect(selectedFiles).toHaveLength(uiE2eRealGatewayTestFiles.length - 13);
+        expect(selectedFiles).toHaveLength(getUiE2eRealGatewayTestFiles().length - 13);
         expectExcludes(selectedFiles, [
           "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
           "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
@@ -7182,6 +7431,104 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(run).not.toContain("--skip-check");
   });
 
+  it.each([
+    { selected: true, matching: true, cached: false, failure: "", full: true },
+    { selected: false, matching: true, cached: false, failure: "", full: false },
+    { selected: true, matching: false, cached: false, failure: "", full: false },
+    { selected: true, matching: true, cached: true, failure: "", full: false },
+    { selected: true, matching: true, cached: false, failure: "build", full: true },
+    { selected: true, matching: true, cached: false, failure: "exports", full: true },
+  ])("compiles public package declarations once for %j", (fixture) => {
+    const steps = readCiWorkflow().jobs["build-artifacts"].steps;
+    const build = requiredWorkflowStep(steps, "Build dist");
+    const pack = requiredWorkflowStep(steps, "Package published-driver candidate");
+    const root = tempDirs.make("openclaw-public-package-build-");
+    const bin = path.join(root, "bin");
+    const commands = path.join(root, "commands");
+    const output = path.join(root, "output");
+    mkdirSync(bin);
+    writeFileSync(commands, "");
+    writeFileSync(output, "");
+    writeExecutable(path.join(bin, "pnpm"), [
+      "#!/bin/bash",
+      'printf "pnpm:%s:%s\\n" "$*" "${OPENCLAW_RUN_NODE_SKIP_DTS_BUILD:-}" >> "$COMMANDS"',
+      '[[ "$FAILURE" != build ]] || exit 42',
+    ]);
+    writeExecutable(path.join(bin, "node"), [
+      "#!/bin/bash",
+      'printf "node:%s\\n" "$*" >> "$COMMANDS"',
+      '[[ "$FAILURE" != exports || "$*" != *check-plugin-sdk-exports* ]] || exit 42',
+    ]);
+    writeExecutable(path.join(bin, "sha256sum"), ["#!/bin/bash", 'shasum -a 256 "$@"']);
+    const context = {
+      sha: "candidate",
+      preflightOutputs: {
+        run_published_driver_update: String(fixture.selected),
+        checkout_revision: fixture.matching ? "candidate" : "other",
+      },
+    };
+    const env = {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      COMMANDS: commands,
+      GITHUB_OUTPUT: output,
+      FAILURE: fixture.failure,
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+      ...Object.fromEntries(
+        Object.entries(build.env ?? {}).map(([key, value]) => [
+          key,
+          String(
+            typeof value === "string" && value.startsWith("${{")
+              ? evaluateWorkflowExpression(value, context)
+              : value,
+          ),
+        ]),
+      ),
+    };
+    if (!fixture.cached) {
+      const result = runWorkflowShellScript(expectDefined(build.run, "build command"), {
+        cwd: root,
+        env,
+      });
+      expect(result.status, result.stderr).toBe(fixture.failure ? 42 : 0);
+    }
+    const built = readWorkflowOutputs(output);
+    expect(built["public-declarations"]).toBe(
+      fixture.full && !fixture.failure ? "true" : undefined,
+    );
+    if (fixture.selected && fixture.matching && !fixture.failure) {
+      const packageDir = path.join(root, ".artifacts", "published-driver-package");
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(path.join(packageDir, "openclaw-candidate.tgz"), "fixture");
+      const result = runWorkflowShellScript(expectDefined(pack.run, "package command"), {
+        cwd: root,
+        env: {
+          ...env,
+          ...Object.fromEntries(
+            Object.entries(pack.env ?? {}).map(([key, value]) => [
+              key,
+              String(
+                evaluateWorkflowExpression(value, {
+                  ...context,
+                  steps: { dist_build: { outputs: built } },
+                }) ?? "",
+              ),
+            ]),
+          ),
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+    }
+    const calls = readFileSync(commands, "utf8");
+    if (!fixture.cached) {
+      expect(calls).toContain(fixture.full ? "pnpm:build:0\n" : "pnpm:build:ci-artifacts:1\n");
+    }
+    expect(calls.includes("check-plugin-sdk-exports")).toBe(
+      fixture.full && fixture.failure !== "build",
+    );
+    expect(calls.includes("write-unified-entry-dts")).toBe(fixture.cached);
+  });
+
   it("uses candidate-owned script interfaces for frozen target CI", () => {
     const workflow = readCiWorkflow();
     const buildChecks = workflow.jobs["build-artifacts"].steps.find(
@@ -7223,8 +7570,10 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       (step: WorkflowStep) => step.name === "Compute extension boundary input fingerprint",
     );
 
-    expect(checkLint.run).toContain("if [[ ! -f scripts/run-oxlint-shards.mts ]]; then");
-    expect(checkLint.run).toContain("pnpm lint");
+    expect(checkLint.run).toBe("bash .ci-harness/scripts/ci-check-shard.sh");
+    const checkScript = readTrackedText("scripts/ci-check-shard.sh");
+    expect(checkScript).toContain("if [[ ! -f scripts/run-oxlint-shards.mts ]]; then");
+    expect(checkScript).toContain("pnpm lint");
     expect(hostedCoreLint.run).toContain("target does not support core lint stripes");
     expect(lintBoundaryFingerprint.run).toContain("enabled=false");
     expect(additionalBoundaryFingerprint.run).toContain("enabled=false");
@@ -9206,10 +9555,7 @@ describe("frozen CI compatibility contracts", () => {
           repository: "openclaw/openclaw",
           runAttempt: 1,
           frozenTarget,
-          steps: {
-            dist_build: { outputs: {}, outcome: "success" },
-            dist_build_cache: { outputs: {} },
-          },
+          steps: { built_verification_ready: { outputs: {}, outcome: "success" } },
         }),
       ).toBe(!frozenTarget);
     }
@@ -9217,7 +9563,9 @@ describe("frozen CI compatibility contracts", () => {
       "[skip] ${partId} is not declared by this checkout's legacy smoke plan",
     );
     expect(source).not.toContain('"control-ui-chat-flow-playwright",');
-    expect(source).toContain("if (!source.includes(marker)) process.exit(0);");
+    expect(readTrackedText("scripts/ci-check-shard.sh")).toContain(
+      "if (!source.includes(marker)) process.exit(0);",
+    );
   });
 });
 

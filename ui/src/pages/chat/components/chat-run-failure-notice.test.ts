@@ -144,6 +144,22 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
+it("shows the provider's reason under classified and unclassified failures", () => {
+  const detail = "Upstream provider openai returned 429: Rate limit reached";
+  const summary = `⚠️ The AI service is having trouble.\n\nError details: ${detail}`;
+  drawNotice(
+    failureWith(summary, {
+      cause: { provider: "acme", model: "large", failoverReason: "server_error" },
+    }),
+  );
+  expect(part("title")?.textContent).toBe("The AI service is having trouble.");
+  expect(part("details")?.textContent).toBe(detail);
+  drawNotice(failure(summary));
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("details")?.textContent).toBe(detail);
+  expect(query(disclosureTarget)).toBeNull();
+});
+
 it("offers one manual retry after the reset elapses without sending automatically", async () => {
   const handleSendChat = vi.fn(async () => {});
   const recovery = createChatPaneRunRecoveryActions(

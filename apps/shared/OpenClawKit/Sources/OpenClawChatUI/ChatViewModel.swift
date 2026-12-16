@@ -1,3 +1,6 @@
+#if os(iOS)
+import Combine
+#endif
 import Foundation
 import Observation
 import OpenClawKit
@@ -22,6 +25,7 @@ public final class OpenClawChatViewModel {
 
     #if os(iOS)
     let inlineVideos = ChatInlineVideos()
+    let forwardedSharingChanges = PassthroughSubject<String?, Never>()
     final class PendingRewind {
         var inFlight = 0
         var historyRevision: String?
@@ -172,6 +176,10 @@ public final class OpenClawChatViewModel {
     var hasActiveSessionRunWithoutChatSnapshot = false
     var activeSessionRunIDs: [String] = []
     @ObservationIgnored var liveRunStateStorage: [String: ChatLiveRunState] = [:]
+    /// Runs stopped without output this client saw; their lifecycle stop says whether they had started.
+    @ObservationIgnored var unconfirmedStopRunIDs = Set<String>()
+    /// Runs whose settled tool steps stay until history records their calls.
+    @ObservationIgnored var stoppedToolRunIDs = Set<String>()
     var narration = ChatNarration() {
         didSet { self.narratedTranscript = nil }
     }
@@ -195,6 +203,7 @@ public final class OpenClawChatViewModel {
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
     let sessionPresence = ChatSessionPresence()
+    let displayProfileID: @MainActor () -> String?
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -706,6 +715,7 @@ public final class OpenClawChatViewModel {
         webConversation: OpenClawWebConversation? = nil,
         activeAgentId: String? = nil,
         sessionRoutingContract: String? = nil,
+        displayProfileID: @escaping @MainActor () -> String? = { nil },
         attachmentOwnerIsActive: @escaping @MainActor () -> Bool = { false },
         haptics: OpenClawChatHaptics = OpenClawChatHaptics(),
         transcriptCache: (any OpenClawChatTranscriptCache)? = nil,
@@ -725,6 +735,7 @@ public final class OpenClawChatViewModel {
         self.sessionKey = sessionKey
         self.webConversation = webConversation
         self.defaultTransport = transport
+        self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
         self.loadCachedSessions = loadCachedSessions
@@ -1477,6 +1488,8 @@ extension OpenClawChatViewModel {
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
         self.clearLiveRunStates()
+        self.unconfirmedStopRunIDs.removeAll()
+        self.stoppedToolRunIDs.removeAll()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

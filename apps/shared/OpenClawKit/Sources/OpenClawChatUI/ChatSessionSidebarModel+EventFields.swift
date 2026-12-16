@@ -54,6 +54,7 @@ extension ChatSessionSidebarModel {
         merge("placementMove", \.placementMove)
         merge("classification", \.classification)
         merge("boardFace", \.boardFace)
+        merge("hasBoard", \.hasBoard)
         merge("agentId", \.agentId)
         merge("accountId", \.accountId)
         merge("peerKind", \.peerKind)

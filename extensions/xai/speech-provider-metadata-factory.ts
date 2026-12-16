@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const XAI_SPEECH_RESPONSE_FORMATS = ["mp3", "wav", "pcm", "mulaw", "alaw"] as const;
 
@@ -73,6 +74,10 @@ export function xaiSpeechResponseFormatToFileExtension(
     : ".mp3";
 }
 
+function resolveXaiTtsVoiceId(config: SpeechProviderConfig): string {
+  return normalizeOptionalString(config.voiceId ?? config.voice) ?? XAI_SPEECH_DEFAULTS.voice;
+}
+
 function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
   const providers = asOptionalObjectRecord(rawConfig.providers);
   const xai = asOptionalObjectRecord(providers?.xai) ?? {};
@@ -86,7 +91,7 @@ function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
         normalizeOptionalString(process.env.XAI_BASE_URL) ??
         XAI_BASE_URL,
     ),
-    voiceId: normalizeOptionalString(xai.voiceId ?? xai.voice) ?? "eve",
+    voiceId: resolveXaiTtsVoiceId(xai),
     language: normalizeXaiLanguageCode(xai.language ?? xai.languageCode),
     speed: normalizeXaiSpeechSpeed(xai.speed),
     responseFormat: normalizeXaiSpeechResponseFormat(xai.responseFormat),
@@ -98,7 +103,7 @@ export function readXaiSpeechProviderConfig(config: SpeechProviderConfig) {
     apiKey: normalizeOptionalString(config.apiKey),
     baseUrl:
       normalizeOptionalString(config.baseUrl) ?? normalizeXaiTtsBaseUrl(process.env.XAI_BASE_URL),
-    voiceId: normalizeOptionalString(config.voiceId ?? config.voice) ?? "eve",
+    voiceId: resolveXaiTtsVoiceId(config),
     language: normalizeXaiLanguageCode(config.language ?? config.languageCode),
     speed: normalizeXaiSpeechSpeed(config.speed),
     responseFormat: normalizeXaiSpeechResponseFormat(config.responseFormat),

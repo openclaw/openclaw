@@ -521,7 +521,7 @@ describe("configured MCP servers on CLI turns", () => {
           admittedRunContext: context.params.admittedRunContext,
           ...(minted!.bundledTools ? { bundledTools: minted!.bundledTools } : {}),
         });
-        await saveMcpOAuthAccessTokenForTest(identity, "expired", -60);
+        await saveMcpOAuthAccessTokenForTest(identity, "expired", -60, new URL(server.url).origin);
         let grantCurrent = true;
         server.state.beforeToken = async () => {
           grantCurrent = false;

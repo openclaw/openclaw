@@ -26,6 +26,7 @@ export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
+  details?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
@@ -58,6 +59,11 @@ export function ChatRunFailureNotice(props: {
           <Show when={props.description}>
             <p class="chat-run-failure__description" dir="auto">
               {props.description}
+            </p>
+          </Show>
+          <Show when={props.details}>
+            <p class="chat-run-failure__details" dir="auto">
+              {props.details}
             </p>
           </Show>
           <Show when={props.description && (waiting() || props.actions.length > 0)}>

@@ -594,16 +594,15 @@ button.chat-details__process:is(:hover, :focus-visible) {
 .chat-details .chat-pr--compact .chat-pr__link:hover {
   text-decoration: underline;
 }
+.chat-details__badge,
+.chat-details__row > openclaw-tooltip {
+  flex: none;
+  margin-inline-start: auto;
+}
 .chat-details__badge {
   color: var(--muted);
   font-size: 10px;
   font-weight: 400;
-  flex: none;
-  margin-inline-start: auto;
-}
-.chat-details__row > openclaw-tooltip {
-  flex: none;
-  margin-inline-start: auto;
 }
 .chat-details__navigation > span {
   flex: 1;

@@ -11,7 +11,6 @@ import {
   recordCronNextCheckProposal,
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
@@ -26,6 +25,7 @@ import {
   textResult,
   ToolInputError,
 } from "./common.js";
+import { resolveCronToolListing } from "./cron-tool-schema.js";
 import type { CronToolOptions } from "./cron-tool.types.js";
 import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
 
@@ -131,16 +131,15 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
   const nextCheckEnabled = Boolean(activeRun && automationRun?.nextCheckEnabled);
   /**
    * Whether the bound `automations` schema advertises `next_check` at all.
-   * `createCronToolSchema` (`cron-tool-schema.ts:512-530`) only narrows the
-   * action enum for a self-remove-only listing, which requires a cron session
-   * key (`resolveCronToolListing`, `cron-tool-schema.ts:23-32`). Every other
-   * listing — including a scheduled job targeting an existing non-cron
-   * conversation — uses the full `CRON_ACTIONS` enum, so `next_check` is
-   * advertised there whether or not this run is paced.
+   * `createCronToolSchema` narrows the action enum only for a self-remove-only
+   * listing (`cron-tool-schema.ts:512-530`), and only that branch consults
+   * `nextCheckEnabled`. Ask the schema's own listing decision
+   * (`resolveCronToolListing`) instead of restating it: an omitted or blank
+   * `agentSessionKey` is self-scoped there, which a hand-written copy of the
+   * condition got wrong.
    */
-  const schemaAdvertisesNextCheck =
-    nextCheckEnabled ||
-    !(opts?.selfRemoveOnlyJobId?.trim() && isCronSessionKey(opts?.agentSessionKey));
+  const { selfRemoveOnly } = resolveCronToolListing(opts, opts?.config);
+  const schemaAdvertisesNextCheck = nextCheckEnabled || !selfRemoveOnly;
   // `next_check` recovery needs both facts to hold:
   //   1. the bound schema exposes the action at all (`nextCheckEnabled`, fixed
   //      at construction in `cron-tool-schema.ts:525`) — without it the

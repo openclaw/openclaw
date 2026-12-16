@@ -498,6 +498,7 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
   }
   const outcome = await params.paramsForRun.hostCapabilities.runBeforeToolCall({
     toolName: policyRequest.toolName,
+    requiresUnchangedParams: true,
     params: policyRequest.params,
     ...(cwd ? { nativeOperation: { cwd } } : {}),
     ...(params.context.approvalId ? { toolCallId: params.context.approvalId } : {}),

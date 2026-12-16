@@ -653,31 +653,21 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   background: transparent;
   font-size: 12px;
   color: var(--muted);
-}
 
-.chat-pane__sharing-menu--desktop
-  > .btn.chat-pane__sharing-trigger:not(:hover, :focus-visible, [aria-expanded="true"])
-  svg {
-  color: var(--icon-interactive, inherit);
-}
-
-@media (hover: none) {
-  .chat-pane__sharing-menu--desktop
-    > .btn.chat-pane__sharing-trigger:not(
-      :focus-visible,
-      [aria-expanded="true"],
-      :disabled,
-      [aria-disabled="true"]
-    )
-    svg {
+  &:not(:hover, :focus-visible, [aria-expanded="true"]) svg {
     color: var(--icon-interactive, inherit);
   }
-}
 
-.chat-pane__sharing-menu--desktop
-  > .btn.chat-pane__sharing-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
-  background: var(--session-header-control-hover-bg);
-  color: var(--text);
+  @media (hover: none) {
+    &:not(:focus-visible, [aria-expanded="true"], :disabled, [aria-disabled="true"]) svg {
+      color: var(--icon-interactive, inherit);
+    }
+  }
+
+  &:is(:hover:not(:disabled), [aria-expanded="true"]) {
+    background: var(--session-header-control-hover-bg);
+    color: var(--text);
+  }
 }
 
 .chat-pane__sharing-menu--desktop .chat-pane__sharing-trigger-state {

@@ -509,14 +509,16 @@ appears under the newest steer that can interrupt. Session writers can click it
 to interrupt supported running tools and deliver the waiting steers sooner,
 keeping the same agent run alive. The model receives a tool result explaining
 the user interruption. The link sits in the slot the message's footer actions use
-once it is delivered, so spacing stays the same. When nothing can interrupt, for
-viewers without steer access, tools that cannot be interrupted safely, and
-runtimes without tool interruption, the newest waiting message shows a muted
-**Steering…** label instead; hovering it explains what the steer is waiting for.
-A refused **Send now** returns the row to **Steering…** without a separate error.
-A steer sent while the model is still answering, with no tool running, also shows
-**Steering…**; it reaches the model on its next turn. This includes steers into
-an automation turn that runs in the chat.
+once it is delivered, so spacing stays the same.
+
+While the agent is writing, the label below your message says "The agent
+will see this before its next reply." The current reply can still finish
+first. This label also appears during an automation in the chat or when
+the runtime cannot report tool activity. When the runtime reports a tool
+that is still running, the label reads **Waiting for the current step to
+finish**. If **Send now** is refused, the message keeps its status without a
+separate error.
+
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 

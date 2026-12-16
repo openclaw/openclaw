@@ -136,6 +136,7 @@ export const PluginApprovalPresentationSchema = closedObject({
   title: Type.String({ minLength: 1, maxLength: 80 }),
   description: Type.String({ minLength: 1, maxLength: 512 }),
   detail: Type.Optional(Type.String({ minLength: 1, maxLength: 16_384 })),
+  hasReviewEvidence: Type.Optional(Type.Boolean()),
   severity: PluginApprovalSeveritySchema,
   pluginId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   toolName: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -242,11 +243,13 @@ export const TerminalApprovalSnapshotSchema = Type.Union([
 export const ApprovalGetParamsSchema = closedObject({
   id: ApprovalRecordCommonFields.id,
   includeReviewEvidence: Type.Optional(Type.Boolean()),
+  includeParticipation: Type.Optional(Type.Boolean()),
 });
 
 export const ApprovalGetResultSchema = closedObject({
   approval: ApprovalSnapshotSchema,
   reviewEvidence: Type.Optional(Type.String()),
+  canDecide: Type.Optional(Type.Boolean()),
 });
 
 export const ApprovalHistoryParamsSchema = closedObject({

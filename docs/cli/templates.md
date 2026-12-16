@@ -328,6 +328,23 @@ automations:
     message: Summarize active incidents.
 ```
 
+### Optional scripts in public Templates
+
+When you publish a draft, OpenClaw moves workspace and bundled skill scripts
+to `template-scripts/` in the package. The rest of each path is where the
+script belongs in the new workspace. For example, `template-scripts/scripts/brief.py`
+becomes `scripts/brief.py` only after the recipient turns it on. Keep these
+files outside the folders and workspace files declared in `CLAW.md`. Older
+clients can add the agent and ignore the optional scripts.
+
+**Add** leaves the scripts out. In **Settings → Agents**, choose the new
+agent and open **Files → Optional scripts**. Select **Review script** to
+read the code. Choose **Turn on script** only if you trust it. This copies
+the file without running it or replacing an existing file. Private drafts
+and local projects keep their original files.
+
+### Bundled skills
+
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its
 native skill identity. Supporting files are included automatically, including

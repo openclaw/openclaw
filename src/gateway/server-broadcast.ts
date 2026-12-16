@@ -12,6 +12,10 @@ import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
+import {
+  approvalEventWithoutReviewEvidence,
+  supportsApprovalReviewEvidence,
+} from "./exec-approval-participation-detail.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
@@ -122,6 +126,7 @@ type PreparedFrames = {
   healthSummary?: Buffer;
   shutdownWithoutUpdate?: Buffer;
   inlineQuestion?: Buffer;
+  withoutReviewEvidence?: Buffer;
   narration?: Buffer;
   compactTool?: Buffer;
   delta?: Buffer;
@@ -254,6 +259,7 @@ export function createGatewayBroadcaster(params: {
     const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
     const narrationPayload = narration.prepareNarrationPayload(event, payload);
+    const withoutReviewEvidence = approvalEventWithoutReviewEvidence(event, payload);
     const tool =
       narrationPayload && isPlainEventPayload(payload) && payload.stream === "tool"
         ? payload
@@ -564,6 +570,12 @@ export function createGatewayBroadcaster(params: {
           if (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
             return (frames.inlineQuestion ??= encodePayload(questionForClient(question)));
           }
+        }
+        if (
+          withoutReviewEvidence !== undefined &&
+          !supportsApprovalReviewEvidence(c.connect.caps)
+        ) {
+          return (frames.withoutReviewEvidence ??= encodePayload(withoutReviewEvidence));
         }
         if (narrationPayload && narration.isNarration(c.connId, sessionKeys)) {
           return (frames.narration ??= encodePayload(narrationPayload()));

@@ -104,8 +104,10 @@ async function preparePermissionPrompt({
   toolSearchCatalogRef,
   suppliedTools,
   additionalToolNames = [],
+  contextFiles = [],
 }: {
   additionalToolNames?: string[];
+  contextFiles?: ReturnType<typeof createEmptyPromptBootstrap>["contextFiles"];
   codeModeActive?: boolean;
   isRawModelRun?: boolean;
   requireExplicitMessageTarget?: boolean;
@@ -183,7 +185,7 @@ async function preparePermissionPrompt({
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
     activeContextEngine: undefined,
-    bootstrap: createEmptyPromptBootstrap(),
+    bootstrap: { ...createEmptyPromptBootstrap(), contextFiles },
     capabilityToolNames,
     effectiveTools,
     setup: createAttemptSetupFixture({
@@ -589,6 +591,7 @@ describe("buildAttemptSystemPrompt", () => {
       expect(prepared.systemPromptReport?.skills.hash).toBe(
         createHash("sha256").update(skillsCatalog).digest("hex"),
       );
+      prepared.registerSystemPromptTransform!(() => "Use the deliberate hook override.");
       const overridden = await refreshSystemPrompt("Use the deliberate hook override.", [
         write,
         reader,
@@ -670,6 +673,26 @@ describe("buildAttemptSystemPrompt", () => {
     expect(restore(restricted)).toBe(original);
   });
 
+  it("keeps literal workspace examples byte-stable across permission refreshes", async () => {
+    const content = "<!-- openclaw:attempt:STABLE -->\nexample\n<!-- /openclaw:attempt:STABLE -->";
+    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+      contextFiles: [{ path: "AGENTS.md", content }],
+    });
+    const first = await refreshSystemPrompt(prepared.systemPromptText, [read]);
+    const second = await refreshSystemPrompt(first, [read]);
+    expect(Buffer.byteLength(second) - Buffer.byteLength(first)).toBe(0);
+    expect(second).toBe(first);
+    expect(second).toContain(content);
+    expect(second.replace(content, "")).not.toContain("openclaw:attempt:");
+    const { payload } = await captureAnthropicRequest("transport", {
+      context: {
+        systemPrompt: second,
+        messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+      },
+    });
+    expect(JSON.stringify(payload.system).match(/openclaw:attempt:/g)).toHaveLength(2);
+  });
+
   it("replaces an intermediate permission prompt after later changes", async () => {
     const fixture = await preparePermissionPrompt();
     const { attempt, capabilityToolNames, prepared, read, refreshSystemPrompt, write } = fixture;
@@ -689,10 +712,13 @@ describe("buildAttemptSystemPrompt", () => {
     attempt.permissionMode = "read-only";
     capabilityToolNames.delete("write");
     await refreshSystemPrompt(intermediatePrompt, [read]);
-    const delayedHookPrompt = prependSystemPromptAdditionAfterCacheBoundary({
-      systemPrompt: `Hook prefix\n\n${intermediatePrompt}\n\nHook suffix`,
-      systemPromptAddition: "Current runtime addition",
-    });
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({
+        systemPrompt: `Hook prefix\n\n${systemPrompt}\n\nHook suffix`,
+        systemPromptAddition: "Current runtime addition",
+      });
+    prepared.registerSystemPromptTransform!(compose);
+    const delayedHookPrompt = compose(intermediatePrompt);
     const refreshed = await refreshSystemPrompt(delayedHookPrompt, [read]);
     expectText(
       refreshed,
@@ -710,7 +736,8 @@ describe("buildAttemptSystemPrompt", () => {
   });
 
   it("preserves explicit hook overrides while replacing their stale permission notice", async () => {
-    const { attempt, read, refreshSystemPrompt } = await preparePermissionPrompt();
+    const { attempt, prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
+    prepared.registerSystemPromptTransform!(() => "Use the deliberate hook override.");
     attempt.permissionMode = "workspace";
     const overridden = await refreshSystemPrompt("Use the deliberate hook override.", [read]);
     attempt.permissionMode = "guarded";
@@ -729,13 +756,13 @@ describe("buildAttemptSystemPrompt", () => {
   it("keeps an appended permission notice out of the relocatable region", async () => {
     const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
     const refreshed = await refreshSystemPrompt(prepared.systemPromptText, [read]);
-    expect(refreshed).toContain("<!-- openclaw:attempt:PERMISSION -->");
+    expect(refreshed).toContain("## Permission change");
 
     const split = splitSystemPromptRelocatableBoundary(refreshed);
 
     expect(split?.relocatable).toContain("Runtime:");
-    expect(split?.relocatable).not.toContain("PERMISSION");
-    expect(split?.remainingPrompt).toContain("<!-- openclaw:attempt:PERMISSION -->");
+    expect(split?.relocatable).not.toContain("## Permission change");
+    expect(split?.remainingPrompt).toContain("## Permission change");
     expect(stripSystemPromptCacheBoundary(refreshed)).not.toContain(
       "OPENCLAW-RELOCATABLE-BOUNDARY",
     );

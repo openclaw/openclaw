@@ -45,14 +45,16 @@ export function readOperatorToolRunAuthority(): AdmittedRunOperatorAuthority | u
   );
 }
 
-export async function captureAmbientGatewayOperatorAuthority(params: {
-  missingBindingError: () => Error;
-  retainInherited?: true;
-}): Promise<{
+export type CapturedGatewayOperatorAuthority = {
   authority?: AdmittedRunOperatorAuthority;
   assertInvocationCurrent?: () => void;
   release?: () => void;
-}> {
+};
+
+export async function captureAmbientGatewayOperatorAuthority(params: {
+  missingBindingError: () => Error;
+  retainInherited?: true;
+}): Promise<CapturedGatewayOperatorAuthority> {
   const ambientScope = getPluginRuntimeGatewayRequestScope();
   const scope = ambientScope ? { ...ambientScope } : undefined;
   const inheritedOperator = readOperatorToolRunAuthority();

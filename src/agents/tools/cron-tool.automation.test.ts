@@ -542,27 +542,35 @@ describe("automation invocation tools", () => {
     expect(dispatchErr.message).toContain("Use tool_search to find a tool");
   });
 
-  it("does not point tool_describe at next_check when the bound schema omits it", async () => {
-    // An isolated recurring run without pacing gets the narrow `automations`
-    // schema, which never lists `next_check` (`cron-tool-schema.ts:514`).
-    // Pointing inspection there would open a schema without the action.
-    const { tool } = createInvocation(false);
-    const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
-    const tools = createToolSearchTools({ catalogRef });
-    const describeTool = expectDefined(
-      tools.find((t) => t.name === TOOL_DESCRIBE_RAW_TOOL_NAME),
-      "describeTool",
-    );
-    const describeErr = await describeTool
-      .execute("describe", { id: "next_check" })
-      .catch((e) => e as Error);
-    expect(describeErr.message).toContain("Unknown tool id: next_check");
-    // Generic discovery may still mention dispatch_action; what must not
-    // happen is pointing at an action the bound schema does not advertise.
-    expect(describeErr.message).not.toContain("It is an action of the");
-    expect(describeErr.message).not.toContain('args.action "next_check"');
-  });
+  it.each([
+    ["a cron session key", sessionKey],
+    ["an omitted session key", undefined],
+    ["a blank session key", "   "],
+  ] as const)(
+    "does not point tool_describe at next_check when the bound schema omits it (%s)",
+    async (_label, agentSessionKey) => {
+      // A self-remove-only listing — a cron session key, or an omitted/blank
+      // one, per `resolveCronToolListing` — gets the narrow `automations`
+      // schema, which never lists `next_check` (`cron-tool-schema.ts:514`).
+      // Pointing inspection there would open a schema without the action.
+      const { tool } = createInvocation(false, undefined, agentSessionKey);
+      const catalogRef = createToolSearchCatalogRef();
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+      const tools = createToolSearchTools({ catalogRef });
+      const describeTool = expectDefined(
+        tools.find((t) => t.name === TOOL_DESCRIBE_RAW_TOOL_NAME),
+        "describeTool",
+      );
+      const describeErr = await describeTool
+        .execute("describe", { id: "next_check" })
+        .catch((e) => e as Error);
+      expect(describeErr.message).toContain("Unknown tool id: next_check");
+      // Generic discovery may still mention dispatch_action; what must not
+      // happen is pointing at an action the bound schema does not advertise.
+      expect(describeErr.message).not.toContain("It is an action of the");
+      expect(describeErr.message).not.toContain('args.action "next_check"');
+    },
+  );
 
   it("points tool_describe at the next_check schema when the bound schema advertises it", async () => {
     // A scheduled job targeting an existing non-cron conversation keeps the

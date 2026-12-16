@@ -1,19 +1,35 @@
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 
 type MaxBytes =
   typeof import("openclaw/plugin-sdk/media-generation-runtime").resolveGeneratedMediaMaxBytes;
-const { maxBytesMock } = vi.hoisted(() => ({
+const { maxBytesMock, profileFixture } = vi.hoisted(() => ({
   maxBytesMock: vi.fn<MaxBytes>(),
+  profileFixture: vi.fn<() => { voice: string } | undefined>(),
 }));
+
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get AZURE_SPEECH_DEFAULTS() {
+      return profileFixture() ?? actual.AZURE_SPEECH_DEFAULTS;
+    },
+  };
+});
 
 // mock-isolation: The SDK facade imports host workers that trigger unrelated test-worker compilation.
 vi.mock("openclaw/plugin-sdk/media-generation-runtime", () => ({
   resolveGeneratedMediaMaxBytes: maxBytesMock,
 }));
 
+import plugin from "./index.js";
 import { buildAzureSpeechProvider } from "./speech-provider.js";
 
 type Config = Record<string, unknown>;
@@ -50,18 +66,25 @@ describe("buildAzureSpeechProvider", () => {
   const voiceOverrides = { voice: "en-US-AriaNeural", lang: "en-US" };
   const expectFetch = (url: string, init: RequestInit) =>
     expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining(init));
-  function expectAudio(result: unknown, lang: string, outputFormat: string, metadata: Config) {
+  function expectAudio(
+    result: unknown,
+    lang: string,
+    outputFormat: string,
+    metadata: Config,
+    voice = "en-US-AriaNeural",
+  ) {
     expectFetch(`${regionUrl}/cognitiveservices/v1`, {
       method: "POST",
       headers: expect.objectContaining({
         "Ocp-Apim-Subscription-Key": "key",
         "X-Microsoft-OutputFormat": outputFormat,
       }),
-      body: `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${lang}"><voice name="en-US-AriaNeural">hello</voice></speak>`,
+      body: `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${lang}"><voice name="${voice}">hello</voice></speak>`,
     });
     expect(result).toEqual({ audioBuffer: Buffer.from("audio-bytes"), outputFormat, ...metadata });
   }
   beforeEach(() => {
+    profileFixture.mockReset();
     fetchMock
       .mockReset()
       .mockImplementation(
@@ -89,6 +112,7 @@ describe("buildAzureSpeechProvider", () => {
   });
 
   afterAll(() => {
+    vi.doUnmock("./model-profiles/speech.generated.js");
     vi.doUnmock("openclaw/plugin-sdk/media-generation-runtime");
     vi.resetModules();
   });
@@ -173,6 +197,72 @@ describe("buildAzureSpeechProvider", () => {
       handled: true,
       overrides: { outputFormat: "ogg" },
     });
+  });
+
+  it.each([
+    [
+      "audio-file",
+      "audio-24khz-48kbitrate-mono-mp3",
+      { fileExtension: ".mp3", voiceCompatible: false },
+    ],
+    ["voice-note", "ogg-24khz-16bit-mono-opus", { fileExtension: ".ogg", voiceCompatible: true }],
+    ["telephony", "raw-8khz-8bit-mono-mulaw", { sampleRate: 8_000 }],
+  ] as const)(
+    "sends Jenny in the %s SSML when voice is omitted",
+    async (target, format, metadata) => {
+      const request = {
+        ...synthesisRequest,
+        providerConfig: { apiKey: "key", region: "eastus" },
+      };
+      const result =
+        target === "telephony"
+          ? await provider.synthesizeTelephony?.(request)
+          : await provider.synthesize({ ...request, target });
+      expectAudio(result, "en-US", format, metadata, "en-US-JennyNeural");
+    },
+  );
+
+  it("uses the generated voice for the Azure alias and Talk unless overridden", async () => {
+    profileFixture.mockReturnValue({ voice: "fixture-voice" });
+    const { speechProviders } = await registerProviderPlugin({
+      plugin,
+      id: "azure-speech",
+      name: "Azure Speech",
+    });
+    const registered = requireRegisteredProvider(speechProviders, "azure-speech");
+    expect(registered.aliases).toEqual(["azure"]);
+    const baseTtsConfig = {
+      providers: { azure: { apiKey: "key", region: "eastus", voice: " ", voiceId: "ignored" } },
+    };
+    expect(registered.resolveConfig?.({ ...context, rawConfig: baseTtsConfig })).toMatchObject({
+      voice: "fixture-voice",
+    });
+    const talk = registered.resolveTalkConfig?.({
+      ...context,
+      baseTtsConfig,
+      talkProviderConfig: { voiceId: " " },
+    });
+    assert(talk);
+    expect(talk.voice).toBe("fixture-voice");
+    for (const [providerConfig, providerOverrides, expectedVoice] of [
+      [talk, { voice: " " }, "fixture-voice"],
+      [{ ...talk, voice: undefined, voiceId: " configured " }, {}, "configured"],
+      [{ ...talk, voice: "configured" }, { voiceId: " request " }, "request"],
+    ] as const) {
+      const result = await registered.synthesize({
+        ...synthesisRequest,
+        providerConfig,
+        providerOverrides,
+        target: "audio-file",
+      });
+      expectAudio(
+        result,
+        "en-US",
+        "audio-24khz-48kbitrate-mono-mp3",
+        { fileExtension: ".mp3", voiceCompatible: false },
+        expectedVoice,
+      );
+    }
   });
 
   it("uses native Ogg/Opus for voice-note output", async () => {

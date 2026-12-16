@@ -21,6 +21,8 @@ import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import { revealParticipationApprovalDetail } from "../exec-approval-participation-detail.js";
+import { canResolveParticipationExecApproval } from "../exec-approval-participation.js";
 import { projectOperatorApprovalSnapshot } from "../operator-approval-snapshot.js";
 import {
   listTerminalOperatorApprovals,
@@ -274,20 +276,36 @@ export function createApprovalHandlers(
       const controlUiBasePath = normalizeControlUiBasePath(
         context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
       );
-      const approval = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
-      if (!approval) {
+      const snapshot = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
+      if (!snapshot) {
         respondApprovalNotFound(respond);
         return;
       }
+      const live = params.pluginApprovalManager.getLiveSnapshot(snapshot.id);
+      const creator = canResolveParticipationExecApproval(live, client);
+      const includeParticipation = rawParams.includeParticipation === true;
+      const approval =
+        creator === true
+          ? revealParticipationApprovalDetail(snapshot, live, includeParticipation)
+          : snapshot;
       const reviewEvidence =
         rawParams.includeReviewEvidence &&
+        creator !== false &&
         approval.status === "pending" &&
         approval.presentation.kind === "plugin"
-          ? params.pluginApprovalManager.getLiveSnapshot(approval.id)?.pluginReviewEvidence
+          ? live?.pluginReviewEvidence
           : undefined;
       respond(
         true,
-        { approval, ...(reviewEvidence !== undefined ? { reviewEvidence } : {}) },
+        {
+          approval,
+          ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
+          ...(includeParticipation &&
+          live?.participation?.creatorOnly &&
+          approval.status === "pending"
+            ? { canDecide: creator === true }
+            : {}),
+        },
         undefined,
       );
     },

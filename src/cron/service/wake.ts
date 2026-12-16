@@ -190,9 +190,10 @@ function resolveActivePickup(
 export async function rescheduleDeferredNotices(
   state: CronServiceState,
   job: CronJob,
-  source: number | ReadonlySet<string> | CronStoredJob,
-  toMs = job.state.nextRunAtMs,
+  source: ReadonlySet<string> | CronStoredJob,
+  nextOccurrenceAtMs?: number,
 ) {
+  const toMs = nextOccurrenceAtMs ?? job.state.nextRunAtMs;
   if (
     toMs === undefined ||
     !isTimeScheduledJob(job) ||
@@ -202,20 +203,22 @@ export async function rescheduleDeferredNotices(
   }
   const nowMs = state.deps.nowMs();
   const zone = state.deps.resolveUserTimezone?.();
-  if (typeof source !== "number" && "schedule" in source) {
+  const hookTo =
+    nextOccurrenceAtMs === undefined
+      ? resolveDeferredReceiver(state, job, nowMs, zone, "wake")?.notBeforeRunAtMs
+      : (resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake") ?? toMs);
+  if ("schedule" in source) {
     const directFrom =
       source.state.nextRunAtMs === toMs
         ? undefined
         : (resolveDeferredReceiver(state, source, nowMs, zone)?.notBeforeRunAtMs ??
           source.state.nextRunAtMs);
-    const hookTo = resolveDeferredReceiver(state, job, nowMs, zone, "wake")?.notBeforeRunAtMs;
     return state.deps.rescheduleDeferredSessionEvents(
       job.id,
       directFrom === toMs ? undefined : directFrom,
       { toMs, edit: { previousJob: source, nowMs }, hookTo },
     );
   }
-  const hookTo = resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake") ?? toMs;
   return state.deps.rescheduleDeferredSessionEvents(
     job.id,
     source,

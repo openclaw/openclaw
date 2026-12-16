@@ -21,6 +21,7 @@ import {
   makeWorktreeRecord,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
+  waitForRetiredCheckoutCleanup,
 } from "./service.test-support.js";
 
 describe("managed orphan branch cleanup", () => {
@@ -260,12 +261,14 @@ describe("managed orphan branch cleanup", () => {
       const record = await materialize(`churn-${index}`);
       await service.remove({ id: record.id, reason: "archive" });
       expect(await git(repo, "branch", "--list", record.branch)).toBe("");
+      await waitForRetiredCheckoutCleanup(record);
       await updateRegistryWorktree(env, record.id, {
         removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
       });
     }
     expect((await refs()).split("\n").length).toBe(before.split("\n").length + 3);
-    expect((await service.gc()).snapshotsPruned).toBe(3);
+    const result = await service.gc();
+    expect(result.snapshotsPruned, JSON.stringify(result)).toBe(3);
     expect(await refs()).toBe(before);
   });
 

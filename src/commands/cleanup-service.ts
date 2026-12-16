@@ -6,9 +6,9 @@ import type { RuntimeEnv } from "../runtime.js";
 
 export async function stopGatewayForCleanup(
   runtime: RuntimeEnv,
-  operation: "reset" | "uninstall",
+  operation: "reset" | "uninstall" | "uninstall-with-data",
 ): Promise<boolean> {
-  const uninstall = operation === "uninstall";
+  const uninstall = operation !== "reset";
   if (isNixMode) {
     if (uninstall) {
       runtime.error(
@@ -49,7 +49,11 @@ export async function stopGatewayForCleanup(
   }
   if (uninstall) {
     try {
-      await service.uninstall({ env: process.env, stdout: process.stdout });
+      const result = await service.uninstall({ env: process.env, stdout: process.stdout });
+      if (result === "legacy-running" && operation === "uninstall-with-data") {
+        runtime.error("Stop the old service before removing your data, then retry uninstall.");
+        return false;
+      }
     } catch (err) {
       reportFailure("Gateway uninstall failed", err, "for the service state");
       return false;

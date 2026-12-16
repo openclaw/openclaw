@@ -80,6 +80,19 @@ An authorized `approval.get` with the exact ID and `includeReviewEvidence: true`
 returns it while the originating plugin request remains pending. The ordinary
 approval projection, events, lists, history, and legacy `detail` bounds stay unchanged.
 
+A session creator's approval for an invited participant's call adds two fields
+only for clients that ask for them, so clients with strict decoders keep
+receiving the shape they already understand:
+
+- `approval.get` with `includeParticipation: true` adds a top-level
+  `canDecide` and the presentation's `hasReviewEvidence`.
+- Clients that connect with the `approval-review-evidence` capability receive
+  `hasReviewEvidence` in `plugin.approval.requested` events,
+  `plugin.approval.list` results, `session.approval` events, and session
+  approval replay.
+
+Without either, the request keeps its Allow once and Deny decisions.
+
 Approval lookup, history, waits, and resolution retain their original device and
 account authority while storage work is pending. Disconnecting the socket alone does not cancel an admitted request.
 Revoking that authority before commit admission prevents the verdict and withholds
