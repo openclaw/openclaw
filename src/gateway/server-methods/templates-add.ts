@@ -205,6 +205,9 @@ export async function planTemplateAddForRequest(
     deviceTimeZone: resolveReportedTimeZone(client?.connect.client?.timeZone),
     onStage: options.onStage,
     ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(client && !client.connect.scopes?.includes(ADMIN_SCOPE)
+      ? { prepareDependencies: false as const }
+      : {}),
     config,
     resolvePreferredModel: preferredModelResolver(context),
     sourceMcpServers: async () => {

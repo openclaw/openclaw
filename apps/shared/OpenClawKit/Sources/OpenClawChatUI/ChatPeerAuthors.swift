@@ -118,6 +118,7 @@ struct ChatRowSpacing {
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
+        if case .row(.pluginViews)? = cell.part { return OpenClawChatView.Layout.messageSpacing + Self.half }
         if cell.joinsBelow { return 0 }
         guard cell.position + 1 < self.cells.count,
               let before = self.author(cell), before != "agent", before != "unattributed",
@@ -180,7 +181,7 @@ extension ChatPeerAuthorship {
         #if os(iOS)
         return self.placements(
             in: rows,
-            viewerProfileID: model.sessionPresence.viewerProfileID,
+            viewerProfileID: model.transcriptViewerProfileID,
             isLocalSend: { model.isLocalChatSend($0) })
         #else
         [:]

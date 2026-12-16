@@ -192,7 +192,7 @@ async function delegateInstalledPackageUpdate(
   action?: "start" | "restart",
   rolledBackBuildId?: string,
 ): Promise<boolean> {
-  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
+  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot, opts, action);
   if (!frontend) {
     return false;
   }
@@ -203,14 +203,7 @@ async function delegateInstalledPackageUpdate(
     installKind: "package",
     timeoutMs: opts.timeoutMs ?? 10_000,
   });
-  const order = compareSemverStrings(frontend.version, frontend.selectedVersion);
-  const sameBuild =
-    order === 0 && Boolean(frontend.buildId) && frontend.buildId === frontend.selectedBuildId;
-  const installedTarget =
-    !opts.tag &&
-    !opts.channel &&
-    !opts.sha &&
-    (order === 1 || (order === 0 && !sameBuild && !action));
+  const { order, sameBuild, installedTarget } = frontend;
   const notice = (message: string) =>
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
@@ -246,15 +239,12 @@ async function delegateInstalledPackageUpdate(
         : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
+  const tag = installedTarget ?? opts.tag;
   const argv = [
     process.execPath,
     launcher,
     "update",
-    ...(installedTarget
-      ? ["--tag", `file:${path.resolve(opts.runningRoot)}`]
-      : opts.tag
-        ? ["--tag", opts.tag]
-        : []),
+    ...(tag ? ["--tag", tag] : []),
     ...(opts.channel ? ["--channel", opts.channel] : []),
     ...(opts.sha ? ["--sha", opts.sha] : []),
     ...(opts.json ? ["--json"] : []),

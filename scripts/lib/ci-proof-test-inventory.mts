@@ -1,6 +1,6 @@
 import { isOwnerSelectedUiE2eTest } from "./ci-test-tier-policy.mts";
 
-export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
+const prProtectedRuntimeTestFiles: readonly string[] = [
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidScreenshotFixtureRuntimeTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/ConversationNotificationsTest.kt",
@@ -3879,4 +3879,8 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/styles/cursor-policy.node.test.ts",
   "ui/src/styles/shimmer.browser.test.ts",
   "ui/src/test-helpers/control-ui-e2e-suite.test.ts",
-].filter((file) => !isOwnerSelectedUiE2eTest(file));
+];
+
+export function getPrProtectedRuntimeTestFiles(cwd?: string): readonly string[] {
+  return prProtectedRuntimeTestFiles.filter((file) => !isOwnerSelectedUiE2eTest(file, cwd));
+}

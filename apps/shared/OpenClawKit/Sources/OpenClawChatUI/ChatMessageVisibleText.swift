@@ -2,7 +2,14 @@ import Foundation
 
 extension OpenClawChatDisplayOptions {
     func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
+        #if os(iOS)
+        if message.createdAutomations != nil { return true }
+        if message.isInterruptedReply, message.presentationOwnsFooter { return true }
+        #endif
         if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
+        #if os(iOS)
+        if message.role == "assistant", message.content.contains(where: { $0.displayName != nil }) { return true }
+        #endif
         if message.hasRecommendation || message.content.contains(where: \.isInlineAttachment) {
             return true
         }
@@ -71,7 +78,9 @@ public enum ChatMessageVisibleText {
            let start = text.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         {
             let first = text.unicodeScalars[start]
-            if first != "<", first != "≮", first != "[", !text[start...].hasPrefix(ChatInternalContext.header) {
+            if first != "<", first != "≮", first != "[", first != "\u{E200}",
+               !text[start...].hasPrefix(ChatInternalContext.header)
+            {
                 return true
             }
         }

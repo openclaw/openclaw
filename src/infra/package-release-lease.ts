@@ -45,7 +45,7 @@ export function readPackageReleaseLeases(
 
 const NO_LEASE = () => {};
 
-export function acquirePackageReleaseLease(runningRoot: string): () => void {
+function acquirePackageReleaseLease(runningRoot: string): () => void {
   const releasePrefix = packageReleasePrefixOfRoot(fsSync.realpathSync.native(runningRoot));
   if (!releasePrefix || !resolvePackageReleaseSlotForRootSync(runningRoot)) {
     return NO_LEASE;

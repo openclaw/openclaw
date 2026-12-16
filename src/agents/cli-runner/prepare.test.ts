@@ -18,6 +18,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -3631,6 +3632,46 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).toContain("recovery");
 
     expect(inputs.at(-1)).not.toContain("account A private history");
+  });
+
+  it("carries uncompacted fork history into a fresh CLI without replaying native resumes", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    const parent = SessionManager.open(sessionTarget, dir);
+    await parent.appendMessageAsync(makeUserMessage("Remember the code AMBER-HERON-731.", 1));
+    const prompt = "What code did I give you earlier?";
+    const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
+    expect(ordinary.openClawHistoryPrompt).toBeUndefined();
+
+    const sessionKey = "agent:main:subagent:fork-history";
+    const fork = await forkSessionEntryFromParent({
+      agentId: sessionTarget.agentId,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      storePath: sessionTarget.storePath,
+      parentSessionKey: sessionTarget.sessionKey,
+      sessionKey,
+    });
+    if (fork.status !== "forked") {
+      throw new Error(`Expected a transcript fork, got ${fork.status}`);
+    }
+    const child = {
+      sessionId: fork.fork.sessionId,
+      sessionFile: fork.fork.sessionFile,
+      sessionKey,
+      sessionEntry: fork.sessionEntry,
+      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+      prompt,
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+    expect(fresh.openClawHistoryPrompt).toContain("AMBER-HERON-731");
+    expect(fresh.openClawHistoryPrompt?.split(prompt)).toHaveLength(2);
+
+    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+    expect(resumed.openClawHistoryPrompt).toBeUndefined();
   });
 
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {

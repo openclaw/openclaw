@@ -91,6 +91,7 @@ export function resolvePlannedAllowlistArgv(params: {
     allowlistSatisfied: boolean;
   };
   segments: ExecCommandSegment[];
+  segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
 }): string[] | undefined | null {
   if (
     params.security !== "allowlist" ||
@@ -104,6 +105,7 @@ export function resolvePlannedAllowlistArgv(params: {
   }
   const plannedAllowlistArgv = resolvePlannedSegmentArgv(
     expectDefined(params.segments[0], "segments entry at 0"),
+    { safeBin: params.segmentSatisfiedBy[0] === "safeBins" },
   );
   return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
 }

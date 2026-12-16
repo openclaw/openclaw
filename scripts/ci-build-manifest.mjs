@@ -653,7 +653,7 @@ const nodeVolumeContext =
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
-        fullPlan: () => createFullNodeTestPlan(),
+        fullPlan: (requestedConfig) => createFullNodeTestPlan({ requestedConfig }),
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -758,6 +758,12 @@ let uiTestGroups =
         includePrExemptRuntimeTests:
           fullUiPullRequest || selectedTestTargets ? true : includePrExemptRuntimeTests,
         changedPaths: changedPaths ?? [],
+        ...(!uiOwnerScope.unit &&
+        !uiOwnerScope.mocked &&
+        !uiOwnerScope.realGateway &&
+        selectedTestTargets
+          ? { selectedTestTargets }
+          : {}),
         ...(uiE2eSelection ? { uiE2eFiles: uiE2eSelection.files } : {}),
       })
     : null;
@@ -771,12 +777,11 @@ if (selectedTestTargets) {
   if (!uiTestGroups) {
     throw new Error("Current PR CI requires UI target groups");
   }
-  const { controlUiE2eTestGlobs, isUiTestTarget, uiE2eRealGatewayTestFiles } = await import(
+  const { controlUiE2eTestGlobs, isUiTestTarget, isUiE2eRealGatewayTestFile } = await import(
     fromTarget("./test/vitest/vitest.ui-paths.mjs")
   );
-  const realGatewayTargets = new Set(uiE2eRealGatewayTestFiles);
   if (prUiCoverage) {
-    selectedTestTargets = selectedTestTargets.filter((file) => !realGatewayTargets.has(file));
+    selectedTestTargets = selectedTestTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   }
   const selected = new Set(selectedTestTargets);
   const selectedControlUiFiles = new Set(uiE2eSelection?.files);
@@ -798,10 +803,10 @@ if (selectedTestTargets) {
     e2e: narrowGroups(
       uiTestGroups.e2e,
       (file) =>
-        realGatewayTargets.has(file) ||
+        isUiE2eRealGatewayTestFile(file) ||
         controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)),
       (file) =>
-        realGatewayTargets.has(file)
+        isUiE2eRealGatewayTestFile(file)
           ? admitUiRealGateway && (uiOwnerScope.realGateway || selected.has(file))
           : uiE2eSelection
             ? selectedControlUiFiles.has(file)
@@ -810,13 +815,13 @@ if (selectedTestTargets) {
   };
   const uiTargets = uiTestGroups.ui.flatMap((group) => group.includePatterns);
   const e2eTargets = uiTestGroups.e2e.flatMap((group) => group.includePatterns);
-  const controlTargets = e2eTargets.filter((file) => !realGatewayTargets.has(file));
+  const controlTargets = e2eTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   runUiTests = uiTargets.length > 0;
   runControlUiE2e = controlTargets.length > 0;
   runBrowserExtensionE2e =
     uiOwnerScope.browser ||
     selected.has("extensions/browser/chrome-extension/bootstrap.chromium.test.ts");
-  runUiRealGateway = e2eTargets.some((file) => realGatewayTargets.has(file));
+  runUiRealGateway = e2eTargets.some((file) => isUiE2eRealGatewayTestFile(file));
   runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
   uiTestShardCount = Math.min(
     3,
@@ -939,8 +944,9 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
-function createFullNodeTestPlan(workerShardCount = 0) {
+function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) {
   return createNodeTestPlan({
+    ...(requestedConfig ? { requestedConfig } : {}),
     includeProofTests: runProofTier,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards:
@@ -1374,7 +1380,10 @@ const nodeWorkerE2eShards =
 const rawNodeTestShards = runNodeFull
   ? changedNodeTestShards
     ? changedNodeTestShards
-    : [...createFullNodeTestPlan(nodeWorkerE2eShards.length), ...nodeWorkerE2eShards]
+    : [
+        ...createFullNodeTestPlan({ workerShardCount: nodeWorkerE2eShards.length }),
+        ...nodeWorkerE2eShards,
+      ]
   : [];
 if (
   ciQualification &&
@@ -1435,6 +1444,7 @@ if (
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
+  runUiRealGateway &&
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
   typeof uiTestPlan.createUiRealGatewayTestShards === "function"
