@@ -600,7 +600,7 @@ describe("slack delivery trace goldens", () => {
     const channel = "G0OPENER";
     const root = {
       type: "message",
-      user: USER_ID,
+      user: "U0OPENERHUMAN",
       text:
         "The opening post contains the decision for this discussion. ".repeat(3) +
         "MPIM-OPENER-C7A92",
@@ -662,7 +662,7 @@ describe("slack delivery trace goldens", () => {
     expect(context?.ChatType).toBe("group");
     expect(context?.ThreadHistoryBody).toContain(root.text);
     expect(context?.ThreadHistoryBody?.match(/MPIM-OPENER-C7A92/g)).toHaveLength(1);
-    expect(context?.ThreadHistoryBody).toContain(`${USER_ID} (user)`);
+    expect(context?.ThreadHistoryBody).toContain(`${root.user} (user)`);
     expect(context?.ThreadHistoryBody?.match(/Discussion reply \d+/g)).toHaveLength(20);
     for (const reply of replies.slice(1)) {
       expect(context?.ThreadHistoryBody).toContain(reply.text);
