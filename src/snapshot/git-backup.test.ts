@@ -345,6 +345,19 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "keeps the mode of a folder nested in another repository when it is rejected",
+  async () => {
+    const { root, repositoryPath, init } = await repositoryFixture(path.join("outer", "backups"));
+    await requireGit(root, ["init", path.dirname(repositoryPath)]);
+    await fs.mkdir(repositoryPath, { mode: 0o700 });
+    await fs.chmod(repositoryPath, 0o755);
+
+    await expect(init()).rejects.toThrow(/must be the Git worktree root/u);
+    expect((await fs.stat(repositoryPath)).mode & 0o777).toBe(0o755);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "warns and still backs up when the filesystem ignores chmod on the root",
   async () => {
     const { repositoryPath, init, create, configureIdentity } = await backupFixture(
