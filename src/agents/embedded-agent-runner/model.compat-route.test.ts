@@ -403,8 +403,6 @@ describe("model route compatibility", () => {
       ...makeProviderModelFixture({ provider: providerId, id, ...route }),
       reasoning: true,
       contextWindow: 1_000_000,
-      // A discovered canonical row prepared before the capability cache
-      // refreshed: stale ladder plus catalog provenance (#160758).
       catalogReasoningEfforts: true,
       compat: {
         supportsReasoningEffort: true,
@@ -431,14 +429,11 @@ describe("model route compatibility", () => {
       authProfileMode: "api_key",
       runtimeHooks: {
         ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
-        // An unconfigured discovered row is not "runtime preferred" by the provider.
         shouldPreferProviderRuntimeResolvedModel: () => false,
         runProviderDynamicModel: () => refreshedRow,
       },
     });
     expect(resolved.error).toBeUndefined();
-    // The executable row follows the refreshed capabilities, so the level the
-    // session offers is the level the request can carry.
     expect(extractModelCompat(resolved.model)?.supportedReasoningEfforts).toEqual([
       "xhigh",
       "high",
@@ -488,9 +483,6 @@ describe("model route compatibility", () => {
       reasoning: true,
       input: ["text", "image"] as Array<"text" | "image">,
       contextWindow: 1_000_000,
-      // A discovered canonical row prepared while the capability cache was warm;
-      // after a restart the /models fetch fails, so the provider hook declines
-      // to rebuild a row from missing capabilities (#160758).
       catalogReasoningEfforts: true,
       compat: {
         supportsReasoningEffort: true,
@@ -511,14 +503,10 @@ describe("model route compatibility", () => {
       runtimeHooks: {
         ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
         shouldPreferProviderRuntimeResolvedModel: () => false,
-        // The real openrouter hook returns undefined when capabilities failed to
-        // load and a prepared registry row exists (extensions/openrouter).
         runProviderDynamicModel: () => undefined,
       },
     });
     expect(resolved.error).toBeUndefined();
-    // Normal host resolution retains the prepared metadata instead of dropping
-    // the model or substituting synthetic defaults.
     expect(resolved.model?.reasoning).toBe(true);
     expect(resolved.model?.contextWindow).toBe(1_000_000);
     expect(extractModelCompat(resolved.model)?.supportedReasoningEfforts).toEqual([
@@ -554,7 +542,6 @@ describe("model route compatibility", () => {
       );
       const result = await stream.result();
       expect(result.errorMessage).toBeUndefined();
-      // The selected reasoning effort still reaches the provider request.
       expect(requests).toEqual([{ reasoning: { effort: "high" } }]);
     } finally {
       configureAiTransportHost(host);

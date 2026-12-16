@@ -25,6 +25,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockCachePoint,
+  resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
@@ -495,6 +496,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       return undefined;
     },
+    resolveModelProfileClasses,
     resolveThinkingProfile: ({ modelId, params }) => resolveBedrockThinkingProfile(modelId, params),
   });
 }

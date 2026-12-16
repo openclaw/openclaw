@@ -77,6 +77,39 @@ function createRegisteredChannel(plugin: ChannelPlugin) {
 }
 
 describe("createGatewayKernel", () => {
+  it("defers disabled terminal sessions until the launch policy commits enablement", async () => {
+    const fixture = await createKernelFixture("gateway-kernel-terminal-policy", {
+      env: { OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS: "1" },
+    });
+    const disabled = { gateway: { terminal: { enabled: false } } };
+    let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+    try {
+      await fixture.configure(disabled);
+      kernel = await fixture.open();
+      const { gatewayRequestContext: context, terminalLaunchPolicy: policy } = kernel;
+      expect(context.terminalSessions).toBeUndefined();
+      expect(context.gatewayLocalTerminalBlockReason).toContain("deployment administrator");
+      policy.prepareConfig({}, { restartPending: false });
+      expect(context.terminalSessions).toBeUndefined();
+      policy.commitConfig();
+      const sessions = context.terminalSessions;
+      assert(sessions);
+      expect(sessions.list()).toEqual([]);
+      policy.prepareConfig(disabled, { restartPending: false });
+      expect(context.isTerminalEnabled()).toBe(false);
+      policy.commitConfig();
+      expect(context.resolveTerminalLaunchPolicy()).toEqual({
+        ok: false,
+        block: { kind: "disabled" },
+      });
+      policy.prepareConfig({}, { restartPending: false });
+      policy.commitConfig();
+      expect(context.terminalSessions).toBe(sessions);
+    } finally {
+      await closeKernelFixture(kernel, fixture.state);
+    }
+  });
+
   it.each([false, true])(
     "starts recovered channels only before close (closing=%s)",
     async (closing) => {
@@ -225,6 +258,7 @@ describe("createGatewayKernel", () => {
           kernel.kernel.setDispatchReady(true);
         }
         assert(kernel, "Expected the real Gateway kernel to be captured");
+        expect(kernel.gatewayRequestContext.terminalSessions).toBeDefined();
         const projection = getSessionRowProjection(kernel.gatewayRequestContext);
         assert(projection, "Expected the real session row projection");
         const projectionDispose = vi.spyOn(projection, "dispose");

@@ -239,13 +239,16 @@ export async function applyManagerRuntimeControls(params: {
             );
           }
           try {
+            const modelKey =
+              key === resolveRuntimeConfigOptionKey("model", capabilities.configOptionKeys);
             const result = await params.runtime.setConfigOption({
               handle: params.handle,
               key,
               value,
+              ...(modelKey && { retainConnection: true }),
             });
             assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-            if (key === resolveRuntimeConfigOptionKey("model", capabilities.configOptionKeys)) {
+            if (modelKey) {
               const applied = result?.configOptions.find((option) => option.id === key);
               params.onModelApplied?.(
                 result

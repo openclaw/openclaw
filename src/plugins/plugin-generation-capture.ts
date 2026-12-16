@@ -22,6 +22,7 @@ import {
   createPluginGenerationSourceLookup,
   createPluginSourceFacts,
   markPluginSourceCaptureOperation,
+  retainRecoverySource,
   type PluginSourceCustodyFork,
   type PluginInspectedModule,
   createPluginGenerationModuleLookup,
@@ -675,6 +676,17 @@ export function* createPluginGenerationArtifactSteps(
         custodyFacts(sourceLookup.captureRecoverySource),
       ),
       describeSourceCustody: () => custodyFacts(recoveryInput),
+      ...(captureForCustody && !retained && !resolveFrozenInput
+        ? {
+            takeSourceCustody: () => {
+              const custody = custodyFacts(() =>
+                retainRecoverySource(recoveryInput(), sourceCapture),
+              );
+              clearCaptures();
+              return custody;
+            },
+          }
+        : {}),
       ...createPluginGenerationModuleLookup({
         capturedPaths,
         capturedDirectories,

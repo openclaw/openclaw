@@ -182,6 +182,7 @@ export async function executeJobCore(
   }
   let sessionPreparation: CronSessionRunPreparation | undefined;
   let occurrence: ScheduledOccurrence | undefined;
+  let hasNoticeOverflow = false;
   let settleSavedNotices: (() => Promise<void>) | undefined;
   try {
     if (preparesCronSessionEvents(job)) {
@@ -190,15 +191,25 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
-        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
+        const { runningAtMs } = job.state;
+        const marker = options?.activeJobMarker;
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job, () => {
+          hasNoticeOverflow = true;
+        });
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
           sessionKey: target.sessionKey,
           notices: await prepareAutomationSystemEvents(
             resolveSystemEventQueueKey(target.sessionKey, target.agentId),
-            job.id,
-            job.state.runningAtMs,
+            job,
+            runningAtMs,
+            marker?.unreadNoticeThroughMs !== undefined
+              ? () => {
+                  marker.exposedNoticeThroughMs = marker.unreadNoticeThroughMs;
+                  delete marker.unreadNoticeThroughMs;
+                }
+              : undefined,
           ),
         };
         assertCurrent();
@@ -224,6 +235,7 @@ export async function executeJobCore(
         return {
           status: "ok",
           summary: "Automation scratch is explicitly empty",
+          hasNoticeOverflow: hasNoticeOverflow || undefined,
           executionStarted: false,
           delivered: false,
           deliveryAttempted: false,
@@ -394,6 +406,21 @@ export async function executeJobCore(
       };
     }
     if (runsCronMainSessionRoute(effectiveJob, job)) {
+      const overflowIds = sessionPreparation?.notices.overflowIds;
+      const { runningAtMs } = job.state;
+      if (overflowIds?.size && runningAtMs !== undefined) {
+        const { automationEndsAfterSuccess } = await import("../../infra/system-events.js");
+        const parked = automationEndsAfterSuccess(job);
+        hasNoticeOverflow = true;
+        await state.deps.rescheduleDeferredSessionEvents?.(
+          job.id,
+          overflowIds,
+          parked ? Number.MAX_SAFE_INTEGER : runningAtMs + 1,
+          parked ? job.createdAtMs : undefined,
+        );
+        assertCurrent();
+        sessionPreparation?.notices.assertCurrent();
+      }
       const result = await executeMainSessionCronJob(
         state,
         effectiveJob,
@@ -403,6 +430,9 @@ export async function executeJobCore(
         options,
         sessionPreparation,
       );
+      if (hasNoticeOverflow) {
+        result.hasNoticeOverflow = true;
+      }
       return triggerEval ? { ...result, admissionDeferred: false, triggerEval } : result;
     }
 
@@ -590,6 +620,7 @@ async function executeDetachedCronJob(
     error: res.error,
     errorClassification: res.errorClassification,
     executionStarted: res.executionStarted,
+    terminalAuthRecovery: res.terminalAuthRecovery,
     admissionDeferred: res.admissionDeferred,
     admissionDeferredReason: res.admissionDeferredReason,
     interruptedByRestart: res.interruptedByRestart,

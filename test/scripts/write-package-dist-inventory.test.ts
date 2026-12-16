@@ -40,7 +40,6 @@ function runNode(args: string[]) {
     timeout: 30_000,
     env: {
       ...process.env,
-      // Source fallback resolves workspace aliases independently of the fixture cwd.
       TSX_TSCONFIG_PATH: path.join(repoRoot, "tsconfig.json"),
       TSX_DISABLE_CACHE: "1",
       pm_exec_path: writerPath,

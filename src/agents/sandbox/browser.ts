@@ -28,7 +28,7 @@ import {
   stopCachedBrowserBridgesForContainer,
 } from "./browser-bridges.js";
 import { computeSandboxBrowserConfigHash } from "./config-hash.js";
-import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
+import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxBrowserLaunch } from "./config.js";
 import {
   SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH,
   SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
@@ -58,7 +58,6 @@ import {
 } from "./novnc-auth.js";
 import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
-import { isToolAllowed } from "./tool-policy.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import { validateNetworkMode } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
@@ -190,13 +189,11 @@ type EnsureSandboxBrowserParams = {
 export async function ensureSandboxBrowser(
   params: EnsureSandboxBrowserParams,
 ): Promise<SandboxBrowserContext | null> {
-  if (!params.cfg.browser.enabled) {
+  const launch = resolveSandboxBrowserLaunch(params.cfg);
+  if (launch === "disabled") {
     return null;
   }
-  if (!isToolAllowed(params.cfg.tools, "browser")) {
-    return null;
-  }
-  if (normalizeOptionalLowercaseString(params.cfg.browser.network) === "none") {
+  if (launch === "network-none") {
     throw new Error(
       'Sandbox browser network mode "none" is unsupported because browser control requires a host-reachable published CDP port. Use "bridge", a custom bridge network, or disable the sandbox browser.',
     );

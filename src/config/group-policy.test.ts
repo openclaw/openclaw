@@ -340,4 +340,29 @@ describe("resolveToolsBySender", () => {
       }),
     ).toEqual({ deny: ["exec"] });
   });
+
+  it("matches sender aliases after the main id within each key type", () => {
+    const sender = {
+      messageProvider: "signal",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    };
+    const policies = {
+      channel: { "channel:signal:uuid:abc": { deny: ["exec"] } },
+      mainId: { "id:+15550001111": { allow: ["exec"] } },
+      alias: { "id:uuid:abc": { deny: ["read"] } },
+    };
+    expect(
+      resolveToolsBySender({
+        toolsBySender: { ...policies.mainId, ...policies.channel, "*": { allow: ["*"] } },
+        ...sender,
+      }),
+    ).toEqual({ deny: ["exec"] });
+    expect(
+      resolveToolsBySender({ toolsBySender: { ...policies.alias, ...policies.mainId }, ...sender }),
+    ).toEqual({ allow: ["exec"] });
+    expect(
+      resolveToolsBySender({ toolsBySender: { ...policies.alias, "*": {} }, ...sender }),
+    ).toEqual({ deny: ["read"] });
+  });
 });

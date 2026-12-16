@@ -7,7 +7,6 @@ import type { resolveSessionToolContext } from "./sessions-helpers.js";
 import { resolveConfiguredAgentMainSessionKey } from "./sessions-send-tool.delivery.js";
 import { SESSIONS_SEND_DESCRIPTION_MAX_LENGTH } from "./sessions-send-tool.schema.js";
 
-/** Who is sending; an unknown-agent hint only names agents this requester may send to. */
 type SendTargetScope = Pick<
   ReturnType<typeof resolveSessionToolContext>,
   | "cfg"
@@ -26,7 +25,6 @@ export function formatUnknownAgentError(agentId: string | undefined, scope?: Sen
     return `${error} ${nextStep}`;
   }
   const { cfg, mainKey, requesterAgentId } = scope;
-  // The send-access owner decides, so the hint never names a target the retry would be denied.
   const sendAccess = createSessionVisibilityRowChecker({
     action: "send",
     requesterAgentId,
@@ -72,11 +70,6 @@ export function readSessionsSendContent(params: Record<string, unknown>) {
     throw new ToolInputError("message required");
   }
   if (params.description === undefined) {
-    if (exceedsPreviewLength(message)) {
-      throw new ToolInputError(
-        `description is required for messages longer than ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters`,
-      );
-    }
     return { message, description: undefined };
   }
   const description = readToolStringParam(params, "description", { required: true, trim: false });

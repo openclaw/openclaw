@@ -38,7 +38,6 @@ const expires = "2099-01-01T00:00:00Z";
 const artifactWorkflow = ".github/workflows/full-release-artifacts.yml";
 const childPublisher = "Seal full release child evidence / Seal child receipt";
 
-// Only external transport is replaced; validation runs through production owners.
 export function recoveryConsumptionFixture(
   admitted: boolean | ReturnType<typeof candidatePublicationFixture> = false,
   fixtureOptions: {

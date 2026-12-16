@@ -329,7 +329,7 @@ export async function executeGeminiSearch(
         lockedProfile: true,
         forceRefresh: true,
       });
-      if (!refreshed.apiKey) {
+      if (refreshed.mode !== "oauth" || !refreshed.apiKey) {
         throw error;
       }
       result = await executeGeminiPlanSearch({ ...request, apiKey: refreshed.apiKey });

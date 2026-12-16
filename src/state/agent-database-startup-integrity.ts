@@ -218,7 +218,7 @@ export function prepareAgentDatabaseStartupVerification(
               owner.assertCurrent();
               await verify({
                 ...input,
-                configurationBound: prepared === undefined,
+                configurationBound: input.configurationBound ?? prepared === undefined,
                 paths: [owner.identity.canonicalPath],
                 identity: owner.identity,
                 integrityWitness,

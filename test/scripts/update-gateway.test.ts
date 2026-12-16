@@ -200,8 +200,6 @@ NODE
           PNPM_CONFIG_LOCKFILE_DIR: root,
           pnpm_config_lockfile_dir: root,
           OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: scenario === "explicit-declarations" ? "0" : undefined,
-          // Bootstrap coverage uses the documented operator-owned lifecycle.
-          // Automatic recovery and lifecycle environment are covered separately.
           OPENCLAW_UPDATE_RESTART_CMD: "",
         },
       });

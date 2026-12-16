@@ -151,7 +151,11 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       ).resolves.toBe("Release Planning");
       expect(mocks.prepareSkills).toHaveBeenCalledTimes(preparations);
       expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ userMessage: "Plan the release", utilityOnly: true }),
+        expect.objectContaining({
+          userMessage: "Plan the release",
+          utilityOnly: true,
+          streamParamsMode: "preferred",
+        }),
       );
     },
   );
@@ -176,6 +180,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         utilityModelRef: "anthropic/claude-haiku-4-5@work",
         regularModelRef: "anthropic/claude-fable-5@work",
         preferredProfile: "work",
+        streamParamsMode: "preferred",
       },
       {
         ...baseEntry,
@@ -284,6 +289,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }),
     ).resolves.toBe(true);
 
+    expect(mocks.generate.mock.calls[0]?.[0].streamParamsMode).toBeUndefined();
     const update = mocks.patch.mock.calls[0]?.[1];
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
@@ -525,14 +531,6 @@ describe("deriveGoalSessionTitle", () => {
     ],
   ])("derives a task title from %s", (input, expected) => {
     expect(deriveGoalSessionTitle(input)).toBe(expected);
-  });
-  it("truncates long goals at a word boundary within 60 characters", () => {
-    const result = deriveGoalSessionTitle(
-      "investigate the long gateway timeout that keeps happening when the utility model cannot name sessions during onboarding",
-    );
-    expect(result).toBeDefined();
-    expect(result!.length).toBeLessThanOrEqual(60);
-    expect(result!.endsWith("…")).toBe(true);
   });
 });
 

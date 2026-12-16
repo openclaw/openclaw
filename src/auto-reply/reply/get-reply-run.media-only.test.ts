@@ -859,7 +859,6 @@ describe("runPreparedReply media-only handling", () => {
     async (source) => {
       const sessionEntry: SessionEntry = {
         sessionId: "session-thinking",
-        sessionFile: "/tmp/session-thinking.jsonl",
         thinkingLevel: "high",
         updatedAt: 1,
       };
@@ -1029,6 +1028,103 @@ describe("runPreparedReply media-only handling", () => {
       __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
     });
   });
+
+  it.each([
+    ["", "A new caption", "", ""],
+    ["", "Caption after description", "", "A lighthouse"],
+    ["An old caption", "", "", ""],
+    ["See https://example.com/page", "Explain https://example.com/page", "Prepared page", ""],
+  ])(
+    "refreshes a queued Telegram photo caption from '%s' to '%s'",
+    async (initial, latest, page, description) => {
+      resetFollowupTurnTestState();
+      const key = "agent:default:telegram:direct:123";
+      const media = [{ path: "/tmp/input.png", contentType: "image/png" }];
+      let caption = initial;
+      const withPage = (text: string) => (page ? `${text}\n\n${page}` : text);
+      const saved = description
+        ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
+        : withPage(latest);
+      const input = turn(withPage(initial), {
+        ...createProviderSurface("telegram"),
+        ChatType: "direct",
+        RawBody: initial,
+        ChannelContext: { chat: { commandSource: { text: initial, ranges: [] } } },
+        LinkUnderstanding: page ? [page] : undefined,
+        media,
+      });
+      if (description) {
+        const { applyMediaUnderstanding } = await import("../../media-understanding/apply.js");
+        const runner = await import("../../media-understanding/runner.js");
+        const runCapability = vi
+          .spyOn(runner, "runCapability")
+          .mockImplementation(async ({ capability }) => ({
+            decision: { capability, outcome: "success", attachments: [] },
+            outputs:
+              capability === "image"
+                ? [
+                    {
+                      kind: "image.description",
+                      attachmentIndex: 0,
+                      provider: "test",
+                      text: description,
+                    },
+                  ]
+                : [],
+          }));
+        try {
+          input.ctx.Body = "[Telegram Ada]";
+          input.ctx.agentText = initial;
+          await applyMediaUnderstanding({ ctx: input.ctx, cfg: {} });
+        } finally {
+          runCapability.mockRestore();
+        }
+        expect(input.ctx.RawBody).toBe("[Telegram Ada]");
+        expect(input.ctx.agentText).toContain(description);
+        Object.assign(input.sessionCtx, input.ctx, { BodyStripped: input.ctx.agentText });
+      }
+      await runPrepared({
+        ...input,
+        selectPreparedLinks: page ? () => page : undefined,
+        sessionKey: key,
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            readQueuedEdit: async () => caption,
+            onAdopted: () => {},
+          },
+        },
+      });
+      const { followupRun } = requireRunReplyAgentCall();
+      await replaceSessionEntry(
+        { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
+        { sessionId: followupRun.run.sessionId, updatedAt: 1 },
+      );
+      expect(enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0 })).toBe(true);
+      caption = latest;
+      let failure: unknown;
+      scheduleFollowupDrain(key, async (queued) => {
+        try {
+          await executeQueuedFollowupTurnForTest(queued, { runId: "photo", admit: true });
+        } catch (error) {
+          failure = error;
+        }
+      });
+      await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
+      expect(failure).toBeUndefined();
+      const expected = saved || "[User sent media without caption]";
+      expect(getFollowupTurnTestState().execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          commandBody: expect.stringContaining(expected),
+          transcriptCommandBody: expect.stringContaining(expected),
+        }),
+      );
+      expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
+        content: saved,
+        __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
+      });
+    },
+  );
 
   it("uses the thread starter when history is absent", async () => {
     const params = baseParams({ isNewSession: false });

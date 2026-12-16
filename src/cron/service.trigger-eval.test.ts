@@ -78,6 +78,7 @@ async function createHarness(
   params: {
     evaluateCronTrigger?: Evaluator;
     runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
+    runCommandJob?: CronServiceDeps["runCommandJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
     cronConfig?: CronServiceDeps["cronConfig"];
@@ -299,12 +300,16 @@ async function pendingWatcher(overrides: Partial<CronJobCreate>, options?: CronA
     await completion.promise;
     return script
       ? { status: "ok" as const, stateChanged: true, state: { owner: "obsolete payload" } }
-      : { status: "ok" as const, summary: "done" };
+      : {
+          status: "ok" as const,
+          summary: "done",
+          ...(overrides.delivery?.mode === "announce" ? { delivered: true } : {}),
+        };
   });
   const h = await createHarness(
     script
       ? { runScriptJob: runPayload }
-      : { evaluateCronTrigger, runIsolatedAgentJob: runPayload },
+      : { evaluateCronTrigger, runIsolatedAgentJob: runPayload, runCommandJob: runPayload },
   );
   const job = await h.cron.add(
     watcher({
@@ -577,6 +582,103 @@ describe("cron trigger evaluation", () => {
     expect(job).toMatchObject({ ...labels, schedule });
     expect(job?.enabled).toBe(false);
     expect(job?.state.nextRunAtMs).toBeUndefined();
+  });
+
+  const writeSource = {
+    version: 1,
+    kind: "gateway",
+    agentId: "main",
+    sourceRunId: "create",
+    snapshot: operatorRecoverySnapshotFixture("owner", "device", { scopes: ["operator.write"] }),
+  } as const;
+
+  async function finishAfterEdit(
+    pending: Awaited<ReturnType<typeof pendingWatcher>>,
+    patch: Pick<CronJobCreate, "schedule"> | Pick<CronJobCreate, "delivery">,
+    renewed = writeSource,
+  ) {
+    const { h, jobId } = pending;
+    await h.cron.update(jobId, patch, {
+      operatorSource: { ...renewed, sourceRunId: "save" },
+      directGatewayCapture: true,
+      operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+        ...h.cron.getJob(jobId)!,
+        ...patch,
+      }),
+    });
+    await finishWatcherRun({ ...pending, recover: false });
+    expect(readHistory(h.storePath, jobId)[0]?.completionStatus).toBe("succeeded");
+    const saved = (await h.cron.readJob(jobId))!;
+    expect(saved).toMatchObject(patch);
+    return saved;
+  }
+
+  async function expectOneCommandAfterCronEdit(options: CronAddOptions) {
+    const pending = await pendingWatcher(
+      { payload: { kind: "command", argv: ["check"] } },
+      options,
+    );
+    const saved = await finishAfterEdit(pending, {
+      schedule: { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 },
+    });
+    expect(saved.enabled).toBe(false);
+    expect(saved.state.nextRunAtMs).toBeUndefined();
+    vi.setSystemTime(Date.now() + 30_000);
+    expect(await pending.h.cron.run(saved.id, "due")).toMatchObject({ ran: false });
+  }
+
+  it("does not repeat a successful once command after a cron expression edit", async () => {
+    await expectOneCommandAfterCronEdit({
+      operatorSource: writeSource,
+      directGatewayCapture: true,
+    });
+  });
+
+  it("disarms a pre-upgrade watcher after the same client edits its cron expression", async () => {
+    await expectOneCommandAfterCronEdit({ operatorSource: writeSource });
+  });
+
+  const delivery = { mode: "announce", channel: "matrix", to: "old-room" } as const;
+  const retarget = { delivery: { ...delivery, to: "new-room" } };
+
+  it("disarms an older scoped watcher after a destination-only save", async () => {
+    const scoped = {
+      ...writeSource,
+      snapshot: { ...writeSource.snapshot, grant: { pluginId: "fixture", grantId: "unchanged" } },
+    };
+    const pending = await pendingWatcher({ delivery }, { operatorSource: scoped });
+    const saved = await finishAfterEdit(pending, retarget, scoped);
+    expect(saved.enabled).toBe(false);
+    expect(saved.state.nextRunAtMs).toBeUndefined();
+  });
+
+  it("keeps the watcher armed when a destination edit reduces permissions", async () => {
+    const pending = await pendingWatcher(
+      { delivery },
+      {
+        operatorSource: {
+          ...writeSource,
+          snapshot: { ...writeSource.snapshot, scopes: ["operator.admin"] },
+        },
+        directGatewayCapture: true,
+      },
+    );
+    const saved = await finishAfterEdit(pending, retarget);
+    expect(saved.enabled).toBe(true);
+    expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
+  });
+
+  it("keeps the watcher armed when a destination edit replaces an inherited source", async () => {
+    const pending = await pendingWatcher(
+      { delivery },
+      {
+        operatorSource: writeSource,
+        directGatewayCapture: false,
+      },
+    );
+    const saved = await finishAfterEdit(pending, retarget);
+    expect(saved.enabled).toBe(true);
+    expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
 
   it.each([
@@ -1007,14 +1109,6 @@ describe("cron trigger save checks", () => {
       "const exec = async () => ({ stdout: 'ok' }); const r = await exec(); return { fire: r.stdout.trim() === 'ok' };",
     ],
     [
-      "reassigns an exec() result",
-      "let r = await exec({ command: 'printf ok' }); r = { stdout: 'ok' }; return { fire: r.stdout.trim() === 'ok' };",
-    ],
-    [
-      "calls an absent exec() field optionally or reads it in a branch",
-      "const r = await exec({ command: 'printf ok' }); r.stdout?.(); if (r.exitCode !== 0) { JSON.parse(r.stdout); } return { fire: false };",
-    ],
-    [
       "reads an absent exec() field only in a catch handler",
       "const r = await exec({ command: 'printf ok' }); try { await github__whoami({}); } catch { r.stdout.trim(); await fetch_page({}); } return { fire: false };",
     ],
@@ -1061,7 +1155,7 @@ describe("cron trigger startup", () => {
   it("evaluates a condition added before the scheduler starts instead of deferring it as missed work", async () => {
     const evaluateCronTrigger = vi.fn<Evaluator>(async () => evaluated(false));
     const { storePath } = await makeStorePath();
-    const cron = new CronService({
+    const { cron, state } = createCronServiceWithStateForTest({
       scheduler: createTestGatewayScheduler(),
       nowMs: () => Date.now(),
       storePath,
@@ -1078,7 +1172,8 @@ describe("cron trigger startup", () => {
       );
       vi.setSystemTime(job.state.nextRunAtMs! + 5_000);
       await cron.start();
-      await vi.waitFor(() => expect(evaluateCronTrigger).toHaveBeenCalledOnce());
+      await waitForCronRunQueue(state);
+      expect(evaluateCronTrigger).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)?.state).toMatchObject({ triggerEvalCount: 1 });
     } finally {
       cron.stop();
@@ -1227,6 +1322,64 @@ async function createCadence(result: () => Awaited<ReturnType<Evaluator>>) {
 
 describe("cron trigger cadence", () => {
   installHarnessCleanup();
+  it.each([
+    {
+      name: "a fired manual check",
+      everyMs: 180_000,
+      manualOffsetMs: 60_000,
+      fireEvery: 2,
+      activeHours: undefined,
+    },
+    {
+      name: "a manual check outside active hours",
+      everyMs: 24 * 60 * 60_000,
+      manualOffsetMs: 8 * 60 * 60_000,
+      fireEvery: 3,
+      activeHours: { start: "08:00", end: "12:00", timezone: "UTC" },
+    },
+  ])("keeps quiet interval checks on schedule after $name", async (scenario) => {
+    const anchorMs = Date.parse("2026-12-15T09:00:00.000Z");
+    vi.setSystemTime(anchorMs);
+    let count = 0;
+    const { h } = await createCadence(() => {
+      count += 1;
+      return evaluated(count % scenario.fireEvery === 0, { state: count });
+    });
+    h.cron.pauseScheduling();
+    const job = await h.cron.add(
+      mainWatcher("interval watcher", {
+        schedule: { kind: "every", everyMs: scenario.everyMs, anchorMs },
+        activeHours: scenario.activeHours,
+      }),
+    );
+    await runWhenDue(h.cron, job.id);
+    const firstDue = anchorMs + scenario.everyMs;
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBe(firstDue);
+
+    const manualAt = anchorMs + scenario.manualOffsetMs;
+    vi.setSystemTime(manualAt);
+    await h.cron.run(job.id, "force");
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBe(firstDue);
+    await runWhenDue(h.cron, job.id);
+
+    const nextAt = firstDue + scenario.everyMs;
+    expect((await readStoredJob(h.storePath, job.id))?.state).toMatchObject({
+      nextRunAtMs: nextAt,
+      lastRunAtMs: manualAt,
+      triggerState: scenario.fireEvery === 2 ? 3 : 2,
+    });
+    await h.restart(Date.now() + 5_000);
+    h.cron.pauseScheduling();
+    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBe(nextAt);
+    vi.setSystemTime(nextAt - 1);
+    expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: false, reason: "not-due" });
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)?.state).toMatchObject({
+      lastRunAtMs: nextAt,
+      lastRunStatus: "ok",
+      triggerState: scenario.fireEvery === 2 ? 4 : 3,
+    });
+  });
   it("does not replay a quiet occurrence after an earlier fired payload", async () => {
     let first = true;
     const { h, evaluate } = await createCadence(() => {

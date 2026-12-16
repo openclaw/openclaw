@@ -47,6 +47,7 @@ function addRetainedWindowSessionReferences(
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
   diskBudget?: { preserveRecentMs?: number | null },
+  assertCurrent?: () => void,
 ): void {
   const db = getSessionKysely(database.db);
   let query = db
@@ -70,6 +71,7 @@ function addRetainedWindowSessionReferences(
     query = query.where("session_windows.session_id", "in", sqliteStringSet(candidateSessionIds));
   }
   for (const row of iterateSqliteQuerySync(database.db, query)) {
+    assertCurrent?.();
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
@@ -94,6 +96,7 @@ function* readSessionNodeReferences(
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
   ordered = false,
+  assertCurrent?: () => void,
 ): Generator<{ sessionKey: string; sessionId: string }> {
   const db = getSessionKysely(database.db);
   const postgres = isPostgresSqlConnection(database.db);
@@ -155,11 +158,12 @@ function* readSessionNodeReferences(
     .$if(ordered, (builder) => builder.orderBy("session_key", "asc"));
   const rows = iterateSqliteQuerySync(
     database.db,
-    postgres
+    postgres || assertCurrent
       ? query.select((eb) => ["entry_json", eb.val(null).as("atom"), eb.val(null).as("fullkey")])
       : referenceQuery,
   );
   for (const row of rows) {
+    assertCurrent?.();
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
@@ -217,6 +221,7 @@ export function readReferencedSessionIds(
   excludedSessionKeys: ReadonlySet<string> = new Set(),
   candidateSessionIds?: readonly string[],
   diskBudget?: { preserveRecentMs?: number | null },
+  assertCurrent?: () => void,
 ): Set<string> {
   if (candidateSessionIds?.length === 0) {
     return new Set();
@@ -227,6 +232,8 @@ export function readReferencedSessionIds(
     database,
     excludedSessionKeys,
     candidateSessionIds,
+    false,
+    assertCurrent,
   )) {
     if (!candidates || candidates.has(sessionId)) {
       sessionIds.add(sessionId);
@@ -238,6 +245,7 @@ export function readReferencedSessionIds(
     excludedSessionKeys,
     candidateSessionIds,
     diskBudget,
+    assertCurrent,
   );
   return candidateSessionIds
     ? new Set(candidateSessionIds.filter((sessionId) => sessionIds.has(sessionId)))

@@ -33,7 +33,7 @@ vi.mock("node:fs/promises", async (importOriginal) => ({
       async read(buffer: Buffer, offset: number, length: number) {
         const bytesRead = content.copy(buffer, offset, position, position + length);
         position += bytesRead;
-        return { bytesRead, buffer };
+        return { bytesRead };
       },
       async close() {},
     };

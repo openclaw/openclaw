@@ -327,6 +327,7 @@ describe.skipIf(hostPlatform !== "darwin")("detached launchd native fallback", (
     ["malformed", "not a plist", {}, owner],
     ["oversize", "x".repeat(1048577), {}, owner],
     ["nonregular", "", { directory: true }, owner],
+    ["native nonregular", "", { directory: true, parserDenied: false }, owner],
     ["missing reader", xmlPlist(xmlLabel), { missingReader: true }, owner],
   ] as const)("handles %s", (_name, contents, options, expected) => {
     expect(runFallback(contents, options)).toEqual(expected);

@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { BrokerChild } from "../spawn-broker/child.js";
 import { sendServiceChildMessage } from "./service-child-protocol.js";
 import type { ProcessCleanupResult } from "./types.js";
 
@@ -46,6 +47,34 @@ export function retainServiceChildNativeCustody(params: {
         signal: "SIGKILL",
       }),
   };
+}
+
+export function retireAnchor(
+  owner: ChildProcess,
+  anchorPid: number | undefined,
+  state: "starting" | "active" | "closing" | "closed" | "identity-lost",
+  skip: boolean,
+  control: { destroy(): unknown } | null,
+  loseIdentity: (message: string) => void,
+): void {
+  const pid = owner.pid;
+  if (skip || !pid || pid !== anchorPid || owner.exitCode !== null || owner.signalCode !== null) {
+    return;
+  }
+  if (state !== "starting" && state !== "active") {
+    return;
+  }
+  loseIdentity("anchor did not answer forced cancellation");
+  control?.destroy();
+  owner.stdout?.destroy();
+  owner.stderr?.destroy();
+  if (!(owner instanceof BrokerChild)) {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {}
+  }
+  owner.kill("SIGKILL");
 }
 
 export function stopServiceChildOwner(

@@ -195,8 +195,16 @@ export function formatStallProfile(
     : windows.length
       ? `samples=${samples} intervalMs=${SAMPLE_MS}`
       : "cpuProfile=unavailable";
+  const task =
+    samples === 0 &&
+    kernelSummary &&
+    stall.task &&
+    stall.task !== "unattributed" &&
+    /^[a-zA-Z0-9_.:-]{1,160}$/u.test(stall.task)
+      ? ` task=${JSON.stringify(stall.task)}`
+      : "";
   return formatStallFrames(
-    `windowMs=${Math.round(stall.endedAt - stall.startedAt)} windowStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} windowEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${Math.round(performance.timeOrigin + performance.now())} ${cpu} truncated=${truncated}${kernelSummary}`,
+    `windowMs=${Math.round(stall.endedAt - stall.startedAt)} windowStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} windowEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${Math.round(performance.timeOrigin + performance.now())} ${cpu}${task} truncated=${truncated}${kernelSummary}`,
     counts,
     selfFrames,
     stacks,

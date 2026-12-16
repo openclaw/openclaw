@@ -15,7 +15,11 @@ import {
   waitForModelMenu,
 } from "./chat-model-picker.test-support.tsx";
 import { ChatModelPicker } from "./chat-model-picker.tsx";
+import { ChatModelProviderRail } from "./chat-model-provider-rail.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
+import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
+
+vi.mock("./model-provider-order.ts", { spy: true });
 
 const container = document.createElement("div");
 const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;
@@ -721,6 +725,91 @@ function preserveProviderOrder() {
     }
   });
 }
+
+function renderProviderOrder(providers: string[]) {
+  const rail = mountSolid(() => (
+    <ChatModelProviderRail
+      providers={providers}
+      presentation={() => undefined}
+      targets={[]}
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  ));
+  flush();
+  return rail.getAllByRole("tab").map((tab) => tab.dataset.tabValue);
+}
+
+it.each([
+  { saved: [], expected: ["c", "b", "a", "b", "c"] },
+  { saved: ["missing", "b", "b"], expected: ["b", "b", "c", "a", "c"] },
+])("renders duplicate providers in order with saved order $saved", ({ saved, expected }) => {
+  preserveProviderOrder();
+  saveModelProviderOrder(saved);
+  expect(renderProviderOrder(["c", "b", "a", "b", "c"])).toEqual(expected);
+});
+
+it("bounds combined reads of saved and live provider IDs when rendering the rail", () => {
+  const live = Array.from({ length: 40 }, (_, index) => `provider-${index}`);
+  const saved = live.toReversed();
+  let reads = 0;
+  const counted = (ids: string[]) =>
+    new Proxy(ids, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) {
+          reads++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  const loadOrder = vi.mocked(loadModelProviderOrder);
+  loadOrder.mockReturnValueOnce(counted(saved));
+  onTestFinished(() => {
+    loadOrder.mockReset();
+  });
+  expect(renderProviderOrder(counted(live))).toEqual(saved);
+  expect(reads).toBeLessThanOrEqual(2 * (saved.length + live.length));
+});
+
+it("tracks live providers before and after a keyboard reorder without saving fixed tabs", async () => {
+  preserveProviderOrder();
+  saveModelProviderOrder([]);
+  document.body.append(container);
+  let update!: (ids: string[]) => void;
+  mountSolid(
+    () => {
+      const [providers, setProviders] = createSignal(["a", "b"]);
+      update = setProviders;
+      return (
+        <ChatModelProviderRail
+          providers={providers()}
+          favorites
+          presentation={() => undefined}
+          targets={[{ id: "team", label: "Team" }]}
+          active="b"
+          disabled={false}
+          onSelect={vi.fn()}
+        />
+      );
+    },
+    { container },
+  );
+  flush();
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const values = () => tabs().map((tab) => tab.dataset.tabValue);
+  expect(values()).toEqual(["$favorites", "a", "b", "target:team"]);
+  update(["b", "c"]);
+  flush();
+  expect(values()).toEqual(["$favorites", "b", "c", "target:team"]);
+  tabs()[1]!.focus();
+  await userEvent.keyboard("{Alt>}{ArrowDown}{/Alt}");
+  flush();
+  expect(values()).toEqual(["$favorites", "c", "b", "target:team"]);
+  expect(loadModelProviderOrder()).toEqual(["c", "b"]);
+  update(["d", "b", "a"]);
+  flush();
+  expect(values()).toEqual(["$favorites", "b", "d", "a", "target:team"]);
+});
 
 it("moves a provider to the destination of a native drag", async () => {
   await page.viewport(1280, 900);

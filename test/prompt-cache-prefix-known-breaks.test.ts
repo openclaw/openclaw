@@ -1,9 +1,7 @@
-// Prefix checks reject tool and history rewrites outside allowed rebuilds.
 import { describe, expect, it } from "vitest";
 import type { WireRequest } from "./helpers/fake-model-transports.js";
 import { historyChange, prefixChange } from "./prompt-cache-prefix-randomized.test-support.js";
 
-// Plain words stand for messages; JSON messages pass through unchanged.
 const request = (messages: string[], tools: string[] = ["read"]): WireRequest => ({
   system: "rules",
   tools: JSON.stringify(tools.map((name) => ({ name }))),
