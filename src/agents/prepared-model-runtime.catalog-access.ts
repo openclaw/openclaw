@@ -1,6 +1,6 @@
 import pLimit from "p-limit";
-import { createDeferredCore } from "../shared/deferred.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -58,9 +58,7 @@ import {
   assertPreparedModelRuntimeInputCurrent,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
-import {
-  markPreparedModelCatalogFull,
-} from "./prepared-model-runtime.full-catalog.js";
+import { markPreparedModelCatalogFull } from "./prepared-model-runtime.full-catalog.js";
 import { capturePreparedModelRuntimeLifetime } from "./prepared-model-runtime.lifecycle.js";
 import { runWithPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import {
@@ -166,7 +164,11 @@ export function createPersistentModelCatalogAccess(
   const reportNativePending = () => {
     if (params.isCurrent()) {
       attempt.setPending(
-        [...new Set([...nativePending].flatMap(({ pendingProviders }) => Array.from(pendingProviders)))],
+        [
+          ...new Set(
+            [...nativePending].flatMap(({ pendingProviders }) => Array.from(pendingProviders)),
+          ),
+        ],
         "native",
       );
     }
@@ -250,7 +252,6 @@ export function createPersistentModelCatalogAccess(
         source === "provider" ? previous.nativeCatalogAcquired : candidate.nativeCatalogAcquired,
       );
       assertCurrent();
-
     }
     published = {
       ...next,
@@ -449,10 +450,14 @@ export function createPersistentModelCatalogAccess(
       selection
         ? [selection.runtime]
         : (params.pluginGeneration.pluginRegistry?.agentHarnesses ?? [])
-            .filter(({ harness }) =>
-              harness.loadModelCatalog &&
-              (!providerIds || !harness.modelCatalogProviderIds ||
-                harness.modelCatalogProviderIds.some((id) => providerIds.includes(normalizeProvider(id)))),
+            .filter(
+              ({ harness }) =>
+                harness.loadModelCatalog &&
+                (!providerIds ||
+                  !harness.modelCatalogProviderIds ||
+                  harness.modelCatalogProviderIds.some((id) =>
+                    providerIds.includes(normalizeProvider(id)),
+                  )),
             )
             .map(({ harness }) => harness.id),
     );
@@ -485,9 +490,10 @@ export function createPersistentModelCatalogAccess(
         }
       }
     };
-    const covering = [...nativePending].find((acquisition) =>
-      [...runtimes].every((runtime) => acquisition.runtimes.has(runtime)) &&
-      (!acquisition.providers || providerIds?.every((id) => acquisition.providers!.includes(id))),
+    const covering = [...nativePending].find(
+      (acquisition) =>
+        [...runtimes].every((runtime) => acquisition.runtimes.has(runtime)) &&
+        (!acquisition.providers || providerIds?.every((id) => acquisition.providers!.includes(id))),
     );
     if (!refresh && covering) {
       return waitForSelection(covering);
@@ -555,17 +561,27 @@ export function createPersistentModelCatalogAccess(
                   .authoritative,
               },
             };
-            setCatalogAuth(inventory.catalog,
-              getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ?? currentAuth);
-            notifyPreparedModelCatalogPublication(publishCatalog({ ...latest, inventory }, "native"));
+            setCatalogAuth(
+              inventory.catalog,
+              getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ??
+                currentAuth,
+            );
+            notifyPreparedModelCatalogPublication(
+              publishCatalog({ ...latest, inventory }, "native"),
+            );
             acquisition.catalog = published.catalog ?? staticCatalog;
           } else {
-            const catalog = projectInventory({
-              catalog: observedCatalog,
-              discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
-            }, params.catalogFacts.configuredRuntimeModels);
-            setCatalogAuth(catalog,
-              getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth);
+            const catalog = projectInventory(
+              {
+                catalog: observedCatalog,
+                discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
+              },
+              params.catalogFacts.configuredRuntimeModels,
+            );
+            setCatalogAuth(
+              catalog,
+              getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth,
+            );
             acquisition.catalog = catalog;
           }
           if (settled) {

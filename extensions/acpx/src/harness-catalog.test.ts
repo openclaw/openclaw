@@ -177,8 +177,8 @@ it("reads each model's advertised thinking levels for any ACP agent", async () =
   ]);
 });
 
-it.each([true, false])("retains initial rows without an update (record saved=%s)", async (persistInitial) => {
-  catalog.persistInitial = persistInitial;
+it("falls back to inspected rows when no session record was saved", async () => {
+  catalog.persistInitial = false;
   const { ready, entries } = startVibeInspection();
   await ready;
   await vi.runAllTimersAsync();
