@@ -461,11 +461,12 @@ inode and each empty file’s original identity and mode. The plan records absen
 itself is interrupted, its private `.pending-*` directory is incomplete;
 preserve it when inspecting the result.
 
-Before publishing the backup, recovery refuses selected untracked files that
-Git currently ignores. If the batch restores a `.gitignore` or Git's
-configured excludes file, it also checks the resulting rules against untracked
-paths ordinary replay would touch, including additions already at target bytes.
-Recovery installs only the selected target bytes. After an interruption,
+Recovery refuses a batch containing a root or nested `.gitignore`, the repository’s
+`info/exclude`, or the active `core.excludesFile` (including Git’s default
+`$XDG_CONFIG_HOME/git/ignore` or `$HOME/.config/git/ignore`). It checks the
+entire selection before publishing a backup or installing any file, even when
+the proposed rules would allow every addition. Selected ignored, untracked
+files also refuse recovery. Recovery installs only the selected target bytes. After an interruption,
 repeat the exact sealed command. It verifies the archive and remaining
 preimages before continuing. Once installation of a missing file starts, a
 retry can finish it only if the destination still exists as the same hard
