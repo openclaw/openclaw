@@ -26,6 +26,9 @@ describe("registerMessageThreadCommands", () => {
                   return { action, args: { ...args, target: "room-1", threadId: 77 } };
                 }
                 if (action === "thread-reply") {
+                  if (args.target === "topic-chat:room-1:topic:77") {
+                    return { action: "send", args: {target: "room-1", message: args.message, media: args.media} };
+                  }
                   return { action: "send", args };
                 }
                 const { threadName, ...rest } = args;
@@ -129,6 +132,8 @@ describe("registerMessageThreadCommands", () => {
             "hello",
             "--media",
             "./diagram.png",
+            "--account",
+            "work",
             "--dry-run",
           ],
           { from: "user" },
@@ -139,6 +144,9 @@ describe("registerMessageThreadCommands", () => {
         expect(call).toMatchObject({
           action: "send",
           channel: expected,
+          accountId: "work",
+          dryRun:true,
+          target: expected === "topic-chat" ? "room-1" : target,
           mediaUrls: ["./diagram.png"],
         });
         expect(call).not.toHaveProperty("media");

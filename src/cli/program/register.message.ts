@@ -164,13 +164,24 @@ function messageRegistryOptions(
 type CliThreadAction = "thread-create" | "thread-reply" | "topic-edit";
 
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
+  const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
+    const input = { action, args: { ...args, channel: selectedChannel } };
+    const request = plugin?.actions?.resolveCliActionRequest?.(input) ?? input;
+    return {
+      action: request.action,
+      args: {
+        ...request.args,
+        channel: selectedChannel,
+        ...(args.account ? { account: args.account } : {}),
+        ...(args.dryRun === true ? { dryRun: true } : {}),
+        ...(args.json === true ? { json: true } : {}),
+        ...(args.verbose === true ? { verbose: true } : {}),
+      },
+    };
+  };
   const { channel } = resolveMessageSecretScope(args);
   if (channel) {
-    const request = getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({ action, args });
-    if (request && !request.args.channel) {
-      return { action: request.action, args: { ...request.args, channel } };
-    }
-    return request ?? { action, args };
+    return adapt(channel, getChannelPlugin(channel));
   }
 
   const config = await captureRuntimeConfigAsyncReader()();
@@ -189,8 +200,7 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
         accountResolution: "read_only",
         allowBootstrap: false,
       });
-      const request = { action, args: { ...args, channel: selected.channel } };
-      return selected.plugin.actions?.resolveCliActionRequest?.(request) ?? request;
+      return adapt(selected.channel,selected.plugin);
     });
   } finally {
     await inspection.release();
