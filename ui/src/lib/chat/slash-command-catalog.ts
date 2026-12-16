@@ -100,10 +100,14 @@ function loadRemoteSlashCommands(
   return inFlight;
 }
 
-export function clearSlashCommandCache(client: GatewayBrowserClient): void {
+export function resetSlashCommands(): void {
   refreshSeq += 1;
-  remoteSlashCommandCache.delete(client);
   replaceSlashCommands(buildFallbackSlashCommands());
+}
+
+export function clearSlashCommandCache(client: GatewayBrowserClient): void {
+  remoteSlashCommandCache.delete(client);
+  resetSlashCommands();
 }
 
 export function invalidateSessionSlashCommands(
