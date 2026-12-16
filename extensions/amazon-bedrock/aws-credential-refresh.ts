@@ -18,11 +18,10 @@ type CachedCredentialEntry = {
   inFlight: Map<string, Promise<AwsCredentialIdentity>>;
   nextRefreshAttemptAt?: number;
 };
-type CredentialResolutionContext = {
-  key: string;
-  skipMetadataRetry: boolean;
-  canUsePersistentMetadataCache: boolean;
-};
+type ChainLink = "env" | "sso" | "ini" | "process" | "tokenFile" | "remote";
+type AttemptOutcome =
+  | { ok: true; credentials: AwsCredentialIdentity; pureEc2Imds: boolean }
+  | { ok: false; error: unknown; retryable: boolean };
 
 const REFRESH_WINDOW_MS = 5 * 60_000;
 const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
@@ -39,49 +38,14 @@ const PROBE_RETRY_POLICY: BedrockRetryPolicy = {
   maxAttempts: 3,
   maxWindowMs: 4_500,
 };
-const REMOTE_METADATA_CREDENTIAL_SOURCES = new Set([
-  "CREDENTIALS_IMDS",
-  "CREDENTIALS_HTTP",
-  "CREDENTIALS_ECS",
-]);
-const INI_SECTION_TYPES = new Set(["profile", "sso-session", "services"]);
-const INI_PREFIX_KEY_RE = /^([\w-]+)\s(["'])?([\w-@+.%:/]+)\2$/;
-const INI_BLOCKED_SECTIONS = new Set(["__proto__", "profile __proto__"]);
-const NON_METADATA_PROFILE_KEYS = new Set([
-  "aws_access_key_id",
-  "credential_process",
-  "source_profile",
-  "sso_start_url",
-  "sso_session",
-  "sso_account_id",
-  "sso_region",
-  "sso_role_name",
-  "web_identity_token_file",
-  "login_session",
-]);
 
-const CREDENTIAL_ENV_KEYS = [
-  "AWS_ACCESS_KEY_ID",
-  "AWS_SECRET_ACCESS_KEY",
-  "AWS_SESSION_TOKEN",
-  "AWS_CREDENTIAL_EXPIRATION",
-  "AWS_ACCOUNT_ID",
+const IMDS_CONTEXT_ENV_KEYS = [
   "AWS_PROFILE",
   "AWS_SHARED_CREDENTIALS_FILE",
   "AWS_CONFIG_FILE",
-  "AWS_WEB_IDENTITY_TOKEN_FILE",
-  "AWS_ROLE_ARN",
-  "AWS_ROLE_SESSION_NAME",
-  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-  "AWS_EC2_METADATA_DISABLED",
   "AWS_EC2_METADATA_V1_DISABLED",
   "AWS_EC2_METADATA_SERVICE_ENDPOINT",
   "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
-  "AWS_ENDPOINT_URL",
-  "AWS_ENDPOINT_URL_STS",
-  "AWS_STS_REGIONAL_ENDPOINTS",
   "HOME",
   "USERPROFILE",
   "HOMEPATH",
@@ -120,107 +84,35 @@ async function readConfigRegion(
   return undefined;
 }
 
-async function resolveRegionKey(
+function shouldBypassSharedImdsCache(
+  init: DefaultProviderInit,
+  explicitProfile: string | undefined,
+): boolean {
+  const imdsDisabled = process.env.AWS_EC2_METADATA_DISABLED;
+  return Boolean(
+    init.mfaCodeProvider ||
+    init.roleAssumer ||
+    init.roleAssumerWithWebIdentity ||
+    init.clientConfig ||
+    init.clientPlugins ||
+    init.ssoStartUrl ||
+    init.ssoAccountId ||
+    init.ssoRegion ||
+    init.ssoRoleName ||
+    init.ssoSession ||
+    process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ||
+    process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI ||
+    (imdsDisabled && imdsDisabled !== "false") ||
+    (process.env.AWS_WEB_IDENTITY_TOKEN_FILE && process.env.AWS_ROLE_ARN) ||
+    (!explicitProfile && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY),
+  );
+}
+
+async function resolveImdsCacheKey(
   init: DefaultProviderInit,
   options: BedrockCredentialProviderOptions | undefined,
+  explicitProfile: string | undefined,
 ): Promise<string> {
-  return (
-    (await readConfigRegion(options?.callerClientConfig)) ??
-    (await readConfigRegion(init.parentClientConfig)) ??
-    process.env.AWS_REGION ??
-    process.env.AWS_DEFAULT_REGION ??
-    ""
-  );
-}
-
-function parseAwsIniSections(bytes: Buffer | null): Map<string, Map<string, string>> {
-  const sections = new Map<string, Map<string, string>>();
-  if (!bytes || bytes.length === 0) {
-    return sections;
-  }
-  let currentSection: string | undefined;
-  let currentSubSection: string | undefined;
-  for (const rawLine of bytes.toString("utf8").split(/\r?\n/)) {
-    const line = rawLine.split(/(^|\s)[;#]/)[0]?.trim() ?? "";
-    if (line.startsWith("[") && line.endsWith("]")) {
-      currentSection = undefined;
-      currentSubSection = undefined;
-      const sectionName = line.slice(1, -1);
-      if (INI_BLOCKED_SECTIONS.has(sectionName)) {
-        return new Map();
-      }
-      const match = INI_PREFIX_KEY_RE.exec(sectionName);
-      if (match) {
-        const [, prefix, , name] = match;
-        if (prefix && name && INI_SECTION_TYPES.has(prefix)) {
-          currentSection = `${prefix}.${name}`;
-        }
-      } else {
-        currentSection = sectionName;
-      }
-      continue;
-    }
-    if (!currentSection) {
-      continue;
-    }
-    const sepIndex = line.indexOf("=");
-    if (sepIndex <= 0) {
-      continue;
-    }
-    const name = line.slice(0, sepIndex).trim();
-    const value = line.slice(sepIndex + 1).trim();
-    if (!value) {
-      currentSubSection = name;
-      continue;
-    }
-    if (currentSubSection && rawLine.trimStart() === rawLine) {
-      currentSubSection = undefined;
-    }
-    let section = sections.get(currentSection);
-    if (!section) {
-      section = new Map();
-      sections.set(currentSection, section);
-    }
-    section.set(currentSubSection ? `${currentSubSection}.${name}` : name, value);
-  }
-  return sections;
-}
-
-function resolveEffectiveProfileDirectives(
-  profileName: string,
-  credentialsBytes: Buffer | null,
-  configBytes: Buffer | null,
-): Map<string, string> {
-  const configSections = parseAwsIniSections(configBytes);
-  const credentialsSections = parseAwsIniSections(credentialsBytes);
-  const configProfile =
-    configSections.get(`profile.${profileName}`) ??
-    (profileName === "default" ? configSections.get("default") : undefined);
-  const merged = new Map<string, string>(configProfile);
-  for (const [key, value] of credentialsSections.get(profileName) ?? []) {
-    merged.set(key, value);
-  }
-  return merged;
-}
-
-function hasNonMetadataProfileDirective(directives: Map<string, string>): boolean {
-  for (const key of directives.keys()) {
-    if (NON_METADATA_PROFILE_KEYS.has(key)) {
-      return true;
-    }
-  }
-  const credentialSource = directives.get("credential_source");
-  return (
-    credentialSource !== undefined &&
-    credentialSource !== "Ec2InstanceMetadata" &&
-    credentialSource !== "EcsContainer"
-  );
-}
-
-async function resolveCredentialContext(
-  init: DefaultProviderInit,
-  options: BedrockCredentialProviderOptions | undefined,
-): Promise<CredentialResolutionContext> {
   const credentialsPath = resolveAwsFilePath(
     init.filepath ?? process.env.AWS_SHARED_CREDENTIALS_FILE,
     "credentials",
@@ -229,19 +121,18 @@ async function resolveCredentialContext(
     init.configFilepath ?? process.env.AWS_CONFIG_FILE,
     "config",
   );
-  const tokenFilePath = process.env.AWS_WEB_IDENTITY_TOKEN_FILE;
   const readOptional = (filePath: string) => readFile(filePath).catch(() => null);
-  const [credentialsBytes, configBytes, tokenBytes] = await Promise.all([
+  const [credentialsBytes, configBytes] = await Promise.all([
     readOptional(credentialsPath),
     readOptional(configPath),
-    tokenFilePath ? readOptional(tokenFilePath) : Promise.resolve(null),
   ]);
-  const explicitProfile =
-    init.profile || options?.callerClientConfig?.profile || process.env.AWS_PROFILE || undefined;
-  const effectiveProfile = explicitProfile ?? "default";
   const region =
-    (configBytes !== null && configBytes.length > 0) || Boolean(process.env.AWS_ROLE_ARN)
-      ? await resolveRegionKey(init, options)
+    configBytes !== null && configBytes.length > 0
+      ? ((await readConfigRegion(options?.callerClientConfig)) ??
+        (await readConfigRegion(init.parentClientConfig)) ??
+        process.env.AWS_REGION ??
+        process.env.AWS_DEFAULT_REGION ??
+        "")
       : "";
   const hash = createHash("sha256");
   hash.update(
@@ -251,15 +142,10 @@ async function resolveCredentialContext(
       credentialsPath,
       configPath,
       ec2MetadataV1Disabled: init.ec2MetadataV1Disabled ?? false,
-      ssoStartUrl: init.ssoStartUrl,
-      ssoAccountId: init.ssoAccountId,
-      ssoRegion: init.ssoRegion,
-      ssoRoleName: init.ssoRoleName,
-      ssoSession: init.ssoSession,
-      env: CREDENTIAL_ENV_KEYS.map((key) => process.env[key] ?? null),
+      env: IMDS_CONTEXT_ENV_KEYS.map((key) => process.env[key] ?? null),
     }),
   );
-  for (const bytes of [credentialsBytes, configBytes, tokenBytes]) {
+  for (const bytes of [credentialsBytes, configBytes]) {
     if (bytes === null) {
       hash.update("\0missing");
     } else {
@@ -267,29 +153,7 @@ async function resolveCredentialContext(
       hash.update(bytes);
     }
   }
-  const directives = resolveEffectiveProfileDirectives(
-    effectiveProfile,
-    credentialsBytes,
-    configBytes,
-  );
-  const hasInitSso = Boolean(
-    init.ssoStartUrl || init.ssoAccountId || init.ssoRegion || init.ssoRoleName || init.ssoSession,
-  );
-  const hasWebIdentityEnv = Boolean(
-    process.env.AWS_WEB_IDENTITY_TOKEN_FILE && process.env.AWS_ROLE_ARN,
-  );
-  const hasStaticEnvCreds =
-    !explicitProfile && Boolean(process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY);
-  const skipMetadataRetry =
-    hasNonMetadataProfileDirective(directives) ||
-    hasInitSso ||
-    hasWebIdentityEnv ||
-    hasStaticEnvCreds;
-  return {
-    key: hash.digest("hex"),
-    skipMetadataRetry,
-    canUsePersistentMetadataCache: !skipMetadataRetry && !directives.has("role_arn"),
-  };
+  return hash.digest("hex");
 }
 
 function isUnexpired(credentials: AwsCredentialIdentity, now: number): boolean {
@@ -303,7 +167,7 @@ function needsPreExpiryRefresh(credentials: AwsCredentialIdentity, now: number):
   );
 }
 
-function isCacheableMetadataCredential(credentials: AwsCredentialIdentity): boolean {
+function isCacheableEc2ImdsCredential(credentials: AwsCredentialIdentity): boolean {
   if (!(credentials.expiration instanceof Date)) {
     return false;
   }
@@ -311,22 +175,10 @@ function isCacheableMetadataCredential(credentials: AwsCredentialIdentity): bool
   if (!source) {
     return true;
   }
-  return Object.keys(source).every((key) => REMOTE_METADATA_CREDENTIAL_SOURCES.has(key));
+  return Object.keys(source).every((key) => key === "CREDENTIALS_IMDS");
 }
 
-function canRetryCredentialError(error: unknown, skipMetadataRetry: boolean): boolean {
-  if (skipMetadataRetry) {
-    return false;
-  }
-  const imdsDisabled = process.env.AWS_EC2_METADATA_DISABLED;
-  if (
-    imdsDisabled &&
-    imdsDisabled !== "false" &&
-    !process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI &&
-    !process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI
-  ) {
-    return false;
-  }
+function isChainExhaustedError(error: unknown): boolean {
   return (
     error instanceof Error &&
     error.name === "CredentialsProviderError" &&
@@ -334,41 +186,202 @@ function canRetryCredentialError(error: unknown, skipMetadataRetry: boolean): bo
   );
 }
 
-async function resolveDefaultProviderWithRetry(
+function createSdkChainObserver(
+  baseLogger: DefaultProviderInit["logger"],
+  onEnterEc2Imds: () => void,
+) {
+  let activeLink: ChainLink | undefined;
+  let iniConfigured = false;
+  const skipped = new Set<ChainLink>();
+  let reachedEc2Imds = false;
+  let imdsTokenFallback = false;
+
+  const logger: NonNullable<DefaultProviderInit["logger"]> = {
+    debug: (...content: unknown[]) => {
+      baseLogger?.debug?.(...content);
+      const first = typeof content[0] === "string" ? content[0] : "";
+      const second = typeof content[1] === "string" ? content[1] : "";
+      if (first === "@aws-sdk/credential-provider-node - defaultProvider::fromEnv") {
+        activeLink = "env";
+      } else if (first === "@aws-sdk/credential-provider-node - defaultProvider::fromSSO") {
+        activeLink = "sso";
+      } else if (first === "@aws-sdk/credential-provider-node - defaultProvider::fromIni") {
+        activeLink = "ini";
+        iniConfigured = false;
+      } else if (first === "@aws-sdk/credential-provider-node - defaultProvider::fromProcess") {
+        activeLink = "process";
+      } else if (first === "@aws-sdk/credential-provider-node - defaultProvider::fromTokenFile") {
+        activeLink = "tokenFile";
+      } else if (first === "@aws-sdk/credential-provider-node - defaultProvider::remoteProvider") {
+        activeLink = "remote";
+      } else if (
+        first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata"
+      ) {
+        reachedEc2Imds = true;
+        onEnterEc2Imds();
+      } else if (
+        first === "AWS SDK Instance Metadata" &&
+        second === "using v1 fallback (initial)"
+      ) {
+        imdsTokenFallback = true;
+      } else if (
+        (activeLink === undefined || activeLink === "env") &&
+        (first.includes("AWS_PROFILE is set, skipping fromEnv provider.") ||
+          first.includes("Unable to find environment variable credentials."))
+      ) {
+        skipped.add("env");
+      } else if (
+        activeLink === "sso" &&
+        first.includes("Skipping SSO provider in default chain (inputs do not include SSO fields).")
+      ) {
+        skipped.add("sso");
+      } else if (activeLink === "ini") {
+        if (first === "@aws-sdk/credential-provider-ini - fromIni") {
+          return;
+        }
+        if (!iniConfigured && first.includes("Could not resolve credentials using profile:")) {
+          skipped.add("ini");
+        } else {
+          iniConfigured = true;
+        }
+      } else if (
+        activeLink === "process" &&
+        (first.includes("did not contain credential_process.") ||
+          first.includes("could not be found in shared credentials file."))
+      ) {
+        skipped.add("process");
+      } else if (
+        activeLink === "tokenFile" &&
+        first.includes("Web identity configuration not specified")
+      ) {
+        skipped.add("tokenFile");
+      }
+    },
+    info: (...content: unknown[]) => {
+      baseLogger?.info?.(...content);
+    },
+    warn: (...content: unknown[]) => {
+      baseLogger?.warn?.(...content);
+    },
+    error: (...content: unknown[]) => {
+      baseLogger?.error?.(...content);
+    },
+  };
+
+  return {
+    logger,
+    isPureEc2Imds: () =>
+      reachedEc2Imds &&
+      skipped.has("env") &&
+      skipped.has("sso") &&
+      skipped.has("ini") &&
+      skipped.has("process") &&
+      skipped.has("tokenFile"),
+    hasImdsTokenFallback: () => imdsTokenFallback,
+  };
+}
+
+async function runProviderAttempt(
+  defaultProviderFn: typeof defaultProvider,
+  init: DefaultProviderInit,
+  options: BedrockCredentialProviderOptions | undefined,
+  timeout: number,
+  remainingWindowMs: number,
+): Promise<AttemptOutcome> {
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let imdsDeadlineExceeded = false;
+  let rejectDeadline: ((error: Error) => void) | undefined;
+  const deadlinePromise = new Promise<never>((_resolve, reject) => {
+    rejectDeadline = reject;
+  });
+
+  const observer = createSdkChainObserver(init.logger, () => {
+    if (deadlineTimer !== undefined) {
+      return;
+    }
+    const imdsBudgetMs = Math.max(
+      1,
+      Math.min(remainingWindowMs, timeout + Math.min(timeout, 1_000)),
+    );
+    deadlineTimer = setTimeout(() => {
+      imdsDeadlineExceeded = true;
+      rejectDeadline?.(new Error("Timed out waiting for EC2 instance metadata service response"));
+    }, imdsBudgetMs);
+  });
+
+  // Fresh chain per attempt resets Smithy's IMDSv2 token state so token PUT retries cleanly.
+  const attemptPromise = defaultProviderFn({
+    ...init,
+    logger: observer.logger,
+    ignoreCache: true,
+    timeout,
+    maxRetries: init.maxRetries ?? 0,
+  })(options);
+  void attemptPromise.catch(() => {});
+
+  try {
+    const credentials = await Promise.race([attemptPromise, deadlinePromise]);
+    return {
+      ok: true,
+      credentials,
+      pureEc2Imds: observer.isPureEc2Imds(),
+    };
+  } catch (error) {
+    const pureEc2Imds = observer.isPureEc2Imds();
+    const retryable =
+      pureEc2Imds &&
+      (imdsDeadlineExceeded || (observer.hasImdsTokenFallback() && isChainExhaustedError(error)));
+    return { ok: false, error, retryable };
+  } finally {
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+    }
+  }
+}
+
+async function resolveDefaultProviderWithImdsRecovery(
   defaultProviderFn: typeof defaultProvider,
   init: DefaultProviderInit,
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
-  skipMetadataRetry: boolean,
-): Promise<AwsCredentialIdentity> {
+): Promise<{ credentials: AwsCredentialIdentity; pureEc2Imds: boolean }> {
   const startedAt = performance.now();
   const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
-  const providerInit: DefaultProviderInit = {
-    ...init,
-    ignoreCache: true,
-    timeout,
-    maxRetries: init.maxRetries ?? 0,
-  };
   let lastError: unknown;
   for (let attempt = 0; attempt < policy.maxAttempts; attempt += 1) {
-    try {
-      // Fresh chain per attempt resets Smithy's IMDSv2 token state so token PUT retries cleanly.
-      return await defaultProviderFn(providerInit)(options);
-    } catch (error) {
-      lastError = error;
-      if (attempt + 1 >= policy.maxAttempts || !canRetryCredentialError(error, skipMetadataRetry)) {
-        throw error;
-      }
-      const delayMs = IMDS_RETRY_BASE_DELAY_MS * 2 ** attempt;
-      if (performance.now() - startedAt + delayMs + timeout > policy.maxWindowMs) {
-        throw error;
-      }
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, delayMs);
-      });
+    const remainingWindowMs = Math.max(1, policy.maxWindowMs - (performance.now() - startedAt));
+    const outcome = await runProviderAttempt(
+      defaultProviderFn,
+      init,
+      options,
+      timeout,
+      remainingWindowMs,
+    );
+    if (outcome.ok) {
+      return {
+        credentials: outcome.credentials,
+        pureEc2Imds: outcome.pureEc2Imds,
+      };
     }
+    lastError = outcome.error;
+    if (attempt + 1 >= policy.maxAttempts || !outcome.retryable) {
+      throw outcome.error;
+    }
+    const delayMs = IMDS_RETRY_BASE_DELAY_MS * 2 ** attempt;
+    if (performance.now() - startedAt + delayMs + timeout > policy.maxWindowMs) {
+      throw outcome.error;
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, delayMs);
+    });
   }
   throw lastError;
+}
+
+function pruneCacheEntryIfEmpty(key: string, entry: CachedCredentialEntry): void {
+  if (!entry.credentials && entry.inFlight.size === 0 && sharedCredentialCache.get(key) === entry) {
+    sharedCredentialCache.delete(key);
+  }
 }
 
 async function resolveSharedBedrockCredentials(
@@ -380,26 +393,18 @@ async function resolveSharedBedrockCredentials(
   if (!defaultProviderFn) {
     return null;
   }
-  if (
-    init.mfaCodeProvider ||
-    init.roleAssumer ||
-    init.roleAssumerWithWebIdentity ||
-    init.clientConfig ||
-    init.clientPlugins
-  ) {
-    return await resolveDefaultProviderWithRetry(defaultProviderFn, init, options, policy, true);
+  const explicitProfile =
+    init.profile || options?.callerClientConfig?.profile || process.env.AWS_PROFILE || undefined;
+  if (shouldBypassSharedImdsCache(init, explicitProfile)) {
+    return await defaultProviderFn({ ...init, ignoreCache: true })(options);
   }
-  const { key, skipMetadataRetry, canUsePersistentMetadataCache } = await resolveCredentialContext(
-    init,
-    options,
-  );
+  const key = await resolveImdsCacheKey(init, options, explicitProfile);
   const existing = sharedCredentialCache.get(key);
   const cached = existing?.credentials;
   const now = Date.now();
   const forceRefresh = options?.forceRefresh === true;
   const needsRefresh = cached ? needsPreExpiryRefresh(cached, now) : false;
   if (
-    canUsePersistentMetadataCache &&
     cached &&
     !forceRefresh &&
     isUnexpired(cached, now) &&
@@ -424,34 +429,23 @@ async function resolveSharedBedrockCredentials(
   const inFlightKey = `${policy.name}:${policy.maxAttempts}:${policy.maxWindowMs}:${timeout}:${maxRetries}`;
   let refreshPromise = entry.inFlight.get(inFlightKey);
   if (refreshPromise === undefined) {
-    const activeRefresh = resolveDefaultProviderWithRetry(
+    const activeRefresh = resolveDefaultProviderWithImdsRecovery(
       defaultProviderFn,
       init,
       options,
       policy,
-      skipMetadataRetry,
     )
-      .then((fresh) => {
-        if (canUsePersistentMetadataCache && isCacheableMetadataCredential(fresh)) {
-          entry.credentials = fresh;
-          entry.nextRefreshAttemptAt = undefined;
-        } else {
-          entry.credentials = undefined;
-          entry.nextRefreshAttemptAt = undefined;
-        }
-        return fresh;
+      .then(({ credentials, pureEc2Imds }) => {
+        entry.credentials =
+          pureEc2Imds && isCacheableEc2ImdsCredential(credentials) ? credentials : undefined;
+        entry.nextRefreshAttemptAt = undefined;
+        return credentials;
       })
       .finally(() => {
         if (entry.inFlight.get(inFlightKey) === activeRefresh) {
           entry.inFlight.delete(inFlightKey);
         }
-        if (
-          !entry.credentials &&
-          entry.inFlight.size === 0 &&
-          sharedCredentialCache.get(key) === entry
-        ) {
-          sharedCredentialCache.delete(key);
-        }
+        pruneCacheEntryIfEmpty(key, entry);
       });
     entry.inFlight.set(inFlightKey, activeRefresh);
     refreshPromise = activeRefresh;
@@ -461,12 +455,7 @@ async function resolveSharedBedrockCredentials(
   } catch (error) {
     const current = entry.credentials;
     const currentNow = Date.now();
-    if (
-      canUsePersistentMetadataCache &&
-      !forceRefresh &&
-      current &&
-      isUnexpired(current, currentNow)
-    ) {
+    if (!forceRefresh && current && isUnexpired(current, currentNow)) {
       entry.nextRefreshAttemptAt = currentNow + REFRESH_FAILURE_COOLDOWN_MS;
       return current;
     }
@@ -474,13 +463,7 @@ async function resolveSharedBedrockCredentials(
       entry.credentials = undefined;
       entry.nextRefreshAttemptAt = undefined;
     }
-    if (
-      !entry.credentials &&
-      entry.inFlight.size === 0 &&
-      sharedCredentialCache.get(key) === entry
-    ) {
-      sharedCredentialCache.delete(key);
-    }
+    pruneCacheEntryIfEmpty(key, entry);
     throw error;
   }
 }

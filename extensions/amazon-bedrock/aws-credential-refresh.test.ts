@@ -255,10 +255,14 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
   type ImdsV2State = {
     failTokenAttempts: number;
     failAllTokenRequests: boolean;
+    truncateTokenAttempts: number;
+    truncateAllTokenRequests: boolean;
+    roleListNotFound: boolean;
     tokenDelayMs: number;
     generation: string;
     expirationMs: number;
     tokenRequests: number;
+    roleListRequests: number;
     credentialRequests: number;
     imdsV1RejectedRequests: number;
   };
@@ -386,10 +390,14 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     const state: ImdsV2State = {
       failTokenAttempts: 0,
       failAllTokenRequests: false,
+      truncateTokenAttempts: 0,
+      truncateAllTokenRequests: false,
+      roleListNotFound: false,
       tokenDelayMs: 0,
       generation: "A",
       expirationMs: Date.now() + 3_600_000,
       tokenRequests: 0,
+      roleListRequests: 0,
       credentialRequests: 0,
       imdsV1RejectedRequests: 0,
       ...initial,
@@ -398,6 +406,15 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       if (req.method === "PUT" && req.url === "/latest/api/token") {
         state.tokenRequests += 1;
         const respond = () => {
+          if (
+            state.truncateAllTokenRequests ||
+            state.tokenRequests <= state.truncateTokenAttempts
+          ) {
+            res.writeHead(200, { "content-length": "20" });
+            res.flushHeaders();
+            setTimeout(() => req.socket.end(), 10);
+            return;
+          }
           if (state.failAllTokenRequests || state.tokenRequests <= state.failTokenAttempts) {
             res.writeHead(503);
             res.end("Service Unavailable");
@@ -419,6 +436,12 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
         return;
       }
       if (req.url === "/latest/meta-data/iam/security-credentials/") {
+        state.roleListRequests += 1;
+        if (state.roleListNotFound) {
+          res.writeHead(404);
+          res.end("Not Found");
+          return;
+        }
         res.end("synthetic-role");
         return;
       }
@@ -853,6 +876,141 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
         expect(state.tokenRequests).toBe(index + 1);
         expect(Number(await readFile(countFile, "utf8"))).toBeLessThanOrEqual(2);
       }
+    });
+  });
+
+  it("keeps token-file-backed container credentials out of the shared cache across token rotations and file switches", async () => {
+    const dir = tempDirs.make("bedrock-container-token-file-");
+    const credentialsFile = path.join(dir, "credentials");
+    const configFile = path.join(dir, "config");
+    const tokenFileA = path.join(dir, "token-a");
+    const tokenFileB = path.join(dir, "token-b");
+    await Promise.all([
+      writeFile(credentialsFile, ""),
+      writeFile(configFile, ""),
+      writeFile(tokenFileA, "container-token-role-a"),
+      writeFile(tokenFileB, "container-token-role-c"),
+    ]);
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tokenFileA);
+
+    let containerRequests = 0;
+    const roleByToken: Record<string, string> = {
+      "container-token-role-a": "TEST_CONTAINER_A",
+      "container-token-role-b": "TEST_CONTAINER_B",
+      "container-token-role-c": "TEST_CONTAINER_C",
+    };
+    const containerHandler: RequestListener = (req, res) => {
+      containerRequests += 1;
+      const token =
+        typeof req.headers.authorization === "string" ? req.headers.authorization.trim() : "";
+      const accessKeyId = roleByToken[token];
+      if (!accessKeyId) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          AccessKeyId: accessKeyId,
+          SecretAccessKey: `synthetic-secret-${accessKeyId}`,
+          Token: `synthetic-session-${accessKeyId}`,
+          Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      );
+    };
+
+    await withAwsServer(containerHandler, "AWS_CONTAINER_CREDENTIALS_FULL_URI", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const { provider } = await createBedrockEmbeddingProvider({
+          config: {},
+          model: "",
+          remote: { baseUrl },
+        });
+        await expect(provider.embed("role-a")).resolves.toEqual([0.6, 0.8]);
+
+        await writeFile(tokenFileA, "container-token-role-b");
+        await expect(provider.embed("role-b")).resolves.toEqual([0.6, 0.8]);
+
+        vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tokenFileB);
+        await expect(provider.embed("role-c")).resolves.toEqual([0.6, 0.8]);
+
+        expect(containerRequests).toBe(3);
+        expect(requests).toHaveLength(3);
+        expect(requests[0]?.authorization).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_A\//,
+        );
+        expect(requests[1]?.authorization).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_B\//,
+        );
+        expect(requests[2]?.authorization).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_C\//,
+        );
+      });
+    });
+  });
+
+  it("settles truncated HTTP 200 IMDS responses on deadline, clears shared in-flight state, and lets subsequent requests recover", async () => {
+    await setupEmptyAwsEnv("bedrock-imds-truncated-probe-");
+    const first = createImdsV2Server({ truncateAllTokenRequests: true });
+    await withAwsServer(first.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        await expect(hasAwsCredentials()).resolves.toBe(false);
+        expect(first.state.tokenRequests).toBe(1);
+
+        first.state.truncateAllTokenRequests = false;
+        const recoveredTurn = await streamSimpleBedrock(
+          bedrockModel({ baseUrl, reasoning: false }),
+          userContext(),
+        ).result();
+        expect(recoveredTurn.stopReason).toBe("stop");
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_A\//);
+        expect(first.state.credentialRequests).toBe(1);
+      });
+    });
+
+    await setupEmptyAwsEnv("bedrock-imds-truncated-concurrent-");
+    const second = createImdsV2Server({ truncateTokenAttempts: 1, generation: "RECOVERED" });
+    await withAwsServer(second.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const streamModel = bedrockModel({ baseUrl, reasoning: false });
+        const [turnOne, turnTwo] = await Promise.all([
+          streamSimpleBedrock(streamModel, userContext()).result(),
+          streamSimpleBedrock(streamModel, userContext()).result(),
+        ]);
+        expect(turnOne.stopReason).toBe("stop");
+        expect(turnTwo.stopReason).toBe("stop");
+        expect(second.state.tokenRequests).toBe(2);
+        expect(second.state.credentialRequests).toBe(1);
+        expect(requests).toHaveLength(2);
+        for (const req of requests) {
+          expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_RECOVERED\//);
+        }
+      });
+    });
+  });
+
+  it("does not retry permanent HTTP 404 role absence when IMDSv2 token exchange succeeds", async () => {
+    await setupEmptyAwsEnv("bedrock-imds-no-role-");
+    const { state, handler } = createImdsV2Server({ roleListNotFound: true });
+    await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      const runtimeResult = await streamSimpleBedrock(
+        bedrockModel({ baseUrl: "http://127.0.0.1:1", reasoning: false }),
+        userContext(),
+      ).result();
+      expect(runtimeResult.stopReason).toBe("error");
+      expect(runtimeResult.errorMessage).toContain("Could not load credentials from any providers");
+      expect(state.tokenRequests).toBe(1);
+      expect(state.roleListRequests).toBe(1);
+      expect(state.imdsV1RejectedRequests).toBe(0);
+
+      await expect(hasAwsCredentials()).resolves.toBe(false);
+      expect(state.tokenRequests).toBe(2);
+      expect(state.roleListRequests).toBe(2);
+      expect(state.imdsV1RejectedRequests).toBe(0);
     });
   });
 });
