@@ -72,6 +72,10 @@ export class AgentRunApprovalLeases {
     return authority;
   }
 
+  getSignals(claimId: string): readonly AbortSignal[] | undefined {
+    return this.leases.get(claimId)?.signals;
+  }
+
   isSignalAborted(claimId: string): boolean {
     return this.leases.get(claimId)?.signals.some((signal) => signal.aborted) === true;
   }

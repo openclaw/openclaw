@@ -484,14 +484,30 @@ export function claimAgentRunApprovalAuthority(
   const leases = (context.approvalLeases ??= new AgentRunApprovalLeases((authority, reason) =>
     notifyDelegatedAuthorityClosed(state, authority, reason),
   ));
-  const authority = leases.claim(context.delegatedAuthority, parent, inputSignals);
-  if (inputSignals.length > 0) {
-    const retained = (state.approvalClaimCancellationSignals ??= new Map());
-    if (!retained.has(authority.claimId)) {
-      retained.set(authority.claimId, [...new Set(inputSignals)]);
-    }
+  return leases.claim(context.delegatedAuthority, parent, inputSignals);
+}
+
+/**
+ * Snapshots a live claim's tool signals before its lease can retire, so a delegated
+ * approval write that outlives the source run still observes an exact tool Stop.
+ * Callers must release the claim once the write settles.
+ */
+export function retainAgentRunApprovalAuthorityCancellation(
+  authority: AgentRunDelegatedAuthority,
+): boolean {
+  const state = getAgentRunRegistryState();
+  const signals = state.contexts
+    .get(authority.operationalRunInstance.runId)
+    ?.approvalLeases?.getSignals(authority.claimId);
+  if (!signals || signals.length === 0) {
+    return false;
   }
-  return authority;
+  const retained = (state.approvalClaimCancellationSignals ??= new Map());
+  if (retained.has(authority.claimId)) {
+    return false;
+  }
+  retained.set(authority.claimId, [...signals]);
+  return true;
 }
 
 export function releaseAgentRunApprovalAuthorityCancellation(

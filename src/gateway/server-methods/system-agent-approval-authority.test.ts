@@ -11,6 +11,7 @@ import {
   claimAgentRunApprovalAuthority,
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
+  isAgentRunApprovalAuthorityToolCancelled,
   releaseAgentRunDelegatedAuthority,
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
@@ -746,6 +747,37 @@ describe("prepareDelegatedSystemAgentApproval", () => {
       }),
     ).rejects.toThrow(/cancelled/i);
     expect(resolve.mock.calls[0]?.[0]).toBe("allow-once");
+  });
+
+  it("releases retained tool cancellation once an admitted wire write settles", async () => {
+    const tool = new AbortController();
+    const operationalRunInstance = createOperationalRunInstanceRef("wire-settled-tool-run");
+    const root = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const authority = claimAgentRunApprovalAuthority(root, [tool.signal]);
+    const resolve = vi.fn(async () => ({ text: "Applied", action: "none", applied: true }));
+    const proposal = { operation: { kind: "gateway-restart" as const }, hash: "6".repeat(64) };
+    const session = approvalSession(proposal, resolve);
+    const resolution = await resolveTestProposal({
+      context: {
+        validateAgentRuntimeApprovalAuthority: () => true,
+        chatRunState: { hasAbortMarker: () => false },
+      } as unknown as GatewayRequestContext,
+      sessions: new Map([["delegate-wire", session]]),
+      session,
+      sessionId: "delegate-wire",
+      delegation: { agentId: "main", sessionKey: "agent:main:main" },
+      proposal,
+      trustedAgentRuntime: wireIdentity({
+        operationalRunInstance,
+        delegatedAuthority: { kind: "local", ...authority },
+        fullPermission: true,
+        assertion: () => {},
+      }),
+    });
+    expect(resolution.kind).toBe("completed");
+    clearAgentRunContext(operationalRunInstance.runId);
+    tool.abort();
+    expect(isAgentRunApprovalAuthorityToolCancelled(authority)).toBe(false);
   });
 });
 

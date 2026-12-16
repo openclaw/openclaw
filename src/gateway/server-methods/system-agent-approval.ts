@@ -5,6 +5,7 @@ import {
   getActiveAgentRunDelegatedAuthority,
   isAgentRunApprovalAuthorityToolCancelled,
   releaseAgentRunApprovalAuthorityCancellation,
+  retainAgentRunApprovalAuthorityCancellation,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
@@ -232,6 +233,8 @@ export async function prepareDelegatedSystemAgentApproval(params: {
     proposal: Parameters<DelegatedProposalResolver>[0],
     corrective = false,
   ): ReturnType<DelegatedProposalResolver> {
+    const ownsCancellationRetention =
+      retainAgentRunApprovalAuthorityCancellation(approvalAuthority);
     let ownedApproval: GatewaySystemAgentSession["pendingApproval"];
     // Retirement belongs to the proposal's owner. A same-source observer that lost its
     // lease between preparation and resolution would otherwise cancel the live original.
@@ -579,6 +582,11 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         }
       });
       return { kind: "approval", ...pendingApproval };
+    }).catch((error: unknown) => {
+      if (ownsCancellationRetention) {
+        releaseCancellation();
+      }
+      throw error;
     });
   };
 }

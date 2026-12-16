@@ -14,6 +14,7 @@ import {
   isAgentRunApprovalAuthorityToolCancelled,
   registerAgentRunDelegatedAuthorityClosedHandler,
   releaseAgentRunApprovalAuthorityCancellation,
+  retainAgentRunApprovalAuthorityCancellation,
   releaseAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   sweepStaleRunContexts,
@@ -152,11 +153,13 @@ test.each(["release", "abort"])(
   },
 );
 
-test("retains exact tool cancellation past lease closure and unrelated claims until released", () => {
+test("explicitly retained tool cancellation survives lease closure and unrelated claims until released", () => {
   const parent = claimAuthority("retain-instance", "retain-run");
   const tool = new AbortController();
   const scope = claimAgentRunApprovalAuthority(parent, [tool.signal]);
   const copied = structuredClone(scope);
+  expect(retainAgentRunApprovalAuthorityCancellation(scope)).toBe(true);
+  expect(retainAgentRunApprovalAuthorityCancellation(scope)).toBe(false);
   tool.abort();
   releaseAgentRunDelegatedAuthority(parent);
   for (let index = 0; index < 300; index += 1) {
@@ -170,6 +173,16 @@ test("retains exact tool cancellation past lease closure and unrelated claims un
   expect(isAgentRunApprovalAuthorityToolCancelled(copied)).toBe(true);
   releaseAgentRunApprovalAuthorityCancellation(copied);
   expect(isAgentRunApprovalAuthorityToolCancelled(copied)).toBe(false);
+});
+
+test("unretained approval claims do not keep tool cancellation signals after their lease closes", () => {
+  const parent = claimAuthority("unretained-instance", "unretained-run");
+  const tool = new AbortController();
+  const scope = claimAgentRunApprovalAuthority(parent, [tool.signal]);
+  tool.abort();
+  releaseAgentRunDelegatedAuthority(parent);
+  expect(isAgentRunApprovalAuthorityToolCancelled(scope)).toBe(false);
+  expect(retainAgentRunApprovalAuthorityCancellation(scope)).toBe(false);
 });
 
 test("stale projection sweeping cannot retire a live delegated authority claim", () => {
