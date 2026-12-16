@@ -12,6 +12,7 @@ import {
 import { notifyToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
 import { recordStructuredReplayTrustForToolCall } from "../../agent-tools.before-tool-call.js";
+import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import type { AgentSession } from "../../sessions/index.js";
@@ -154,6 +155,10 @@ export function createSubscribedToolSearchExecutor(params: {
           !isToolUsageWrapper(toolParams.toolName)
             ? toolParams.toolId
             : undefined,
+        coreTool:
+          toolParams.source === "openclaw" &&
+          toolParams.sourceName === "core" &&
+          !getChannelAgentToolMeta(toolParams.tool as never),
         toolCallId: toolParams.toolCallId,
         parentToolCallId: toolParams.parentToolCallId,
         args: lifecycleArgs,
