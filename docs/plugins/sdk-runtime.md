@@ -113,7 +113,7 @@ A fork is a hidden agent run on a copy of a session's conversation. `forkSession
 
 - Every session tool stays listed, including provider-hosted tools. The fork runs only the client tools it was given; any other call returns a normal result such as `exec is not available in this background run.`
 - A tool-free fork sets tool choice to `none` on OpenAI Responses (including native ChatGPT), Chat Completions, and Anthropic Messages. On other APIs, a tool-free fork whose request carries a provider-hosted tool fails before sending.
-- The fork uses the session's full context, thinking setting, and output limit unless the caller sets one. The model is locked: no fallbacks and no retries.
+- The fork uses the session's full context, thinking setting, and output limit unless the caller sets one. The model is locked: no fallbacks and no transient retries.
 - It stops on the caller's signal or timeout, a Gateway restart drain, or a reset, replacement, or deletion of the source session. It never writes the source transcript, appears in the Control UI, or delivers a reply.
 
 Conversation access is required: through capability review when the manifest declares `contracts.conversationAccess: ["read"]`, or `plugins.entries.<id>.hooks.allowConversationAccess` (on by default only for bundled plugins). The caller also needs `sessions.get` read access. Tool policy is checked as the anchored turn's requester; owner status comes from the caller.
@@ -150,12 +150,12 @@ if (result.status === "refused") {
 ```
 
 - `tools` accepts tools the plugin uniquely registered, plus `read`, `ls`, and `exec` (as `subagent.run({ toolsAlsoAllow })`). Pass `[]` for a tool-free fork. A manifest's `contracts.tools` can claim a core id only when the catalog marks it plugin-built (such as `browser` and `skill_workshop`).
-- The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call.
+- The session's tool policy still applies: a denied tool returns `{ status: "refused", reason: "tool_policy" }` before any model call. `read`, `ls`, and `exec` are never added to that policy; the session must already allow them.
 - `exec` also requires the `operator.admin` scope at fork start, so background work with no operator caller never gets it. Forks never ask for approval; commands that need approval are denied.
 - From a Gateway method that declares [`sessionAccess`](/plugins/sdk-runtime/gateway-and-nodes#session-resource-methods), `operator.sessions.write` is enough and `sessionKey` must name that session. Otherwise the caller needs permission to run the agent.
 - `through.sessionId` must be the current session id. `outcome.source` reports the `sessionId` and `lifecycleRevision` the fork read.
 - The fork uses the anchored turn's model; another `provider`/`model` follows the subagent override policy. Forks of one plugin run one at a time on the `plugin:<id>` lane.
-- `onSettled` receives `{ runId, source?, ok: true, text? }` or `{ runId, source?, ok: false, error, cancelled }`; its return value becomes `value` in `{ status: "settled", runId, value }`. If the plugin unloads first, the call rejects and `onSettled` does not run.
+- `onSettled` receives `{ runId, source?, ok: true, text? }` or `{ runId, source?, ok: false, error, cancelled }`; its return value becomes `value` in `{ status: "settled", runId, value }`. If the plugin unloads first, the call rejects and `onSettled` does not run. A plugin reload waits for in-flight forks and their `onSettled` before it replaces the registration.
 - Tools inside the fork see `toolContext.backgroundRun` (`{ sourceSessionKey, ownerPluginId }`).
 
 ## Skill usage
