@@ -74,11 +74,15 @@ export async function fitScopesToStoredDeviceGrant(params: {
   opts: CallGatewayBaseOptions;
   scopes: OperatorScope[] | undefined;
   keepRequest: boolean;
+  sharedAuth: boolean;
   loadGrant: () => Promise<DeviceAuthEntry | null>;
 }): Promise<OperatorScope[] | undefined> {
   const { opts, scopes } = params;
   if (!scopes || params.keepRequest) {
     return scopes;
+  }
+  if (params.sharedAuth) {
+    return isOwnerCronCliMethod(opts.method) ? [ADMIN_SCOPE] : scopes;
   }
   const grantedScopes = (await params.loadGrant())?.scopes;
   if (isOwnerCronCliMethod(opts.method) && grantedScopes?.includes(ADMIN_SCOPE)) {

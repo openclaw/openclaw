@@ -113,6 +113,21 @@ it.each([
   expect(state.clientOptions?.scopes).toEqual(expected);
 });
 
+it.each(["cron.run", "cron.update", "cron.remove"])(
+  "preserves shared admin access for %s",
+  async (method) => {
+    state.grant = null;
+    await callGatewayCli({ method, token: "shared-token" });
+    await callGatewayCli({ method, password: "shared-password" });
+    await callGatewayCli({ method, token: "shared-token", scopes: ["operator.write"] });
+    expect(state.requestedScopes).toEqual([
+      ["operator.admin"],
+      ["operator.admin"],
+      ["operator.write"],
+    ]);
+  },
+);
+
 function scopeUpgradeRefusal(approvedScopes: string[]) {
   return Object.assign(new Error("scope upgrade pending approval"), {
     name: "GatewayClientRequestError",
