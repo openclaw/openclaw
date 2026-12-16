@@ -1,4 +1,3 @@
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createHash, randomUUID } from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -14,6 +13,7 @@ import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identit
 import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js";
 import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context.js";
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
@@ -689,22 +689,30 @@ export function createHookRunner(
             };
             const handlerContext = {
               ...ctx,
-              ...(invocation ? {
-                hookInvocation: Object.freeze({
-                  ...parentInvocation,
-                  signal,
-                  assertActive,
-                  ...(parentInvocation?.waitFor ? {
-                    waitFor: <T>(operation: () => Promise<T>): Promise<T> =>
-                      parentInvocation.waitFor!(async () => {
-                        assertActive();
-                        const result = await racePromiseWithAbortSignal(operation, signal, aborted => aborted.reason);
-                        assertActive();
-                        return result;
-                      }),
-                  } : {}),
-                }),
-              } : {}),
+              ...(invocation
+                ? {
+                    hookInvocation: Object.freeze({
+                      ...parentInvocation,
+                      signal,
+                      assertActive,
+                      ...(parentInvocation?.waitFor
+                        ? {
+                            waitFor: <T>(operation: () => Promise<T>): Promise<T> =>
+                              parentInvocation.waitFor!(async () => {
+                                assertActive();
+                                const result = await racePromiseWithAbortSignal(
+                                  operation,
+                                  signal,
+                                  (aborted) => aborted.reason,
+                                );
+                                assertActive();
+                                return result;
+                              }),
+                          }
+                        : {}),
+                    }),
+                  }
+                : {}),
               ...(typeof reportProgress === "function"
                 ? {
                     reportProgress: (detail?: string) => {

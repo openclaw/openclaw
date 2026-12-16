@@ -2,9 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import { createPluginStateKeyedStoreForTests } from "../plugin-sdk/plugin-state-test-runtime.js";
-import { createPluginRuntimeMock, createPluginRegistry, createPluginRecord, disposePluginRegistryInstances } from "../plugin-sdk/plugin-test-runtime.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import {
+  createPluginRuntimeMock,
+  createPluginRegistry,
+  createPluginRecord,
+  disposePluginRegistryInstances,
+} from "../plugin-sdk/plugin-test-runtime.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { OpenClawPluginApi } from "../plugins/types.js";
 import { loadBundledPluginFacade } from "./bundled-plugin-public-surface.js";
@@ -27,42 +32,73 @@ export async function createDreamingHookFixture(
       defaults: { workspace: workspaceDir, model: "test-provider/model", timeoutSeconds: 900 },
       entries: { main: { workspace: workspaceDir } },
     },
-    plugins: { entries: { "memory-core": { config: { dreaming: {
-      enabled: true, timezone: "UTC",
-      phases: {
-        light: { enabled: true, lookbackDays: 2 },
-        rem: { enabled: false },
-        deep: { minScore: 1, minRecallCount: 100 },
+    plugins: {
+      entries: {
+        "memory-core": {
+          config: {
+            dreaming: {
+              enabled: true,
+              timezone: "UTC",
+              phases: {
+                light: { enabled: true, lookbackDays: 2 },
+                rem: { enabled: false },
+                deep: { minScore: 1, minRecallCount: 100 },
+              },
+            },
+          },
+        },
       },
-    } } } } },
+    },
   };
   const runtime = createPluginRuntimeMock();
   runtime.config.current = () => config;
   runtime.agent.resolveAgentTimeoutMs = () => 900_000;
   const on = vi.fn();
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const owner = createPluginRegistry({ runtime, logger: { info() {}, warn() {}, error() {}, debug() {} }, activateGlobalSideEffects: false });
+  const owner = createPluginRegistry({
+    runtime,
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    activateGlobalSideEffects: false,
+  });
   const record = createPluginRecord({ id: "memory-core" });
   owner.registry.plugins.push(record);
-  onTestFinished(async () => { await disposePluginRegistryInstances(owner.registry); });
+  onTestFinished(async () => {
+    await disposePluginRegistryInstances(owner.registry);
+  });
   const plugin = await loadBundledPluginFacade<{
     default: { register(api: OpenClawPluginApi): void };
   }>({ pluginId: "memory-core", artifactBasename: "index.js" });
-  plugin.default.register(createTestPluginApi({
-    id: "memory-core", config, on, logger, lifecycle: owner.createApi(record, { config }).lifecycle,
-    runtime: {
-      ...runtime,
-      state: {
-        ...runtime.state,
-        openKeyedStore: options => createPluginStateKeyedStoreForTests("memory-core", options),
+  const lifecycle = owner.createApi(record, { config }).lifecycle;
+  const openKeyedStore: PluginRuntime["state"]["openKeyedStore"] = options => createPluginStateKeyedStoreForTests("memory-core", options);
+  plugin.default.register(
+    createTestPluginApi({
+      id: "memory-core",
+      config,
+      on,
+      logger,
+      lifecycle,
+      runtime: {
+        ...runtime,
+        state: {
+          ...runtime.state,
+          openKeyedStore,
+        },
+        subagent: {
+          ...runtime.subagent,
+          complete: async (request) =>
+            request.extraSystemPrompt?.includes("You are keeping a dream diary")
+              ? complete(request)
+              : { text: "" },
+        },
       },
-      subagent: { ...runtime.subagent, complete: async request =>
-        request.extraSystemPrompt?.includes("You are keeping a dream diary")
-          ? complete(request)
-          : { text: "" },
-      },
-    },
-  }));
+    }),
+  );
+  const memory = await loadBundledPluginFacade<{
+    configureMemoryCoreDreamingState(open: PluginRuntime["state"]["openKeyedStore"]): void;
+  }>({ pluginId: "memory-core", artifactBasename: "api.js" });
+  await lifecycle.runInBackgroundContext!(async () => {
+    memory.configureMemoryCoreDreamingState(openKeyedStore);
+  });
   const handler = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1];
   if (typeof handler !== "function") {
     throw new Error("Dreaming reply hook not registered");
@@ -71,11 +107,12 @@ export async function createDreamingHookFixture(
     config,
     handler,
     logger,
-    readDreams: () => fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf8").catch((error: unknown) => {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-        return "";
-      }
-      throw error;
-    }),
+    readDreams: () =>
+      fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf8").catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          return "";
+        }
+        throw error;
+      }),
   };
 }
