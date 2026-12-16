@@ -460,6 +460,11 @@ function withGatewayServiceMutationGuards(
       false,
       async (args) => {
         if (kind === "gateway" && args.preserveDefinition) {
+          // A running LaunchAgent can still be disabled for future logins. Recovery must
+          // reload the installed job without permanently enabling it.
+          if (process.platform === "darwin") {
+            args.preserveAutoStart ??= true;
+          }
           await recoverForegroundGatewayForService(service, args);
         }
         await args.prepareRestart?.();
