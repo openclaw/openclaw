@@ -184,6 +184,8 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   });
   button().click();
   await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
+  await waitText(element, "Couldn’t switch to Knowledge");
+  expect(button().textContent?.trim()).toBe("Try again");
   expect(patches[4]).toEqual({
     baseHash: "switched",
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),

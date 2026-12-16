@@ -632,6 +632,17 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     );
   });
 
+  function upgradeTitle() {
+    const error = upgradeError();
+    if (!error) {
+      return t("memoryPage.upgrade.title");
+    }
+    if (error.blockedHash) {
+      return t("memoryPage.upgrade.blocked");
+    }
+    return t(offer() ? "memoryPage.upgrade.unsuccessful" : "memoryPage.upgrade.check");
+  }
+
   function upgradeDescription() {
     return switching()
       ? t("memoryPage.upgrade.pending")
@@ -862,13 +873,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                   <SettingsRow
                     info
                     stackedOnNarrow
-                    title={t(
-                      upgradeError()?.blockedHash
-                        ? "memoryPage.upgrade.blocked"
-                        : upgradeError() && !offer()
-                          ? "memoryPage.upgrade.check"
-                          : "memoryPage.upgrade.title",
-                    )}
+                    title={upgradeTitle()}
                     description={upgradeDescription()}
                     role={upgradeError() ? "alert" : "status"}
                     control={
@@ -882,7 +887,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                           {t(
                             switching()
                               ? "memoryPage.upgrade.switching"
-                              : "memoryPage.upgrade.switch",
+                              : upgradeError()
+                                ? "memoryPage.upgrade.retry"
+                                : "memoryPage.upgrade.switch",
                           )}
                         </button>
                       </Show>
