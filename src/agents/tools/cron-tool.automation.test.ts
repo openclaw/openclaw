@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { isCronNextCheckProposalAvailable } from "../../infra/agent-run-registry.automation.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -14,6 +15,7 @@ import {
   createToolSearchTools,
   registerHeadlessToolSearchCatalog,
   TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_DESCRIBE_RAW_TOOL_NAME,
 } from "../tool-search.js";
 import {
   callGatewayMock,
@@ -30,7 +32,11 @@ let ownedClaim: string | undefined;
 type Invocation =
   NonNullable<AgentRunContext["cronRunsByJobId"]> extends Map<string, infer T> ? T : never;
 
-function createInvocation(nextCheckEnabled = false, getToolResultMaxBytes?: () => number) {
+function createInvocation(
+  nextCheckEnabled = false,
+  getToolResultMaxBytes?: () => number,
+  agentSessionKey = sessionKey,
+) {
   const invocation: Invocation = { nextCheckEnabled, assertCurrent: () => {} };
   ownedClaim = claimAgentRunContext(
     runId,
@@ -46,7 +52,7 @@ function createInvocation(nextCheckEnabled = false, getToolResultMaxBytes?: () =
       runId,
       getToolResultMaxBytes,
       selfRemoveOnlyJobId: jobId,
-      agentSessionKey: sessionKey,
+      agentSessionKey,
     }),
   };
 }
@@ -398,5 +404,250 @@ describe("automation invocation tools", () => {
     expect(receiptAuthority).toBeDefined();
     invocation.closed = true;
     expect(receiptAuthority).toThrow("Automation invocation is no longer active");
+  });
+
+  it.each([
+    ["jobId", { jobId: "other-job" }],
+    ["id", { id: "other-job" }],
+    ["job_id", { job_id: "other-job" }],
+    ["matching jobId with different job_id", { jobId, job_id: "other-job" }],
+    ["matching job_id with different jobId", { job_id: jobId, jobId: "other-job" }],
+  ] as const)(
+    "withholds in-run recovery for a cross-job %s selector through the real dispatcher",
+    async (_label, selector) => {
+      const { tool } = createInvocation(false);
+      const catalogRef = createToolSearchCatalogRef();
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+      const dispatch = expectDefined(
+        createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+        "dispatch",
+      );
+      await expect(
+        dispatch.execute("proof", {
+          id: "record_result",
+          args: { ...selector, outcome: "done", summary: "Check completed" },
+        }),
+      ).rejects.toThrow(/Unknown tool id: record_result/);
+      const err = await dispatch
+        .execute("proof", {
+          id: "record_result",
+          args: { ...selector, outcome: "done", summary: "Check completed" },
+        })
+        .catch((e) => e as Error);
+      expect(err.message).not.toContain("args.action");
+      expect(err.message).toContain("Use tool_search to find a tool");
+    },
+  );
+
+  it("gives in-run recovery through the real dispatcher when no selector is present", async () => {
+    const { tool } = createInvocation(false);
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const dispatch = expectDefined(
+      createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatch",
+    );
+    const err = await dispatch
+      .execute("proof", {
+        id: "record_result",
+        args: { outcome: "done", summary: "Check completed" },
+      })
+      .catch((e) => e as Error);
+    expect(err.message).toContain("Unknown tool id: record_result");
+    expect(err.message).toContain("args.action");
+    expect(err.message).toContain("record_result");
+    expect(err.message).toContain("move your existing arguments into args");
+  });
+
+  it.each([
+    ["jobId", { jobId: "automation-result-job" }],
+    ["id", { id: "automation-result-job" }],
+    ["job_id", { job_id: "automation-result-job" }],
+  ] as const)(
+    "gives in-run recovery through the real dispatcher for a matching %s selector",
+    async (_label, selector) => {
+      const { tool } = createInvocation(false);
+      const catalogRef = createToolSearchCatalogRef();
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+      const dispatch = expectDefined(
+        createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+        "dispatch",
+      );
+      const err = await dispatch
+        .execute("proof", {
+          id: "record_result",
+          args: { ...selector, outcome: "done", summary: "Check completed" },
+        })
+        .catch((e) => e as Error);
+      expect(err.message).toContain("Unknown tool id: record_result");
+      expect(err.message).toContain("args.action");
+    },
+  );
+
+  it("keeps jobId precedence for accepted calls when a legacy id alias disagrees", async () => {
+    // Execution keeps main's canonical selector precedence: `jobId` is read
+    // before the `id` fallback, so {jobId: current, id: "old"} is accepted.
+    // Only the recovery-side predicate uses `every`; execution does not.
+    const { invocation, tool } = createInvocation();
+    await expect(
+      tool.execute("legacy", {
+        action: "record_result",
+        jobId,
+        id: "old-job",
+        outcome: "done",
+        summary: "Check completed",
+      }),
+    ).resolves.toMatchObject({
+      details: { ok: true, outcome: "done", summary: "Check completed" },
+    });
+    expect(invocation.result).toEqual({ outcome: "done", summary: "Check completed" });
+  });
+
+  it("points tool_describe at the owning schema after a result was accepted through the real dispatcher", async () => {
+    // After record_result is accepted, a write retry (dispatch_action) gets
+    // generic discovery (record_result dropped from readAvailableActions). But
+    // tool_describe (inspection) must still point to the owning schema because
+    // readVisibleActions keeps record_result in the visible contract.
+    const { tool } = createInvocation();
+    // First, accept a result so readAvailableActions drops record_result.
+    await tool.execute("accept", {
+      action: "record_result",
+      outcome: "done",
+      summary: "Check completed",
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const tools = createToolSearchTools({ catalogRef });
+    const describeTool = expectDefined(
+      tools.find((t) => t.name === TOOL_DESCRIBE_RAW_TOOL_NAME),
+      "describeTool",
+    );
+    const dispatch = expectDefined(
+      tools.find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatch",
+    );
+    // tool_describe with id=record_result → inspection path → schema guidance.
+    const describeErr = await describeTool
+      .execute("describe", { id: "record_result" })
+      .catch((e) => e as Error);
+    expect(describeErr.message).toContain("Unknown tool id: record_result");
+    expect(describeErr.message).toContain("tool_describe");
+    expect(describeErr.message).not.toContain("dispatch_action");
+    // dispatch_action with id=record_result → retry path → generic discovery
+    // (write retry refused after acceptance).
+    const dispatchErr = await dispatch
+      .execute("retry", { id: "record_result", args: { outcome: "done" } })
+      .catch((e) => e as Error);
+    expect(dispatchErr.message).not.toContain("args.action");
+    expect(dispatchErr.message).toContain("Use tool_search to find a tool");
+  });
+
+  it.each([
+    ["a cron session key", sessionKey],
+    ["an omitted session key", undefined],
+    ["a blank session key", "   "],
+  ] as const)(
+    "does not point tool_describe at next_check when the bound schema omits it (%s)",
+    async (_label, agentSessionKey) => {
+      // A self-remove-only listing — a cron session key, or an omitted/blank
+      // one, per `resolveCronToolListing` — gets the narrow `automations`
+      // schema, which never lists `next_check` (`cron-tool-schema.ts:514`).
+      // Pointing inspection there would open a schema without the action.
+      const { tool } = createInvocation(false, undefined, agentSessionKey);
+      const catalogRef = createToolSearchCatalogRef();
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+      const tools = createToolSearchTools({ catalogRef });
+      const describeTool = expectDefined(
+        tools.find((t) => t.name === TOOL_DESCRIBE_RAW_TOOL_NAME),
+        "describeTool",
+      );
+      const describeErr = await describeTool
+        .execute("describe", { id: "next_check" })
+        .catch((e) => e as Error);
+      expect(describeErr.message).toContain("Unknown tool id: next_check");
+      // Generic discovery may still mention dispatch_action; what must not
+      // happen is pointing at an action the bound schema does not advertise.
+      expect(describeErr.message).not.toContain("It is an action of the");
+      expect(describeErr.message).not.toContain('args.action "next_check"');
+    },
+  );
+
+  it("points tool_describe at the next_check schema when the bound schema advertises it", async () => {
+    // A scheduled job targeting an existing non-cron conversation keeps the
+    // full action enum (`resolveCronToolListing` only narrows cron session
+    // keys), so the schema lists `next_check` even though this run is unpaced.
+    // Inspection must point there; only the write path consults pacing.
+    const { tool } = createInvocation(false, undefined, "agent:main:main");
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const tools = createToolSearchTools({ catalogRef });
+    const describeTool = expectDefined(
+      tools.find((t) => t.name === TOOL_DESCRIBE_RAW_TOOL_NAME),
+      "describeTool",
+    );
+    const dispatch = expectDefined(
+      tools.find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatch",
+    );
+    const describeErr = await describeTool
+      .execute("describe", { id: "next_check" })
+      .catch((e) => e as Error);
+    expect(describeErr.message).toContain("Unknown tool id: next_check");
+    expect(describeErr.message).toContain("tool_describe");
+    expect(describeErr.message).not.toContain("dispatch_action");
+    // The write path still refuses: no retry advice without pacing.
+    const dispatchErr = await dispatch
+      .execute("retry", { id: "next_check" })
+      .catch((e) => e as Error);
+    expect(dispatchErr.message).not.toContain('args.action "next_check"');
+  });
+
+  it.each([
+    { paced: false, offersRetry: false },
+    { paced: true, offersRetry: true },
+  ])(
+    "offers next_check recovery only when the proposal owner would accept the proposal (paced=$paced)",
+    async ({ paced, offersRetry }) => {
+      // Distinguishing case from the review: a paced run offers the retry and an
+      // unpaced run falls back to generic discovery. Both answer through the
+      // proposal owner's read-only decision, not a construction-time snapshot.
+      const { tool } = createInvocation(paced);
+      const catalogRef = createToolSearchCatalogRef();
+      registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+      const dispatch = expectDefined(
+        createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+        "dispatch",
+      );
+      expect(isCronNextCheckProposalAvailable(runId, jobId)).toBe(offersRetry);
+      const err = await dispatch.execute("retry", { id: "next_check" }).catch((e) => e as Error);
+      expect(err.message).toContain("Unknown tool id: next_check");
+      expect(err.message.includes("args.action")).toBe(offersRetry);
+      if (!offersRetry) {
+        expect(err.message).toContain("Use tool_search to find a tool");
+      }
+    },
+  );
+
+  it("does not promise next_check retries the bound schema cannot accept", async () => {
+    // The bound schema fixes the `action` enum at construction
+    // (`cron-tool-schema.ts:525`), so a run that starts unpaced can never accept
+    // `{ action: "next_check" }` later: the dispatcher rejects it on input
+    // validation before the proposal owner's pacing check runs. Recovery must
+    // therefore stay silent even if the runtime pacing flag flips, otherwise it
+    // advises a retry that cannot succeed.
+    const { invocation, tool } = createInvocation(false); // unpaced at construction
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const dispatch = expectDefined(
+      createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatch",
+    );
+    invocation.nextCheckEnabled = true;
+    // The proposal owner would now accept a write...
+    expect(isCronNextCheckProposalAvailable(runId, jobId)).toBe(true);
+    // ...but the tool's schema still rejects the action, so no retry is advised.
+    const err = await dispatch.execute("retry", { id: "next_check" }).catch((e) => e as Error);
+    expect(err.message).toContain("Unknown tool id: next_check");
+    expect(err.message).not.toContain("args.action");
   });
 });

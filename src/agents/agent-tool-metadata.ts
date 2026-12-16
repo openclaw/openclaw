@@ -22,6 +22,7 @@ import { resolveCoreToolExecutionLocation } from "./tool-catalog.js";
 import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { copyToolTerminalPresentation } from "./tool-terminal-presentation.js";
+import { copyAutomationsInRunCapability } from "./tools/automations-in-run-capability.js";
 
 export type AgentToolActionDescriptor = Readonly<{
   family: "data" | "tool";
@@ -140,6 +141,7 @@ export function copyBeforeToolCallWrapperMetadata(
   // SAFETY: both metadata owners attach to the same runtime tool object shape.
   copyChannelAgentToolMeta(source as never, target as never);
   copyToolTerminalPresentation(source, target);
+  copyAutomationsInRunCapability(source, target);
   copyCodeModeControlToolIdentity(source, target);
   const state = ToolActionMetadata.get(source);
   if (state) {

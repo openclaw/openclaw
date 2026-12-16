@@ -35,6 +35,21 @@ type UnknownToolRecoverySurface = "raw-tools" | "catalog";
 export type UnknownToolErrorOptions = {
   exactIdOnly?: boolean;
   recoverySurface?: UnknownToolRecoverySurface;
+  /**
+   * Whether the lookup is for execution (dispatch_action) or schema inspection
+   * (tool_describe). When the lookup is for inspection, the recovery hint for
+   * action-owner entries points to `tool_describe` for the owning tool's schema
+   * instead of giving execution retry advice, so the model does not send
+   * state-changing arguments during a schema-only query.
+   */
+  lookupPurpose?: "execution" | "inspection";
+  /**
+   * The raw input of the failed call, passed to the bound Automations tool so
+   * it can apply its own selector and self-scope rule (`isCurrentJobCall`).
+   * Tool Search does not parse `jobId`/`id` itself: the bound tool reuses the
+   * same `assertCronSelfRemoveScope` logic its executor applies.
+   */
+  failedCallInput?: unknown;
 };
 
 type ToolSearchPresentation = AgentToolSurfacePresentation["toolSearch"];
