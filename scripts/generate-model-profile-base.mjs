@@ -238,6 +238,17 @@ const profileSources = /** @type {const} */ ([
     { provider: "vllm", defaultThinkingLevels: ["off", "low"] },
   ],
   [
+    "VLLM_REALTIME_CONVERSATION",
+    "extensions/vllm/model-profiles/realtime-conversation.yml",
+    {
+      provider: "vllm-omni-duplex",
+      task: "realtime",
+      classId: "openclaw:vllm-omni-duplex-conversation",
+      mode: "conversation",
+      audio: "pcm16-mono",
+    },
+  ],
+  [
     "XAI_REALTIME_CONVERSATION",
     "extensions/xai/model-profiles/realtime-conversation.yml",
     {
@@ -365,6 +376,29 @@ function projectAudioDefaults(association, behavior) {
     return { section: "synthesis", defaults: { ...defaults, speed } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
+    if (association.audio !== undefined) {
+      if (
+        association.audio !== "pcm16-mono" ||
+        association.inputTranscriptionModel !== undefined ||
+        association.interruptResponse !== undefined
+      ) {
+        throw new Error(`Unsupported realtime audio association for ${association.provider}`);
+      }
+      const { inputAudio, outputAudio } = behavior?.realtime ?? {};
+      for (const audio of [inputAudio, outputAudio]) {
+        if (
+          !audio ||
+          audio.encoding !== "pcm16" ||
+          audio.channels !== 1 ||
+          !Number.isInteger(audio.sampleRateHz) ||
+          audio.sampleRateHz < 8000 ||
+          audio.sampleRateHz > 48000
+        ) {
+          throw new Error(`Unsupported realtime audio defaults for ${association.provider}`);
+        }
+      }
+      return { section: "realtime", mode: association.mode, defaults: { inputAudio, outputAudio } };
+    }
     const { voice, inputTranscriptionModel, turnDetection } = behavior?.realtime ?? {};
     if (
       association.inputTranscriptionModel &&
@@ -515,7 +549,10 @@ function audioDefaults(resolved, association) {
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
     const path = `/behavior/${section}/${field}`;
-    return field !== "inputAudio" && field !== "prompt" && typeof value === "object"
+    return field !== "inputAudio" &&
+      field !== "outputAudio" &&
+      field !== "prompt" &&
+      typeof value === "object"
       ? Object.keys(value).map((key) => `${path}/${key}`)
       : [path];
   });
