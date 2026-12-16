@@ -279,15 +279,15 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
 });
 
 it.each([
-  { leaf: "glm-5-2", ids: ["glm-5.2"] },
-  { leaf: "glm-5-3", ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"] },
+  { slug: "glm-5-2", ids: ["glm-5.2"] },
+  { slug: "glm-5-3", ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"] },
 ])(
-  "projects the same changed level to the $leaf host and exact fallback models",
-  async ({ leaf, ids }) => {
+  "projects the same changed level to the $slug host and exact fallback models",
+  async ({ slug, ids }) => {
     files.clear();
     const original = await generateModelProfileModules();
-    const host = setBuiltinLevel("zai", leaf, "low");
-    const plugin = `extensions/zai/model-profiles/${leaf}.generated.ts`;
+    const host = setBuiltinLevel("zai", slug, "low");
+    const plugin = `extensions/zai/model-profiles/${slug}.generated.ts`;
     const outputs = await generateModelProfileModules();
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
