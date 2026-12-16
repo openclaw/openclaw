@@ -15,6 +15,7 @@ import type {
   ExecToolApprovalReview,
 } from "./bash-tools.exec-result.types.js";
 import type { ExecToolRoutingDefaults } from "./bash-tools.exec-routing.types.js";
+import type { ExecMachine } from "./bash-tools.exec-ssh.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import type { EmbeddedFullAccessBlockedReason } from "./embedded-agent-runner/types.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
@@ -26,6 +27,7 @@ export type DurableExecOptions = { notifyOnExit: boolean; notifyOnExitEmptySucce
 
 export type ExecToolDefaults = ExecToolRoutingDefaults & {
   spillOwner?: SpillOwner;
+  machines?: Record<string, ExecMachine["settings"]>;
   participation?: boolean;
   admitShellCall?: (callId: string) => Promise<ShellCallReceipt>;
   participationRoot?: string;

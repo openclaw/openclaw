@@ -171,6 +171,31 @@ describe("removed exec timeout field", () => {
   });
 });
 
+describe("SSH machine selection", () => {
+  it("offers only saved names and rejects other destinations before dispatch", async () => {
+    const machines = { lab: { target: "operator@lab.example" } };
+    const tool = createLazyExecTool({ machines });
+    expect(tool.parameters).toMatchObject({ properties: { machine: { enum: ["lab"] } } });
+    expect(createLazyExecTool().parameters).not.toHaveProperty("properties.machine");
+    for (const machine of ["", "operator@lab.example", "constructor"]) {
+      await expect(tool.execute("unknown", { command: "exit 99", machine })).rejects.toThrow(
+        /machine unavailable/,
+      );
+    }
+    const bound = createLazyExecTool({ machines, node: "desk" });
+    await expect(bound.execute("bound", { command: "exit 99", machine: "lab" })).rejects.toThrow(
+      /machine unavailable/,
+    );
+  });
+
+  it.each(["node", "gateway"] as const)("rejects an SSH machine on a pinned %s tool", (host) => {
+    const tool = pinExecToolTarget(createLazyExecTool(), { host });
+    expect(() => tool.execute("pinned", { command: "exit 99", machine: "lab" })).toThrow(
+      /pinned to host=/,
+    );
+  });
+});
+
 describe("named node host policy", () => {
   const sandbox = {
     containerName: "test-sandbox",

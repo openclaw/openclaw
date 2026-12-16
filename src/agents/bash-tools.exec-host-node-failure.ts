@@ -186,13 +186,16 @@ export function formatNodeInvokeFailureToolResult(params: {
 
 export async function invokeNodeSystemRun(params: {
   invokeWaitMs: number;
-  invoke: Record<string, unknown>;
+  invoke: Record<string, unknown> | (() => Promise<unknown>);
   signal?: AbortSignal;
   scopes?: OperatorScope[];
 }): Promise<
   { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
 > {
   try {
+    if (typeof params.invoke === "function") {
+      return { ok: true, raw: { payload: await params.invoke() } };
+    }
     const callOptions: Parameters<typeof callGatewayTool>[3] =
       params.scopes || params.signal
         ? {

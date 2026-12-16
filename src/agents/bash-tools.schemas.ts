@@ -1,7 +1,10 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import {
+  availableExecMachines,
+  type ExecTargetDefaults,
+  isRequestedExecTargetAllowed,
+} from "./bash-tools.exec-target.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
 
@@ -19,7 +22,7 @@ const PROCESS_TOOL_ACTIONS = [
   "remove",
 ] as const;
 
-export const execSchema = Type.Object({
+const baseExecSchema = Type.Object({
   title: executionTitleSchema(),
   command: Type.String({ description: "Shell command." }),
   workdir: Type.Optional(
@@ -83,41 +86,62 @@ export const execSchema = Type.Object({
   ),
 });
 
-export function createExecSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+export const execSchema = Type.Object({
+  ...baseExecSchema.properties,
+  machine: Type.Optional(Type.String()),
+});
+
+export function createExecSchema(defaults?: ExecTargetDefaults) {
   return execSchemas(defaults).standard;
 }
 
-export function createExecCompletionSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+export function createExecCompletionSchema(defaults?: ExecTargetDefaults) {
   return execSchemas(defaults).completion;
 }
 
-const execSchemas = createCachedToolSchema({
-  key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}`,
+function execSchemas(defaults?: ExecTargetDefaults) {
+  return cachedExecSchemas({
+    configuredTarget: defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto"),
+    sandboxAvailable: Boolean(defaults?.sandbox),
+    machines: Object.keys(availableExecMachines(defaults) ?? {}),
+  });
+}
+
+const cachedExecSchemas = createCachedToolSchema({
+  key: (params: Parameters<typeof buildExecSchemas>[0]) => JSON.stringify(params),
   build: buildExecSchemas,
 });
 
-function buildExecSchemas(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
-  const sandboxAvailable = Boolean(defaults?.sandbox);
-  const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
+function buildExecSchemas({
+  configuredTarget,
+  sandboxAvailable,
+  machines,
+}: {
+  configuredTarget: NonNullable<ExecTargetDefaults["host"]>;
+  sandboxAvailable: boolean;
+  machines: string[];
+}) {
   const hosts = EXEC_TOOL_HOST_VALUES.filter(
     (requestedTarget) =>
       requestedTarget === "auto" ||
       ((requestedTarget !== "sandbox" || sandboxAvailable) &&
         isRequestedExecTargetAllowed({ configuredTarget, requestedTarget, sandboxAvailable })),
   );
-  const standard = Type.Object({
-    ...execSchema.properties,
+  const properties = {
+    ...baseExecSchema.properties,
     host: optionalStringEnum(hosts, {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
-  });
+  };
+  const standard = machines.length
+    ? Type.Object({
+        ...properties,
+        machine: optionalStringEnum(machines, {
+          description:
+            "Run one foreground command on this saved SSH machine. Omit host, node, env, and pty.",
+        }),
+      })
+    : Type.Object(properties);
   return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
 }
 

@@ -122,6 +122,19 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
+  if (params.machine) {
+    const argv = params.workdir
+      ? ["/bin/sh", "-c", 'cd "$1" && exec /bin/sh -c "$2"', "sh", params.workdir, params.command]
+      : ["/bin/sh", "-c", params.command];
+    return {
+      nodeId: `ssh:${params.machine.name}`,
+      argv,
+      env: undefined,
+      platform: "linux",
+      ...resolveNodeExecTimeouts(params.timeoutSec, params.defaultTimeoutSec),
+      supportsSystemRunPrepare: false,
+    };
+  }
   const nodes = await listNodes({}, params.signal).catch((err: unknown) => {
     if (
       params.signal?.aborted ||
@@ -207,8 +220,20 @@ export function buildNodeSystemRunInvoke(params: {
   approvalSource?: "ask-fallback";
   runId?: string;
   suppressNotifyOnExit?: boolean;
-}): Record<string, unknown> {
+}): Parameters<typeof invokeNodeSystemRun>[0]["invoke"] {
   const { prepared, request } = params;
+  const machine = request.machine;
+  if (machine) {
+    return async () => {
+      const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
+      return runSshMachineCommand({
+        machine,
+        argv: prepared.argv,
+        timeoutMs: params.target.runTimeoutMs,
+        signal: request.signal,
+      });
+    };
+  }
   const runId = params.runId ?? crypto.randomUUID();
   return {
     nodeId: params.target.nodeId,
@@ -249,7 +274,7 @@ export function buildNodeSystemRunInvoke(params: {
 export async function dispatchNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
-  invoke: Record<string, unknown>;
+  invoke: Parameters<typeof invokeNodeSystemRun>[0]["invoke"];
   scopes?: Parameters<typeof invokeNodeSystemRun>[0]["scopes"];
 }): Promise<AgentToolResult<ExecToolDetails>> {
   const startedAt = Date.now();
@@ -282,19 +307,21 @@ export async function dispatchNodeSystemRun(params: {
   const exitCode = typeof payloadObj.exitCode === "number" ? payloadObj.exitCode : null;
   const timedOut = payloadObj.timedOut === true;
   const outcomeNote = timedOut
-    ? appendExecTimeoutRetryGuidance("Command timed out.", "overall-timeout")
+    ? params.request.machine
+      ? "SSH timed out. The command may still be running. Check the machine before retrying."
+      : appendExecTimeoutRetryGuidance("Command timed out.", "overall-timeout")
     : !success && exitCode !== null && exitCode !== 0
       ? `(Command exited with code ${exitCode})`
       : "";
   const output = [stdout, stderr, errorText, outcomeNote].filter(Boolean).join("\n");
+  const label = params.request.machine
+    ? `Machine: ${params.request.machine.name}`
+    : `Node: ${params.target.nodeId}`;
   return {
     content: [
       {
         type: "text",
-        text: `Node: ${params.target.nodeId}\n${renderExecUpdateText({
-          tailText: output,
-          warnings,
-        })}`,
+        text: `${label}\n${renderExecUpdateText({ tailText: output, warnings })}`,
       },
     ],
     details: {
@@ -314,6 +341,24 @@ export async function prepareNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
 }): Promise<PreparedNodeRun> {
+  if (params.request.machine) {
+    const { agentId, sessionKey, workdir: cwd, command: rawCommand } = params.request;
+    const { argv } = params.target;
+    return {
+      plan: {
+        argv,
+        commandText: rawCommand,
+        cwd: cwd ?? null,
+        agentId: agentId ?? null,
+        sessionKey: sessionKey ?? null,
+      },
+      argv,
+      rawCommand,
+      cwd,
+      agentId,
+      sessionKey,
+    };
+  }
   if (!params.target.supportsSystemRunPrepare) {
     throw new Error("exec denied: node approval requires system.run.prepare support");
   }
@@ -442,6 +487,19 @@ export async function analyzeNodeApprovalRequirement(params: {
         inlineEvalHit,
       )}.`,
     );
+  }
+  if (params.request.machine) {
+    return {
+      analysisOk,
+      allowlistSatisfied: false,
+      remoteAllowlistSatisfied: false,
+      durableApprovalSatisfied: false,
+      nodeApprovalPolicyKnown: false,
+      inlineEvalHit,
+      autoReviewBlockedByShellStartup: false,
+      autoReviewEligibility: { eligible: false, reason: "SSH commands need one-time approval." },
+      allowAlwaysPersistence: { kind: "one-shot", reasons: ["no-reusable-pattern"] },
+    };
   }
   if (
     (params.hostAsk === "always" ||

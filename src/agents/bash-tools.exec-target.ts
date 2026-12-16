@@ -4,7 +4,36 @@ import { requireValidExecTarget, type ExecTarget } from "../infra/exec-approvals
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 
-export function resolveRequestedExecTarget(params: { host?: unknown; node?: unknown }) {
+export type ExecTargetDefaults = Pick<
+  ExecToolDefaults,
+  "host" | "sandbox" | "sandboxRequired" | "machines" | "node" | "nodeCwd" | "participationRoot"
+>;
+
+export function availableExecMachines(defaults?: ExecTargetDefaults) {
+  if (
+    (defaults?.host ?? "auto") !== "auto" ||
+    defaults?.sandbox ||
+    defaults?.sandboxRequired ||
+    defaults?.node ||
+    defaults?.nodeCwd ||
+    defaults?.participationRoot
+  ) {
+    return undefined;
+  }
+  return defaults?.machines;
+}
+
+export function resolveRequestedExecTarget(params: {
+  host?: unknown;
+  node?: unknown;
+  machine?: unknown;
+}) {
+  if (params.machine !== undefined) {
+    if (params.host != null || params.node != null) {
+      throw markToolExecutionNotStarted(new Error("Use machine without host or node."));
+    }
+    return "node";
+  }
   const host = requireValidExecTarget(params.host);
   const node = normalizeOptionalString(params.node);
   if (!node) {
@@ -118,7 +147,7 @@ export function resolveExecElevatedMode(
 }
 
 export function resolveExecHost(
-  params: { host?: unknown; node?: unknown; elevated?: unknown },
+  params: { host?: unknown; node?: unknown; machine?: unknown; elevated?: unknown },
   defaults?: ExecToolDefaults,
 ) {
   const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);

@@ -56,6 +56,7 @@ export type ExecToolArgs = Record<string, unknown> & {
   host?: string;
   ask?: string;
   node?: string;
+  machine?: string;
 };
 
 type ResolvedExecEnvPreparedState = {
@@ -74,7 +75,14 @@ const resolvedExecWorkdirPreparedStates = new WeakMap<
   ExecToolArgs,
   ResolvedExecWorkdirPreparedState
 >();
-const XML_ARG_VALUE_EXEC_PARAM_KEYS = ["command", "workdir", "host", "ask", "node"] as const;
+const XML_ARG_VALUE_EXEC_PARAM_KEYS = [
+  "command",
+  "workdir",
+  "host",
+  "ask",
+  "node",
+  "machine",
+] as const;
 
 export function assertSupportedExecParams(args: unknown): void {
   if (!isRecord(args)) {

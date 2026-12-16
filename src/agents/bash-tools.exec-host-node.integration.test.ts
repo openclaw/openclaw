@@ -348,6 +348,28 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
+it("asks once for the named SSH machine without using a paired device or its grants", async () => {
+  const tool = createExecTool({
+    mode: "auto",
+    machines: { lab: { target: "operator@lab.example" } },
+    sessionKey: request.sessionKey,
+    agentId: request.agentId,
+  });
+  resolveDecision({ decision: "deny" });
+  await expect(
+    tool.execute("remote", { machine: "lab", command: request.command }),
+  ).rejects.toThrow("exec denied: user-denied");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "exec.approval.request",
+    "exec.approval.waitDecision",
+  ]);
+  expect(rpc.mock.calls[0]?.[2]).toMatchObject({
+    nodeId: "ssh:lab",
+    systemRunPlan: { commandText: request.command },
+    unavailableDecisions: ["allow-always"],
+  });
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });

@@ -62,6 +62,7 @@ import {
   resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
+  availableExecMachines,
   canInterruptExec,
   resolveExecElevatedMode,
   resolveExecHost,
@@ -157,7 +158,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     agentId,
     resolveHostForParams: (params) => resolveExecHost(params, defaults),
   });
-  const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
+  const tool: AgentToolWithMeta<ReturnType<typeof createExecSchema>, ExecToolDetails> = {
     name: "exec",
     ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
@@ -215,6 +216,32 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
+      let machine;
+      if (params.machine !== undefined) {
+        const machines = availableExecMachines(defaults);
+        const name = params.machine;
+        const settings =
+          machines && typeof name === "string" && Object.hasOwn(machines, name)
+            ? machines[name]
+            : undefined;
+        if (!settings) {
+          throw execDeniedError(
+            "SSH machine unavailable. Choose a saved machine listed for this session.",
+          );
+        }
+        if (
+          params.env !== undefined ||
+          params.pty ||
+          params.background ||
+          params.yieldMs !== undefined ||
+          params.elevated
+        ) {
+          throw execDeniedError(
+            "SSH machines support foreground commands only. Omit env, pty, background, yieldMs, and elevated.",
+          );
+        }
+        machine = { name, settings };
+      }
       const required = params.awaitResults === true;
       const requestedYieldMs = required ? undefined : params.yieldMs;
       const explicitDetachedBackground =
@@ -494,6 +521,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               pty: params.pty,
               workdir,
               executionContext,
+              machine,
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
