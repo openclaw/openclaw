@@ -373,6 +373,16 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
   ],
   [
+    "ZAI_GLM_BINARY",
+    "extensions/zai/model-profiles/glm-binary.yml",
+    {
+      provider: "zai",
+      canonicalModelId: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+      defaultThinkingLevels: ["off", "low"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     {
