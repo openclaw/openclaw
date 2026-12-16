@@ -56,12 +56,21 @@ export function isAgentResponsePreference(key: string): boolean {
     key === "reasoningDefault" ||
     key === "thinkingDefault" ||
     key === "toolProgressDetail" ||
-    key === "typingMode"
+    key === "typingMode" ||
+    key === "humanDelay" ||
+    key === "humanDelay.mode" ||
+    key === "humanDelay.minMs" ||
+    key === "humanDelay.maxMs"
   );
 }
 
 export function isDefaultResponsePreference(key: string): boolean {
-  return isAgentResponsePreference(key) || key === "typingIntervalSeconds";
+  return (
+    isAgentResponsePreference(key) ||
+    key === "typingIntervalSeconds" ||
+    key === "blockStreamingDefault" ||
+    key === "blockStreamingBreak"
+  );
 }
 
 export function isDisplayOnlyConfigChange(

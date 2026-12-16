@@ -1971,23 +1971,28 @@ describe("gateway hot reload model state", () => {
     };
     setRuntimeConfigSnapshot(previous);
     await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(previous, display)), display);
-    const responses = {
-      agents: {
-        entries: {
-          main: {
-            ...renamed,
-            typingMode: "never",
-            verboseDefault: "on",
-            reasoningDefault: "off",
-            thinkingDefault: "low",
-            toolProgressDetail: "raw",
+    const responses = (minMs: number) =>
+      ({
+        agents: {
+          entries: {
+            main: {
+              ...renamed,
+              humanDelay: { mode: "custom", minMs },
+              typingMode: "never",
+              verboseDefault: "on",
+              reasoningDefault: "off",
+              thinkingDefault: "low",
+              toolProgressDetail: "raw",
+            },
           },
         },
-      },
-    } as const;
-    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(display, responses)), responses);
+      }) as const;
+    const delayed = responses(100);
+    const adjusted = responses(200);
+    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(display, delayed)), delayed);
+    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(delayed, adjusted)), adjusted);
     expect(hoisted.refreshContextWindowCache).not.toHaveBeenCalled();
-    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(responses, moved)), moved);
+    await applyHotReload(buildGatewayReloadPlan(diffConfigPaths(adjusted, moved)), moved);
     expect(hoisted.refreshContextWindowCache).toHaveBeenCalledExactlyOnceWith(moved);
   });
 

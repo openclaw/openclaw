@@ -79,6 +79,9 @@ it(
       thinkingDefault: "low",
       typingMode: "instant",
       typingIntervalSeconds: 3,
+      blockStreamingDefault: "on",
+      blockStreamingBreak: "message_end",
+      humanDelay: { mode: "natural" },
       toolProgressDetail: "raw",
     };
     await patchAgents({ defaults });
@@ -89,6 +92,7 @@ it(
       reasoningDefault: "on",
       thinkingDefault: "high",
       toolProgressDetail: "explain",
+      humanDelay: { mode: "custom", minMs: 100, maxMs: 200 },
       typingMode: "never",
     };
     await patchAgents({ entries: { main } });
@@ -96,10 +100,14 @@ it(
     expect(lookups.mock.calls.length).toBe(0);
     await patchAgents({
       defaults: { typingIntervalSeconds: null },
-      entries: { main: { typingMode: null } },
+      entries: { main: { typingMode: null, humanDelay: { minMs: null, maxMs: 300 } } },
     });
     expect(getRuntimeConfig().agents?.defaults?.typingIntervalSeconds).toBeUndefined();
     expect(getRuntimeConfig().agents?.entries?.main?.typingMode).toBeUndefined();
+    expect(getRuntimeConfig().agents?.entries?.main?.humanDelay).toEqual({
+      mode: "custom",
+      maxMs: 300,
+    });
     expect(getRuntimeConfig().agents?.defaults?.typingMode).toBe("instant");
     expect(lookups.mock.calls.length).toBe(0);
     await client.request("secrets.reload", {});
