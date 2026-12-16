@@ -10,14 +10,12 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { knowledgeMemoryDefaults } from "../../../../src/plugins/slots.ts";
 import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { SettingsRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { persistedConfigReceipt } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
@@ -31,7 +29,7 @@ import {
 } from "../../lib/plugins/index.ts";
 import { projectAgentSelection, projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
-import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
+import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
@@ -93,64 +91,30 @@ export type MemorySettingsPageProps = {
   buildEditor: () => JSX.Element;
 };
 
-function upgradePatch(config: Record<string, unknown>, id: string, catalog: MemoryCatalog) {
-  if (
-    !/^[a-z]/.test(id) ||
-    selectedEngineId(resolveMemoryEngineSelection(config)) !== "memory-core" ||
-    pluginState(catalog, findMemoryPlugin(catalog, "memory-core")) !== "enabled" ||
-    catalog.kind !== "ready" ||
-    !catalog.mutationAllowed
-  ) {
-    return null;
-  }
+function canSwitchToKnowledge(config: Record<string, unknown>, id: string, catalog: MemoryCatalog) {
   const plugins = asNullableRecord(config.plugins);
-  const entries = asNullableRecord(plugins?.entries);
-  const allowed = (pluginId: string) => {
-    const plugin = findMemoryPlugin(catalog, pluginId);
-    return (
-      plugin?.origin === "bundled" &&
-      pluginState(catalog, plugin) !== "unknown" &&
-      asNullableRecord(entries?.[pluginId])?.enabled !== false &&
-      !(Array.isArray(plugins?.deny) && plugins.deny.includes(pluginId)) &&
-      (pluginId === "knowledge" ||
-        !Array.isArray(plugins?.allow) ||
-        !plugins.allow.length ||
-        plugins.allow.includes(pluginId))
-    );
-  };
-  const knowledge = asNullableRecord(asNullableRecord(entries?.knowledge)?.config);
-  if (
-    !allowed("knowledge") ||
-    knowledge?.writesEnabled === false ||
-    knowledge?.operatorRead === false
-  ) {
-    return null;
-  }
-  const defaults = knowledgeMemoryDefaults(id);
-  const activeEntry = asNullableRecord(entries?.["active-memory"]);
-  const activeConfig = asNullableRecord(activeEntry?.config);
-  const enroll =
-    allowed("active-memory") &&
-    activeConfig?.enabled !== false &&
-    activeConfig?.agents === undefined;
-  const previous = activeEntry
-    ? { enabled: activeEntry.enabled ?? null, config: activeConfig ? { agents: null } : null }
-    : null;
-  return {
-    apply: enroll ? defaults : { slots: defaults.slots },
-    enroll,
-    restore: {
-      slots: { memory: asNullableRecord(plugins?.slots)?.memory ?? null },
-      ...(enroll ? { entries: { "active-memory": previous } } : {}),
-    },
-  };
+  const entry = asNullableRecord(asNullableRecord(plugins?.entries)?.knowledge);
+  const settings = asNullableRecord(entry?.config);
+  const knowledge = findMemoryPlugin(catalog, "knowledge");
+  return (
+    /^[a-z]/.test(id) &&
+    catalog.kind === "ready" &&
+    catalog.mutationAllowed &&
+    selectedEngineId(resolveMemoryEngineSelection(config)) === "memory-core" &&
+    pluginState(catalog, findMemoryPlugin(catalog, "memory-core")) === "enabled" &&
+    knowledge?.origin === "bundled" &&
+    pluginState(catalog, knowledge) !== "unknown" &&
+    entry?.enabled !== false &&
+    !(Array.isArray(plugins?.deny) && plugins.deny.includes("knowledge")) &&
+    settings?.writesEnabled !== false &&
+    settings?.operatorRead !== false
+  );
 }
 
 export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const application = useApplication();
   const gateway = projectGateway(application.gateway);
   const agentSelection = projectAgentSelection(application.settingsAgentSelection);
-  const agents = projectAgents(application.agents);
   const runtime = projectRuntimeConfig(application.runtimeConfig);
   const dreamingConfigOwner = createMemo(
     () => resolveConfiguredDreaming(currentConfigObject(runtime.read().state)).pluginId,
@@ -647,28 +611,21 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     return next !== undefined ? { kind: "pinned", pluginId: next } : engineSelection();
   };
   const agentId = () => agentSelection.read().state.selectedId;
-  const agentLabel = () => {
-    const agent = agents.read().agentsList?.agents.find((row) => row.id === agentId());
-    return agent ? normalizeAgentLabel(agent) : (agentId() ?? "");
-  };
   const offer = createMemo(() => {
     const id = agentId();
     const snapshot = gateway.read().snapshot;
-    return id && readGatewayOperatorAccess(snapshot).canAdmin && application.runtimeConfig.canPatch
-      ? upgradePatch(props.configObject, id, catalogSource.read().value)
-      : null;
+    return (
+      id &&
+      readGatewayOperatorAccess(snapshot).canAdmin &&
+      application.runtimeConfig.canPatch &&
+      canSwitchToKnowledge(props.configObject, id, catalogSource.read().value)
+    );
   });
 
   function upgradeDescription() {
-    if (switching()) {
-      return t("memoryPage.upgrade.pending");
-    }
-    return (
-      upgradeError() ??
-      t(offer()?.enroll ? "memoryPage.upgrade.enroll" : "memoryPage.upgrade.keep", {
-        agent: agentLabel(),
-      })
-    );
+    return switching()
+      ? t("memoryPage.upgrade.pending")
+      : (upgradeError() ?? t("memoryPage.upgrade.description"));
   }
 
   async function switchToKnowledge() {
@@ -690,17 +647,11 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const current = () => upgrade === operation;
     const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
     let failure: string | undefined;
-    const patchSettings = async (
-      client: GatewayClient,
-      baseHash: string,
-      plugins: Record<string, unknown>,
-      replacePaths?: string[],
-    ) => {
+    const patchSettings = async (client: GatewayClient, baseHash: string, memory: string | null) => {
       try {
         const { hash } = await client.request<{ hash: string }>("config.patch", {
           baseHash,
-          raw: JSON.stringify({ plugins }),
-          ...(replacePaths ? { replacePaths } : {}),
+          raw: JSON.stringify({ plugins: { slots: { memory } } }),
         });
         return { hash, applied: true };
       } catch (error) {
@@ -718,8 +669,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         async (client) => {
           const snapshot = application.runtimeConfig.state.configSnapshot;
           const config = resolveEditableSnapshotConfig(snapshot);
-          const patch = config && upgradePatch(config, id, catalogState.value);
-          if (!patch || !snapshot?.hash) {
+          if (!config || !snapshot?.hash || !canSwitchToKnowledge(config, id, catalogState.value)) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
           if (asNullableRecord(asNullableRecord(config.gateway)?.reload)?.mode === "off") {
@@ -739,8 +689,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             );
             return null;
           }
-          const saved = await patchSettings(client, snapshot.hash, patch.apply);
-          return { ...saved, restore: patch.restore };
+          const previous = resolveMemoryEngineSelection(config);
+          const saved = await patchSettings(client, snapshot.hash, "knowledge");
+          return { ...saved, restore: previous.kind === "pinned" ? previous.pluginId : null };
         },
         { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
       );
@@ -786,13 +737,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         const restored = await runPluginConfigMutation(
           application.runtimeConfig,
           connection.client,
-          (client) =>
-            patchSettings(
-              client,
-              value.hash,
-              value.restore,
-              value.restore.entries ? ["plugins.entries.active-memory.config.agents"] : undefined,
-            ),
+          (client) => patchSettings(client, value.hash, value.restore),
         );
         failure = t(
           restored.value.applied

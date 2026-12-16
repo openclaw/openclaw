@@ -323,7 +323,8 @@ describe("createPluginApprovalHandlers", () => {
     it.each([
       { kind: "untyped", target: "email" },
       { kind: "external-post", target: "github", visibility: "public", extra: true },
-    ])("rejects malformed or non-closed owner-declared scope %j", async (scope) => {
+      { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+    ])("rejects malformed, non-closed or reserved owner-declared scope %j", async (scope) => {
       const opts = createMockOptions("plugin.approval.request", {
         title: "Sensitive action",
         description: "Review the action",

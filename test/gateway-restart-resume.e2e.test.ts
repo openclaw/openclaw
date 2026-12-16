@@ -48,7 +48,7 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const RESUME = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
-  "I did not resume this run after the Gateway restarted. " +
+  "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
 const SHELL_CHECKPOINT = "no saved terminal result";
@@ -65,7 +65,7 @@ const shellCases = [
 const shellEffectFile = (cycle: number) => `shell-effect-${cycle}.txt`;
 const UNKNOWN_SHELL = "Its effect is unknown. I paused this turn without retrying the command.";
 const RECONCILED_SHELL =
-  "Checked the process list. The command outcome is still unknown; I did not retry it.";
+  "Checked the process list. The command outcome is still unknown; OpenClaw did not retry it.";
 const INDEPENDENT_FILE = "independent.txt";
 const INDEPENDENT_CONTENT = "INDEPENDENT_WORK_AVAILABLE";
 const CASES = ["stream", "tool", "parent", "background", "idle", "compact"] as const;
@@ -1289,7 +1289,7 @@ it
                 sessionKey,
               });
               expect(JSON.stringify(history.messages)).toContain(
-                "I did not resume this run after the Gateway restarted.",
+                "OpenClaw did not resume this run after the Gateway restarted.",
               );
             },
             { timeout: 15_000 },
@@ -1362,7 +1362,7 @@ it
               }>("chat.history", { sessionKey: key(cycle, "stream") });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
-                  ? "I did not resume this run after the Gateway restarted."
+                  ? "OpenClaw did not resume this run after the Gateway restarted."
                   : "RESUMED_1_stream",
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
@@ -1375,7 +1375,7 @@ it
         );
         expect(instance.logs()).toContain(key(0, "stream"));
         expect(instance.logs()).toContain(
-          "I did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
+          "OpenClaw did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
         );
         assert(deniedRunId);
         expect(instance.logs()).toContain(deniedRunId);

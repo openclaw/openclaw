@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { SessionCatalogProvider } from "openclaw/plugin-sdk/session-catalog";
 import { isControlUiCatalogShareId } from "openclaw/plugin-sdk/session-catalog-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { describeBeamDocument } from "./screenshot.js";
 import type { BeamStore } from "./store.js";
 import { BEAM_HOST_ID, BEAM_SESSION_SHARE_ROUTE, type BeamStoredSession } from "./types.js";
 
@@ -194,15 +195,31 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
     async read(params) {
       const session = await requireSession(params.hostId, params.threadId);
       const page = readBeamSession(session, params);
-      if (!params.includePreviewImage || params.cursor || !session.presentationDigest) {
+      if (params.downloadAttachmentDigest && (params.cursor || !session.presentationDigest)) {
+        throw new Error("The attachment changed or expired. Reload the snapshot.");
+      }
+      // A transcript read is independent of replacement or eviction of its optional files.
+      if (
+        (!params.includePreviewImage && !params.downloadAttachmentDigest) ||
+        params.cursor ||
+        !session.presentationDigest
+      ) {
         return page;
       }
       const image = await store.getScreenshot?.(session.beamId, session.presentationDigest);
       if (!image) {
         throw new Error("The snapshot image changed or expired. Reload the snapshot.");
       }
+      const doc = image.document;
+      if (params.downloadAttachmentDigest) {
+        if (!doc || doc.digest !== params.downloadAttachmentDigest) {
+          throw new Error("The attachment changed or expired. Reload the snapshot.");
+        }
+        return { ...page, downloadedAttachment: { digest: doc.digest, data: doc.pdf } };
+      }
       return {
         ...page,
+        ...(doc ? { attachments: [describeBeamDocument(doc)] } : {}),
         previewImage: {
           name: image.name,
           digest: image.digest,

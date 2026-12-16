@@ -32,6 +32,7 @@ import {
   mergeProviderModels,
   mergeProviders,
   mergeWithExistingProviderSecrets,
+  modelForChangedRoute,
   normalizeProviderMapKeys,
   type ExistingProviderConfig,
   type SourceModelFields,
@@ -367,7 +368,11 @@ function reconcilePluginModels(
       if (!fresh || !matches(row, fresh.config)) {
         return [];
       }
-      const { contextWindow: _window, contextTokens: _tokens, ...inventory } = row;
+      const {
+        contextWindow: _window,
+        contextTokens: _tokens,
+        ...inventory
+      } = modelForChangedRoute(row);
       if (model) {
         originals?.set(row.id, inventory);
         return [];
@@ -473,14 +478,21 @@ export async function planOpenClawModelsJson(params: {
     });
     Object.assign(generatedCatalogProviders, normalizeProviderMapKeys(accepted));
   }
-  const mergedProviders =
-    mode === "merge"
-      ? mergeWithExistingProviderSecrets({
-          nextProviders: normalizedProviders,
-          existingProviders: generatedCatalogProviders,
-          secretRefManagedProviders,
-        })
-      : normalizedProviders;
+  function mergeSavedProviders(
+    nextProviders: Record<string, ProviderConfig>,
+    existingProviders: Record<string, ExistingProviderConfig>,
+  ) {
+    if (mode !== "merge") {
+      return nextProviders;
+    }
+    return mergeWithExistingProviderSecrets({
+      nextProviders,
+      existingProviders,
+      secretRefManagedProviders,
+      declarations,
+    });
+  }
+  const mergedProviders = mergeSavedProviders(normalizedProviders, generatedCatalogProviders);
   const configuredModelSources: ConfiguredModelSources = new Map();
   if (mode === "merge") {
     for (const [id, config] of Object.entries(declarations)) {
@@ -596,14 +608,10 @@ export async function planOpenClawModelsJson(params: {
       ];
     }),
   );
-  const rootProviders =
-    mode === "merge"
-      ? mergeWithExistingProviderSecrets({
-          nextProviders: splitRootProviders,
-          existingProviders: readExistingProviders(params.existingParsed),
-          secretRefManagedProviders,
-        })
-      : splitRootProviders;
+  const rootProviders = mergeSavedProviders(
+    splitRootProviders,
+    readExistingProviders(params.existingParsed),
+  );
   if (mode === "merge") {
     for (const [id, declared] of Object.entries(splitRootProviders)) {
       const provider = rootProviders[id];

@@ -80,7 +80,9 @@ export function respondRecordedChatSend(
     respond(
       false,
       { runId, status: "error", summary },
-      errorShape(ErrorCodes.UNAVAILABLE, summary),
+      errorShape(ErrorCodes.UNAVAILABLE, summary, {
+        details: comparison.completion.activeSteer ? undefined : { reason: "chat-input-failed" },
+      }),
       meta,
     );
     return;

@@ -512,7 +512,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       memory: async () => {
         const { runMemorySetupFlow } = await import("../flows/memory-setup.js");
         nextConfig = await runMemorySetupFlow(nextConfig, prompter, {
-          explicitlyRequested: true,
           agentDir: (await resolveSetupTarget()).agentDir,
         });
       },

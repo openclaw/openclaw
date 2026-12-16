@@ -1377,6 +1377,8 @@ const enSettings = {
       set: "Set API key",
       replace: "Replace",
       replaceNamed: "Replace API key",
+      replaceFor: "Replace the API key for {account}",
+      configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
       outsideOrderHelp: "Learn more about including this key in Account priority",
@@ -2488,9 +2490,8 @@ const enSettings = {
     upgrade: {
       title: "Knowledge is available",
       check: "Check your memory import",
-      enroll:
-        "See where memories come from. OpenClaw will copy each agent’s saved memories and use each agent’s model to read its notes. Active Memory will turn on for {agent}. Your originals stay in place.",
-      keep: "See where memories come from. OpenClaw will copy each agent’s saved memories and use each agent’s model to read its notes. Your originals stay in place.",
+      description:
+        "Switch all agents to Knowledge and see where each memory came from. Each agent uses its own model to import its saved notes. Your original files stay in place.",
       pending:
         "Keep this page open while each agent imports its memories. This can take a few minutes.",
       restart:

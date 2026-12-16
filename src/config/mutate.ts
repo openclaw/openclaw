@@ -3,10 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
-import {
-  firstAgentMemorySetupToRetire,
-  startFirstAgentMemorySetup,
-} from "../cli/fresh-install-config.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config-capture.js";
@@ -59,7 +55,6 @@ import {
   prepareConfigWriteValues,
   projectConfigWriteSource,
 } from "./io.write-prepare.js";
-import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import { projectIncludeModelPolicyWrite } from "./model-policy-allowlist-migration.js";
 import { reportCommittedBillingRouteChanges } from "./mutate.billing-route.js";
 import {
@@ -606,9 +601,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               await callerPreCommit?.(runtimeConfigToWrite);
             },
           });
-          const finishSetup =
-            params.writeOptions?.databaseAccess !== "none" &&
-            firstAgentMemorySetupToRetire(params.snapshot, nextConfig);
           const assertPostCommitCurrent = () => {
             pathProof.assertCurrent();
             assertConfigPathForWrite();
@@ -620,7 +612,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
             }
             if (
-              !finishSetup &&
               params.writeOptions?.skipRuntimeSnapshotRefresh &&
               !hadRuntimeSnapshot &&
               !getRuntimeConfigSnapshotRefreshHandler()
@@ -664,24 +655,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               );
             }
 
-            if (finishSetup) {
-              return await writeRootConfigMutation(
-                refreshedSnapshot.sourceConfig,
-                copyRuntimeConfigWriteApplication<ConfigWriteOptions>(params.writeOptions, {
-                  ...params.writeOptions,
-                  ...refreshed.writeOptions,
-                  baseSnapshot: refreshedSnapshot,
-                  inputBase: "source",
-                  afterWrite: params.afterWrite,
-                  assertConfigPathForWrite: assertPostCommitCurrent,
-                  explicitSetPaths: undefined,
-                  unsetPaths: undefined,
-                  beforeCommit: undefined,
-                  preCommitRuntimePreflight: undefined,
-                }),
-                params.io,
-              );
-            }
             const notifyCommittedWrite = () => {
               publishRuntimeConfigWrite({
                 configPath: params.snapshot.path,
@@ -795,7 +768,7 @@ async function replaceConfigFileUnlocked(
     mergedWriteOptions.databaseAccess === "none"
       ? undefined
       : await readConfigWriteMigrationFacts(snapshot, params.io?.env);
-  let nextConfig = preserveDeferredPluginMigrationConfig({
+  const nextConfig = preserveDeferredPluginMigrationConfig({
     sourceConfig: snapshot.sourceConfig,
     nextConfig: params.sourceConfig ?? params.nextConfig,
     pending: deferredPluginMigrations ?? [],
@@ -811,28 +784,6 @@ async function replaceConfigFileUnlocked(
   const afterWrite = resolveConfigWriteAfterWrite(
     params.afterWrite ?? params.writeOptions?.afterWrite,
   );
-  const firstModel =
-    !resolveAgentModelPrimaryValue(snapshot.sourceConfig.agents?.defaults?.model) &&
-    resolveAgentModelPrimaryValue(nextConfig.agents?.defaults?.model) &&
-    isDeepStrictEqual(nextConfig.agents?.entries, snapshot.sourceConfig.agents?.entries);
-  if (
-    mergedWriteOptions.databaseAccess !== "none" &&
-    (mergedWriteOptions.startsFirstAgentSetup || firstModel)
-  ) {
-    const setup = await startFirstAgentMemorySetup(
-      snapshot,
-      nextConfig,
-      params.io?.env ?? process.env,
-    );
-    if (setup) {
-      nextConfig = setup.config;
-      const beforeCommit = mergedWriteOptions.beforeCommit;
-      mergedWriteOptions.beforeCommit = async () => {
-        await beforeCommit?.();
-        await setup.reserve();
-      };
-    }
-  }
   let writeResult = await tryWriteIncludeOwnedConfigMutation({
     snapshot,
     nextConfig,
@@ -870,7 +821,20 @@ async function replaceConfigFileUnlocked(
         await ioPreCommitRuntimePreflight?.(sourceConfig);
       };
     }
-    writeResult = await writeRootConfigMutation(nextConfig, fallbackWriteOptions, params.io);
+    const written = await (params.io?.writeConfigFile ?? writeConfigFile)(
+      nextConfig,
+      fallbackWriteOptions,
+    );
+    const committed = written?.[configWriteCommittedSnapshot];
+    writeResult = {
+      persistedHash:
+        committed?.hash ??
+        (written && !containsConfigIncludeDirective(written.persistedConfig)
+          ? written.persistedHash
+          : null),
+      persistedConfig: committed?.sourceConfig ?? written?.persistedConfig ?? nextConfig,
+      persistedSourceConfig: written?.persistedSourceConfig,
+    };
   }
   const billingRouteWarnings =
     mergedWriteOptions.databaseAccess === "none" || mergedWriteOptions.auditOrigin === "doctor"
@@ -889,24 +853,6 @@ async function replaceConfigFileUnlocked(
     afterWrite,
     followUp: resolveConfigWriteFollowUp(afterWrite),
     billingRouteWarnings,
-  };
-}
-
-async function writeRootConfigMutation(
-  nextConfig: OpenClawConfig,
-  options: ConfigWriteOptions,
-  io?: ConfigMutationIO,
-): Promise<ConfigMutationWriteResult> {
-  const written = await (io?.writeConfigFile ?? writeConfigFile)(nextConfig, options);
-  const committed = written?.[configWriteCommittedSnapshot];
-  return {
-    persistedHash:
-      committed?.hash ??
-      (written && !containsConfigIncludeDirective(written.persistedConfig)
-        ? written.persistedHash
-        : null),
-    persistedConfig: committed?.sourceConfig ?? written?.persistedConfig ?? nextConfig,
-    persistedSourceConfig: written?.persistedSourceConfig,
   };
 }
 

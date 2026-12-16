@@ -59,6 +59,7 @@ export async function settleAgentFallbackCycle(params: {
     provider: attempt.provider,
     model: attempt.model,
     error: attempt.error,
+    errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
     reason: attempt.reason ?? "unknown",
     status: attempt.status,
     code: attempt.code || undefined,

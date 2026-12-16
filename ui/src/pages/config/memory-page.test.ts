@@ -160,10 +160,7 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   await waitText(element, "Couldn’t confirm the switch");
   expect(run).not.toHaveBeenCalled();
   const slots = { memory: "knowledge" };
-  const entries = { "active-memory": { enabled: true, config: { agents: ["ember"] } } };
-  expect(patches).toEqual([
-    { baseHash: "hash-1", raw: JSON.stringify({ plugins: { slots, entries } }) },
-  ]);
+  expect(patches).toEqual([{ baseHash: "hash-1", raw: JSON.stringify({ plugins: { slots } }) }]);
   context.runtimeConfig.state.configSnapshot = configSnapshot(
     {
       plugins: { entries: { "active-memory": { config: { agents: [] } } } },

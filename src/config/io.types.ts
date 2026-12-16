@@ -37,7 +37,6 @@ export type ConfigWriteAuditOrigin =
   | "cli";
 
 export type ConfigWriteOptions = {
-  startsFirstAgentSetup?: true;
   databaseAccess?: "none";
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
   inputBase?: ConfigMutationBase;
