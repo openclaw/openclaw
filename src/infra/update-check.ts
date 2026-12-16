@@ -167,6 +167,9 @@ export async function resolveExtendedStablePackage(params: {
   timeoutMs?: number;
   packageName?: string;
   registryUrl?: string;
+  command?: string;
+  runCommand?: Parameters<typeof fetchNpmPackageTargetStatus>[0]["runCommand"];
+  cwd?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }): Promise<ExtendedStableResolutionResult> {
@@ -182,11 +185,22 @@ export async function resolveExtendedStablePackage(params: {
         packageName: params.packageName?.trim() || PUBLIC_NPM_PACKAGE_NAME,
       }
     : resolveUpdateRegistryTarget(params);
+  // Configured npm registries go through `npm view` so npm resolves user/global
+  // npmrc, `${VAR}` interpolation and registry auth itself.
+  const commandTransport = params.command
+    ? {
+        command: params.command,
+        ...(params.runCommand ? { runCommand: params.runCommand } : {}),
+        ...(params.cwd ? { cwd: params.cwd } : {}),
+        ...(params.env ? { env: params.env } : {}),
+      }
+    : {};
   const selector = await fetchNpmPackageTargetStatus({
     target: "extended-stable",
     timeoutMs,
     signal: params.signal,
     ...registryTarget,
+    ...commandTransport,
   });
   params.signal?.throwIfAborted();
   if (!selector.version || !isExactRegistryVersion(selector.version)) {
@@ -201,6 +215,7 @@ export async function resolveExtendedStablePackage(params: {
     timeoutMs,
     signal: params.signal,
     ...registryTarget,
+    ...commandTransport,
   });
   params.signal?.throwIfAborted();
   if (exact.version !== selector.version) {
@@ -567,6 +582,10 @@ export async function resolveNpmChannelTag(
       signal: params.signal,
       registryUrl: params.registryUrl,
       packageName: params.packageName,
+      command: params.command,
+      runCommand: params.runCommand,
+      cwd: params.cwd,
+      env: params.env,
     });
     return resolved.status === "resolved"
       ? { tag: resolved.selector, version: resolved.version }
