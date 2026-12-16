@@ -292,17 +292,16 @@
     min-height: 28px;
   }
 
-  .chat-details-subagents__avatar {
-    flex: 0 0 var(--mobile-list-lead);
-    width: var(--mobile-list-lead);
-    height: var(--mobile-list-lead);
-    background: transparent;
-    color: var(--muted);
-  }
-
+  .chat-details-subagents__avatar,
   .chat-details-subagents__stack {
     flex: 0 0 var(--mobile-list-lead);
     width: var(--mobile-list-lead);
+  }
+
+  .chat-details-subagents__avatar {
+    height: var(--mobile-list-lead);
+    background: transparent;
+    color: var(--muted);
   }
 
   .chat-details-subagents__stack > :not(:first-child) {

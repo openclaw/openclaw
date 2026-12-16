@@ -51,7 +51,22 @@ export default defineSingleProviderPluginEntry({
       staticRun: async () => ({ provider: buildStaticVercelAiGatewayProvider() }),
     },
     resolveDynamicModel: ({ modelId }) => resolveVercelAiGatewayModel(modelId),
-    resolveThinkingProfile: ({ modelId }) => resolveVercelAiGatewayThinkingProfile(modelId),
+    resolveThinkingProfile(ctx) {
+      const profile = resolveVercelAiGatewayThinkingProfile(ctx.modelId);
+      const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+      const baseUrl = ctx.baseUrl?.trim().replace(/\/+$/u, "");
+      return profile &&
+        requestedDefaultLevel !== undefined &&
+        ctx.provider === PROVIDER_ID &&
+        ctx.modelId === "anthropic/claude-opus-4.6" &&
+        ctx.agentRuntime === "openclaw" &&
+        ctx.api === "anthropic-messages" &&
+        (baseUrl === VERCEL_AI_GATEWAY_BASE_URL ||
+          baseUrl === `${VERCEL_AI_GATEWAY_BASE_URL}/v1`) &&
+        ctx.reasoning !== false
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     classifyFailoverReason: ({ status, errorMessage }) => {
       if (status !== 403) {
         return undefined;

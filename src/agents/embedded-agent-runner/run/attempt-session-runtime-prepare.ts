@@ -294,7 +294,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         coveredToolNames: effectiveTools.map((tool) => tool.name),
       });
     },
-    attempt.runtimePlan?.modelProfile?.codeMode && toolBase.toolSurfaceRuntime.plan,
+    toolBase.toolSearchControlsEnabledForRun
+      ? { codeModeControlsEnabled: false, toolSearchControlsEnabled: true, toolSearchConfig }
+      : attempt.runtimePlan?.modelProfile?.codeMode && toolBase.toolSurfaceRuntime.plan,
   );
   let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
   const toolScope = () => {
@@ -333,7 +335,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getOpenClawSystemUpdateKind(message) === "prompt-update";
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
-      ? async (nextPrompt: string, freshlyRendered = false) => {
+      ? async (nextPrompt: string, freshlyRendered = false, permissionNotice?: string) => {
           if (forkPin) {
             return {
               systemPrompt: forkPin.prefix,
@@ -364,6 +366,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
+            permissionNotice,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;

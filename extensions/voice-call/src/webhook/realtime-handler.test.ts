@@ -246,7 +246,7 @@ function parseWebSocketMessage(data: RawData): Record<string, unknown> {
 
 async function bargeInHarness(params: {
   initialGreeting?: string;
-  bridgeHandlesInputAudioBargeIn?: boolean;
+  bridge?: Pick<RealtimeVoiceBridge, "handlesInputAudioBargeIn" | "announcesResponseStart">;
   handlesProviderBargeIn?: boolean;
   interruptResponseOnInputAudio?: boolean;
   providerCallId: string;
@@ -257,11 +257,7 @@ async function bargeInHarness(params: {
     {
       handleBargeIn,
       sendAudio,
-      ...(params.bridgeHandlesInputAudioBargeIn === undefined
-        ? {}
-        : {
-            handlesInputAudioBargeIn: params.bridgeHandlesInputAudioBargeIn,
-          }),
+      ...params.bridge,
     },
     {
       call: makeCallRecord(params.providerCallId, {
@@ -437,8 +433,9 @@ describe("RealtimeCallHandler path routing", () => {
       });
       const resolveInstructions = vi.fn((record: CallRecord) => `instructions:${record.agentId}`);
       const triggerGreeting = vi.fn();
+      const sendAudio = vi.fn();
       const { handler, callbacks, processEvent, createBridge } = makeCallHarness(
-        { triggerGreeting },
+        { triggerGreeting, sendAudio },
         {
           call,
           deps: { manager: { getCallForStream: async () => call }, resolveInstructions },
@@ -476,9 +473,15 @@ describe("RealtimeCallHandler path routing", () => {
         instructions: "instructions:support",
         agentId: "support",
       });
+      sendMedia(ws, Buffer.alloc(160, 0x00));
+      sendMedia(ws, Buffer.alloc(160, 0x00));
+      await waitForCalls(sendAudio, 2);
       callbacks[0]?.onReady?.();
       expect(triggerGreeting).toHaveBeenCalledTimes(1);
       expect(triggerGreeting.mock.calls[0]?.[0]).toContain("hello");
+      resetContinuity(callbacks[0]);
+      callbacks[0]?.onReady?.();
+      expect(triggerGreeting).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -561,6 +564,7 @@ describe("RealtimeCallHandler path routing", () => {
   it("starts fresh transcript and Talk state after provider continuity resets", async () => {
     const { callbacks, call, outboundMessages, processEvent } = await bargeInHarness({
       providerCallId: "CA-continuity-reset",
+      bridge: { announcesResponseStart: false },
     });
     callbacks.onTranscript?.("user", "Old caller ", false);
     callbacks.onTranscript?.("assistant", "Old assistant ", false);
@@ -583,13 +587,16 @@ describe("RealtimeCallHandler path routing", () => {
 
     callbacks.onTranscript?.("user", "Fresh caller", true);
     callbacks.onTranscript?.("assistant", "Fresh assistant", true);
-    callbacks.onEvent?.({ direction: "server", type: "response.done" });
 
     expect(transcripts(processEvent)).toEqual(["Fresh caller"]);
     expect(transcripts(processEvent, "call.assistant-speech")).toEqual(["Fresh assistant"]);
     const startedTurns = talkEvents(call, "turn.started");
     expect(startedTurns).toHaveLength(2);
     expect(startedTurns[1]?.turnId).not.toBe(oldTurnId);
+
+    callbacks.onAudio(Buffer.alloc(320, 0x80));
+    callbacks.onResponseDone?.({ status: "completed" });
+    expect(talkEvents(call, "turn.ended").at(-1)?.turnId).toBe(startedTurns[1]?.turnId);
   });
 
   it("passes the disabled input-interruption policy without cancelling speech-start", async () => {
@@ -764,10 +771,10 @@ describe("RealtimeCallHandler path routing", () => {
     },
   );
 
-  it("lets a session bridge override provider-level barge-in capabilities", async () => {
+  it("keeps the caller's turn after a bridge overrides provider barge-in", async () => {
     const { callbacks, call, handleBargeIn, outboundMessages, sendAudio, ws } =
       await bargeInHarness({
-        bridgeHandlesInputAudioBargeIn: false,
+        bridge: { handlesInputAudioBargeIn: false, announcesResponseStart: false },
         handlesProviderBargeIn: true,
         providerCallId: "CA-bridge-local-barge-in",
       });
@@ -782,6 +789,13 @@ describe("RealtimeCallHandler path routing", () => {
       expect(outboundMessages.some((message) => message.event === "clear")).toBe(true);
     });
     expect(handleBargeIn).toHaveBeenCalledWith({ audioPlaybackActive: true });
+    const turnId = expectDefined(talkEvents(call, "input.audio.delta").at(-1)?.turnId, "caller");
+    callbacks.onAudio(Buffer.from([4, 5]));
+    callbacks.onResponseDone?.({ status: "cancelled" });
+    expect(talkEvents(call, "turn.cancelled")).toHaveLength(1);
+    callbacks.onAudio(Buffer.from([6, 7]));
+    callbacks.onResponseDone?.({ status: "completed" });
+    expect(talkEvents(call, "turn.ended").at(-1)?.turnId).toBe(turnId);
   });
 
   it.each(["provider", "local"] as const)(

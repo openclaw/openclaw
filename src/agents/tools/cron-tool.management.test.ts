@@ -92,7 +92,7 @@ it.each([
 const MANAGEMENT_ONLY_REFUSAL =
   "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.";
 const COMMAND_EDIT_REFUSAL =
-  "I did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
+  "OpenClaw did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
 
 async function withUngrantedTool(
   storedPayload: Record<string, unknown> | undefined,

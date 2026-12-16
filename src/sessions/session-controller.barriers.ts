@@ -20,6 +20,7 @@ import {
   getSessionControllerOperation,
   findSessionControllerEntry,
   mergeReplyRunAdmissionSource,
+  notifyReplyOperationAfterClear,
   pruneSessionControllerEntry,
   resolveReplyRunAdmissionSource,
 } from "./session-controller.state.js";
@@ -213,9 +214,7 @@ export function flushReplyOperationAfterClear(operation: ReplyOperation, session
     return;
   }
   controllerStorage.afterClearByOperation.delete(operation);
-  for (const callback of state.callbacks) {
-    callback(sessionId);
-  }
+  notifyReplyOperationAfterClear(state.callbacks, sessionId);
 }
 
 export function registerFollowupAdmissionBarrier(

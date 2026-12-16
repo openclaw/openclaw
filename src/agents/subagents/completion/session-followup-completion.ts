@@ -267,7 +267,7 @@ export class SessionFollowupCompletion<
         !this.cohort &&
         "requesterSessionKey" in this.request &&
         this.request.requesterSessionKey === this.request.targetSessionKey &&
-        waitForExecYieldWake(runId, this.request.targetSessionKey);
+        waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
       if (command) {
         void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
           if (this.ownsExecution(runId)) {

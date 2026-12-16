@@ -403,11 +403,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         chatJid: inbound.remoteJid,
         recipientJid: self.e164 ?? "me",
         pushName: senderName,
-        sender: resolveComparableIdentity({
-          jid: inbound.participantJid,
-          e164: inbound.senderE164 ?? undefined,
-          name: senderName,
-        }),
+        sender: resolveComparableIdentity({ ...inbound.sender, name: senderName }),
         senderJid: inbound.participantJid,
         senderE164: inbound.senderE164 ?? undefined,
         senderName,

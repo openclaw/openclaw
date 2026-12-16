@@ -5,7 +5,7 @@ import XCTest
 @testable import OpenClawChatUI
 
 @MainActor
-final class ChatPhotoStackLoadingTests: XCTestCase {
+final class ChatPhotoGridLoadingTests: XCTestCase {
     func testOfflinePendingPhotoRendersWithAnInboundURL() async throws {
         let bytes = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48))
             .jpegData(withCompressionQuality: 0.9) { context in
@@ -100,7 +100,7 @@ final class ChatPhotoStackLoadingTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
-        let localIDs = local.content.prefix(3).compactMap(ChatUserImageSource.pageID)
+        let localIDs = local.content.prefix(4).compactMap(ChatUserImageSource.pageID)
         let previews = try await self.renderedPreviews(localIDs, in: host.view)
 
         let adopted = try XCTUnwrap(OpenClawChatViewModel.reconcileMessageIDs(
@@ -110,7 +110,7 @@ final class ChatPhotoStackLoadingTests: XCTestCase {
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
 
-        let confirmedIDs = canonical.content.prefix(3).compactMap(ChatUserImageSource.pageID)
+        let confirmedIDs = canonical.content.prefix(4).compactMap(ChatUserImageSource.pageID)
         let rendered = try await self.renderedPreviews(confirmedIDs, in: host.view)
         print("album-confirmation reordered=\(reordered) compact-loads=\(fixture.thumbnailLoads.count)")
         if reordered {
@@ -127,7 +127,7 @@ final class ChatPhotoStackLoadingTests: XCTestCase {
     }
 
     private func renderedPreviews(_ ids: [String], in view: UIView) async throws -> [UIImage] {
-        XCTAssertEqual(ids.count, 3)
+        XCTAssertEqual(ids.count, 4)
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated {
                 view.layoutIfNeeded()
@@ -138,7 +138,7 @@ final class ChatPhotoStackLoadingTests: XCTestCase {
         return try ids.map { try XCTUnwrap(ChatImageViewerSources.view(for: $0)?.image) }
     }
 
-    func testTranscriptDecodesOnlyTheFirstThreePhotosAtThumbnailSize() async throws {
+    func testTranscriptDecodesOnlyTheFirstFourPhotosAtThumbnailSize() async throws {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 900))
         let bytes = renderer.pngData { context in
             UIColor.systemBlue.setFill()
@@ -176,14 +176,14 @@ final class ChatPhotoStackLoadingTests: XCTestCase {
         defer { window.isHidden = true }
         window.rootViewController?.view.layoutIfNeeded()
         let decoded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated { ids.prefix(3).allSatisfy { ChatImageViewerSources.view(for: $0)?.image != nil } }
+            MainActor.assumeIsolated { ids.prefix(4).allSatisfy { ChatImageViewerSources.view(for: $0)?.image != nil } }
         }, object: nil)
         await self.fulfillment(of: [decoded], timeout: 5)
-        for id in ids.prefix(3) {
+        for id in ids.prefix(4) {
             let image = try XCTUnwrap(ChatImageViewerSources.view(for: id)?.image)
             XCTAssertLessThanOrEqual(max(image.size.width, image.size.height) * image.scale, 480)
         }
-        for id in ids.dropFirst(3) {
+        for id in ids.dropFirst(4) {
             XCTAssertNil(ChatImageViewerSources.view(for: id))
             // The local source reads the header when it acquires the base64 bytes, before decoding pixels.
             XCTAssertNil(ChatMediaImageMemory.size(for: id))

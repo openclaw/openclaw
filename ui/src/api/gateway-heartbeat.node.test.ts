@@ -177,6 +177,47 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(wsInstances).toHaveLength(2);
   });
 
+  it("retires a probe on a fresh round trip, not a delayed reply to the original send", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    const send = client.request("chat.send", {
+      sessionKey: "main",
+      message: "hello",
+      idempotencyKey: "once",
+    });
+    const sendId = JSON.parse(ws.sent.at(-1)!).id;
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(probes(ws)).toHaveLength(1);
+    ws.emitMessage({ type: "res", id: sendId, ok: true, payload: {} });
+    await send;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(probes(ws)).toHaveLength(2);
+
+    const list = client.request("sessions.list", {});
+    ws.emitMessage({ type: "res", id: JSON.parse(ws.sent.at(-1)!).id, ok: true, payload: {} });
+    await list;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ws.lastClose).toBeNull();
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it("keeps probing when a post-probe reply leaves a newer send unanswered", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    client.checkInboundSilence(true);
+    const list = client.request("sessions.list", {});
+    const listId = JSON.parse(ws.sent.at(-1)!).id;
+    const send = client
+      .request("chat.send", { sessionKey: "main", message: "hello", idempotencyKey: "once" })
+      .catch((error: unknown) => error);
+    ws.emitMessage({ type: "res", id: listId, ok: true, payload: {} });
+    await list;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(probes(ws)).toHaveLength(2);
+    expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+    await send;
+  });
+
   it("does not probe early after a sent request is answered quickly", async () => {
     const client = createClient();
     const ws = await connect(client);

@@ -1,11 +1,23 @@
 import type { SessionConfig } from "@github/copilot-sdk";
 import { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AttemptParamsLike } from "./attempt-types.js";
 import type { CopilotModelProviderInput } from "./provider-bridge.js";
 
 type ModelSelectionContext = Pick<
   Parameters<typeof buildAgentRuntimePlan>[0],
   "config" | "agentId" | "agentDir" | "workspaceDir"
 > & { runtimePlan?: ReturnType<typeof buildAgentRuntimePlan> };
+
+export function resolveCopilotReasoningEffort(
+  thinkLevel: AttemptParamsLike["thinkLevel"] | undefined,
+): AttemptParamsLike["reasoningEffort"] {
+  return thinkLevel === "low" ||
+    thinkLevel === "medium" ||
+    thinkLevel === "high" ||
+    thinkLevel === "xhigh"
+    ? thinkLevel
+    : undefined;
+}
 
 export function resolveCopilotSessionModel(
   model: Pick<CopilotModelProviderInput, "id" | "provider" | "params">,

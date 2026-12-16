@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
@@ -277,21 +278,35 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function waitForExecYieldWake(runId: string, sessionKey: string) {
+export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
   const sessions = yieldWaiters.get(runId);
-  if (!sessions || !Array.from(sessions.values()).every((target) => target === sessionKey)) {
+  if (
+    signal.aborted ||
+    !sessions ||
+    !Array.from(sessions.values()).every((target) => target === sessionKey)
+  ) {
     return undefined;
   }
+  const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
   let pending = sessions.size;
+  const finish = (adopted: boolean) => {
+    abortListener[Symbol.dispose]();
+    for (const listeners of listenerSets) {
+      listeners.delete(settled);
+    }
+    wake.resolve(adopted);
+  };
   const settled = (adopted: boolean) => {
     if (adopted || --pending === 0) {
-      wake.resolve(adopted);
+      finish(adopted);
     }
   };
+  const abortListener = addAbortListener(signal, () => finish(false));
   for (const session of sessions.keys()) {
-    session.yieldWakeListeners ??= new Set();
-    session.yieldWakeListeners.add(settled);
+    const listeners = (session.yieldWakeListeners ??= new Set());
+    listeners.add(settled);
+    listenerSets.push(listeners);
   }
   return wake.promise;
 }

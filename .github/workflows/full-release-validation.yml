@@ -1467,6 +1467,12 @@ jobs:
               gh_with_retry api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}" --jq .id
             )"
 
+            # Retain the exact request before the POST, without exposing input payloads.
+            local request_sha observation
+            request_sha="$(printf '%s\0' "$GITHUB_REPOSITORY" "$workflow" "$CHILD_WORKFLOW_REF" "$PARENT_WORKFLOW_SHA" "$@" | sha256sum | cut -d ' ' -f1)"
+            printf -- '- Dispatch `%s` (`%s`, workflow %s) at `%s` for `%s`; request SHA256: `%s`\n' \
+              "$dispatch_id" "$workflow" "$expected_workflow_id" "$PARENT_WORKFLOW_SHA" "$TARGET_SHA" "$request_sha" >> "$GITHUB_STEP_SUMMARY"
+
             # The dispatch POST is one-shot: adopt its returned identity when available.
             # If absent or ambiguous, exact-name recovery avoids a duplicate child.
             set +e
@@ -1491,15 +1497,18 @@ jobs:
               run_id="$dispatch_run_ids"
             else
               for _ in $(seq 1 60); do
+                observation="listing unavailable"
                 if matches_json="$(
                   DISPATCH_RUN_NAME="$dispatch_run_name" CHILD_WORKFLOW_REF="$CHILD_WORKFLOW_REF" \
                     gh_with_retry api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
-                    -F event=workflow_dispatch \
+                    -F event=workflow_dispatch -f branch="$CHILD_WORKFLOW_REF" -f head_sha="$PARENT_WORKFLOW_SHA" \
                     -F per_page=100 \
                     --jq '[.workflow_runs[] | select(.display_title == env.DISPATCH_RUN_NAME and .head_branch == env.CHILD_WORKFLOW_REF) | .id]'
                 )"; then
+                  observation="no exact match observed"
                   match_count="$(jq 'length' <<< "$matches_json")"
                   if (( match_count > 1 )); then
+                    echo "- Unresolved: multiple matches: ${matches_json}; do not repost." >> "$GITHUB_STEP_SUMMARY"
                     echo "::error::Multiple runs matched ${dispatch_run_name}; refusing to guess." >&2
                     exit 1
                   fi
@@ -1512,6 +1521,7 @@ jobs:
               done
             fi
             if [[ -z "$run_id" ]]; then
+              echo "- Unresolved: ${observation}; acceptance unknown, do not repost." >> "$GITHUB_STEP_SUMMARY"
               echo "::error::Could not find exact dispatched run ${dispatch_run_name}; dispatch status ${dispatch_status}. The dispatch was not retried to avoid creating a duplicate child." >&2
               exit 1
             fi

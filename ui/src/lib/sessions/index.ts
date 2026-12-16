@@ -229,13 +229,13 @@ export function createSessionCapability(
     },
     observerError: () => sessionEventSubscriptionError,
     decorate: decorateRows,
-    reconcileList: (result, revision, agentId) => {
+    reconcileList: (result, revision, agentId, archived = false) => {
       const admitted = deletions.reconcileList(
         result ? { ...result, sessions: result.sessions.map(sanitizeSessionRow) } : result,
         revision,
         agentId,
       );
-      roster.observations.observeReadRows(admitted?.sessions ?? [], revision, agentId);
+      roster.observations.observeReadRows(admitted?.sessions ?? [], revision, agentId, archived);
       for (const row of admitted?.sessions ?? []) {
         mutations.observeArchiveRead(row);
       }

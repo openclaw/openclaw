@@ -7,6 +7,7 @@ import {
   resolveCodeModeConfig,
 } from "../../code-mode-runtime.js";
 import type { ParticipationCeiling } from "../../participation-ceiling.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { AgentToolSurfacePlanParams } from "../../tool-surface-plan.js";
 import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 
@@ -23,7 +24,13 @@ export function selectSessionToolPolicyDigest(
   agentId: string,
   participationCeiling: ParticipationCeiling | undefined,
   hasPin: (toolPolicy: string) => boolean,
-  prepared?: { codeModeControlsEnabled: boolean; codeModeConfig?: Readonly<CodeModeConfig> },
+  prepared?: {
+    codeModeControlsEnabled: boolean;
+    codeModeConfig?: Readonly<CodeModeConfig>;
+  } & (
+    | { toolSearchControlsEnabled?: false }
+    | { toolSearchControlsEnabled: boolean; toolSearchConfig: ToolSearchConfig }
+  ),
 ): string {
   const { config, toolBindings } = attempt;
   const defaults = attempt.runtimePlan?.modelProfile?.codeMode?.defaults;
@@ -50,9 +57,18 @@ export function selectSessionToolPolicyDigest(
       }
     }
   }
-  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, budget);
+  const limits = prepared?.toolSearchControlsEnabled
+    ? { toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit }
+    : budget && { codeModeExecBudget: budget };
+  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, limits);
   if (!participationCeiling || (!activeOwnerConfig() && hasPin(shared))) {
     return shared;
   }
-  return resolveSessionToolPolicyDigest(config, agentId, toolBindings, participationCeiling);
+  return resolveSessionToolPolicyDigest(
+    config,
+    agentId,
+    toolBindings,
+    participationCeiling,
+    limits,
+  );
 }

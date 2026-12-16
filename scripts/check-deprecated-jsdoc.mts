@@ -123,7 +123,9 @@ function scanViolations() {
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
   const sourceFiles = parser.parseSourceFiles(
-    files.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
+    files
+      .map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") }))
+      .filter(({ text }) => text.includes("//") || text.includes("/*")),
   );
   return sourceFiles.flatMap((sourceFile) => collectViolations(sourceFile.fileName, sourceFile));
 }

@@ -543,7 +543,7 @@ describe("gateway client capability tool filtering", () => {
       {
         type: "text",
         text: expect.stringContaining(
-          "I did not run session_project. It needs the Gateway owner's authority",
+          "OpenClaw did not run session_project. It needs the Gateway owner's authority",
         ),
       },
     ]);
