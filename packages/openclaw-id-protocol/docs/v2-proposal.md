@@ -93,6 +93,29 @@ covering both endpoints, roles, generation, profile and both challenges. Limit u
 peers to enrollment. A route change needs new route evidence, not new membership. Keeping
 an endpoint through reset grants no continuity of access.
 
+## Browser channel proof (isolated integration)
+
+The browser and Gateway negotiate `openclaw/tunnel/2` for this exchange. The existing
+`openclaw/tunnel/1` transport is unchanged and is not a fallback. Enroll through the
+separate account and enrollment path first. A transport endpoint alone is not a grant.
+
+On each established connection both parties obtain the 32-byte `tls-exporter` channel
+binding from [RFC 9266 section 2](https://www.rfc-editor.org/rfc/rfc9266#section-2).
+Use it locally, never as a wire field, stored credential or diagnostic value. Each side
+supplies `src/v2/channel.ts` with the independently verified binding and route, observed
+endpoints, enrolled key pair, role, grant and scope. Do not infer a device from a relay
+listing. The Gateway must resolve the current grant and hold the active registration.
+
+Use one browser-initiated control stream before HTTP or WebSocket traffic. The exact
+payload lengths, in order, are 32 bytes (browser challenge), 4659 (Gateway challenge
+and signature), 4691 (both browser signatures) and 4627 (Gateway acceptance signature).
+Check sizes before allocation. The browser verifies the Gateway before signing. The
+Gateway checks current access before and after signing the receipt. The browser must
+verify that receipt before exposing the session. Abort on refusal, cancellation, timeout
+or malformed exchange. Reconnects must repeat the exchange; a liveness probe or an old
+receipt cannot authorize another connection. The shared helpers implement the proof,
+not the transport, independent trust inputs or continued enforcement after admission.
+
 ## Browser device identity decision
 
 Enroll one browser device identity with two public keys: Ed25519 and ML-DSA-87. The
@@ -231,7 +254,7 @@ in both directions. Include these cases, not just successful signature checks:
 ## Decisions still open
 
 - Choose provider implementations, signature profiles for other key classes, key exchange,
-  channel binding and size limits. Identity signatures alone
+  and remaining size limits. Identity signatures alone
   do not provide post-quantum transport confidentiality. Specify remaining canonical bytes and key IDs.
 - Specify registration lifetime, renewal timing, how a run proves it holds the current
   registration, and how to reconcile divergent or incomplete backups without restoring
