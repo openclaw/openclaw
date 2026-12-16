@@ -63,7 +63,9 @@ export async function runSessionsSendA2AFlow(params: {
       const status =
         wait.status !== "ok"
           ? "stopped before completion"
-          : wait.terminalReply?.disposition !== "visible" && !params.reply?.workerReplyVisible
+          : wait.terminalReply?.disposition !== "visible" &&
+              !wait.sourceReplyDelivered &&
+              !params.reply?.workerReplyVisible
             ? "finished without a visible answer"
             : "finished";
       await deliverRequesterReply({

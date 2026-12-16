@@ -307,8 +307,9 @@ export function waitForExecYieldWake(
   runId: string,
   sessionKey: string,
   signal: AbortSignal,
-  waitFor: "first" | "all" = "first",
+  initialMode: "first" | "all" | "reserve" = "first",
 ) {
+  let waitFor = initialMode;
   if (signal.aborted) {
     return undefined;
   }
@@ -349,12 +350,13 @@ export function waitForExecYieldWake(
       }
       allDelivered &&= hasDeliveredExit(session);
       const next = session.execWake?.yieldedRunId;
+      if (adopted && (!session.execWake || session.execWake.silent === false)) {
+        terminal = true;
+      }
       if (next) {
         if (!addRun(next) && !pending.size && !childHandoffs.has(next)) {
           allDelivered = false;
         }
-      } else if (adopted && !session.execWake?.silent) {
-        terminal = true;
       }
       if (!pending.size) {
         finish(allDelivered && terminal);
@@ -393,7 +395,11 @@ export function waitForExecYieldWake(
   };
   return {
     settled: wake.promise,
-    addRun,
+    reservesOnly: () => waitFor === "reserve",
+    resume(id: string, mode: typeof waitFor) {
+      waitFor = mode;
+      addRun(id);
+    },
     ownsWake,
     claimChildYield: (id: string) => {
       if (!ownsWake(id)) {

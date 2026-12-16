@@ -5,6 +5,7 @@ import {
   mergeAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
@@ -810,9 +811,19 @@ export function enqueueSessionEventForHost(
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
             if (options.source === "exec" && outcome === "completed") {
+              const receipt = normalizeAgentRunTerminalReceipt(
+                deliveryEvidence?.meta?.agentMeta?.terminalReceipt,
+              );
+              const delivered =
+                deliveryEvidence?.sourceReplyDelivered === true ||
+                (receipt?.runId === runId && receipt.sourceReplyDelivered === true);
               execWake = deliveryEvidence?.meta?.yielded
-                ? { yieldedRunId: runId }
-                : { silent: deliveryEvidence?.meta?.terminalReply?.disposition !== "visible" };
+                ? { yieldedRunId: runId, ...(delivered ? { silent: false } : {}) }
+                : {
+                    silent:
+                      !delivered &&
+                      deliveryEvidence?.meta?.terminalReply?.disposition !== "visible",
+                  };
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

@@ -237,6 +237,7 @@ export type SessionEventExecution = {
     runId: string,
     outcome: "completed" | "failed" | "aborted",
     deliveryEvidence?: {
+      sourceReplyDelivered?: true;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;

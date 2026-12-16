@@ -225,7 +225,9 @@ export class SessionFollowupCompletion<
     if (!this.terminal) {
       return;
     }
-    this.workerVisible ||= this.terminal.terminalReply?.disposition === "visible";
+    this.workerVisible ||=
+      this.terminal.terminalReply?.disposition === "visible" ||
+      this.terminal.sourceReplyDelivered === true;
     this.commandFailed ||= this.terminal.status !== "ok";
     this.terminal = undefined;
     this.execution.yielded = true;
@@ -366,22 +368,24 @@ export class SessionFollowupCompletion<
     }
     if (reply.status === "ok" && reply.yielded) {
       const worker = "workerRequester" in this.request && this.request.workerRequester;
+      this.workerVisible ||= Boolean(worker && reply.sourceReplyDelivered);
+      const mode = worker ? "all" : this.cohorts.size ? "reserve" : "first";
       if (this.command) {
-        this.command.addRun(runId);
+        this.command.resume(runId, mode);
       } else if (
         "requesterSessionKey" in this.request &&
         (worker || this.request.requesterSessionKey === this.request.targetSessionKey)
       ) {
-        const childOwnsReply = !worker && this.cohorts.size > 0;
-        this.command = waitForExecYieldWake(
+        const command = waitForExecYieldWake(
           runId,
           this.request.targetSessionKey,
           this.signal,
-          worker || childOwnsReply ? "all" : "first",
+          mode,
         );
-        void this.command?.settled.then((completed) => {
+        this.command = command;
+        void command?.settled.then((completed) => {
           this.command = undefined;
-          this.commandFailed ||= !childOwnsReply && !completed;
+          this.commandFailed ||= !command.reservesOnly() && !completed;
           this.workerVisible ||= Boolean(worker && completed === true);
           this.publishIfComplete();
         });

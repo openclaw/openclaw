@@ -670,3 +670,35 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([true, false])(
+  "restores first-exit settlement when a self-send child yields on commands alone (adopted: %s)",
+  async (adopted) => {
+    owner.request.requesterSessionKey = owner.request.targetSessionKey;
+    const a = createProcessSessionFixture({ id: "child-first-a" });
+    const b = createProcessSessionFixture({ id: "child-first-b" });
+    for (const process of [a, b]) {
+      process.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
+      await markProcessAwaitedByYield(process, "first");
+      beginNotifyOnExit(process);
+    }
+    try {
+      const next = successor(await yieldCohort());
+      await owner.prepareSuccessor(next);
+      adopt(next);
+      await owner.settle(next.runId, yielded);
+      owner.finishExecution(next.runId);
+      if (adopted) {
+        markExitNoticeAdopted(a);
+      }
+      settleNotifyOnExit(a);
+      if (!adopted) {
+        settleNotifyOnExit(b);
+      }
+      await expect(owner.take(50)).resolves.toMatchObject({ status: adopted ? "ok" : "error" });
+    } finally {
+      settleNotifyOnExit(a);
+      settleNotifyOnExit(b);
+    }
+  },
+);
