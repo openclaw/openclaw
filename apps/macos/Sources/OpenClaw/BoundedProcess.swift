@@ -58,6 +58,7 @@ enum BoundedProcess {
         environment: [String: String],
         input: Data,
         outputLimit: Int,
+        qualityOfService: PlatformOptions.QualityOfService,
         timeout: TimeInterval) async throws -> BoundedProcessResult
     {
         let result = try await self.execute(
@@ -67,6 +68,7 @@ enum BoundedProcess {
             input: .array(Array(input)),
             outputLimit: outputLimit,
             standardError: .bytes(limit: 64 * 1024),
+            qualityOfService: qualityOfService,
             timeout: timeout)
         var captured = self.result(result)
         captured.errorOutput = Data(result.standardError)
@@ -81,12 +83,13 @@ enum BoundedProcess {
         input: some InputProtocol,
         outputLimit: Int = Self.outputLimit,
         standardError: StandardError,
+        qualityOfService: PlatformOptions.QualityOfService = .utility,
         whileRunning: @escaping @Sendable (ChildProcessExit) async throws -> Void = { _ in },
         timeout: TimeInterval) async throws -> ExecutionResult<Bool, BytesOutput, StandardError>
     {
         precondition(timeout > 0)
         var platformOptions = PlatformOptions()
-        platformOptions.qualityOfService = .utility
+        platformOptions.qualityOfService = qualityOfService
         platformOptions.createSession = true
         platformOptions.teardownSequence = [
             .send(
