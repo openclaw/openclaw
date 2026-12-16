@@ -46,10 +46,7 @@ import {
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import * as refreshHealth from "./session-cost-usage-refresh-health.js";
-import {
-  decodeUsageCostRollupEnvelope,
-  USAGE_COST_UNPRICED_FINGERPRINT,
-} from "./session-cost-usage-rollup-codec.js";
+import { USAGE_COST_UNPRICED_FINGERPRINT } from "./session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {

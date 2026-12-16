@@ -9,7 +9,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
 
 const SOURCE_FACTS = `SELECT s.session_id, s.applied_seq, s.agent_id, s.created_actor_type,

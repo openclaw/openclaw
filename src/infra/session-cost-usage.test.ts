@@ -434,7 +434,7 @@ it("rebuilds obsolete rollups and preserves tool occurrences and untimestamped u
     [
       "obsolete with append",
       async () => {
-        await writeLegacyRollup();
+        writeLegacyRollup();
         await appendUsage("2026-02-05T13:00:00.000Z");
       },
       25,

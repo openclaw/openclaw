@@ -234,19 +234,20 @@ export function sessionUsageRollupFromRows(rows: SessionUsageRows): SessionUsage
     const quarterModels = modelsByQuarter.get(row.quarter_time) ?? [];
     const missingCostByModel: Record<string, number> = {};
     let accountedMissing = 0;
-    const models = quarterModels.map((model) => {
+    const models: SessionUsageRollupData["untimestamped"]["models"] = [];
+    for (const model of quarterModels) {
       if (model.missing_cost_entries > 0) {
         const key = `${model.provider || "unknown"}/${model.model || "unknown"}`;
         missingCostByModel[key] = (missingCostByModel[key] ?? 0) + model.missing_cost_entries;
         accountedMissing += model.missing_cost_entries;
       }
-      return {
+      models.push({
         ...(model.provider ? { provider: model.provider } : {}),
         ...(model.model ? { model: model.model } : {}),
         count: model.calls,
         totals: totalsFromColumns(model),
-      };
-    });
+      });
+    }
     if (row.missing_cost_entries > accountedMissing) {
       missingCostByModel["unknown/unknown"] =
         (missingCostByModel["unknown/unknown"] ?? 0) +

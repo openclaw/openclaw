@@ -49,6 +49,7 @@ import {
   readUsageCostRollupRowsInDatabase,
   type UsageCostQuarterSnapshotEntry,
 } from "./session-cost-usage-quarters.worker.js";
+import { matchesUsageCostSqliteMutation } from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollup,
@@ -748,7 +749,10 @@ export async function projectUsageCostQuartersInWorker(params: {
             if (file.kind === "sqlite-mutation") {
               if (
                 checkpoint.kind !== "sqlite" ||
-                (checkpoint.generation ?? null) !== file.generation
+                !matchesUsageCostSqliteMutation(checkpoint, {
+                  mtimeMs: checkpoint.mtimeMs,
+                  generation: file.generation,
+                })
               ) {
                 incomplete = true;
                 counts.pending += 1;

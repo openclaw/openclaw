@@ -29,7 +29,6 @@ import {
 } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
   hasRetiredSessionCostUsageCacheEntriesInDatabase,
-  readSessionCostUsageRollupRowsInDatabase,
   retireLegacySessionCostUsageCacheInDatabase,
   writeSessionCostUsageRollupsInDatabase,
 } from "./session-cost-usage-cache.kernel.js";
@@ -37,18 +36,15 @@ import { isSessionCostUsageRefreshRunning } from "./session-cost-usage-cache.sql
 import {
   readSessionCostUsageRollupRows,
   pruneUsageCostRollupsForTest,
-  readSessionCostUsageRollupEntry,
 } from "./session-cost-usage-cache.test-support.js";
 import * as fixtures from "./session-cost-usage-fixtures.test-support.js";
 import * as partitions from "./session-cost-usage-partitions.js";
-import { projectSessionCostSummaries } from "./session-cost-usage-projection.js";
 import { decodeUsageCostRollup, encodeUsageCostRollup } from "./session-cost-usage-rollup-codec.js";
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
-import { loadSessionCostSummariesFromCache } from "./session-cost-usage.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 

@@ -474,8 +474,11 @@ export async function executeUsageCostWorker(
           cp.timed === 1 &&
           (cp.pricingFingerprint === operation.pricingFingerprint ||
             cp.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT) &&
-          cp.checkpointMtimeMs === source.mtimeMs &&
-          (cp.checkpointGeneration ?? null) === (source.generation ?? null) &&
+          cp.checkpointMtimeMs !== null &&
+          matchesUsageCostSqliteMutation(
+            { mtimeMs: cp.checkpointMtimeMs, generation: cp.checkpointGeneration ?? undefined },
+            source,
+          ) &&
           cp.factsValid &&
           (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
         ) {

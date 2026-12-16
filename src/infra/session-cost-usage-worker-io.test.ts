@@ -27,23 +27,15 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
-import {
-  acquireUsageLock,
-  createUsageCacheWrite,
-} from "./session-cost-usage-cache.fixtures.test-support.js";
+import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
 import { writeSessionCostUsageRollupsInDatabase as writeRollups } from "./session-cost-usage-cache.kernel.js";
-import {
-  readSessionCostUsageRollupRows as readRows,
-  readSessionCostUsageRollupEntry as readEntry,
-} from "./session-cost-usage-cache.test-support.js";
+import { readSessionCostUsageRollupRows as readRows } from "./session-cost-usage-cache.test-support.js";
 import {
   createUsageTranscriptEntry as assistantEntry,
-  encodeOversizedUsageRollup,
   overviewRows,
 } from "./session-cost-usage-fixtures.test-support.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
 import { observeUsageWorkerReads } from "./session-cost-usage-worker-io.test-support.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
