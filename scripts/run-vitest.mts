@@ -9,7 +9,7 @@ import {
   isPluginControlUiPath,
   isUiBrowserTestFile,
   isUiTestTarget,
-  uiTimingTestFiles,
+  isUiTimingTestFile,
 } from "../test/vitest/vitest.ui-paths.mjs";
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
@@ -602,7 +602,7 @@ export function resolveImplicitVitestArgs(argv: string[], cwd = process.cwd()): 
     testTargets.length > 0 &&
     testTargets.every((target) => isUiTestTarget(target) && !isUiBrowserTestFile(target))
   ) {
-    if (testTargets.some((target) => uiTimingTestFiles.includes(target))) {
+    if (testTargets.some((target) => isUiTimingTestFile(target, cwd))) {
       return argv;
     }
     return withImplicitVitestConfig(argv, UI_VITEST_CONFIG);

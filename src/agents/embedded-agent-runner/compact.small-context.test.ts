@@ -1,15 +1,21 @@
-import type { Model } from "@openclaw/llm-core";
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
+import type { StreamFn } from "@openclaw/llm-core";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { requestBody } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
 import {
   createAssistant,
-  createAssistantResultStream,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
+import { transformTransportMessages } from "../transport-message-transform.js";
 import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
   createOpenClawCodingToolsMock,
@@ -42,7 +48,14 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
-  const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
+  const model = {
+    ...testModel,
+    provider: "openai",
+    id: "gpt-5.4",
+    baseUrl: "https://api.openai.com/v1",
+    contextWindow: 32_768,
+    maxTokens: 1_024,
+  };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
   await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
@@ -69,7 +82,10 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
     retry: { enabled: false },
   });
   resolveContextWindowInfoMock.mockReturnValue({ tokens: model.contextWindow });
-  resolveModelMock.mockImplementation(() => ({ ...createCompactHooksResolvedModel(), model }));
+  resolveModelMock.mockImplementation(() => ({
+    ...createCompactHooksResolvedModel(model.provider, model.id),
+    model,
+  }));
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
   vi.mocked(createAgentSession).mockImplementation(({ model: activeModel, customTools }) =>
@@ -81,9 +97,26 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
     }),
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
-  const summaryStream = vi.fn((activeModel: Model) =>
-    createAssistantResultStream(
-      createAssistant(activeModel, [{ type: "text", text: checkpointText({ Goal: summary }) }]),
+  const requests: Request[] = [];
+  const captureFetch: typeof fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    return providerResponse({
+      api: "openai-responses",
+      model: model.id,
+      id: "resp_fixture",
+      messageId: "msg_fixture",
+      text: checkpointText({ Goal: summary }),
+      calls: [],
+    }).response;
+  };
+  const host = createAiTransportHost({
+    transformTransportMessages,
+    buildModelFetch: () => captureFetch,
+  });
+  const transport = createOpenAIResponsesTransportStreamFn();
+  const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
+    runWithAiTransportHost(host, () =>
+      transport(activeModel, context, { ...options, apiKey: "sk-test" }),
     ),
   );
   vi.mocked(resolveEmbeddedAgentStream).mockReturnValue({
@@ -91,6 +124,8 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
     strategy: "session-custom",
   });
 
+  const history = structuredClone(manager.getEntries());
+  const lastMessage = manager.buildSessionContext().messages.at(-1);
   const result = await compact({
     agentId: "main",
     sessionId: prepared.sessionId,
@@ -108,12 +143,27 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
 
   expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
   expect(summaryStream).toHaveBeenCalledOnce();
+  expect(requests).toHaveLength(1);
+  const request = expectDefined(requests[0], "checkpoint request");
+  expect(request.method).toBe("POST");
+  expect(request.url).toBe("https://api.openai.com/v1/responses");
+  const body = await requestBody({ headers: request.headers, body: await request.arrayBuffer() });
+  expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
+  expect(body).not.toHaveProperty("context_management");
+  expect(body.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
+  const instruction: unknown = Array.isArray(body.input) ? body.input.at(-1) : undefined;
+  expect(instruction).toMatchObject({
+    role: "user",
+    content: [{ type: "input_text", text: expect.stringContaining(CHECKPOINT_INSTRUCTION_MARKER) }],
+  });
+  expect(manager.getEntries().slice(0, history.length)).toEqual(history);
   expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
   const { messages } = manager.buildSessionContext();
   expect(messages[0]).toMatchObject({
     role: "compactionSummary",
     summary: expect.stringContaining(summary),
   });
+  expect(messages.at(-1)).toEqual(lastMessage);
   return { details: result.result?.details, messages };
 }
 
