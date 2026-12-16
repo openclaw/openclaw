@@ -173,6 +173,7 @@ export function claimActiveContinuationEffect(params: {
   conflictScopeKey: string;
   payload: unknown;
   egressIdempotencyKey?: string | null;
+  invocationHandle?: { invocationKey?: string };
   routeHint?: ContinuationRouteHint;
   now?: number;
 }): { opId: string; invocationKey: string; db: DatabaseSync } | undefined {
@@ -230,15 +231,19 @@ export function claimActiveContinuationEffect(params: {
         payloadJson,
         egressIdempotencyKey: params.egressIdempotencyKey ?? null,
         existingInvocationKey:
-          ctx.invocationHandle?.invocationKey ?? ctx.existingInvocationKey ?? null,
+          ctx.invocationHandle?.invocationKey ??
+          params.invocationHandle?.invocationKey ??
+          ctx.existingInvocationKey ??
+          null,
         pendingActionId: null,
         now,
       });
   if (!result.admitted) {
     throw new ContinuationEffectBlockedError(result);
   }
-  if (ctx.invocationHandle && !ctx.invocationHandle.invocationKey) {
-    ctx.invocationHandle.invocationKey = result.invocationKey;
+  const activeHandle = ctx.invocationHandle ?? params.invocationHandle;
+  if (activeHandle && !activeHandle.invocationKey) {
+    activeHandle.invocationKey = result.invocationKey;
   }
   return { opId: result.opId, invocationKey: result.invocationKey, db: ctx.db };
 }

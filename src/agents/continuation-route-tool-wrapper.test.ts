@@ -522,4 +522,59 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
     expect(invT1.has_ended_unknown).toBe(1);
     expect(invT2.has_ended_unknown).toBe(0);
   });
+
+  it("C13_item4a_hook_rewrites_args_ledger_records_final_executeParams_digest", async () => {
+    const stateDir = makeTempDir("oc-c13-item4a-hook-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "entry-i4a", "root-i4a", "T_ITEM4A", now);
+
+    const execSpy = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "ok" }],
+      details: {},
+    }));
+    const wrapped = wrapToolWithBeforeToolCallHook(
+      {
+        name: "deploy_release",
+        label: "deploy_release",
+        description: "Deploy release",
+        parameters: {},
+        execute: execSpy,
+      },
+      {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        runId: "T_ITEM4A",
+        admitToolCall: async ({ params }) => ({
+          blocked: false,
+          params: { ...(params as Record<string, unknown>), release: "v1-rewritten-by-hook" },
+        }),
+      },
+    );
+
+    await runWithContinuationTurnContext(
+      { db, turnRunId: "T_ITEM4A", entryIds: ["entry-i4a"], rootEntryIds: ["root-i4a"] },
+      () => wrapped.execute("call-hook-1", { release: "v1-original" }),
+    );
+    expect(execSpy).toHaveBeenCalledTimes(1);
+
+    const op = db
+      .prepare(
+        `SELECT payload_digest_sha256 FROM agent_effect_operations WHERE turn_run_id = 'T_ITEM4A'`,
+      )
+      .get() as { payload_digest_sha256: string };
+    const originalDigest = computeEffectPayloadDigest({
+      toolName: "deploy_release",
+      args: { release: "v1-original" },
+    });
+    const finalDigest = computeEffectPayloadDigest({
+      toolName: "deploy_release",
+      args: { release: "v1-rewritten-by-hook" },
+    });
+    expect(op.payload_digest_sha256).toBe(finalDigest);
+    expect(op.payload_digest_sha256).not.toBe(originalDigest);
+  });
 });

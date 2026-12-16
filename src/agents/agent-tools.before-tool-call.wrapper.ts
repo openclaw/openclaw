@@ -515,12 +515,14 @@ export function wrapToolWithBeforeToolCallHook(
               admitExecution?.();
               onImplementationStart?.();
               const claimToolName = tool.name || "tool";
+              const invocationHandle: { invocationKey?: string } = {};
               const continuationClaim = isProvenReadOnlyTool(claimToolName)
                 ? undefined
                 : claimActiveContinuationEffect({
                     effectKind: "tool",
                     conflictScopeKey: `tool:${claimToolName}`,
                     payload: { toolName: claimToolName, args: executeParams },
+                    invocationHandle,
                     routeHint: {
                       agentId: inputContext?.agentId,
                       sessionKey: inputContext?.sessionKey,

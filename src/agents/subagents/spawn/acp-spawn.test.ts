@@ -1118,4 +1118,60 @@ describe("spawnAcpDirect", () => {
       await fs.rm(tmpStateDir, { recursive: true, force: true });
     }
   });
+
+  it("C13_item5_acp_spawn_success_completes_op_confirmed_succeeded_and_turn_settles", async () => {
+    const { settleAdoptedContinuationTurnOnFinish } =
+      await import("../../../state/continuation-settlement-boot.js");
+    const tmpStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-c13-acp-ok-"));
+    try {
+      const db = openOpenClawAgentDatabase({
+        env: { ...process.env, OPENCLAW_STATE_DIR: tmpStateDir },
+        agentId: "main",
+      }).db as import("node:sqlite").DatabaseSync;
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO agent_delivery_adoptions(
+          entry_id, root_entry_id, source_record_id, origin_summary_json,
+          adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+          execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+          agent_id, session_key, owner_lineage_id, recovery_principal_id,
+          authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+          adopted_recipient_epoch, dispatch_target_session_id,
+          dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+          transcript_event_seq, dispatch_state, adopted_at, updated_at
+        ) VALUES ('entry-acp-ok', 'root-acp-ok', 'src-acp-ok', '{}', 'T_ACP_OK', 'T_ACP_OK', 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-1', 'p-1', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, 'uncertain', ?, ?)`,
+      ).run(now, now);
+
+      const result = await runWithContinuationTurnContext(
+        {
+          db,
+          turnRunId: "T_ACP_OK",
+          entryIds: ["entry-acp-ok"],
+          rootEntryIds: ["root-acp-ok"],
+        },
+        () => spawn({}),
+      );
+      expect(result.status).toBe("accepted");
+
+      const ops = db
+        .prepare(
+          `SELECT effect_outcome, in_flight_active FROM agent_effect_operations WHERE turn_run_id = 'T_ACP_OK'`,
+        )
+        .all() as Array<{ effect_outcome: string; in_flight_active: number }>;
+      expect(ops.length).toBeGreaterThanOrEqual(1);
+      expect(ops.every((o) => o.effect_outcome === "confirmed_succeeded" && o.in_flight_active === 0)).toBe(
+        true,
+      );
+
+      const settled = settleAdoptedContinuationTurnOnFinish(db, {
+        turnRunId: "T_ACP_OK",
+        runTerminal: true,
+        now: now + 10,
+      });
+      expect(settled).toEqual([{ entryId: "entry-acp-ok", nextState: "sent_completed" }]);
+    } finally {
+      closeOpenClawAgentDatabasesForTest();
+      await fs.rm(tmpStateDir, { recursive: true, force: true });
+    }
+  });
 });
