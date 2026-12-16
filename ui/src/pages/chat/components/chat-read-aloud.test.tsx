@@ -53,7 +53,6 @@ beforeEach(() => {
   [pause, revoke, createUrl].forEach((mock) => mock.mockClear());
   vi.stubGlobal("Audio", function (src: string) {
     const element = document.createElement("audio");
-    // Completion is driven by test events, not the browser decoding synthetic WAV bytes.
     Object.defineProperty(element, "src", { value: src, writable: true });
     element.play = play;
     element.pause = pause;
@@ -172,7 +171,6 @@ it("keeps native transcript speech with its current application context", async 
     transcript,
     messages: [{ role: "assistant", content: speechText }],
   };
-  // Exercise cold transcript admission after its synchronous preparation budget expires.
   let clock = 0;
   const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += 20));
   const container = renderChatView(props);
@@ -204,7 +202,6 @@ it("keeps native transcript speech with its current application context", async 
   expect(request).toHaveBeenCalledOnce();
   transcript.dispose();
   cleanupSolid();
-  // Retained transcript roots retire after the pane disconnection microtask.
   await Promise.resolve();
   flush();
   expect(revoke).toHaveBeenCalledWith("blob:synthetic-speech");

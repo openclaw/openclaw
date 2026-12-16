@@ -1,12 +1,9 @@
-// Private local-only SQLite lifecycle helpers for first-party tests.
-
 import {
   appendTranscriptEvent,
   type SessionTranscriptAccessScope,
   type TranscriptEvent,
 } from "../config/sessions/session-accessor.js";
 
-/** Appends a raw SQLite transcript event for first-party tests only. */
 export async function appendSqliteSessionTranscriptEventForTest(
   params: SessionTranscriptAccessScope & { event: TranscriptEvent },
 ): Promise<void> {

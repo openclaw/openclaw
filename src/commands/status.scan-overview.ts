@@ -1,5 +1,3 @@
-// It collects config, update, gateway, channel, and local agent state before specialized callers add details.
-
 import { realpath } from "node:fs/promises";
 import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
@@ -120,13 +118,11 @@ async function resolveDifferentGatewayFolders(
       return { cli, gateway };
     }
   } catch {
-    // An unknown folder or listener is not evidence of a mismatch.
     caller?.throwIfAborted();
   }
   return undefined;
 }
 
-/** Collects the common status scan data shared by text, JSON, and status-all commands. */
 export async function collectStatusScanOverview(params: {
   env?: NodeJS.ProcessEnv;
   commandName: string;
@@ -186,7 +182,6 @@ export async function collectStatusScanOverview(params: {
   const loadedConfig = skipMissingConfig ? {} : snapshot.runtimeConfig;
   const configDiagnostics =
     skipMissingConfig || snapshot.valid ? null : { path: snapshot.path, issues: snapshot.issues };
-  // Secret resolution precedes probing, and each request uses the scan's existing budget.
   const { resolvedConfig: cfg, diagnostics } = skipMissingConfig
     ? { resolvedConfig: loadedConfig, diagnostics: [] }
     : await measureCliCommandStartup(
@@ -294,8 +289,6 @@ export async function collectStatusScanOverview(params: {
                   signal,
                   ...gatewaySnapshot.gatewayCallOverrides,
                 }).catch(() => {
-                  // A Ctrl+C cancels the pending read; keep the canonical abort
-                  // outcome instead of reporting the scan as degraded.
                   signal?.throwIfAborted();
                   return null;
                 }),
@@ -321,7 +314,6 @@ export async function collectStatusScanOverview(params: {
           resources: status.resources,
           sqliteWal: status.sqliteWal,
           ...(status.databaseStores ? { databaseStores: status.databaseStores } : {}),
-          // The Gateway owns route readiness; CLI channel runtimes stay unloaded.
           ...(status.heartbeat ? { heartbeat: status.heartbeat } : {}),
         }
       : null;
@@ -341,7 +333,6 @@ export async function collectStatusScanOverview(params: {
             }),
         )
       : undefined;
-  // Some JSON/fast scans only need gateway/config fields; keep channel output structurally empty.
   let channelsStatus: Record<string, unknown> | null = null;
   let channelIssues: StatusScanOverviewResult["channelIssues"] = [];
   let channels: StatusScanOverviewResult["channels"] = { rows: [], details: [] };
@@ -353,7 +344,6 @@ export async function collectStatusScanOverview(params: {
       const opts = params.opts;
       const gatewayCallOverrides = gatewaySnapshot.gatewayCallOverrides;
       const useGatewayCallOverrides = params.useGatewayCallOverridesForChannelsStatus;
-      // Avoid a second gateway call after probe failure; channel tables can still summarize local config.
       if (gatewayReachable) {
         const { callGateway } = await import("../gateway/call.js");
         const timeoutMs = resolveStatusGatewayProbeTimeoutMs(opts);
@@ -370,8 +360,6 @@ export async function collectStatusScanOverview(params: {
             signal,
             ...(useGatewayCallOverrides === true ? (gatewayCallOverrides ?? {}) : {}),
           }).catch(() => {
-            // A Ctrl+C cancels the pending channel read; keep the canonical abort
-            // outcome instead of printing a degraded report late.
             signal?.throwIfAborted();
             return null;
           });
@@ -379,7 +367,6 @@ export async function collectStatusScanOverview(params: {
       }
     }
     params.progress?.tick();
-    // Runtime channel helpers stay lazy because JSON fast paths can skip channel data entirely.
     const { collectChannelStatusIssues, buildChannelsTable } =
       await import("./status.scan.runtime.js");
     channelIssues = channelsStatus ? collectChannelStatusIssues(channelsStatus) : [];
@@ -425,7 +412,6 @@ export async function collectStatusScanOverview(params: {
   };
 }
 
-/** Prepares a local summary while preserving the cold-start fast path. */
 export async function prepareStatusSummaryFromOverview(params: {
   overview: Pick<
     StatusScanOverviewResult,
@@ -445,7 +431,6 @@ export async function prepareStatusSummaryFromOverview(params: {
         prepareStatusSummary({
           config: params.overview.cfg,
           sourceConfig: params.overview.sourceConfig,
-          // CLI scans own channel output separately; skip duplicate plugin discovery in the summary.
           includeChannelSummary: false,
           ...(params.overview.cfg.session?.maintenance?.mode === "warn" &&
           !params.overview.runtimeDegradation?.sessionMaintenanceWarnings

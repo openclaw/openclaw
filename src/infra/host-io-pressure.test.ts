@@ -67,14 +67,12 @@ it("uses fresh and in-progress btrfs commits without retaining historical pressu
   await fixture.stats(100, 20000, 8000);
   expect(await fixture.probe()).toBe(true);
   expect(await fixture.probe()).toBe(false);
-  // Even across a long gap, the two counters identify the earlier 3,998 ms commit.
   clock.mockReturnValue(300_000);
   await fixture.stats(102, 24000, 2);
   expect(await fixture.probe()).toBe(true);
   clock.mockReturnValue(301_000);
   await fixture.stats(103, 24002, 2);
   expect(await fixture.probe()).toBe(false);
-  // One 9,251 ms commit followed by nine 2 ms commits dominates this 10 s window.
   clock.mockReturnValue(311_000);
   await fixture.stats(113, 33271, 2);
   expect(await fixture.probe()).toBe(true);
@@ -91,7 +89,6 @@ it("admits cleanup after repeated backoffs with frequent short btrfs commits", a
   await fixture.psi(5, 0, 5);
   await fixture.stats(100, 20_000, 1_500);
   expect(await fixture.probe()).toBe(true);
-  // About nine sub-500 ms commits per minute occupy only 7% of each backoff.
   for (const interval of [1, 2]) {
     clock.mockReturnValue(interval * 300_000);
     await fixture.stats(100 + interval * 45, 20_000 + interval * 21_000, 467);

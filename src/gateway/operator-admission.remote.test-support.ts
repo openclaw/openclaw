@@ -20,7 +20,6 @@ export async function prepareRemoteIngressProducer(
   const c = fixture.current;
   assert(c && fixture.kernel);
   assert(fixture.config.gateway?.auth?.mode === "token", "Remote rotation uses the token pool");
-  // Same host-issued owner consent as direct ingress, but exercise the real remote WS adapter.
   const binding = await prepareAdmissionOperator(fixture, c, {
     credential: "principal",
     scopes: WRITER,
@@ -81,8 +80,6 @@ export async function prepareRemoteIngressProducer(
     return {
       send: (params) => rpc<{ runId: string }>("chat.send", params),
       revoke: async () => {
-        // Rotate exactly the shared credential owner. Consent, profile and device
-        // still authorize this remote-ingress connection and its accepted input.
         const rotated = structuredClone(fixture.config);
         assert(rotated.gateway?.auth?.mode === "token");
         rotated.gateway.auth.token = randomUUID();

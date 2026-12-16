@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ResponseFrame } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -62,7 +65,6 @@ function sendAgentRpc(agentId: string, runId: string) {
     socket,
     (frame) => frame.type === "res" && frame.id === runId && frame.payload?.status !== "accepted",
   );
-  // Observe both listeners immediately, then drain them before the shared server resets.
   rpcDrains.push(Promise.allSettled([response, final]));
   socket.send(
     JSON.stringify({
@@ -166,7 +168,6 @@ afterEach(async () => {
 test("keeps queued auth publication readable after startup readers close", async () => {
   const agentId = "auth-startup";
   const before = await prepareAuthDispatchAgents(agentId);
-  // A persisted store makes publication read the real SQLite catalog.
   saveAuthProfileStore({ version: 1, profiles: {} }, before.agentDir);
   await prepareGatewayReplyRuntimeForTest({ force: true });
   const readers = createSqliteReadOnlyWorkerScope();
@@ -179,10 +180,8 @@ test("keeps queued auth publication readable after startup readers close", async
   });
   try {
     readers.run(() => refreshAuth(before.agentDir, "synthetic-startup-key"));
-    // Recovery can leave no resident rows; publication must also work on a cold read.
     runtimeAuthProfileRowsCache.invalidateRows(resolveAuthProfileDatabasePath(before.agentDir));
     await readers.close();
-    // Recovery ends before the independently queued publication can run.
     drain.release();
     expect(await settled.promise).toEqual({ phase: "published" });
     expect(await rpcReq(gatewaySuite.ws, "models.list", { agentId })).toMatchObject({ ok: true });
@@ -206,8 +205,6 @@ test("keeps an accepted run on its admitted runtime generation", async () => {
   const preparedRuntime = await import("../agents/prepared-model-runtime.js");
   const acquireRuntime = preparedRuntime.acquireAgentRunPreparedModelRuntime;
   const admittedSnapshots: Array<Awaited<ReturnType<typeof acquireRuntime>>["snapshot"]> = [];
-  // Admission can derive a selected snapshot from the configured generation. Capture
-  // the actual lease before ACK, then prove refresh cannot replace that run's identity.
   using acquireSpy = vi.spyOn(preparedRuntime, "acquireAgentRunPreparedModelRuntime");
   acquireSpy.mockImplementation(async (input, options) => {
     const lease = await acquireRuntime(input, options);
@@ -222,7 +219,6 @@ test("keeps an accepted run on its admitted runtime generation", async () => {
   const dispatchEntered = createDeferred();
   const releaseDispatch = createDeferred();
   const handlerHelpers = await import("./agent-turn/agent-handler-helpers.js");
-  // Receiving the ACK is not a barrier against the server's dispatch timer.
   using yieldSpy = vi.spyOn(handlerHelpers, "yieldAfterAgentAcceptedAck");
   yieldSpy.mockImplementationOnce(() => {
     dispatchEntered.resolve();
@@ -269,12 +265,58 @@ test("keeps an accepted run on its admitted runtime generation", async () => {
     await expectCompleted(subsequent);
     expectRuntime(subsequentRunId, after);
     expect(admittedSnapshots.length).toBe(2);
-    // Auth refresh may reuse metadata and plugin identities, but the next lease is new.
     expect(admittedSnapshots[1] === admittedSnapshot).toBe(false);
     expect(dispatchedSnapshots.get(subsequentRunId) === admittedSnapshots[1]).toBe(true);
   } finally {
     releaseDispatch.resolve();
     agentCommandMock.mockImplementation(originalCommand!);
+  }
+});
+
+test("re-admits a worktree run whose runtime was replaced during workspace preparation", async () => {
+  const affectedAgentId = "auth-worktree";
+  const runId = "idem-agent-auth-worktree";
+  const before = await prepareAuthDispatchAgents(affectedAgentId);
+  expect(before.runtime).toBeDefined();
+  const handlerHelpers = await import("./agent-turn/agent-handler-helpers.js");
+  using worktreeSpy = vi
+    .spyOn(handlerHelpers, "canPrepareAgentSessionWorktree")
+    .mockReturnValue(true);
+  const workspace = await import("./server-methods/session-create-project.js");
+  const worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-worktree-run-"));
+  const preparing = createDeferred();
+  const prepared = createDeferred();
+  using prepareSpy = vi
+    .spyOn(workspace, "prepareSessionWorkspaceForRun")
+    .mockImplementation(async ({ entry }) => {
+      // The run executes in its new worktree, so it cannot borrow the dispatch snapshot.
+      entry.spawnedCwd = worktreeDir;
+      preparing.resolve();
+      await prepared.promise;
+    });
+  try {
+    const rpc = sendAgentRpc(affectedAgentId, runId);
+    await expectStatus(rpc.response, "accepted");
+    await expect(Promise.race([preparing.promise, rpc.final])).resolves.toBeUndefined();
+
+    const { getRuntimeConfig } = await import("../config/io.js");
+    const config = getRuntimeConfig();
+    await prepareGatewayReplyRuntimeForTest({
+      force: true,
+      config: { ...config, messages: { ...config.messages, responsePrefix: "reloaded" } },
+    });
+    const after = await loadPublishedGatewayReplyDispatchRuntime({ agentId: affectedAgentId });
+    expect(after?.pluginGeneration).not.toBe(before.runtime?.pluginGeneration);
+    prepared.resolve();
+
+    await expectStatus(rpc.final, "ok");
+    expect(worktreeSpy).toHaveBeenCalled();
+    expect(prepareSpy).toHaveBeenCalledOnce();
+    expect(after?.config.messages?.responsePrefix).toBe("reloaded");
+    expectRuntime(runId, after);
+  } finally {
+    prepared.resolve();
+    await fs.rm(worktreeDir, { recursive: true, force: true });
   }
 });
 

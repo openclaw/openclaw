@@ -30,7 +30,6 @@ const fetchIds = (
   options: Omit<Parameters<typeof fetchLiveProviderModelIds>[0], "providerId" | "endpoint">,
 ) => fetchLiveProviderModelIds({ ...requestDefaults, ...options });
 const modelRows = (...ids: string[]) => ids.map((id) => ({ id, object: "model" }));
-// Rows a default picker offers: neither declared non-chat nor unlikely chat.
 const isLikelyChat = (model: { inference?: { chat: boolean; chatEvidence?: "unlikely" } }) =>
   model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely";
 function catalogResponse(body: unknown, release: () => Promise<void>, finalUrl = endpoint) {
@@ -359,8 +358,6 @@ describe("provider-catalog-live-runtime", () => {
         new ReadableStream<Uint8Array>({
           pull(controller) {
             pullCount += 1;
-            // Stream a JSON array prefix followed by an effectively endless run of
-            // padding so the body never terminates under its own power.
             if (pullCount === 1) {
               controller.enqueue(encoder.encode('[{"id":"model-a","object":"model"},'));
               return;
@@ -392,7 +389,6 @@ describe("provider-catalog-live-runtime", () => {
         new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
-              // Emit a partial JSON prefix and then idle forever without closing.
               controller.enqueue(encoder.encode('[{"id":"model-a",'));
             },
             cancel(reason) {

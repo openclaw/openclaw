@@ -25,8 +25,8 @@ vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => {
   };
 });
 
-vi.mock("./runtime-pin-store.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./runtime-pin-store.js")>();
+vi.mock("./runtime-pin-paths.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime-pin-paths.js")>();
   return {
     ...actual,
     resolveDaemonRuntimePinStorePath: (env: NodeJS.ProcessEnv) =>

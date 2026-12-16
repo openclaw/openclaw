@@ -132,7 +132,6 @@ describe("terminal requester input", () => {
 
 describe("authored tool-output boundaries", () => {
   it.each([
-    // Canonical producer introductions and the formatSystemTurnPrompt wrapper.
     [
       "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.",
       true,
@@ -219,7 +218,6 @@ describe("authored tool-output boundaries", () => {
     ];
     expect(extractToolOutput(input)).toBe(continuation ? "earlier result" : "");
     expect(countCurrentToolOutputs(input)).toBe(continuation ? 1 : 0);
-    // A result actually produced by the fresh turn still belongs to that turn.
     input.push({ type: "function_call_output", call_id: "current-read", output: "current result" });
     expect(extractToolOutput(input)).toBe("current result");
     expect(countCurrentToolOutputs(input)).toBe(continuation ? 2 : 1);

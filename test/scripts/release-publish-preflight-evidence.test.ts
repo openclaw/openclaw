@@ -248,7 +248,6 @@ function buildCoreEvidenceSource() {
 function coreEvidenceFixture(sdkEntry?: string) {
   sourceTemplate ??= buildCoreEvidenceSource();
   const source = tempDirs.make("publish-preflight-source-");
-  // Mutable Git state belongs to each case; only the pristine source seed is reused.
   cpSync(sourceTemplate.source, source, {
     recursive: true,
     mode: constants.COPYFILE_FICLONE,
@@ -258,7 +257,6 @@ function coreEvidenceFixture(sdkEntry?: string) {
     candidateSha: targetSha,
     candidateVersion: version,
   });
-  // Replace external evidence reads, not the admission/authentication owners.
   vi.spyOn(releaseEvidence, "createReleaseEvidenceClient").mockReturnValue(candidate.client);
   const artifacts = tempDirs.make("publish-preflight-artifacts-");
   const writeArtifact = (name: string, bytes: string | Uint8Array) =>

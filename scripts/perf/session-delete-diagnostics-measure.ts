@@ -1,10 +1,3 @@
-/**
- * Below-threshold overhead of deletion's scoped native-statement timing.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-delete-diagnostics-measure.ts
- * A/A and five counterbalanced pairs use identical 16-statement native transactions;
- * only the operation label selects timing. No Gateway/large-DB latency claim.
- * Timing and sampled allocations run separately. All SQL and data are synthetic.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";

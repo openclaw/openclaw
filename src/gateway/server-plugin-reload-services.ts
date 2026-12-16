@@ -44,7 +44,6 @@ export function createPluginReloadServices(
     );
   return {
     start,
-    // The still-published metadata cache retires at publication with its lazily loaded registries.
     prepareMemory: (previous: PluginRegistry, next: PluginRegistry) =>
       prepareMemoryRuntimeReload(previous, next, runtime.pluginMetadataSnapshot),
     stopForReplacement(
@@ -60,14 +59,12 @@ export function createPluginReloadServices(
       );
     },
     prepareRetirement(pluginIds: ReadonlySet<string>, stopHooks: () => Promise<void>) {
-      // Never resolve current services from a delayed predecessor cleanup.
       return async () => {
         await stopServices(previousServices, true, pluginIds);
         await stopHooks();
       };
     },
     async retainFailedCandidate(candidate: PluginServicesHandle, restorePrevious: boolean) {
-      // Retained attempts moved here; preserve custody even if restoration fails.
       generation.setServices(candidate);
       if (restorePrevious) {
         await start(previousRegistry, previousConfig, (handle) => generation.setServices(handle));
@@ -88,12 +85,9 @@ export function createPluginReloadServices(
       if (restartPluginIds.size === 0) {
         return;
       }
-      // Early rollback may have drained managers before reaching service stop.
       if (rollback) {
         await stopServices(generation.currentServices(), true, restartPluginIds);
       }
-      // A retained instance must reacquire managers only after registry adoption
-      // and memory admission resume; startup is part of this reload's completion.
       await start(runtime.pluginRuntime.registry, config, (handle) =>
         generation.setServices(handle),
       );

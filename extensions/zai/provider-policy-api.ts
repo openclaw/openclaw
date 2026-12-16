@@ -1,4 +1,3 @@
-// Z.AI public policy surface shared by cold selection and the provider runtime.
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
@@ -46,8 +45,6 @@ export function resolveThinkingProfile(
 ): ProviderThinkingProfile & { defaultLevel: ZaiThinkingLevel } {
   const version = resolveGlmReasoningEffortVersion(ctx.modelId);
   if (version === "5.3") {
-    // Pass requested intent to the host; it owns catalog refusal and level clamping.
-    // Other GLM 5.3 variants and direct callers retain the provider's default.
     const requestedDefaultLevel =
       ctx.modelId.trim().toLowerCase() === "glm-5.3"
         ? ctx.modelProfileDefaultThinkingLevel

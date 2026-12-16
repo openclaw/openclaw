@@ -184,7 +184,6 @@ export type RunPluginUpdateCommandParams = {
   };
 };
 
-/** Run offline plugin/hook-pack updates and persist state for the next Gateway start. */
 export async function runPluginUpdateCommand(params: RunPluginUpdateCommandParams) {
   if (params.opts.all && params.ids.length > 0) {
     defaultRuntime.error("Use either plugin or hook-pack ids or --all, not both.");
@@ -262,8 +261,6 @@ async function runPluginUpdateCommandUnlocked(
     defaultRuntime.error("Cannot update plugins or hooks while the config is invalid.");
     return 1;
   }
-  // Bind selection, updater input, ownership checks, and persistence to one
-  // mutation-start snapshot so concurrent config changes cannot be resurrected.
   const cfg =
     mutationSnapshot?.snapshot.runtimeConfig ?? (await captureRuntimeConfigAsyncReader()());
   const sourceCfg = mutationSnapshot?.snapshot.sourceConfig ?? cfg;
@@ -354,7 +351,6 @@ async function runPluginUpdateCommandUnlocked(
     );
     return 1;
   }
-  // Dormant records still reach the updater for notices, but no package mutation.
   const packageUpdateIds = pluginSelection.pluginIds.filter((id) => !sourceBundledIds.has(id));
   const packageUpdateSnapshotResult = capturePluginPackageUpdateSnapshot({
     index: installedPluginIndex,
@@ -440,8 +436,6 @@ async function runPluginUpdateCommandUnlocked(
         install: pluginInstallRecords[pluginId],
       }),
     );
-    // Manual update records stay in the index unless scoped-package compatibility
-    // migrates authored references or moves an explicit prior managed root.
     const pluginConfigMayMutate =
       pluginIdMigrationMayMutate ||
       pluginLoadPathMayMutate ||
@@ -463,8 +457,6 @@ async function runPluginUpdateCommandUnlocked(
       pluginMutation.mode === "allowed" &&
       hookMutation.mode === "allowed"
     ) {
-      // Config persistence can commit one include-owned top-level section, not
-      // a mixed plugin-and-hook mutation spanning root and include ownership.
       const combinedMutation = resolveCombinedPluginAndHookConfigMutationPreflight({
         parsed: (mutationSnapshot.snapshot.parsed ?? {}) as Record<string, unknown>,
         snapshotPath: mutationSnapshot.snapshot.path,
@@ -525,7 +517,6 @@ async function runPluginUpdateCommandUnlocked(
         : { config: cfgWithPluginInstallRecords, changed: false, outcomes: [] };
     if (pluginSelection.pluginIds.length > 0 && pluginResult.changed && !params.opts.dryRun) {
       const nextInstallRecords = pluginResult.config.plugins?.installs ?? {};
-      // The installer may restore or replace bytes at a previously observed path.
       const afterIndex = withPluginCache(createPluginCache(), () =>
         loadInstalledPluginIndex({
           config: pluginResult.config,
@@ -598,8 +589,6 @@ async function runPluginUpdateCommandUnlocked(
         sourceCfgWithPluginInstallRecords,
         createMergePatch(cfgWithPluginInstallRecords, hookResult.config),
       ) as OpenClawConfig;
-      // Plugin install records live in the persisted index. Preserve an authored
-      // empty plugins section so include ownership does not become a false mutation.
       let nextConfig = withoutPluginInstallRecords(sourceShapedUpdateConfig, {
         preserveEmptyPlugins: shouldPreserveEmptyPlugins({
           parsed: sourceSnapshot?.snapshot.parsed,

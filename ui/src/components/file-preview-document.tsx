@@ -4,7 +4,6 @@ import { extractMarkdownBody } from "../../../packages/markdown-core/src/frontma
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import { SanitizedHtml } from "./solid/sanitized-html.tsx";
 
-/** Shared read-only rendering; callers retain file-read and overlay ownership. */
 export function FilePreviewDocument(props: {
   path: string;
   content: string;
@@ -43,7 +42,6 @@ export function FilePreviewDocument(props: {
   );
 }
 
-/** Keep package-relative links inside the caller’s included file inventory. */
 export function filePreviewDocumentLink(event: MouseEvent, path: string): string | null {
   const anchor =
     event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;

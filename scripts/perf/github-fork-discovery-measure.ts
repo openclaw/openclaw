@@ -1,14 +1,3 @@
-/**
- * Fork-discovery owner measurement with a recording loopback GitHub server.
- * node --import ./scripts/tsx.mjs scripts/perf/github-fork-discovery-measure.ts <owner-module.ts> [1000] [--etag] [--allocations]
- * Baseline module copies must be adjacent to control-ui-session-prs.ts.
- * Add --compare=<candidate-module.ts> for A/A controls then five serial AB/BA pairs.
- * Timing and allocation passes stay separate.
- * Acceptance: identical PR facts, two identical list requests become one, lower CPU/allocation.
- * ETag mode must preserve 304 reuse; its response-body allocation is already zero when warm.
- * Includes loopback server CPU/allocation. Uses prepared repository contexts, not a Gateway or Git fixture.
- * 10,000 session identities exceed the branch cache; one owner has an origin and a renamed fork.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";

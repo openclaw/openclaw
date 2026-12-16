@@ -43,9 +43,6 @@ const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/giu;
 const QUOTED_CREDENTIAL_HEADER_RE =
   /(["'])((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\1\s*:\s*([^,}\r\n]+)/giu;
 const CREDENTIAL_HEADER_NAME = String.raw`api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token`;
-// Find the header name and colon first, then look back for an optional `x-`-style prefix.
-// Starting at the prefix walked a long id-like run from each of its positions. The prefix
-// stays outside the match, so the redacted text is unchanged.
 const CREDENTIAL_HEADER_RE = new RegExp(
   String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
   "giu",
@@ -71,9 +68,6 @@ const JSON_ARRAY_START_RE = /\[\s*(?:[{"\d\]-]|true\b|false\b|null\b)/u;
 const MALFORMED_JSON_RE =
   /\{|(?:"[^"]+"|\b(?:b64_json|data|(?:input|output)?(?:audio|image|video)[\w-]*))\s*:/iu;
 
-// Projection judges `{ name|key: <credential>, value }` records and contextual media only after
-// JSON.parse. Unbounded callers keep unparsed JSON-like text (clipped output, scripts) whole
-// unless it carries one of those markers in any field order; then the value is still dropped.
 const UNPARSED_DISCRIMINATOR_RE = /\\*"(?:name|key)\\*"\s*:\s*\\*"([^"\\]{1,128})/giu;
 const UNPARSED_MEDIA_TYPE_RE =
   /\\*"(?:type|mime_?type|media_?type|content_?type)\\*"\s*:\s*\\*"(?:input_?|output_?)?(?:audio|image|video)/iu;
@@ -88,7 +82,6 @@ function hasUnparsedSensitiveRecord(text: string): boolean {
       return true;
     }
   }
-  // Standalone media payload keys use the same names projection redacts (b64_json, image_data...).
   for (const match of text.matchAll(UNPARSED_FIELD_NAME_RE)) {
     const key = expectDefined(match[1], "record field");
     const normalized = normalizeDiagnosticFieldName(key);
@@ -146,7 +139,6 @@ function hasSensitiveProseContent(value: string): boolean {
   return false;
 }
 
-// Projection normalizes every key of every node; payload key vocabularies repeat heavily.
 const normalizedDiagnosticFieldNames = new Map<string, string>();
 const NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES = 4_096;
 
@@ -162,7 +154,6 @@ function normalizeDiagnosticFieldName(value: string): string {
   return normalized;
 }
 
-/** Classifies credential-bearing fields, including case-insensitive HTTP header names. */
 export function isCredentialFieldName(name: string): boolean {
   const normalized = normalizeDiagnosticFieldName(name);
   if (!normalized || NON_CREDENTIAL_FIELD_NAMES.has(normalized)) {
@@ -198,7 +189,6 @@ function diagnosticBytes(value: unknown, numericArrays = false): Uint8Array | un
         : undefined;
 }
 
-// An inline captured reader allocates a context even for recursive scalar leaves.
 function readDiagnosticField(
   value: object,
   descriptors: PropertyDescriptorMap | undefined,
@@ -235,10 +225,6 @@ type DiagnosticMediaField =
 export type DiagnosticProjectionPolicy = {
   maxNodes?: number;
   maxKeys?: number;
-  /**
-   * Keep every node, key and string whole: only credentials and inline media are
-   * redacted. Trajectory exports use this so model-visible content survives.
-   */
   unbounded?: boolean;
   redactCredentials?: boolean;
   omitField?: (key: string) => boolean;
@@ -288,7 +274,6 @@ export function projectDiagnosticValue(
   return projectValue(false, value, policy, seen, mediaPayload, state);
 }
 
-/** Internal producers transfer fresh ordinary records and dense arrays; arrays may be reused. */
 export function projectPreparedDiagnosticValue(
   value: unknown,
   policy?: DiagnosticProjectionPolicy,
@@ -341,26 +326,20 @@ function projectValue(
     const array = Array.isArray(value);
     if (!array && (!producerOwned || Object.getPrototypeOf(value) !== Object.prototype)) {
       try {
-        // Brand-check without provider getters; retain only numeric retry timing.
         Headers.prototype.has.call(value, "retry-after");
         const seconds = parseRetryAfterHeadersSeconds(value);
         state.changed = true;
         return seconds === undefined ? {} : { "retry-after-ms": seconds * 1000 };
-      } catch {
-        // Other objects follow the bounded descriptor walk below.
-      }
+      } catch {}
     }
     const keys = Reflect.ownKeys(value);
     const maxKeys = policy.unbounded ? Number.POSITIVE_INFINITY : (policy.maxKeys ?? 64);
-    // Prepared producer output holds only own enumerable data properties in native key order,
-    // so reading it directly matches the descriptor snapshot without allocating one per key.
     const trusted =
       keys.length <= maxKeys &&
       producerOwned &&
       Object.getPrototypeOf(value) === (array ? Array.prototype : Object.prototype);
     let descriptors: PropertyDescriptorMap | undefined;
     if (!trusted) {
-      // Snapshot descriptors before recursion; the map restores numeric key order from proxies.
       const snapshot: PropertyDescriptorMap = Object.create(null);
       for (let index = 0; index < Math.min(keys.length, maxKeys); index += 1) {
         const key = keys[index];
@@ -441,13 +420,11 @@ function projectValue(
   }
 }
 
-/** Redacts bounded structured JSON while preserving harmless diagnostic text byte-for-byte. */
 export function redactDiagnosticText(value: string): string {
   if (unchangedDiagnosticText.has(value)) {
     return value;
   }
   const projected = projectDiagnosticText(value);
-  // Only this fixed policy is cached; downstream configured/exact-secret redaction stays live.
   if (projected === value && value.length <= UNCHANGED_DIAGNOSTIC_TEXT_MAX_LENGTH) {
     if (unchangedDiagnosticText.size >= UNCHANGED_DIAGNOSTIC_TEXT_MAX_ENTRIES) {
       unchangedDiagnosticText.clear();
@@ -457,8 +434,6 @@ export function redactDiagnosticText(value: string): string {
   return projected;
 }
 
-// Bounded diagnostics drop oversized or unparseable JSON-like text; unbounded callers keep it
-// after the same credential-text redaction.
 function projectDiagnosticText(value: string, bounded = true): string {
   const text = redactCredentialText(value).replace(MEDIA_DATA_URL_RE, "<redacted>");
   if (!looksLikeDiagnosticJson(text)) {
@@ -466,7 +441,6 @@ function projectDiagnosticText(value: string, bounded = true): string {
   }
   const allowProse = !hasSensitiveProseContent(text);
   if (bounded && text.length > MAX_DIAGNOSTIC_JSON_LENGTH) {
-    // Prove the whole bracket surface is prose before bypassing the structured-data bound.
     const remaining =
       allowProse && !MALFORMED_JSON_RE.test(text)
         ? text.replace(BRACKET_PROSE_PART_RE, (part) => (isPlainBracketProse(part) ? "" : part))
@@ -483,7 +457,6 @@ function projectDiagnosticText(value: string, bounded = true): string {
     const plainText = text.slice(cursor, fragment.startIndex);
     unstructured += plainText;
     redacted += plainText;
-    // Only the complete outer fragment can establish a prose exemption.
     if (allowProse && isPlainBracketProse(fragment.json)) {
       redacted += fragment.json;
       cursor = fragment.endIndex + 1;
@@ -493,7 +466,6 @@ function projectDiagnosticText(value: string, bounded = true): string {
       const policy = { unbounded: !bounded };
       const state = { changed: false, nodesRemaining: bounded ? 64 : Number.POSITIVE_INFINITY };
       const parsed = JSON.parse(fragment.json);
-      // JSON.parse owns this fresh data-only graph; no provider getters or native brands remain.
       const projected = projectValue(true, parsed, policy, new WeakSet(), false, state);
       redacted += state.changed ? stableStringify(projected) : fragment.json;
     } catch {

@@ -180,11 +180,8 @@ it.each(["none", "fits", "crowds"] as const)(
     const newest = message("newest", "middle", "newest".repeat(400));
     const reply = message("reply", "newest");
     const latest = checkpoint("latest", "reply");
-    // Without reservation, newer rows leave less room than the boundary needs.
     const maxBytes =
       bytes(header) + bytes(boundary) + bytes(newest) + bytes(reply) + bytes(latest) - 1;
-    // A required background payload is charged first. Sized just over `newest`, it still
-    // leaves room for the boundary; sized to crowd it out, the boundary yields to the payload.
     const pending = {
       type: "message",
       id: "pending",

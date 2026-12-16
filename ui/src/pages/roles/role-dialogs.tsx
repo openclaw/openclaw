@@ -42,7 +42,6 @@ function Frame(props: {
   onClose: () => void;
   onSubmit: () => void;
   submitLabel: string;
-  /** Shown with a spinner on the submit button while the dialog's writes run. */
   busyLabel?: string;
   submitDisabled: boolean;
   danger?: boolean;
@@ -369,7 +368,6 @@ function DeleteRoleDialog(props: DialogProps) {
     return fallback && fallback !== props.role ? fallback : (others()[0]?.name ?? "");
   };
   const [replacement, setReplacement] = createSignal(() => initialReplacement());
-  // Saved assignments count even before roles turn on, when they are not yet anyone's effective role.
   const people = () =>
     props.roles
       .profiles()
@@ -383,7 +381,6 @@ function DeleteRoleDialog(props: DialogProps) {
     const entry = catalog().roles.find((role) => role.name === replacement());
     return entry ? isAdminRole(entry.definition) : false;
   };
-  // Moving yourself to a role without administrator access would end your right to finish.
   const blockedBySelf = () => selfAssigned() && !replacementIsAdmin();
   const remove = async () => {
     const role = props.role;
@@ -401,14 +398,12 @@ function DeleteRoleDialog(props: DialogProps) {
         props.onOpen("");
       }
     };
-    // Mapped people follow their repointed GitHub mapping; only explicit assignments move here.
     const assigned = people().filter((profile) => profile.role === role);
     const movers = assigned.filter((profile) => profile.id !== self());
     const mine = assigned.filter((profile) => profile.id === self());
     if (movers.length && !(await props.roles.assign(movers, target))) {
       return;
     }
-    // Your own move closes this connection, so it goes last and deletion resumes on reconnect.
     if (mine.length) {
       props.roles.resumeAfterReconnect(() => void finish());
       if (!(await props.roles.assign(mine, target))) {
@@ -433,7 +428,6 @@ function DeleteRoleDialog(props: DialogProps) {
       danger
       onClose={props.onClose}
       submitLabel={people().length ? t("rolesPage.deleteConfirm") : t("rolesPage.delete")}
-      // Reassignment needs the current roster; an unloaded one would look like nobody has the role.
       submitDisabled={!replacement() || !props.roles.peopleLoaded() || blockedBySelf()}
       onSubmit={() => void remove()}
     >
@@ -460,11 +454,6 @@ function DeleteRoleDialog(props: DialogProps) {
   );
 }
 
-/**
- * Turning on a default role puts everyone without an assignment under it, including the
- * person doing it. Administrators are chosen first, with the signed-in person kept, so the
- * default never takes away the access needed to undo it.
- */
 function EnableDefaultDialog(props: DialogProps) {
   const plan = createMemo(() => planAdminRole(props.roles.catalog()));
   const self = () => props.roles.selfProfileId();
@@ -504,8 +493,6 @@ function EnableDefaultDialog(props: DialogProps) {
         props.onClose();
       }
     };
-    // Assigning yourself closes your own connection, so you go last and the default is set
-    // once you reconnect as an administrator.
     const others = chosen().filter((profile) => profile.id !== self());
     const mine = chosen().filter((profile) => profile.id === self());
     if (others.length && !(await props.roles.assign(others, admin.name))) {

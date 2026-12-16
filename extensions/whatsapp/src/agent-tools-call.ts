@@ -1,9 +1,12 @@
-// WhatsApp plugin tool places requester-bound calls through the MeowCaller companion CLI.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
-import { createActionGate, stringEnum } from "openclaw/plugin-sdk/channel-actions";
+import {
+  createActionGate,
+  stringEnum,
+  ToolAuthorizationError,
+} from "openclaw/plugin-sdk/channel-actions";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import { mulawToPcm } from "openclaw/plugin-sdk/realtime-voice";
@@ -31,9 +34,10 @@ const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const MEOWCALLER_ANSWER_TIMEOUT = "45s";
 const MEOWCALLER_MAX_DURATION = "65s";
 
-// One whatsmeow session database must not be driven by concurrent companion clients.
-// Reject overlap so model retries cannot duplicate calls or contend on auth state.
 const activeCallAccounts = new Set<string>();
+
+const NO_WHATSAPP_REQUESTER_REFUSAL =
+  "I did not run whatsapp_call. It can only call the verified WhatsApp requester of the current turn, and this turn has none. Do not retry whatsapp_call in this turn.";
 
 const WhatsAppCallToolSchema = Type.Object(
   {
@@ -58,21 +62,17 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
       const cfg =
         context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config ?? api.config;
       const isActionEnabled = createActionGate(cfg.channels?.whatsapp?.actions);
-      const requesterSenderId = context.requesterSenderId?.trim();
-      if (
-        !isActionEnabled("calls", false) ||
-        context.messageChannel !== "whatsapp" ||
-        !requesterSenderId
-      ) {
+      if (!isActionEnabled("calls", false)) {
         return null;
       }
+      const requesterSenderId =
+        context.messageChannel === "whatsapp" ? context.requesterSenderId?.trim() : undefined;
 
       const accountId = normalizeAccountId(context.agentAccountId);
       const stateDir = path.join(resolveOAuthDir(), "whatsapp-calls", accountId);
       const sessionStorePath = path.join(stateDir, SESSION_DATABASE);
 
-      const resolveRequesterE164 = async (): Promise<string | null> => {
-        const senderId = requesterSenderId.trim();
+      const resolveRequesterE164 = async (senderId: string): Promise<string | null> => {
         if (!senderId.includes("@")) {
           return normalizeE164(senderId.replace(/^whatsapp:/i, ""));
         }
@@ -106,9 +106,12 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
         name: "whatsapp_call",
         label: "WhatsApp Call",
         description:
-          "Call the current WhatsApp requester and play a synthesized spoken message. This tool cannot call arbitrary phone numbers.",
+          "Call the current WhatsApp requester and play a synthesized spoken message. This tool cannot call arbitrary phone numbers. Works only in turns with a verified WhatsApp requester.",
         parameters: WhatsAppCallToolSchema,
         async execute(_toolCallId, rawParams, signal) {
+          if (!requesterSenderId) {
+            throw new ToolAuthorizationError(NO_WHATSAPP_REQUESTER_REFUSAL);
+          }
           const params = rawParams as WhatsAppCallToolParams;
           const binaryFound = await detectBinary(MEOWCALLER_COMMAND);
           const sessionStoreFound = (await safeStat(sessionStorePath))?.isFile() === true;
@@ -150,7 +153,7 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
             );
           }
 
-          const target = await resolveRequesterE164();
+          const target = await resolveRequesterE164(requesterSenderId);
           if (!target) {
             throw new Error("Could not resolve the current WhatsApp requester to a phone number");
           }

@@ -1,4 +1,3 @@
-/** Canonical reasons accepted from native/background node presence events. */
 export const NODE_PRESENCE_ALIVE_REASONS = {
   BACKGROUND: "background",
   SILENT_PUSH: "silent_push",

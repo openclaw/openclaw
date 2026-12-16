@@ -27,7 +27,6 @@ import { resolveXWorkOrigin } from "./work-origin.js";
 
 const DEFAULT_X_REPLY_SIGNATURE = "🤖 automated reply";
 type XMedia = Pick<XMediaUploadParams, "buffer" | "contentType" | "fileName" | "mediaCategory">;
-// Keep buffered uploads bounded on the Gateway, independently of X's larger account limits.
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 export type XVisibleWorkSession = Parameters<
   NonNullable<GetReplyOptions["onVisibleWorkSessions"]>
@@ -36,7 +35,6 @@ const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 const emojiSequence = new RegExp("^\\p{RGI_Emoji}$", "v");
 
 function characterWeight(value: string): number {
-  // Arbitrary ZWJ runs are graphemes too, but only standardized emoji collapse to weight two.
   if (emojiSequence.test(value) || /^\p{Extended_Pictographic}$/u.test(value)) {
     return 2;
   }
@@ -191,7 +189,6 @@ export async function sendXDelivery(
     }) => Promise<void> | void;
     assertDirectAdapterHandoff?: () => void;
     sessionKey?: string | null;
-    /** Core-routed automatic reply, including queued and resumed mention turns. */
     routedReply?: Pick<ReplyPayload, "isError" | "isStatusNotice">;
   },
 ) {
@@ -285,7 +282,6 @@ export async function sendXDelivery(
         (reply.outcome !== "success" && !params.routedReply?.isStatusNotice)
       ) {
         const reason = params.routedReply?.isError ? "error" : reply.outcome;
-        // Keep model text out of the separate failure-notice delivery path.
         runtime.logging
           .getChildLogger({ channel: "x", accountId: account.accountId })
           .info(`reply withheld post=${mention.id} reason=${reason} route=none delivery=routed`);
@@ -360,8 +356,6 @@ export async function sendXDelivery(
     assertCurrent();
     return assertCurrent;
   };
-  // Authorize before reading local files or fetching remote attachments; the API rechecks
-  // this same authority immediately before every upload and reply request.
   if (mediaUrls.length) {
     await assertActive();
   }
@@ -437,8 +431,6 @@ export async function sendXDelivery(
   }
   const postIds: string[] = [];
   const mediaIds: string[] = [];
-  // Failed uploads must never degrade to a caption-only post. Unattached uploads
-  // expire at X; retrying preparation cannot duplicate a visible reply.
   for (const attachment of media) {
     mediaIds.push(await api.uploadMedia({ ...attachment, signal, assertActive }));
   }
@@ -450,7 +442,6 @@ export async function sendXDelivery(
           retryable: false,
         });
       }
-      // Uploads and X processing can outlast queue custody; re-check it before each visible post.
       await params.onPlatformSendDispatch?.();
       const id = await api.reply({
         text,
@@ -465,7 +456,6 @@ export async function sendXDelivery(
     if (postIds.length) {
       logger.warn(`partial reply posts=${postIds.join(",")}`);
       const receipt = xReceipt(postIds, replyToId, media.length > 0);
-      // Report sent posts first: a not-dispatched cause alone would mark the whole reply as unsent.
       await params.onDeliveryResult?.({ channel: "x", messageId: postIds.at(-1) ?? "", receipt });
       throw createChannelPartialDeliveryError(
         new Error("X reply chain failed after one or more posts were sent", { cause }),

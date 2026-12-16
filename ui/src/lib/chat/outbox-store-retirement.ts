@@ -58,7 +58,6 @@ export function retireStoredComposerDrafts(
       if (!target.key.trim()) {
         return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: true };
       }
-      // Deletion targets are captured identities, not new admissions under current defaults.
       const scope = { sessionKey: target.key, agentId: target.agentId };
       const storeSessionKey = storedChatOutboxScopeKey(scope);
       const session = store.sessions[storeSessionKey];

@@ -3,7 +3,6 @@ import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 
-/** A sharing result belongs to the session generation that completed the read. */
 export function currentDetailsSharing(details: ChatDetailsProps | undefined) {
   const sharing = details?.sharing;
   return sharing?.result && sharing.sessionId !== details?.selectedSession?.sessionId
@@ -27,8 +26,6 @@ export function desktopDetailsPeopleState(
     return "empty";
   }
   const only = people.length === 1 ? people[0]?.identity : undefined;
-  // A matching scoped receipt is display evidence during reconnect, not live identity.
-  // Explicitly profileless, another viewer, or any new/partial attribution wins.
   const self = viewer === undefined ? details?.userId : viewer?.identity?.id;
   return only?.type === "profile" &&
     only.id === self &&
@@ -50,7 +47,6 @@ export function desktopPeopleSnapshotUpdate(
   if (!chat?.sessionFactsReady || !chat.onDetailsSnapshot || viewer === undefined) {
     return undefined;
   }
-  // Do not infer that a pending or unavailable membership read was empty.
   const sharing = currentDetailsSharing(chat);
   if (!sharing?.result && (sharing?.loading || state === "self-only")) {
     return undefined;

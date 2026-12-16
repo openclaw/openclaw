@@ -89,7 +89,7 @@ abandoned local cut branches, and stale `scripts/pr` worktrees. Then write the
 PR with the issue-ledger update; keep a findings notes file from the start of the
 release so it can be written from evidence.
 
-Published versions and final tags are immutable. Reuse successful exact-source
+Published versions and their tags are immutable. Reuse successful exact-source
 artifacts; do not rebuild or republish as an implicit retry. The active release
 is the work queue: no opportunistic moving-main fixes or backports. Classify
 failures, repair their owner, retry the affected surface, then reassess rather

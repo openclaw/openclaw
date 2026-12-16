@@ -41,7 +41,6 @@ function readSubmittedModel(value: unknown): SubmittedModel | undefined {
     : undefined;
 }
 
-/** Compare committed inputs, not draft picker changes or model fallback responses. */
 export function createSubmittedModelNoticeProjector() {
   let previous: SubmittedModel | undefined;
   let hasConversation = false;
@@ -74,7 +73,6 @@ export function createSubmittedModelNoticeProjector() {
       hasConversation = true;
       return undefined;
     }
-    // A page beginning mid-queue has no preceding selection to compare safely.
     const from =
       previous ?? (hasConversation ? readSubmittedModel(selection?.previous) : undefined);
     previous = selected;
@@ -96,12 +94,10 @@ export function createSubmittedModelNoticeProjector() {
       text: "",
     };
   };
-  /** Everything a later message's notice depends on. */
   const state = () => JSON.stringify([previous, hasConversation]);
   return Object.assign(project, { state });
 }
 
-/** Pending custody and persisted history share the same system-turn presentation. */
 export function projectChatSystemNotice(
   item: Extract<ChatItem, { kind: "message" }>,
   normalized?: NormalizedMessage | null,
@@ -125,7 +121,6 @@ export function projectChatSystemNotice(
   ) {
     const status = raw.openclawGitHubPublicationStatus;
     const text = extractTextCached(item.message)?.trim() ?? "";
-    // Older persisted receipts have the Gateway's response ID but no status field.
     if (
       !text ||
       status === "published" ||
@@ -148,7 +143,6 @@ export function projectChatSystemNotice(
   if (raw?.role === "custom" && raw.customType === "subagent-delivery-failed") {
     const title = t("chat.toolCards.subagentResultDeliveryFailed");
     const error = extractTextCached(item.message) ?? "";
-    // The work log owns these reports; hiding tools must not hide a retained result.
     return showToolCalls
       ? [
           {
@@ -257,9 +251,6 @@ export function projectChatSystemNotice(
   if (runError) {
     return notice(readMessage()?.timestamp ?? 0, { text: runError.summary, runError });
   }
-  // Persisted notices from before structured skill markers still carry the
-  // Workshop writer's idempotency key. Keep their original text, not a guessed
-  // skill/Undo payload, outside assistant answer ownership and Worked rollups.
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
   const legacySkillNotice =
     isOpenClawDeliveryMirrorAssistantMessage(item.message) &&
@@ -309,7 +300,6 @@ export function projectChatSystemNotice(
     return [];
   }
   if (sourceTool === "cli_harness_context") {
-    // Keep the surrounding activity separate without showing model-only context.
     return [
       {
         kind: "notice",

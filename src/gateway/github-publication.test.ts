@@ -152,7 +152,6 @@ describe("Gateway GitHub publication", () => {
 
   it("does not create publication state when reading an absent receipt", async () => {
     const database = openOpenClawStateDatabase();
-    // Older admitted stores can lack this additive, first-publication table.
     database.db.exec("DROP TABLE IF EXISTS github_publication_requests");
     const coordinator = coordinatorFor(database);
     expect(await coordinator.readAsync("absent")).toBeUndefined();
@@ -266,7 +265,7 @@ describe("Gateway GitHub publication", () => {
 
   it("rejects an effective clean filter before snapshotting workspace content", async () => {
     overrideCommands((_command, argv) => {
-      if (argv.includes("ls-files")) {
+      if (argv.includes("ls-files") && !argv.includes("--unmerged")) {
         return commandResult(`${"f".repeat(40)}\n`);
       }
       if (argv.includes("cat-file") && argv.includes("blob")) {
@@ -380,7 +379,6 @@ describe("Gateway GitHub publication", () => {
           await withinTest(duplicateSettled.promise, signal);
         }
         releaseRepository();
-        // Release the duplicate's native settlement before joining either caller.
         duplicateReply.release();
         await expect(Promise.all(requests)).resolves.toEqual([
           expect.objectContaining({ status: "published" }),
@@ -431,6 +429,9 @@ describe("Gateway GitHub publication", () => {
         }
         if (argv.includes("log") && argv.includes("--format=%B")) {
           return commandResult(message);
+        }
+        if (argv.includes("cat-file") && argv.includes("commit")) {
+          return commandResult(`tree ${WORKSPACE_TREE}\nparent ${OLD_HEAD}\n\n${message}`);
         }
         if (argv.includes(`${NEW_HEAD}^{tree}`)) {
           return commandResult(`${WORKSPACE_TREE}\n`);
@@ -544,7 +545,6 @@ describe("Gateway GitHub publication", () => {
     expect(await runtime.coordinator.readAsync(requested.requestId)).toMatchObject({
       status: "requested",
     });
-    // A sweep cannot publish while result settlement still owns the workspace.
     await runtime.reconcilePublications();
     expect(commandCalls).toHaveLength(publicationCallsBeforeHandoff);
     await placements.completeWorkspaceResultAndReleaseTurn(claim);
@@ -572,7 +572,6 @@ describe("Gateway GitHub publication", () => {
     let events = await workerTranscript();
     expect(publicationTranscriptMessages(events, requested.requestId)).toHaveLength(1);
 
-    // A process restart also retires the report writer's retained state admission.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();

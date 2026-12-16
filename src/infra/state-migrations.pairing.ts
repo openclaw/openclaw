@@ -23,7 +23,6 @@ export async function migrateDoctorPairingStores(params: {
         info: (message: string) => changes.push(message),
         warn: (message: string) => warnings.push(message),
       };
-      // The node fold must see imported device approvals before classifying orphan rows.
       await migrateLegacyDevicePairingStore({ baseDir: params.stateDir, cfg: params.cfg, log });
       await migrateLegacyNodePairingStore({ baseDir: params.stateDir, cfg: params.cfg, log });
       return { changes, warnings, warningDisposition: "recoverable" };

@@ -100,7 +100,6 @@ it.each(["after-success", "transport-serialization"])(
       },
     });
     expect(delivered).toEqual(failure === "after-success" ? ["Answer"] : []);
-    // Unclassified transport errors retain ambiguous-send custody, even without success.
     expect(fallback).toMatchObject({
       allowed: false,
       error:

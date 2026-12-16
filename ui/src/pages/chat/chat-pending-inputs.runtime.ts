@@ -94,9 +94,6 @@ export async function executePendingInputAction(
   }
   if (action.kind === "steer") {
     await client.request("chat.steerNow", { ...scope, sessionId, runId: action.runId });
-    // A refused steer stays queued; the refreshed row shows why (listing and
-    // steering read the same controller state). If it changed in between, the
-    // row still offers "Send now" and the user can retry.
     if (current()) {
       await requestPendingInputPage(state, view.before, "refresh");
     }
@@ -125,7 +122,6 @@ export async function executePendingInputAction(
     "chat.pendingInputs.dismiss",
     { ...scope, sessionId, inputIds: [action.inputId] },
   );
-  // Route changes retain this connection's custody; a replacement Gateway owns its own copies.
   if (connectionIsCurrent()) {
     for (const runId of result.runIds) {
       const copy = readDeliveredQueuedChatSendForRun(state, runId, scope);
@@ -180,8 +176,6 @@ export async function fetchPendingInputPage(
       return;
     }
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    // Navigation may still land, but a live update owns queue custody once it
-    // replaces the queued snapshot captured at request start.
     if (view.queuedInputs === queuedAtRequest) {
       view.queuedInputs = reconcileQueuedInputs(
         queuedAtRequest,
@@ -232,7 +226,5 @@ export async function restoreOwnCancelledInputs(
     if (view) {
       view.ownOnly = true;
     }
-  } catch {
-    // The history failure already owns presentation; an unavailable private queue adds no notice.
-  }
+  } catch {}
 }

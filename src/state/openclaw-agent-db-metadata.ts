@@ -16,12 +16,10 @@ export type ExistingAgentSchemaMeta = {
   agentId: string | null;
   role: string | null;
   schemaVersion: number | null;
-  /** Absent for the implicit floor derived from the writer's version markers. */
   minReader?: number;
 };
 
 export const agentSchemaMetadataKey: SqliteDatabaseAdmissionKey<ExistingAgentSchemaMeta> = {
-  // Fixed ownership is reusable until tracked DDL can remove or rebuild its storage.
   name: "agent.schema-metadata",
   lifetime: "process",
   schemaDependent: true,
@@ -56,7 +54,6 @@ function schemaMetadataKey(
   return { name: `agent.schema-metadata:${admissionId}`, read: agentSchemaMetadataKey.read };
 }
 
-/** The metadata writer publishes its committed format facts without a readback. */
 export function publishAgentSchemaMetadata(
   db: EngineConnection,
   metadata: ExistingAgentSchemaMeta,
@@ -68,7 +65,6 @@ export function publishAgentSchemaMetadata(
   }
 }
 
-/** Read ownership metadata without loading runtime schema or migration owners. */
 export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgentSchemaMeta | null {
   const schema = getAdmittedSqliteSchemaFacts(db);
   const historical =
@@ -89,7 +85,6 @@ export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgent
   if (!tableExists(db, "schema_meta")) {
     return null;
   }
-  // Unknown DDL can recreate the same table without its row; catalog text cannot carry this proof.
   let row;
   try {
     row = db

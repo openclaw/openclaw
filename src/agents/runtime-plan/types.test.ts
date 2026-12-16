@@ -1,5 +1,3 @@
-// Runtime plan type tests keep the leaf type contract free from concrete
-// runtime policy modules so the plan can stay a low-dependency boundary.
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it } from "vitest";

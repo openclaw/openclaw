@@ -1,4 +1,3 @@
-// Runs Stylelint through the linked-worktree-aware repository toolchain.
 import path from "node:path";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";

@@ -212,7 +212,6 @@ function resolveQwenTokenPlanThinkingProfile(modelId: string) {
   if (qwenProfile) {
     return qwenProfile;
   }
-  // Uncataloged exact refs remain selectable, so family predicates preserve their request controls.
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
     return {
       levels: [{ id: "low" as const, label: "on" }],

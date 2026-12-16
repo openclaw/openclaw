@@ -1,4 +1,3 @@
-// Resolves the diff base for merge commits when first-parent comparison is requested.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { requireOptionArgument } from "./arg-utils.runtime.mjs";
@@ -23,7 +22,6 @@ export function ensureGitCommit(ref, cwd = process.cwd()) {
   try {
     return local(`${ref}^{commit}`);
   } catch {
-    // A local ref can name an absent object even after its remote branch advances.
     const object = local(ref);
     execFileSync(
       "git",
@@ -67,8 +65,6 @@ export function resolveMergeHeadDiffBase({
     return base;
   }
 
-  // The merge parent is authoritative. Resolving a stale base in a partial
-  // clone can fetch unrelated history even when its result is discarded.
   return parents[0];
 }
 

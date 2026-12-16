@@ -10,7 +10,6 @@ import { runTailscaleRouteOwner } from "./tailscale-route-owner.worker.js";
 
 vi.mock("../process/kill-tree.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/kill-tree.js")>()),
-  // Model EPERM at the signal owner, which deliberately swallows it on Unix.
   signalProcessTree: vi.fn(),
 }));
 
@@ -56,7 +55,6 @@ it.runIf(process.platform !== "win32")(
       settled = true;
       expect(readFileSync(marker, "utf8")).toBe("stopped");
     } finally {
-      // Only this test's detached group; the fake privilege boundary never uses root.
       if (ownerPid && !settled) {
         try {
           process.kill(-ownerPid, "SIGKILL");

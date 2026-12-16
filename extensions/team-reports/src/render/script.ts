@@ -1,4 +1,3 @@
-// One head script initializes the theme before paint, then enhances server-rendered content.
 export const REPORT_SCRIPT = `(() => {
   const root = document.documentElement;
   const query = matchMedia('(prefers-color-scheme: light)');

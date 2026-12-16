@@ -2,8 +2,6 @@ import { createGatewayActiveWorkSnapshot } from "./gateway-active-work.js";
 import type { RestartEmitHooks } from "./restart-request.js";
 import { scheduleGatewayRestart, type ScheduledRestart } from "./restart.js";
 
-// Safe restart coordination checks active local work before scheduling SIGUSR2
-// restarts, while still allowing explicit deferral bypasses for operators.
 export type SafeGatewayRestartRequestResult = {
   ok: true;
   status: "scheduled" | "deferred" | "coalesced";
@@ -45,7 +43,6 @@ export function createSafeGatewayRestartPreflight() {
   };
 }
 
-/** Schedule a gateway restart after collecting tracked active-work blockers. */
 export function scheduleSafeGatewayRestart(
   opts: {
     reason?: string;

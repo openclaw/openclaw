@@ -36,7 +36,6 @@ export function failOutboxPayload(item: ChatQueueItem, reason: OutboxPayloadFail
   return {
     ...item,
     attachmentStorageError: reason,
-    // Missing local bytes cannot settle an earlier transport attempt or release its FIFO slot.
     sendState:
       item.sendState === "held" || awaitingDelivery ? ("held" as const) : ("failed" as const),
     sendError: outboxPayloadError(reason),
@@ -72,8 +71,6 @@ async function preparePayload(
   if (!item.attachments?.length && !item.attachmentPayload && !item.attachmentStorageError) {
     return { status: "ready", update: {} };
   }
-  // Incognito keeps the existing tab-only inline outbox and its quota. It must
-  // never acquire restart-persistent Blob ownership or hydrate a regular row.
   const scope = payloadScope(host, item);
   if (isIncognitoComposerScope(host, scope)) {
     return item.attachmentPayload
@@ -124,7 +121,6 @@ async function preparePayload(
       return { status: "failed", reason: "unavailable" };
     }
     try {
-      // Restore into isolated objects; no consumer sees a partially hydrated batch.
       const attachments = await Promise.all(
         result.value.map(async (attachment, index) => ({
           ...metadata[index]!,
@@ -151,8 +147,6 @@ async function preparePayload(
           await removeOutboxPayloads([copy.value]);
           return { status: "failed", reason: "unavailable" };
         }
-        // A duplicate tab keeps the original submission ID; server admission
-        // deduplicates its retry while each tab owns its attachment bytes.
         return {
           status: "ready",
           update: {
@@ -166,7 +160,6 @@ async function preparePayload(
       return { status: "failed", reason: "missing" };
     }
   }
-  // Delivery already happened: read existing bytes, never allocate a new bundle.
   if (purpose === "handoff" || item.attachmentStorageError === "missing") {
     return { status: "failed", reason: "missing" };
   }
@@ -188,9 +181,6 @@ async function preparePayload(
   };
 }
 
-// Preview and drain share reads/copies so a cloned tab cannot create competing refs.
-// Check admission per caller; only equivalent bundle identities and metadata may join.
-// Share attachment updates, never the first caller's delivery state or captured destination.
 const pendingPayloads = new Map<string, Promise<PayloadResult>>();
 export async function prepareOutboxPayload(
   host: Host,

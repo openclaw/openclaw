@@ -104,7 +104,6 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
       }
       const body = Buffer.concat(chunks);
       const upstreamUrl = new URL(request.url ?? "/", targetBaseUrl);
-      // Memory embeddings share the proxy but use separate fixture credentials.
       if (request.method === "POST" && upstreamUrl.pathname === "/v1/responses") {
         authGenerations.push(classifyAuthorization(request.headers.authorization));
       }
@@ -154,7 +153,6 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
 }
 
 function generationCredentialRef(generation: Generation) {
-  // Keep config authoritative: literal credentials can migrate into sticky auth profiles.
   return { source: "env" as const, provider: "default", id: `QA_WORKER_SOURCE_${generation}` };
 }
 
@@ -578,7 +576,6 @@ async function runProof(options: ProducerOptions) {
 
     const traceCursorC = (await readTrace(tracePath)).length;
     const runC = await startTurn(operator, GENERATION_C_REPLY);
-    // agent.wait reports queued custody immediately; observe the durable reply before terminality.
     await waitForHistoryReply(operator, GENERATION_C_REPLY);
     await waitForTurn(operator, runC);
     const eventsC = (await readTrace(tracePath)).slice(traceCursorC);
@@ -660,8 +657,6 @@ async function runProof(options: ProducerOptions) {
             event.event === "auth-prepare" && event.generation === "C" && event.waited === true,
         ),
     );
-    // Each QA account serializes its own inbound stream, so use a second account
-    // to admit the victim while the first account's turn still holds the main lane.
     sendChannelTurn("generation-admitted", channelReplies.admitted, "parallel");
     const activeGateway = gateway;
     const queuedMainLane = await waitFor(
@@ -675,8 +670,6 @@ async function runProof(options: ProducerOptions) {
         );
       },
     );
-    // A provider-only config reload replaces prepared owners without stopping
-    // the active channel accounts, unlike a whole plugin-generation reload.
     const hotPublishD = await hotPublishChannelCredential({ gateway, generation: "D" });
     await fs.writeFile(barrierPath, "released\n", "utf8");
     await waitForChannelReply("generation-blocker", channelReplies.blocker);
@@ -735,8 +728,6 @@ async function runProof(options: ProducerOptions) {
   const cleanupFailures = cleanup.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
-  // The worker and published workspace still use this namespace during stop.
-  // A failed shutdown retains it for independent cleanup after confirmed joins.
   if (cleanupFailures.length === 0) {
     try {
       await fs.rm(root, { recursive: true, force: true });

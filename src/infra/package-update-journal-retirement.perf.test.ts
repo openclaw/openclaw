@@ -15,8 +15,6 @@ import {
   withPublicationFence,
 } from "./package-update-publication.test-support.js";
 
-// Explicit benchmark workload: fresh private package/state, real publication and
-// retirement owners. The fixture supplies an inert recovery runtime, not a CLI update.
 const fixture = createPublicationTestFixture();
 it.skipIf(process.platform === "win32" || process.env.OPENCLAW_BENCH_RETIREMENT !== "1")(
   "measures verified retirement of a 2000-file previous package",
@@ -58,8 +56,6 @@ it.skipIf(process.platform === "win32" || process.env.OPENCLAW_BENCH_RETIREMENT 
           db.prepare = (sql) => {
             counters.journalPrepares++;
             const statement = prepare(sql);
-            // Observe execution as well as preparation: cached statements still
-            // have to read the current intent on every mutation boundary.
             statement.all = new Proxy(statement.all.bind(statement), {
               apply(target, receiver, parameters) {
                 observedQueries.set(sql, (observedQueries.get(sql) ?? 0) + 1);

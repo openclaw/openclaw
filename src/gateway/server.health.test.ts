@@ -1,4 +1,3 @@
-/** Gateway health endpoint integration tests. */
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -128,7 +127,6 @@ test(
         "Node: Relay-Host (10.0.0.9) · app 2.1.0 · mode ui",
       ]);
 
-      // Consuming the first event clears queue dedupe; it cannot hide a noisy refresh.
       await beacon({ lastInputSeconds: 11 });
       expect(drainSystemEvents(sessionKey)).toEqual([]);
 

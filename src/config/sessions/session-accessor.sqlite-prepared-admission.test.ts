@@ -164,7 +164,6 @@ afterEach(async () => {
   await Promise.allSettled(pending.splice(0));
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
-  // Timeouts can bypass the health probe's shared-state cleanup.
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   hooks.fork = undefined;
@@ -282,7 +281,6 @@ function invalidateAdmission(f: Fixture) {
 }
 
 function requireSchemaRepair(f: Fixture) {
-  // Lifecycle revocation is bounded; a missing unique index still requires physical verification.
   using database = new (requireNodeSqlite().DatabaseSync)(f.databasePath);
   database.exec("DROP INDEX IF EXISTS idx_agent_transcript_message_idempotency");
   invalidateAdmission(f);
@@ -549,7 +547,6 @@ it("reacquires the split lifecycle writer after archive materialization with ret
   ).toBe(true);
   expect(f.read()).toBeUndefined();
   expect(readEvents(transcript.scope)).toEqual([]);
-  // Cache eviction preserves the native admission and its completed integrity proof.
   probe.expectHealthy(0);
   expect(admission.count()).toBe(1);
 });
@@ -571,7 +568,6 @@ it.each([false, true])(
       await f.write(async () => {
         preparationWriterRan = true;
       });
-      // Evict the handle without revoking the lifecycle operation's captured execution owner.
       evictCachedHandleForIntegrityAdmission(f);
       requireSchemaRepair(f);
     });
@@ -688,7 +684,6 @@ it.each(
       expect(readEntry(f.stale)?.sessionId).toBe("old");
       expect(f.read()?.label).toBe("kept");
       const later = own(f.label("foreground"));
-      // Validation has no writer permit; the finalizer acquires it for its native commit.
       await later;
       expect(preparationWriterRan).toBe(true);
       expect(f.read()?.label).toBe("foreground");
@@ -774,7 +769,6 @@ it("rechecks maintenance lifetime after finalizer schema repair", async () => {
   current = false;
   probe.release.resolve();
   await expect(work).resolves.toMatchObject({ capped: 0, archivedTranscripts: [] });
-  // The transcript postcondition reopens a writable reader and may validate on the caller.
   await own(probe.expectHealthy({ executor: 0, reclamation: 1, other: 0 }));
   expect(readEntry(f.stale)?.sessionId).toBe("old");
   expect(readEvents(f.stale)).toEqual(f.events);

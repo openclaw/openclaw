@@ -6,10 +6,8 @@ import { resolvePluginMetadataSnapshot } from "../plugin-metadata-snapshot.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../public-surface-runtime.js";
 import { getPluginRegistryForContext } from "./gateway-request-scope.js";
 
-/** Package-root embedding API; runtime instances and cold callers share the public-surface loader. */
 export async function monitorWebChannel(...args: unknown[]): Promise<unknown> {
   const registry = getPluginRegistryForContext();
-  // An admitted runtime never falls back to installed bytes after disable or uninstall.
   const records = registry
     ? registry.plugins.filter((record) => record.status === "loaded")
     : resolvePluginMetadataSnapshot({ config: getRuntimeConfigSnapshot() ?? {} }).plugins;

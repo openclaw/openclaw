@@ -105,7 +105,6 @@ async function closeSharedProxyGateway(): Promise<void> {
 }
 
 async function sharedProxyPort() {
-  // Authentication is fixed; each handshake reads the case's current auto-approval policy.
   sharedProxyGateway ??= await createGatewaySuiteHarness();
   return sharedProxyGateway.port;
 }
@@ -613,7 +612,6 @@ describe("trusted-proxy operator device auto-approval", () => {
     ).toEqual([]);
   });
 
-  // OCF-495 restores revoked access only on the OpenClaw ID lane.
   test("keeps a revoked token's same-access reconnect on the owner approval path", async () => {
     const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
     await expectConnected(connectSharedUi(identityPath, { scopes: READ_WRITE }));
@@ -634,7 +632,6 @@ describe("trusted-proxy operator device auto-approval", () => {
     });
 
     await expectConnected(connectSharedUi(identityPath, { scopes: READ }));
-    // A valid signature from a foreign key must not inherit the paired deviceId's authority.
     await withBrowserWs(await sharedProxyPort(), trustedProxyHeaders(), async (ws) => {
       const response = await connectReq(ws, {
         skipDefaultAuth: true,
@@ -906,7 +903,6 @@ describe("trusted-proxy narrowToDeviceGrant", () => {
   };
   const TUI_SCOPES = ["operator.admin", "operator.read", "operator.write", "operator.approvals"];
 
-  // An administrator approved this device for session scopes only, as for a team guest.
   async function approveSessionOnlyDevice(
     client: ConnectParams["client"],
     narrow: boolean,

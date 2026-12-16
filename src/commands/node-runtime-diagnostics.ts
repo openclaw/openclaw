@@ -1,4 +1,3 @@
-/** Read-only Node findings shared by Doctor and status commands. */
 import { nodeRuntimeFailure } from "../../node-sqlite.mjs";
 import {
   formatNodeSecurityWarning,
@@ -17,7 +16,6 @@ import { detectRuntime } from "../infra/runtime-guard.js";
 
 const CHECK_ID = "core/doctor/node-runtime";
 
-/** Inspect the CLI and recorded service without starting or repairing the service. */
 export async function collectNodeRuntimeFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<HealthFinding[]> {

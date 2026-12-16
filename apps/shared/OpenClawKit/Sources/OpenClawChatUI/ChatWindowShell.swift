@@ -133,6 +133,11 @@ public struct OpenClawChatWindowShell: View {
                         voiceNoteControl: self.voiceNoteControl,
                         speech: self.speech,
                         mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                        .background {
+                            if let key = self.viewModel.emptyFirstRunWelcomeKey {
+                                ChatFirstRunWelcome(viewModel: self.viewModel, sessionKey: key).id(key)
+                            }
+                        }
                 }
                 if let detailHost {
                     detailHost

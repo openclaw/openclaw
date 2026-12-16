@@ -204,7 +204,6 @@ function renderRichBlocks(blocks: readonly RichBlock[]): ChannelCommandSource {
   return joinRichText(blocks.map(renderRichBlock));
 }
 
-// A quote of a rich message arrives with empty `text`; the selection is in `rich_texts`.
 export function resolveTelegramQuoteText(
   quote: (NonNullable<Message["quote"]> & { rich_texts?: RichText[] }) | undefined,
 ): string | undefined {
@@ -281,9 +280,6 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
   if (msg.poll) {
     return { text: formatTelegramPollText(msg.poll), entities: [] };
   }
-  // A rich message has no text/caption; its rendered blocks are its text for the
-  // prompt, debounce, history and reply context alike. A rich message without
-  // text blocks stays empty, and callers fall back to the rich placeholder.
   if (!msg.rich_message) {
     return { text: "", entities: [] };
   }
@@ -377,7 +373,6 @@ export function hasBotMention(msg: Message, botUsername: string, botId?: number)
     if (ent.type === "bot_command" && isBotCommandAddressedToMention(slice, mention)) {
       return true;
     }
-    // Text mentions identify the bot by ID rather than username.
     if (ent.type === "text_mention" && botId !== undefined && ent.user?.id === botId) {
       return true;
     }
@@ -470,12 +465,10 @@ export function normalizeForwardedContext(msg: Message): TelegramForwardedContex
   }
 }
 
-/** Location counts as user text downstream and is forwarded structurally; dice is neither. */
 export type TelegramNonTextBody =
   | { kind: "location"; text: string; location: NormalizedLocation }
   | { kind: "dice"; text: string };
 
-/** Shared by inbound bodies, cached messages, and reply targets. */
 export function resolveTelegramNonTextBody(msg: Message): TelegramNonTextBody | undefined {
   const location = extractTelegramLocation(msg);
   if (location) {

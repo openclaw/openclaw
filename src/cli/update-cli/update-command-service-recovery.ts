@@ -61,7 +61,6 @@ import {
   resolveUpdatedGatewayRestartPort,
 } from "./update-command-service-plan.js";
 
-// Published updater chunks resolve this binding after replacing the installation.
 export { isPackageManagerUpdateMode } from "./update-command-service-command.js";
 
 const QUIET_SERVICE_STDOUT = createNullWriter();
@@ -115,7 +114,6 @@ export async function recoverLaunchAgentAndRecheckGatewayHealth(params: {
     },
   );
   assertCurrent();
-  // Native repair can succeed while readiness still fails; retain both observed outcomes.
   if (launchAgentRecovery.status !== "not-needed" && params.updateRun) {
     const endedAtMs = Date.now();
     const { runId, env } = params.updateRun;
@@ -163,7 +161,6 @@ export function refuseUnsettledDoctorRecovery(
   root: string,
   assertCurrent: () => void,
 ): boolean {
-  // A failed or foreign receipt cannot inherit an earlier settlement or rollback refusal.
   const settlement = result.steps.findLast((step) => step.name === "doctor process settlement");
   if (
     settlement &&
@@ -207,8 +204,6 @@ export async function admitInstalledGatewayRecovery(
   }
   const settlement = result.steps.findLast((step) => step.name === "doctor process settlement");
   const databaseRollback = result.steps.findLast((step) => step.name === "database rollback");
-  // Current-core maintenance owns its Doctor park even after a normal child exit,
-  // which needs no cancellation settlement receipt. Explicit writer risks still refuse recovery.
   const currentCore =
     params.coreAlreadyCurrent === true &&
     !params.packageTransaction &&
@@ -224,8 +219,6 @@ export async function admitInstalledGatewayRecovery(
     !params.shouldRestart ||
     !params.preManagedServiceStop?.stopped ||
     databaseRollback?.exitCode === 0 ||
-    // Normal Doctor completion needs no settlement receipt. The candidate's
-    // schema inspection below can still admit forward recovery after migration.
     (!currentCore && !settlement && !databaseRollback && !params.candidateSchemaVersions) ||
     (result.recovery?.serviceRestartSafe === false &&
       result.recovery.reason === "source-rollback-failed")
@@ -297,8 +290,6 @@ export async function admitInstalledGatewayRecovery(
     try {
       let pending = await inspect();
       if (pending.length && pending.every((database) => database.observed < database.expected)) {
-        // Settlement proves the old Doctor stopped, not that its migrations finished.
-        // Doctor retains exclusive maintenance and verified backups for this forward repair.
         const { runUpdateFinalizationDoctorInFreshProcess } =
           await import("./update-command-fresh-doctor.js");
         assertCurrent();
@@ -350,14 +341,10 @@ export async function admitInstalledGatewayRecovery(
       return false;
     }
   }
-  // Preserve later writes; the installed candidate's native startup still owns state admission.
-  // Forward admission settles the migration risk, but Doctor maintenance still failed.
   if (result.reason === "state-migrated-no-rollback") {
     result.reason = "post-update-failed";
   }
   result.recovery = { serviceRestartSafe: true, version, ...(buildId ? { buildId } : {}) };
-  // Health observation alone cannot distinguish an untouched installation from
-  // forward recovery. Preserve this owner's admission for later repair guidance.
   result.steps.push({
     name: "installed gateway recovery admission",
     command: "admit installed gateway recovery",
@@ -378,7 +365,6 @@ export async function admitInstalledGatewayRecovery(
 
 export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
   onGatewayStartAttempted?: () => void;
-  /** Final recovery continues cold-start observation and records restart errors itself. */
   finalRecovery?: boolean;
   updateRun?: UpdateCommandOptions["run"];
   preManagedServiceStop: PreManagedServiceStop | undefined;
@@ -402,8 +388,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
   };
   const before = params.preManagedServiceStop;
   const original = params.originalManagedServiceRuntime;
-  // An own-rebind receipt also proves an activation effect if final stop
-  // inspection observed A already down and did not record a native stop.
   if (!before?.serviceEnv || (!before.stopped && !original?.definition.rebound)) {
     return undefined;
   }
@@ -462,8 +446,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
         preManagedServiceStop: expectedService,
       });
       assertCurrent();
-      // Recovery preserves the current definition. Once observed, even a same-unit
-      // replacement during config or health awaits must not inherit this activation.
       expectedService = {
         serviceManagerUid: original?.service.serviceManagerUid ?? before.serviceManagerUid,
         serviceEnv: state.env,
@@ -478,13 +460,8 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
       serviceCommand: state.command,
     });
     assertCurrent();
-    // Context resolution awaits config reads. Revalidate before the one activation;
-    // the installed CLI owns its config dialect and preserves the service definition.
     const current = await readCurrentService();
     await checkOriginal();
-    // Executor capability does not bind an installed receiver's restart to A's
-    // retained definition. Use the candidate owner, which revalidates that binding
-    // under its final native-operation lock while retaining both A/B authorities.
     if (original && run) {
       const restart = await restartRetainedUpdateGatewayService({
         onGatewayStartAttempted: params.onGatewayStartAttempted,
@@ -501,14 +478,9 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
           "Original service restart was scheduled; recovery remains unverified.",
         );
       }
-      // A platform owner may settle a previously suspended policy only after
-      // admitted activation; the native path refuses unsupported Windows custody
-      // before reaching this restoration. Recheck the retained identity throughout.
       await before.windowsTaskAutoStartRecovery?.restore(true, checkOriginal, assertOriginal);
       await checkOriginal();
     } else {
-      // Final recovery may be the first admitted activation after verification
-      // failed. Restore the task under the same ownership guard before /Run.
       await before.windowsTaskAutoStartRecovery?.restore(
         true,
         async () => {
@@ -534,7 +506,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
         if (!params.finalRecovery || !(error instanceof GatewayRestartHealthError)) {
           throw error;
         }
-        // Native restart waits 60s; final recovery owns the longer update budget.
       });
     }
     assertCurrent();
@@ -572,7 +543,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
         throw new Error("Original service independent readiness was not verified.");
       }
       try {
-        // Settle A's native restoration independently of B's failed activation.
         await before.windowsTaskAutoStartRecovery?.complete(true);
         assertCurrent();
       } catch (cause) {
@@ -629,8 +599,6 @@ export async function compensateOriginalManagedService(
     throw new Error("Original service observation is missing.");
   }
   const { result, opts, preManagedServiceStop: before } = params;
-  // A is unchanged service code, not B's previous generation. Never reverse B
-  // or its current state merely to compensate the stop of compatible A.
   const healthy =
     params.allowGatewayRestart !== false &&
     (await maybeRestartServiceAfterFailedMutableUpdate({

@@ -1,4 +1,3 @@
-// Unit-fast test discovery and classification helpers for fast local routing.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -20,7 +19,6 @@ import { boundaryTestFiles, bundledPluginDependentUnitTestFiles } from "./vitest
 
 const normalizeRepoPath = (value) => value.replaceAll("\\", "/");
 
-// Magic segments may ignore case; prune only complete literal directories.
 const directoryPrefixForGlob = (pattern) => literalGlobPrefix(pattern).replace(/[^/]*$/u, "");
 
 const unitFastCandidatePatterns = prepareGlobPatterns(
@@ -99,7 +97,6 @@ export const forcedUnitFastTestFiles = [
   "src/entry.version-fast-path.test.ts",
   "src/entry.test.ts",
   "src/flows/doctor-startup-channel-maintenance.test.ts",
-  // This source guard does not use Gateway runtime fixtures.
   "src/gateway/client-callsites.guard.test.ts",
   "src/image-generation/openai-compatible-image-provider.test.ts",
   "src/install-sh-version.test.ts",
@@ -151,12 +148,9 @@ const broadUnitFastCandidatePatterns = prepareGlobPatterns(
 );
 const ownerRoutedUnitTestPatterns = [
   ...markdownTestFiles,
-  // This family proof belongs to the PostgreSQL conformance owner.
   "src/infra/database-engine/port-provider.postgres.test.ts",
   ...gatewayPluginTestFiles,
   ...cliProcessTestFiles,
-  // Planner inventory proofs retain their tooling timing and worker policy
-  // when their source and fixtures are split across ownership files.
   "test/scripts/ci-changed-node-test-plan.test.ts",
   "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
   "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
@@ -164,38 +158,30 @@ const ownerRoutedUnitTestPatterns = [
   "test/scripts/ci-changed-node-test-plan.policy.test.ts",
   "test/scripts/ci-changed-node-test-plan.process-owners.test.ts",
   "test/scripts/ci-changed-node-test-plan.source-owners.test.ts",
-  // Real Git process-tree fixtures stay in tooling even when their
-  // subprocess harness moves into shared test support.
   "test/scripts/ci-git-owner.test.ts",
   "test/scripts/openclaw-performance-git-lifecycle.test.ts",
   "test/scripts/plugin-release-git-lifecycle.test.ts",
   "test/scripts/release-workflow-git-lifecycle.test.ts",
-  // Release orchestration executes real CLI subprocesses through shared fixtures.
   "test/scripts/release-stable.test.ts",
   "test/scripts/release-stable-post.test.ts",
   "test/scripts/ci-linux-git.test.ts",
   "test/scripts/ci-platform-checkout.test.ts",
-  // Detached handoff and service-manager fixtures retain their infra owner when shared.
   "src/infra/update-managed-service-handoff-lifecycle.test.ts",
   "src/infra/update-managed-service-handoff-native-lifecycle.test.ts",
   "src/infra/update-managed-service-handoff-recovery-systemd.test.ts",
   "src/infra/update-managed-service-handoff-recovery-launchd.test.ts",
   "src/infra/update-managed-service-handoff-terminal-result.test.ts",
   "src/infra/update-managed-service-handoff-triage.test.ts",
-  // Command compaction tests need the scoped runtime registry even when their
-  // mocks live in a shared helper.
   "src/agents/agent-command.compaction-rotation.test.ts",
   "src/agents/agent-command.embedded-maintenance.test.ts",
   "src/agents/agent-command.operator-direct-root.test.ts",
   "src/agents/agent-command.sessions-send-system-events.test.ts",
-  // Source plugin workers retain the agent runtime owner after test extraction.
   "src/agents/code-mode-quickjs.integration.test.ts",
   "src/agents/tool-surface-plan.provider-catalog.integration.test.ts",
   "src/agents/embedded-agent-runner/run.incomplete-turn.*.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.abort-race.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.settled-turn-finalization-context.test.ts",
   "src/agents/openai-transport-stream.*.test.ts",
-  // Split transport suites install module mocks through their shared harness.
   "src/agents/provider-transport-fetch.*.test.ts",
   "src/agents/embedded-agent-runner/run.session-permissions.test.ts",
   "src/agents/embedded-agent-runner/run.shared-integration.test.ts",
@@ -210,10 +196,7 @@ const broadUnitFastCandidateSkipPatterns = prepareGlobPatterns(
     "**/*.live.test.ts",
     "test/fixtures/**/*.test.ts",
     "test/setup-home-isolation.test.ts",
-    // Explicit bundled ownership outranks content-based discovery. Otherwise extracting
-    // a test body can silently move its entry to a config with the wrong mocked setup.
     ...bundledPluginDependentUnitTestFiles,
-    // Keep these suites in owner configs even when content-based discovery changes.
     ...ownerRoutedUnitTestPatterns,
     "src/agents/sandbox.resolveSandboxContext.test.ts",
     "src/acp/runtime/session-meta.test.ts",
@@ -338,7 +321,6 @@ function isUnitFastCandidateFile(file) {
     unitFastCandidateExactFileSet.has(file) ||
     (matchesCompiledInclude(file, unitFastCandidatePatterns) &&
       !matchesCompiledInclude(file, broadUnitFastCandidateSkipPatterns));
-  // Candidate rules are static for the process lifetime; scoped configs overlap heavily.
   unitFastCandidateFileByPath.set(file, candidate);
   return candidate;
 }
@@ -377,8 +359,6 @@ function collectRepoTestFiles(cwd, selected) {
   }
   const roots = ["src/", "packages/", "test/"];
   let inventory = new Set();
-  // A single glob per root filters non-test files before Git checks deleted-file
-  // metadata, while retaining untracked tests and each root's directory prefix.
   for (const scope of selected ? [selected] : roots.map((root) => [`${root}**/*.test.ts`])) {
     const files = getRepositoryFileInventory(cwd, scope, selected ? "literal" : "glob");
     if (!files) {
@@ -419,7 +399,6 @@ function collectUnitFastCandidateInventory(cwd, selected) {
       ...forcedUnitFastTestFiles,
     ]),
   ];
-  // Git inventory and routing constants are stable for the lifetime of a config process.
   unitFastCandidateInventoryByCwd.set(cacheKey, inventory);
   return inventory;
 }
@@ -438,8 +417,6 @@ export function prepareUnitFastTestFileInventory(files) {
     return;
   }
   const inventory = new Set(collectUnitFastCandidateInventory(cwd, selected));
-  // Carry this batch's membership into the existing per-file process snapshot.
-  // Do not analyze bodies or seed a full inventory for a partial selection.
   for (const file of selected) {
     unitFastCandidateInventoryByCwd.set(
       JSON.stringify([cwd, [file]]),
@@ -522,7 +499,6 @@ function collectUnitFastCandidates(cwd, scope) {
       );
     })
     .toSorted((a, b) => a.localeCompare(b));
-  // Candidate discovery is immutable for the lifetime of a Vitest/audit process.
   unitFastCandidatesByKey.set(cacheKey, candidates);
   return candidates;
 }
@@ -553,8 +529,6 @@ function analyzeUnitFastTestFile(cwd, file) {
   } else if (isAgentsSpawnProductionBoundaryTestFile(file)) {
     analysis = { file, unitFast: false, reasons: ["agents-spawn-production-boundary-owner"] };
   } else if (isToolingIsolatedTestFile(file)) {
-    // Explicit project ownership wins over inferred eligibility so full-suite
-    // configs cannot run the same stateful tooling test in two worker pools.
     analysis = {
       file,
       unitFast: false,
@@ -565,8 +539,6 @@ function analyzeUnitFastTestFile(cwd, file) {
       const source = fs.readFileSync(path.join(cwd, file), "utf8");
       const reasons = classifyUnitFastTestFileContent(source);
       if (importsStatefulTestHelper(cwd, file, source)) {
-        // The helper executes in the importing file's module scope, so its mocks and
-        // singleton mutations need the same isolation as stateful code in the test itself.
         reasons.push("stateful-test-helper");
       }
       const forced = forcedUnitFastTestFileSet.has(file);
@@ -585,7 +557,6 @@ function analyzeUnitFastTestFile(cwd, file) {
     }
   }
 
-  // Discovery is a process-start snapshot; default and broad audits overlap heavily.
   unitFastFileAnalysisByKey.set(cacheKey, analysis);
   return analysis;
 }
@@ -616,7 +587,6 @@ export function getUnitFastTestFilesForIncludePatterns(includePatterns, options 
   const dir = normalizeScopedDir(options.dir);
   const normalizedPatterns = includePatterns.map(normalizeRepoPath);
   if (normalizedPatterns.some((pattern) => cannotSafelyNarrowIncludePattern(pattern, dir))) {
-    // Keep the former full exclusion list when Vitest syntax cannot be safely mapped to repo paths.
     return getUnitFastTestFiles();
   }
   const patterns = [
@@ -640,7 +610,6 @@ export function getUnitFastTestFilesForIncludePatterns(includePatterns, options 
     : directories.every(Boolean)
       ? [
           ...new Set(
-            // Git applies --deleted's metadata filter early only for one pathspec.
             directories.flatMap((directory) => collectUnitFastCandidateInventory(cwd, [directory])),
           ),
         ]
@@ -657,7 +626,6 @@ export function getUnitFastTestFilesForIncludePatterns(includePatterns, options 
     .toSorted((a, b) => a.localeCompare(b))
     .filter((file) => analyzeUnitFastTestFile(cwd, file).unitFast);
 
-  // Scoped discovery is a process-start snapshot, matching the full unit-fast inventory cache.
   scopedUnitFastTestFilesByKey.set(cacheKey, files);
   return files;
 }
@@ -676,7 +644,6 @@ export function getUnitFastTestFiles(includePatterns) {
 }
 
 function selectedUnitFastAnalysis(includePatterns) {
-  // Partial selections reuse scoped analysis without populating whole-lane membership caches.
   return includePatterns
     ? getUnitFastTestFilesForIncludePatterns(includePatterns).map((file) =>
         analyzeUnitFastTestFile(process.cwd(), file),
@@ -719,8 +686,6 @@ export function getUnitFastIsolatedTestFiles(includePatterns) {
 function getUnitFastTestFileAnalysis(file) {
   const normalized = normalizeRepoPath(file);
   const cwd = process.cwd();
-  // Exact routing must not analyze every source before admitting one test.
-  // Retain inventory membership, including ignored-file and forced-owner rules.
   return isUnitFastCandidateFile(normalized) &&
     collectUnitFastCandidateInventory(cwd, [normalized]).includes(normalized)
     ? analyzeUnitFastTestFile(cwd, normalized)
@@ -752,7 +717,6 @@ export function resolveUnitFastTestIncludePattern(file) {
   if (isUnitFastTestFile(normalized)) {
     return normalized;
   }
-  // An explicit test must not borrow another test file's lane.
   if (normalized.endsWith(".test.ts")) {
     return null;
   }

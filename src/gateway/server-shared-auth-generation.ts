@@ -46,7 +46,6 @@ function resolveSharedAuthInvalidation(
   if (generation === null) {
     return { kind: "all" };
   }
-  // Proxy runs can outlive several handshake generations without losing their grant.
   if (transition && isProxyPolicyTransition(transition)) {
     const allowUsers = (config: OpenClawConfig) =>
       JSON.stringify([...new Set(config.gateway?.auth?.trustedProxy?.allowUsers ?? [])].toSorted());
@@ -61,7 +60,6 @@ function resolveSharedAuthInvalidation(
   return { kind: "generation", generation };
 }
 
-/** One Gateway owns its generation fields, revision and read-only admission capability. */
 export class SharedGatewaySessionGenerationState {
   #current: string | undefined;
   #required: string | undefined | null;
@@ -102,7 +100,6 @@ export class SharedGatewaySessionGenerationState {
     return read ? GenerationReaderBinding.read(binding, read) : undefined;
   }
 
-  /** Follow committed policy even after the originating client leaves the socket set. */
   onInvalidated(
     generation: string | undefined,
     listener: () => void,
@@ -235,7 +232,6 @@ class GenerationReaderBinding {
   }
 }
 
-/** Disconnect stale shared-auth clients; null revokes every generation. */
 export function disconnectStaleSharedGatewayAuthClients(params: {
   clients: Iterable<SharedGatewayAuthClient>;
   expectedGeneration: string | undefined | null;

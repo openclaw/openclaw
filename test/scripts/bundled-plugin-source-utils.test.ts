@@ -1,4 +1,3 @@
-// Bundled Plugin Source Utils tests cover bundled plugin source utils script behavior.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";

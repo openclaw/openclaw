@@ -2,7 +2,6 @@ import Darwin
 import Foundation
 import SQLite3
 
-/// The local credential owner; it never opens the selected Gateway database.
 public final class OpenClawClientCredentialStore: @unchecked Sendable {
     public struct Identity: Codable, Equatable, Sendable {
         private enum CodingKeys: String, CodingKey {
@@ -101,8 +100,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
             .appendingPathComponent("credentials.sqlite")
     }
 
-    /// POSIX identity for owner routing, including roots not created yet. Foundation
-    /// URL resolution preserves macOS's /var alias, which SQLite NOFOLLOW rejects.
     public static func canonicalPath(_ url: URL) throws -> String {
         var ancestor = url
         var missing: [String] = []
@@ -125,9 +122,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
         }
     }
 
-    /// Opens physical custody for one bounded operation. The active macOS app keeps
-    /// its logical root ownership between operations; clients route through it.
-    /// App-absent and iOS callers use the same store and close before returning.
     public init(
         rootURL: URL,
         createIfMissing: Bool = true,
@@ -137,8 +131,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
         self.rootURL = rootURL
         let url = Self.databaseURL(rootURL: rootURL)
         try Self.prepare(url: url, createIfMissing: createIfMissing)
-        // System temporary roots may contain an ancestor symlink (/var on macOS).
-        // The credential directory and file were checked without following links.
         let canonicalPath = try Self.canonicalPath(url)
         var opened: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
@@ -159,7 +151,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
             }
             try self.execute("PRAGMA synchronous=FULL")
             try self.transaction {
-                // Retain acquired custody; early exclusive mode lets competing openers retain shared locks.
                 try self.execute("PRAGMA locking_mode=EXCLUSIVE")
                 try OpenClawNativeStateAdmission.assertDatabaseHasNotMoved(opened)
                 let version = try self.scalarInteger("PRAGMA user_version")
@@ -224,7 +215,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
         try self.transaction { try self.identity(key: key) }
     }
 
-    /// Concurrent first creation returns the persisted winner, never the losing key.
     public func createIdentity(_ candidate: Identity) throws -> Identity {
         try self.transaction {
             if let existing = try self.identity(key: candidate.key) {
@@ -248,7 +238,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
         try self.transaction { try self.cachedToken(deviceID: deviceID, role: role, gatewayScope: gatewayScope) }
     }
 
-    /// A refresh replaces only the token observed by its caller; nil means absent.
     public func replaceToken(_ token: Token, expectedToken: String?) throws -> Bool {
         try self.transaction {
             let current = try self.cachedToken(
@@ -296,7 +285,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
     }
 
     // periphery:ignore - Package tests verify restored-token replacement and byte-exact compare-and-swap.
-    /// Restored backups may retain the path while redacting the token to NULL.
     public func replaceSocketCredentials(_ candidate: SocketCredentials, expectedToken: String?) throws -> Bool {
         try self.transaction {
             guard try Self.sameUTF8Bytes(self.socketCredentials()?.token, expectedToken) else { return false }
@@ -496,8 +484,6 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
                 at: directory.deletingLastPathComponent(),
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
-            // FileManager applies attributes after mkdir; another first writer must
-            // never observe the credential directory before it becomes private.
             guard mkdir(directory.path, 0o700) == 0 || errno == EEXIST else {
                 throw OpenClawNativeStateError("Could not create local client credential directory")
             }

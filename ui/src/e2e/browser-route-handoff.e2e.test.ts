@@ -502,7 +502,6 @@ suite.define(() => {
           }
           const liveTurn = page.locator(`.chat-group[data-chat-row-key*="${runId}"]`);
           const expectToolOutput = async (toolCallId: string, text: string) => {
-            // Share one deadline; Playwright treats a zero timeout as unlimited.
             const deadline = performance.now() + 15_000;
             const remainingTimeout = () => {
               const remaining = deadline - performance.now();
@@ -511,7 +510,6 @@ suite.define(() => {
               }
               return { timeout: remaining };
             };
-            // Rows can regroup and unmount; act through this run's exact tool identity.
             const tool = liveTurn.locator(`[data-message-id^="tool:assistant:${toolCallId}:"]`);
             const activity = liveTurn.locator(".chat-activity-group__summary");
             await activity.waitFor(remainingTimeout());
@@ -552,7 +550,6 @@ suite.define(() => {
             expect(requestPath(request)).not.toBe("/tabs/focus");
           }
 
-          // The same live transport must still carry actionable browser results.
           await emitResult("browser-control", "browser", "Browser control output", {
             browserTab: {
               target: "host",

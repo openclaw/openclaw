@@ -90,7 +90,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
       });
       if (snapshot?.sessionId === sessionId && snapshot.messageReactions) {
         this.reactionHydrated = true;
-        // Events received while storage opens outrank the saved display facts.
         this.reactionServer = new Map([
           ...Object.entries(snapshot.messageReactions),
           ...this.reactionServer,
@@ -120,7 +119,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
         if (!isCurrent() || result.sessionId !== sessionId) {
           return;
         }
-        // Events committed after the list began outrank its older snapshot.
         this.reactionHydrated = true;
         this.reactionServer = new Map([...Object.entries(result.reactions), ...updates]);
         this.publishReactions();
@@ -212,7 +210,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
     ) {
       return;
     }
-    // Pending writes remain presentation-only until the Gateway accepts them.
     const messageReactions = projectChatMessageReactions(snapshot.messages, this.reactionServer);
     const entries = Object.entries(messageReactions);
     if (
@@ -279,7 +276,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
         ? { messageId, emoji, remove, identity: { id: self.identity.id, label: self.name } }
         : undefined;
     if (pending) {
-      // Project the latest click before dispatch, including before a superseded intent is discarded.
       this.reactionPending.set(key, pending);
       this.publishReactions();
     }
@@ -318,7 +314,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
           showToast({ severity: "error", message: formatUiError(error) });
         }
       } finally {
-        // A reconnect can replace the client without replacing this presentation scope.
         const removePending = pending && this.reactionPending.get(key) === pending;
         if (removePending) {
           this.reactionPending.delete(key);

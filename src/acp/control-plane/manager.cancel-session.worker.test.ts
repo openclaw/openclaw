@@ -205,7 +205,6 @@ it("joins reentrant cancellation without issuing a second backend effect", async
     let nestedSettled = false;
     let outerSettled = false;
     f.cancel.mockImplementationOnce(async () => {
-      // Launch the reentry without making the backend wait on its own cancellation.
       nested = stopAcpControllerTurns({ ...f.target, reason: "nested" }).then(() => {
         nestedSettled = true;
       });

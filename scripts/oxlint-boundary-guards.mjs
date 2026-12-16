@@ -64,7 +64,6 @@ function restrictedCallRule({ allowedFiles = [], message, objects, property, roo
   };
 }
 
-// Adapted from dmmulroy/anti-slop@446268e5d15baa968eaec669ff65358d36ae6259, MIT.
 function isTypeAssertionExpression(node) {
   return node.type === "TSAsExpression" || node.type === "TSTypeAssertion";
 }
@@ -142,7 +141,6 @@ function noChainedTypeAssertionsRule({ excludedRoots = [], roots }) {
   };
 }
 
-// Adapted from dmmulroy/anti-slop, MIT.
 const FUNCTION_BOUNDARY_TYPES = new Set([
   "ArrowFunctionExpression",
   "FunctionDeclaration",

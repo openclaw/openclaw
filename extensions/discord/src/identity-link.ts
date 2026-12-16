@@ -84,7 +84,6 @@ export const discordIdentityLink: NonNullable<ChannelPlugin["identityLink"]> = {
             "Discord did not return a verified personal account. Try connecting again.",
           );
         }
-        // The identity is the immutable Discord user ID. OAuth tokens are never persisted.
         return { senderId };
       },
     };

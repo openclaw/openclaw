@@ -5,7 +5,6 @@ function object(value) {
   return value;
 }
 
-// XCTest identifies class/test(); the UI bundle ancestry supplies the target.
 export function requireExactTestResults(value, expectedIds) {
   const cases = [];
   const visit = (entry, bundle) => {
@@ -68,8 +67,6 @@ export function requireExactTestResults(value, expectedIds) {
   return expectedIds.map((testIdentifier) => ({ testIdentifier, testResult: "Passed" }));
 }
 
-// xcodebuild silently ignores -only-testing selectors that match nothing.
-// Node URLs end in Target/Suite[/test(...)], independent of Swift Testing display names.
 export function findUnmatchedSelectors(value, selectors) {
   const ids = [];
   const visit = (node) => {
