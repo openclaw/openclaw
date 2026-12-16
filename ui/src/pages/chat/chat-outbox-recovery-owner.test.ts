@@ -183,7 +183,7 @@ it("reports capacity without hiding recoverable copies or deleting legacy input"
 
   await waitForSolid(() =>
     expect(element.querySelector('[role="alert"]')?.textContent).toBe(
-      "Restore or delete copies to see more saved messages.",
+      "Some messages are still saved but aren’t shown.",
     ),
   );
   expect(button("restore").disabled).toBe(false);
