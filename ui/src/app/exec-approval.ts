@@ -5,7 +5,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type { StreamApprovalProposal } from "../../../packages/gateway-protocol/src/schema/approvals.js";
-import type { ApprovalScope } from "../../../src/infra/approval-scope.ts";
+import type { PluginApprovalPresentationScope } from "../../../src/infra/approval-scope.ts";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
 
 export type ExecApprovalRequestPayload = {
@@ -13,7 +13,7 @@ export type ExecApprovalRequestPayload = {
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
-  scope?: ApprovalScope | null;
+  scope?: PluginApprovalPresentationScope | null;
   cwd?: string | null;
   envKeys?: readonly string[];
   host?: string | null;
@@ -117,7 +117,7 @@ function parseAllowedDecisions(value: unknown): ExecApprovalDecision[] | undefin
   return decisions.length > 0 ? decisions : undefined;
 }
 
-function parseApprovalScope(value: unknown): ApprovalScope | null {
+function parseApprovalScope(value: unknown): PluginApprovalPresentationScope | null {
   if (!isRecord(value)) {
     return null;
   }

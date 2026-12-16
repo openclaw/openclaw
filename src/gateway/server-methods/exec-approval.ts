@@ -128,12 +128,6 @@ export function createExecApprovalHandlers(
           respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
         };
         const p = params;
-        if (p.scope?.kind === "participant-session-grant") {
-          rejectRequest(
-            "The participant-session-grant scope is reserved for participant access requests.",
-          );
-          return;
-        }
         const twoPhase = p.twoPhase === true;
         const timeoutMs = p.timeoutMs ?? DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
         const explicitId = p.id ?? null;

@@ -95,7 +95,9 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
       metadata: buildPluginMetadata(request),
       agentId: request.request.agentId ?? null,
       pluginId: request.request.pluginId ?? null,
-      ...(request.request.scope ? { scope: request.request.scope } : {}),
+      ...(request.request.scope && request.request.scope.kind !== "participant-session-grant"
+        ? { scope: request.request.scope }
+        : {}),
       toolName: request.request.toolName ?? null,
       severity: request.request.severity ?? "warning",
     };

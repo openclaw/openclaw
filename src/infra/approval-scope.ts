@@ -1,13 +1,17 @@
 import type { Static } from "typebox";
-import type { ApprovalScopeSchema } from "../../packages/gateway-protocol/src/schema/approvals.js";
+import type {
+  ApprovalScopeSchema,
+  PluginApprovalPresentationScopeSchema,
+} from "../../packages/gateway-protocol/src/schema/approvals.js";
 import {
   exceedsApprovalTextLimit,
   sanitizeExecApprovalDisplayText,
 } from "./exec-approval-text-sanitize.js";
 
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
+export type PluginApprovalPresentationScope = Static<typeof PluginApprovalPresentationScopeSchema>;
 
-export function summarizeApprovalScope(scope: ApprovalScope): string {
+export function summarizeApprovalScope(scope: PluginApprovalPresentationScope): string {
   switch (scope.kind) {
     case "message-send": {
       const recipientLabel = scope.recipientCount === 1 ? "recipient" : "recipients";
@@ -35,7 +39,13 @@ export function summarizeApprovalScope(scope: ApprovalScope): string {
   throw new Error("Unsupported approval scope");
 }
 
-export function sanitizeApprovalScope(scope: ApprovalScope): ApprovalScope | null {
+export function sanitizeApprovalScope(scope: ApprovalScope): ApprovalScope | null;
+export function sanitizeApprovalScope(
+  scope: PluginApprovalPresentationScope,
+): PluginApprovalPresentationScope | null;
+export function sanitizeApprovalScope(
+  scope: PluginApprovalPresentationScope,
+): PluginApprovalPresentationScope | null {
   if (scope.kind === "standing-grant") {
     const automation = sanitizeExecApprovalDisplayText(scope.automation);
     const command = sanitizeExecApprovalDisplayText(scope.command);

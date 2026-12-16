@@ -1,5 +1,5 @@
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
-import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
+import { summarizeApprovalScope, type PluginApprovalPresentationScope } from "./approval-scope.js";
 import { EXEC_APPROVAL_DECISIONS, type ExecApprovalDecision } from "./exec-approvals-core.js";
 
 type PluginApprovalActionView = {
@@ -32,7 +32,7 @@ export type PluginApprovalRequestPayload = {
   detail?: string | null;
   hasReviewEvidence?: boolean;
   severity?: "info" | "warning" | "critical" | null;
-  scope?: ApprovalScope | null;
+  scope?: PluginApprovalPresentationScope | null;
   toolName?: string | null;
   toolCallId?: string | null;
   policySubject?: { pluginKey: string; tool?: string };

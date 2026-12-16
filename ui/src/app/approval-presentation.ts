@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { ApprovalScope } from "../../../src/infra/approval-scope.ts";
+import type { PluginApprovalPresentationScope } from "../../../src/infra/approval-scope.ts";
 import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import {
@@ -19,11 +19,13 @@ export function approvalReviewPath(
   );
 }
 
-export function grantsForSession(scope: ApprovalScope | null | undefined): boolean {
+export function grantsForSession(
+  scope: PluginApprovalPresentationScope | null | undefined,
+): boolean {
   return scope?.kind === "participant-session-grant";
 }
 
-export function summarizeApprovalScopeLabel(scope: ApprovalScope): string {
+export function summarizeApprovalScopeLabel(scope: PluginApprovalPresentationScope): string {
   switch (scope.kind) {
     case "standing-grant":
       return scope.expiresInDays !== undefined

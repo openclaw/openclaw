@@ -36,7 +36,9 @@ struct ExecApprovalScopeTests {
 
     @Test(arguments: ["exec", "plugin"])
     @MainActor func `canonical approval scope reaches the card and survives caching`(_ kind: String) throws {
-        for scope in Self.scopes {
+        for scope in Self.scopes
+            where kind == "plugin" || scope.json?.contains("participant-session-grant") != true
+        {
             let fields = kind == "exec"
                 ? #""commandText":"echo digest""#
                 : #""title":"Review action","description":"Review this action.","severity":"warning""#
