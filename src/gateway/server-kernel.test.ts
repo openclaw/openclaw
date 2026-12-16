@@ -82,9 +82,9 @@ function createRegisteredChannel(plugin: ChannelPlugin) {
 }
 
 describe("createGatewayKernel", () => {
-  it.each(["accepting", "closing", "draining", "restart-signal"] as const)(
+  it.for(["accepting", "closing", "draining", "restart-signal"] as const)(
     "starts recovered channels only before close or committed drain (%s)",
-    async (phase) => {
+    async (phase, { onTestFinished, signal }) => {
       const closing = phase === "closing" || phase === "draining";
       const fixture = await createKernelFixture("gateway-kernel-breaker-recovery-close", {
         env: {
@@ -139,14 +139,19 @@ describe("createGatewayKernel", () => {
         expect(startAccount).not.toHaveBeenCalled();
 
         if (phase === "draining") {
+          onTestFinished(resetGatewayWorkAdmission);
           markGatewayRestartDraining("restart");
         } else if (phase === "restart-signal") {
-          expect(beginGatewayRestartSignalAdmission()).not.toBeNull();
+          const admission = beginGatewayRestartSignalAdmission();
+          assert(admission);
+          onTestFinished(() => {
+            admission.rollback();
+          });
         } else if (closing) {
           await kernel.prepareClose();
         }
         kernel.releaseStartupAccountStarts();
-        await (closing ? nextTurn() : started.promise);
+        await (closing ? nextTurn() : withinTest(started.promise, signal));
 
         expect(startAccount).toHaveBeenCalledTimes(closing ? 0 : 1);
         expect(kernel.channelManager.isAutoRestartScheduled("telegram", "default")).toBe(false);
@@ -154,7 +159,6 @@ describe("createGatewayKernel", () => {
         await closeKernelFixture(kernel, state, () =>
           restoreActivePluginRegistrySnapshot(originalPluginRegistry),
         );
-        resetGatewayWorkAdmission();
       }
     },
   );
