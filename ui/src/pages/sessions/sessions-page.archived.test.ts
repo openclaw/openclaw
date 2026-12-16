@@ -55,7 +55,7 @@ it.each([
   async ({ accepted, selectAnother }) => {
     const target = { ...archived("agent:main:notes"), sessionId: "notes-id", label: "Notes" };
     const sibling = { ...archived("agent:main:review"), sessionId: "review-id", label: "Review" };
-    const pending = createDeferred<void>();
+    const pending = createDeferred();
     onTestFinished(() => pending.resolve());
     let rows = [target, sibling];
     const request = mockSessionRequests({
