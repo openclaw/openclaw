@@ -170,20 +170,18 @@ export function enforceCrossContextPolicy(params: {
     }
   }
   const threadId = normalizeOptionalString(params.args.threadId);
-  const isSticker = params.action === "sticker";
   if (
-    (threadId || isSticker) &&
+    threadId &&
     (params.action === "send" ||
       params.action === "upload-file" ||
       params.action === "poll" ||
-      isSticker ||
+      params.action === "sticker" ||
       params.action === "thread-reply")
   ) {
     target =
       getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
         to: target ?? currentTarget,
         threadId,
-        ...(isSticker ? { params: params.args } : {}),
       }) ?? target;
   }
   if (

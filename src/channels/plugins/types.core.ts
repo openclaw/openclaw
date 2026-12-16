@@ -292,7 +292,6 @@ export type ChannelThreadingAdapter = {
   resolveCurrentChannelId?: (params: {
     to: string;
     threadId?: string | number | null;
-    params?: Record<string, unknown>;
   }) => string | undefined;
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
