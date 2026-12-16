@@ -87,7 +87,28 @@ it("omits status-only facades while preserving shared update exports and native 
       ],
     });
   }
-  const inventory = { schemaVersion: 1 as const, releases: [recorded] };
+  const inventory = {
+    schemaVersion: 1 as const,
+    releases: [
+      {
+        ...recorded,
+        version: "2026.12.12",
+        chunks: [
+          {
+            ...shared,
+            imports: [
+              {
+                importer: "entry.mjs",
+                owner: "src/cli/update-cli/status.ts",
+                exports: ["apply", "inspect"],
+              },
+            ],
+          },
+        ],
+      },
+      recorded,
+    ],
+  };
   const { update } = await load("entry.mjs");
   fs.unlinkSync(file(sharedPath));
   write(statusPath, UPDATE_COMPATIBILITY_CHUNK_HEADER + "\n" + "export {};" + "\n");
