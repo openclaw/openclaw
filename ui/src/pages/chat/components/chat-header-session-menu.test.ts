@@ -630,7 +630,7 @@ it.each([false, true])(
     state.connectionEpoch += 1;
     publish();
     await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
-    press(panel(menu), "Escape");
+    menu.readTrigger()!.click();
     await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
     state.connectionEpoch += 1;
     publish();
@@ -666,7 +666,7 @@ it("keeps the first empty Versions result visible, then hides its known-empty tr
     expect(submenu(trigger).textContent).toContain("No earlier versions yet."),
   );
   expect(trigger.isConnected).toBe(true);
-  press(panel(menu), "Escape");
+  menu.readTrigger()!.click();
   await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
   await openMenu(menu);
   await waitForSolid(() =>
@@ -694,13 +694,11 @@ it("renders a failed Versions read and retries through the current loader", asyn
 });
 
 it("renews visible Versions demand when an offline-opened menu reconnects", async () => {
-  const list = vi
-    .fn()
-    .mockResolvedValue({
-      branches: [
-        { leafEntryId: "connected", headline: "Connected version", messageCount: 1, active: true },
-      ],
-    });
+  const list = vi.fn().mockResolvedValue({
+    branches: [
+      { leafEntryId: "connected", headline: "Connected version", messageCount: 1, active: true },
+    ],
+  });
   const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
   state.connected = false;
   const { menu, publish } = await mountBranchMenu(state);

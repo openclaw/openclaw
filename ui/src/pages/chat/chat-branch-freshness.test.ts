@@ -263,25 +263,34 @@ describe("chat branch freshness", () => {
     expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
   });
 
-  it("does not publish old-client or old-agent rows through a reused main alias", async () => {
-    const { state } = createSessionEventState();
-    state.sessionKey = "main";
-    state.settings.gatewayUrl = "ws://test.invalid";
-    state.assistantAgentId = "first";
-    vi.mocked(state.sessions.listBranches).mockResolvedValue([branch()]);
-    await loadChatBranches(state);
-    expect(displayedChatSessionBranches(state)).toHaveLength(1);
-    state.assistantAgentId = "second";
-    expect(displayedChatSessionBranches(state)).toEqual([]);
-    await refreshChatBranches(state);
-    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
-    state.assistantAgentId = "first";
-    state.client = createTestGatewayClient(vi.fn());
-    expect(displayedChatSessionBranches(state)).toEqual([]);
-    expect(getChatBranchesQueryState(state).status).toBe("idle");
-    await refreshChatBranches(state);
-    expect(state.sessions.listBranches).toHaveBeenCalledOnce();
-  });
+  it.each(["main", "global"])(
+    "keeps %s branch rows with their actual agent and client",
+    async (sessionKey) => {
+      const { state } = createSessionEventState();
+      state.sessionKey = sessionKey;
+      state.settings.gatewayUrl = "ws://test.invalid";
+      state.agentsList = { defaultId: "first", mainKey: "main", scope: "per-sender", agents: [] };
+      state.assistantAgentId = "first";
+      vi.mocked(state.sessions.listBranches).mockResolvedValue([branch()]);
+      await loadChatBranches(state);
+      expect(displayedChatSessionBranches(state)).toHaveLength(1);
+      state.assistantAgentId = "second";
+      if (sessionKey === "main") {
+        expect(displayedChatSessionBranches(state)).toHaveLength(1);
+        state.agentsList = { ...state.agentsList, defaultId: "second" };
+      }
+      expect(displayedChatSessionBranches(state)).toEqual([]);
+      await refreshChatBranches(state);
+      expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+      state.assistantAgentId = "first";
+      state.agentsList = { ...state.agentsList, defaultId: "first" };
+      state.client = createTestGatewayClient(vi.fn());
+      expect(displayedChatSessionBranches(state)).toEqual([]);
+      expect(getChatBranchesQueryState(state).status).toBe("idle");
+      await refreshChatBranches(state);
+      expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+    },
+  );
 
   it("fences a pending read when legacy recovery scope resolves and accepts renewed demand", async () => {
     const { state } = createSessionEventState();
