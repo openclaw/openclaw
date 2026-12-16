@@ -282,7 +282,7 @@ describe("new-session composer keyboard submission", () => {
       .spyOn(client, "hello", "get")
       .mockReturnValue(gatewayHelloForMethods(["commands.list"]));
     const context = composerContext({ client });
-    const { composer } = renderComposer({ context });
+    const { composer, composerTextarea } = renderComposer({ context });
     const textarea = getComposerTextarea(composer);
     const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
     typeDraft(textarea, "/");
@@ -336,6 +336,15 @@ describe("new-session composer keyboard submission", () => {
     expect(menu()).not.toContain("/harbor_reconnected");
     expect(request).toHaveBeenCalledTimes(5);
     typeDraft(textarea, "/harbor_up");
+    expect(request).toHaveBeenCalledTimes(5);
+
+    const refresh = vi.spyOn(composerTextarea, "refreshSkillCommands");
+    for (const value of ["/harbor_updated hello", "/harbor_updated hello again"]) {
+      typeDraft(textarea, value);
+      await Promise.all(
+        refresh.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+      );
+    }
     expect(request).toHaveBeenCalledTimes(5);
   });
 

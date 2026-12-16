@@ -112,8 +112,7 @@ export function createNewSessionComposerTextarea() {
       if (
         skillCommandHello === hello &&
         ((completion && menu.slashMenuCompletion?.start === completion.start) ||
-          (menu.slashMenuMode === "args" &&
-            value.match(/^\/(\S+)\s/u)?.[1]?.toLowerCase() === menu.slashMenuCommand?.name))
+          (!completion && /^\/\S+\s/u.test(value)))
       ) {
         return undefined;
       }
