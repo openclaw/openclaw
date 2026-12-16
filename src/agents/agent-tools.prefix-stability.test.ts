@@ -1023,12 +1023,12 @@ it.each([
 
 it("keeps the owner's Code Mode write tools when a read-only participant starts a QuickJS series", async () => {
   const { sessionKey, sessionConfig, operator } = await webchatSession();
-  const config: OpenClawConfig = {
+  const quickjsConfig: OpenClawConfig = {
     ...sessionConfig,
     tools: { ...sessionConfig.tools, codeMode: { enabled: true, executor: "quickjs" } },
   };
-  setRuntimeConfigSnapshot(config);
-  const owner: ToolOptions = { ...operator, config };
+  setRuntimeConfigSnapshot(quickjsConfig);
+  const owner: ToolOptions = { ...operator, config: quickjsConfig };
   const sessionId = "read-only-participant-first-quickjs";
   const lease = retainEmbeddedSessionPromptState(sessionId);
   onTestFinished(() => {
@@ -1054,11 +1054,11 @@ it("keeps the owner's Code Mode write tools when a read-only participant starts 
     permission: "read-only",
   }).pluginExecutionAuthority;
   const ceiling = authority.participationCeiling!;
-  const attempt = { config, provider: "anthropic", modelId: "claude-test" };
+  const attempt = { config: quickjsConfig, provider: "anthropic", modelId: "claude-test" };
   const turn = async (guest: boolean) => {
     const runtime = createAgentHarnessToolSurfaceRuntimeCore(
       {
-        config,
+        config: quickjsConfig,
         agentId: "main",
         sessionKey,
         modelToolsEnabled: true,

@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -141,19 +142,24 @@ async function prepareTools(
     bundleTools: bundle,
     abortSignal: result.toolAbortSignal,
     executeCodeModeTool: cellCode
-      ? async ({ tool, toolCallId, input, signal, acceptResultBeforeProjection }) =>
+      ? async ({ toolName, toolCallId, input, signal, acceptResultBeforeProjection }) =>
           acceptResultBeforeProjection(
-            await (tool as AnyAgentTool).execute(toolCallId, input, signal),
+            await expectDefined(
+              tools.find((candidate) => candidate.name === toolName),
+              toolName,
+            ).execute(toolCallId, input, signal),
           )
       : async () => ({ content: [], details: {} }),
   });
-  const cellTools = cellCode
-    ? catalog.effectiveTools.filter((tool) => tool.name === "exec" || tool.name === "wait")
-    : [];
+  const cellTool = (name: string) =>
+    expectDefined(
+      catalog.effectiveTools.find((tool) => tool.name === name),
+      `Code Mode ${name} control`,
+    );
   const cell = cellCode
     ? await runUntilCompleted({
-        execTool: cellTools.find((tool) => tool.name === "exec")! as AnyAgentTool,
-        waitTool: cellTools.find((tool) => tool.name === "wait")! as AnyAgentTool,
+        execTool: cellTool("exec"),
+        waitTool: cellTool("wait"),
         code: cellCode,
       })
     : undefined;

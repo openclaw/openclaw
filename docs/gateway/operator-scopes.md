@@ -625,7 +625,10 @@ Participant turns use Code Mode only when the agent's
 [Code Mode executor](/tools/code-mode/executors) is QuickJS and that executor
 is available. A QuickJS cell has no host access, so every tool call it makes
 is checked like a direct call: a call outside the participant's access never
-runs and returns the same refusal a direct call would. A participant turn
+runs and returns the same refusal a direct call would. The cell's discovery
+globals follow the participant's discovery tools: `catalog.search` needs
+`tool_search`, `API.read` of a tool declaration needs `tool_describe`, and
+`skills.list` needs a `skills_search` the turn can call. A participant turn
 reuses the Code Mode tool list an owner turn started when that list covers
 every tool the participant's turn built. Under the default `node` executor, or
 when QuickJS is unavailable, participant turns run without Code Mode because
@@ -805,3 +808,741 @@ sign-in transport.
 
 OpenClaw ID identifies the member's linked Gateway profile. That profile's effective
 role is the single authority across OpenClaw ID, trusted proxy, Tailscale, and other
+identified sign-in routes. Invite approval assigns the invite's role to the profile.
+An owner or an `operator.admin` administrator can change it with `users.setRole`,
+including from **Settings → Team → Roles**. The membership role is a display label: Discovery and Access
+publish the current profile role, not a separate permission ceiling.
+
+On upgrade, the Gateway imports each existing member's membership role into an
+unassigned profile once. Existing explicit assignments are preserved. The import
+also updates saved automation and recovery sources whose captured membership policy
+matches the imported definition, without widening their captured grants. A persisted
+per-member migration marker prevents later starts or admissions from restoring a
+cleared assignment. Removing and inviting a member again assigns the new invite's
+role. Role changes immediately disconnect the person's connections, including
+tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
+Approving a profile's first membership does the same when the newly enforced role
+reduces its access, even if the saved role name is unchanged.
+An individual request already admitted may finish, including a pending history
+or file read. An open history stream can receive later canonical messages, and a
+previously issued connection-bound file ticket may start a later HTTP read within
+its resource, ingress, visibility, and expiry limits. A session membership change
+stops selected work only in the original agent, physical session store, and session
+incarnation; the same person may keep working in another conversation. General
+config reloads and role-policy edits apply to the next request. An admitted request
+may issue an assistant-media ticket after credential rotation, or replace a newer
+Gateway authentication credential using the current config revision. Fresh requests
+must authenticate again and satisfy their method scopes. Automations and other fresh starts
+recheck their saved source before running. Owner-device authority is unchanged.
+
+Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
+`admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
+are preserved. Installing presets rewrites the config file as JSON through the
+standard config writer and removes JSON5 comments. Startup installs them before
+publishing runtime policy, even with `gateway.reload.mode: "off"`. A saved
+activation that cannot apply at runtime is reported in OpenClaw ID service status
+with a request to restart the Gateway.
+
+The admin preset grants `operator.admin` with all agents and writable shared sessions;
+it is assigned to nobody until an administrator chooses who gets it. The operator preset grants read, write, approvals, questions, and
+talk scopes with all agents and writable shared sessions. The viewer preset
+allows all agents and viewable shared sessions but grants only
+`operator.sessions.read`: conversation browsing, not logs, `users.list`, or general
+Gateway diagnostics. The guest preset grants `operator.sessions.read` and `operator.sessions.write`,
+all agents, `sandbox: "required"`, and other people's sessions only when invited,
+up to Send (`maxInvitedAccess: "send"`). Operator remains the default
+invite role. These are editable definitions; custom member roles may
+include `operator.admin` and pairing scopes with no built-in ceiling.
+
+A member granted `operator.admin` is a Gateway administrator, not the shared Gateway
+owner. Through that member connection they can edit Gateway config, role definitions,
+and the OpenClaw ID enable/disable switch; manage profiles, model accounts, devices,
+nodes, plugins, secrets, approvals, automations, sessions, and environments; and use
+the administrator update and restart APIs. The assigned profile role supplies that authority. Their own profile remains the actor, and the Control UI does not
+show a limited-access notice for an administrator grant. Existing per-feature
+requirements, including agent and sandbox restrictions, still apply.
+
+Membership changes, invitations, approvals of members or owner devices, and node
+admission still require an authorized owner-device signature. The owner roster and
+Discovery publication remain owner-device surfaces. Root/recovery ceremonies remain
+local-owner operations: editing the OpenClaw ID config switch does not implement
+remote linking or the remote **Make reachable** flow. Administrator scope is not an
+owner signing key.
+
+Queued GitHub publication retains the initiating member device's attested membership
+source and checks it again before later writes, including after recovery. Removal,
+role changes, or a definition that no longer permits the request stop later writes;
+a new access-policy requirement cannot replace the original grant. Every member uses
+the same profile-role resolution, including nonadministrator members.
+
+After upgrading, historical publication requests with neither a recorded membership
+principal nor an authentication source are refused if the requester's profile has
+an OpenClaw ID identity. This includes linked owners and people who queued the
+request through another sign-in: the original sign-in cannot be inferred from the
+profile. This one-time refusal affects requests in flight across the upgrade;
+request publication again. A recorded membership principal attests the request even
+without an authentication source. Retries retain the accepted principal and source
+rather than adopting the later invocation's authority.
+
+A member's sandbox requirement comes from their profile role definition, even when
+`gateway.roles.default` is absent. New sessions record that requirement before execution;
+forks, checkpoint branches, delegated children, and authorized cron and recovery
+work retain that requirement. Their sessions' exec and file tools run in a
+per-person sandbox. **Access** warns when an invite's role requires sandboxing
+but the configured Docker or Podman backend is unavailable; set up
+[sandboxing](/gateway/sandboxing) for those tools. Before inviting someone you do
+not trust with the machine, review the [sandbox exclusions](/gateway/operator-scopes#sandbox-exclusions):
+select the QuickJS Code Mode executor, exclude CLI backends with the role's
+`modelPolicy`, and keep such roles off worker profiles. Direct paired-node
+commands require separate scope and node-policy restrictions; the stock guest
+preset does not grant `operator.write` or `operator.admin`.
+
+Missing role definitions deny member admission across WebSocket, HTTP, the tunnel
+API, and retained/recovered work. Definition changes apply through config reload;
+removed permissions cannot survive in a connected member or its retained work.
+With OpenClaw ID enabled and a role catalog present, `openclaw doctor` checks the
+local claw record even when the Gateway is stopped. It reports missing member
+definitions, missing presets, and unavailable Docker or Podman backends needed
+by members or the named default. Its preset repair requires confirmation (or
+`--fix`/`--yes`), preserves existing definitions, and never sets a default or
+assignments. Doctor also warns when stored profile assignments have no effect
+because the named default is absent.
+
+Owner-device and node authority is independent of member definitions. See
+[OpenClaw ID remote access](/concepts/experimental-features#member-roles).
+
+### Access program grants
+
+Execution capabilities follow the initiating operator's live authority, including
+in child runs, retries, and recovery. An operator admitted with `operator.admin`
+can use eligible Access programs without enumerating each execution mode when the
+role omits `accessPrograms`. This does not expand permitted agents, models, account
+access, tools, sandbox access, or authority for external actions.
+
+An explicit `accessPrograms.cyber` list is a ceiling, including for administrators.
+Use an empty list to permit Standard only. For operators without `operator.admin`,
+Standard needs no additional grant, and Blue and Red each require an entry:
+
+```json5 validate=false
+// Inside gateway.roles.definitions.maintainer
+accessPrograms: { cyber: ["daybreak_blue", "daybreak_red"] },
+```
+
+For restricted operators, omitting the field permits neither Blue nor Red. Granting
+Red does not grant Blue, or vice versa. The person's effective role supplies these
+grants through the same explicit assignment, GitHub mapping, and default-role
+rules described above; there is no separate per-person Access assignment.
+
+These ceilings are independent of `modelPolicy`: an unrestricted model list, model
+wildcards, or the old Daybreak model aliases do not grant Access to restricted
+operators. Internal runtime or adapter scopes cannot elevate the original operator.
+The selected model still needs model permission. The exact
+provider account and runtime must also advertise the program; provider metadata
+is capability evidence, never an RBAC grant. Catalog choices show only the
+intersection, and direct mutations and execution enforce it server-side.
+
+With live reload enabled, changing these grants retires the role's existing
+source authority. Queued, retained, and recovered work cannot reuse a removed
+grant, and restoring it does not revive revoked authority. New admission is
+required. An unset-selection cyber fallback can retry with Blue only when both
+the role and provider permit Blue; an explicit Standard selection never escalates.
+
+System/shared-secret use and deployments without `gateway.roles.default` keep their existing non-RBAC
+behavior and provider capability checks. This is not a bypass available to a
+role-governed person.
+
+Native runtimes must support exact host-owned dispatch enforcement when a named role restricts either models or Access programs. An unrestricted model list alone does not disable Access enforcement. Incompatible runtimes fail before inference.
+
+### Model policy
+
+Set a role's optional `modelPolicy` to limit the models used by its requests:
+
+```json5 validate=false
+// Inside gateway.roles.definitions.guest
+modelPolicy: {
+  sourceAgent: "shared-agent",
+  deny: ["provider/restricted-*"],
+}
+```
+
+With no `allow` override, the policy follows that agent's configured primary and
+fallback models in order. Omitting `sourceAgent` uses the configured system or
+default agent, or the sole agent. A multi-agent Gateway without such an owner
+must name a source agent. This reads the existing agent configuration; it does
+not copy a model list or grant access to every installed model.
+
+Use `allow` to replace the permitted set centrally, and `deny` to exclude models
+from either source. An empty `allow: []` denies all models. Both lists accept
+exact `provider/model` references, aliases from the source agent's model settings,
+and trailing wildcards such as `provider/*`, `provider/family/*`, or
+`provider/restricted-*`. Other wildcard placements are rejected. Exclusions
+match resolved identities, so aliases cannot bypass them and a family prefix
+also excludes newly configured family members.
+
+The role policy is an additional ceiling. Existing agent rules still govern
+manual model selection. Default can use the first permitted source model that
+the target agent already allows manually or through its configured primary and
+fallback chain. Automatic retries filter that chain before preparing providers;
+an empty permitted result returns an error instead of widening access.
+
+With config reload enabled, edits confined to existing roles' `modelPolicy`
+settings apply when the config transaction commits, without restarting the
+Gateway or reconnecting its clients. Other role changes hot-apply and reconnect
+clients with current authority, including when combined with a model-policy edit.
+Disabling config reload leaves the current policy active until config application
+resumes.
+
+The original role ceiling follows queued work and child runs. Accepted work must
+satisfy both its original model ceiling and the current policy. Removing one
+source model cancels its active model requests and blocks later calls using it,
+while still-permitted sibling models and unrelated work retain their authority.
+New requests use the updated source choices. Direct model requests, title
+previews, and user-invoked model completion or decision tools apply the same
+policy. Interactive plugin runtime attempts must certify exact model-policy
+enforcement before they can execute restricted requests, regardless of who supplies
+their credentials. Currently the built-in OpenClaw runtime supports these attempts;
+uncertified plugin runtimes, including Codex, refuse them with a compatible-runtime error.
+Adding a policy also cancels uncertified work that started without one, including
+retained work after its foreground turn finishes. An outer selected model does
+not establish which model a native runtime actually uses. Isolated prompt-only
+completions keep their separate exact-route contract and bind the selected model
+through completion and cleanup.
+
+Talk sessions (`talk.client.create`, and `talk.session.create` in realtime or
+streaming transcription mode) check the realtime voice or transcription model
+the same way when the session starts, whether the request, Talk configuration,
+or the provider default chose it. A denied model is refused with the role
+refusal before any provider session is opened; the Gateway does not substitute
+another model. The `image_generate`, `video_generate`, and `music_generate` tools
+refuse a requested model the role denies, and skip denied models in the
+configured generation chain; a chain with no permitted model is refused.
+
+A policy without `allow` follows the configured models of each kind, minus
+`deny`: the source agent's text models, and the configured Talk voice and
+transcription models, generation chains, and image and PDF models. A model the
+request names (the tool's `model` argument, or a Talk `provider` or `model`
+parameter) must be one of the source agent's text models and not denied. With
+`allow`, every model, configured or requested, must match `allow`, for example
+`openai/gpt-realtime-*` or `openai/gpt-image-*`.
+
+Progress narration uses the turn's role: execution skips utility models the role
+refuses, and a role that refuses every utility model gets no narration. Session
+observer digests use the session owner's role, resolved once when a run's
+observation starts. An owner role that refuses every utility model or excludes
+the agent turns observation off for that run. A session whose owner profile was
+deleted, or that has no assigned human owner or authenticated profile creator, is
+observed on Gateway service authority. Automatically generated session and thread
+titles, operator-configured inbound media preprocessing, and host-owned execution
+approval keep their existing service authority. Omitting `modelPolicy` preserves
+the role's existing model access, and shared-secret System access is unchanged.
+
+Activity recaps use the owning agent's utility route under the session's assigned
+human owner's model policy, or its authenticated profile creator's policy when
+there is no assigned human owner. Historical profile aliases resolve to the current
+canonical profile before policy is bound. The Gateway checks committed policy before provider
+requests, including retries and fallbacks; denied or revoked work is skipped with
+a logged reason and retains the previous recap. Requesting a refresh still requires
+session write access and never substitutes the viewer's model permissions for the
+session owner's. Assigning a task to an agent or the system does not remove its
+authenticated creator's policy. Sessions without an assigned human owner or
+authenticated profile creator retain Gateway service authority. Cron, subagent,
+and incognito sessions do not generate recaps. Disabling the owning agent's utility
+routing stops all its recap generation. See [Activity tab](/web/control-ui/settings#activity-tab).
+
+Native Codex staff work without a model policy has a limited attribution case
+when qualified native hooks are disabled or unavailable: previously accepted
+unrestricted input mixed with other work may continue under the receiver's valid
+authority after its sender loses authorization or becomes restricted. Direct and
+otherwise unambiguously bound work still observes revocation. See the
+[native model-policy boundary](/plugins/codex-harness/routing#operator-role-model-permissions).
+Visitor Access requires an explicit model policy; its Codex runs require the
+qualified integration.
+
+The optional `sandbox` policy defaults to `"inherit"`, which keeps the agent's
+configured sandbox mode. Set `sandbox: "required"` to require a sandbox for the
+exec and file tools in every new session created by an authenticated person with
+that role, even when the agent's sandbox mode is `"off"`. The example lets
+maintainers use host execution on `roboclaw` while guest-created sessions on the
+same agent use a per-person sandbox for those tools.
+
+Required sandboxes are isolated per authenticated session creator, not merely
+per agent or per session. Different guests using the same agent receive separate
+sandbox environments and workspaces. Multiple sessions created by the same guest
+reuse that guest's environment and workspace. This per-guest boundary applies
+regardless of the configured sandbox scope. If the agent configures
+`workspaceAccess: "rw"`, OpenClaw reduces access to `"ro"` for role-required
+sessions and logs an `agent/sandbox` warning, preventing the shared agent
+workspace from becoming a writable bridge between guests. Maintainer sessions
+and other sessions without a role-required sandbox keep their configured scope
+and workspace access.
+
+A role may require a sandbox before sandboxing is set up, but the Gateway refuses
+to grant it until that sandbox can start. Creating an OpenClaw ID invite for the
+role, or changing a member to it, fails with `sandbox_unavailable` unless every
+agent the role can use has a reachable Docker or Podman backend and its sandbox
+image. The **Access** page runs the same check when it loads: unready roles are
+disabled in the role pickers, and **Ask OpenClaw to set it up** starts a chat
+beside the page where your default agent sets up the sandbox it reports
+missing. Choose **Check again** when it is done. Backends the Gateway cannot check, such as SSH or plugin backends, do not
+block. Existing members keep their role; `openclaw doctor` reports a missing
+engine or image for them and offers to build the default image.
+
+The Gateway records the authenticated creator and their sandbox requirement
+together before a new session first runs, including chat, the OpenAI-compatible
+HTTP endpoints, Talk, recovery, forks, checkpoint branches, cron, outbound
+messages, and spawned children.
+Voice Call keeps the requirement of whoever placed a call (the `voicecall.initiate`
+or `voicecall.start` caller, or the session that used the `voice_call` tool) on
+the call and its callbacks. A required call's turns run in a session created with
+that requirement; a call routed to an existing session without it, or to a
+non-agent key such as `global`, does not start a turn.
+Delegated child work inherits a required parent's original creator and sandbox
+policy, even after role changes. Recovery and branching requested by another
+person use that person's own role rather than the source session's policy.
+
+Required creation provenance is immutable. Role changes, sharing, participation,
+`sessions.patch`, whole-entry replacement, legacy imports, and normalized-key
+repair cannot remove or replace an existing required stamp. Blocked persisted
+overwrites emit a `session-sqlite` warning. Inspect them with
+[`openclaw logs --follow`](/cli/logs). Existing unstamped sessions and new sessions
+whose creator does not require sandboxing retain their existing behavior.
+
+Session-run admission rejects a target lacking the required sandbox stamp, even
+when the requester is explicitly invited. A `wake` without `sessionKey` is
+admitted as a run in the agent's main session. For a required session's exec and
+file tools, an unavailable sandbox backend or failed provisioning is an error,
+not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
+configured host targets do not bypass that exec-tool policy. Direct messages and
+side questions keep the session's requirement when their sandbox mode is
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
+This is not a restriction on every execution path available to the role.
+
+By default, the agent's managed GitHub identity is not injected into sandboxed
+execution: `GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blanked.
+An administrator can set `agents.entries.<id>.tools.github.allowInSandbox: true`
+to expose that agent's managed identity to its own Docker or Podman sandbox,
+including role-required sandboxes isolated per creator. The profile is mounted
+read-only at `/openclaw/github`; sandboxed commands receive the managed token and
+Git author. Effective `"shared"` scope refuses this injection and logs a warning
+naming the agent. `openclaw security audit` warns for each opted-in agent. See
+[GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in) for the
+credential boundary and backend requirements.
+
+<a id="sandbox-exclusions" />
+
+A required sandbox contains the session's exec and file tools, not the whole
+Gateway host. It does not
+contain these paths, so configure them before admitting people you do not trust
+with the Gateway host:
+
+- Code Mode under the default `node` executor runs cells in the Gateway process.
+  Use the [QuickJS executor](/tools/code-mode/executors#choose-an-executor).
+- [CLI backends](/gateway/cli-backends) such as Claude CLI own their native
+  tools and sandboxing on the Gateway host. Exclude them with the role's
+  `modelPolicy`.
+- A role that also grants `operator.write` or `operator.admin` can call
+  `node.invoke`, for example `system.run`, directly on a paired node without a
+  session. A sandbox requirement does not contain that path; node command policy
+  and approvals still apply. The stock OpenClaw ID guest preset lacks those scopes.
+- `worker-turn` cloud workers receive the agent's shared GitHub identity
+  regardless of `allowInSandbox`. Keep restricted people off worker profiles.
+- `sessions.others: "view"` exposes complete shared transcripts, including tool
+  output, from every agent. Keep sensitive work in draft sessions.
+- Gateway-brokered GitHub publication uses the shared account. See
+  [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes)
+  for what pull request workflows can run.
+
+The role's `scopes` list caps scopes granted through connection auth, identity
+grants, pairing, scope upgrades, and authenticated trusted-proxy HTTP requests.
+The ceiling uses the normal scope implications: `operator.admin` permits every
+operator scope, and `operator.write` permits `operator.read` and `operator.talk`.
+It only filters existing grants. It cannot add scopes the connection did not
+already receive.
+The ceiling intersects capabilities, including those implied by a broader grant.
+A write grant narrowed to a read-only role retains `operator.read`; an admin-only
+grant narrowed to a write role retains `operator.write`. The role cannot grant
+capabilities that the original credential did not allow, and an empty grant or
+role remains empty.
+
+Session reads and organization use the last successfully applied role
+configuration. A rejected configuration reload leaves those permissions
+unchanged.
+
+This includes plugin HTTP requests and WebSocket upgrades: without a scope
+header, ordinary Gateway-authenticated plugin routes start with only
+`operator.write`, then apply the role ceiling. A read-only role therefore retains
+`operator.read` on that path, while an empty role receives no runtime scopes.
+Control UI plugin grants carry the authenticated profile inside a signed
+cookie. Plugin HTTP requests reapply the profile's current role ceiling and
+reject grants without a matching durable identity when roles are enabled.
+Include `operator.admin` explicitly only when that role should retain
+administrative connection authority.
+
+[Principal-bound remote ingress](/plugins/sdk-gateway-ingress) uses a separate
+plugin-approved ceiling intersected with the bound person's current role.
+**Read + write** uses `operator.read` and `operator.write`; **Full** uses
+`operator.admin`, whose implications are still limited by the role. Thus Full
+for a read-only role yields read access, while an empty role or grant remains
+empty. The same exact effective scopes apply to the remote UI and grant-bound
+Gateway RPC: neither identity grants nor an admin plugin caller adds authority.
+Role or profile changes fence existing delegated work. Ingress never issues a
+reusable device token, and device scope upgrades cannot widen its grant ceiling.
+
+An administrator-attested [channel identity link](/concepts/user-model#channel-identity-links)
+also lets a sender inherit channel-owner authority from their effective role's
+`operator.admin` scope. This does not require an additional identity-scope grant.
+When named-role enforcement is off, channel ownership uses a matching administrative
+identity-scope grant instead. Connection scope grants and ceilings are unchanged.
+
+Named roles apply to authenticated durable profiles and their attested channel
+identities. They organize collaboration within one trusted Gateway domain and do
+not replace separate Gateways when hostile-tenant isolation is required.
+Diagnostic audit methods, including `audit.run.inspect`, remain shared-domain
+`operator.read` surfaces and are not filtered by session role. Likewise,
+`operator.write` still authorizes Gateway-wide operations such as tool
+invocation, ordinary node command relay, and other write-scoped control-plane
+actions. Session restrictions do not turn that scope into a per-person
+isolation boundary. Use separate Gateways when mutually untrusted people must
+not share diagnostics or control-plane write authority.
+
+A linked channel sender always runs under its role. When that role has no scopes,
+or its access policy refuses the person, a message that would start a turn (a
+mention, a direct message or a command) gets one refusal and runs nothing; other
+group messages get no reply. A sender in `commands.ownerAllowFrom` keeps owner
+authority.
+
+## Identity scope grants
+
+`gateway.auth.identityScopes` grants operator scopes to verified user
+identities from trusted-proxy auth or Tailscale WhoIs:
+
+```json5
+{
+  gateway: {
+    auth: {
+      identityScopes: {
+        "admin@example.com": ["operator.admin"],
+        "operator@example.com": ["operator.read", "operator.write"],
+      },
+    },
+  },
+}
+```
+
+The key is the verified proxy identity or Tailscale WhoIs login. Email keys
+match case-insensitively. Non-email identities match exactly. Config validation
+rejects scope names outside the closed set above.
+
+Connection authority is resolved in this order:
+
+1. For trusted-proxy Control UI connections, `x-openclaw-scopes` first caps
+   device enrollment or upgrade requests. Device authorization then establishes
+   the persistent scopes. A device-less session contributes no self-declared
+   scopes.
+2. OpenClaw unions a matching server-side identity grant with those scopes.
+3. OpenClaw applies `x-openclaw-scopes` to the final union as the session cap.
+   An absent header means no cap. A present-but-empty header yields no scopes.
+   The intersection honors scope implications: an `operator.write` grant with
+   an `operator.read` cap yields only `operator.read`.
+4. If the authenticated profile has an effective named operator role,
+   OpenClaw intersects the result with that role's configured scope ceiling.
+
+The result is used for both `hello.auth.scopes` and Gateway method
+authorization. Identity grants are session-only: they do not create or modify
+pairing records or request a device scope upgrade. Token, password, and no-auth
+connections carry no verified identity and receive no grant.
+Identity grants apply only to `operator`-role connections. `node`-role connections never receive them.
+
+## Method scope is only the first gate
+
+Each Gateway RPC has a least-privilege method scope that decides whether a
+request reaches its handler. Params-aware methods derive that scope before
+dispatch so authorization failures have one standard structured response:
+
+- `agent` needs `operator.write` for ordinary turns and `operator.admin` for
+  `/new` or `/reset` session lifecycle commands.
+- `node.invoke` needs `operator.write` for ordinary relay commands and
+  `operator.admin` when relaying `browser.proxy`, `browser.proxy.upload.v1`,
+  `fs.listDir`, or `terminal.upload` to a node.
+- The top-level `fs.listDir` RPC needs `operator.write` for Gateway-host
+  requests and `operator.admin` when `nodeId` targets a node. Its handler limits
+  non-admin Gateway-host browsing to configured agent workspaces.
+- `plugins.sessionAction` requires every scope declared in the selected action's
+  `requiredScopes`. Omitted or empty lists default to `operator.write`.
+  `operator.write` satisfies `operator.read` and `operator.talk`. Other scopes
+  require an exact match, or `operator.admin`.
+- `sessions.create` accepts `operator.sessions.write` for ordinary own-session
+  creation, including a `projectId`, or the broader `operator.write` scope.
+  Existing device folders (`deviceFolder: { deviceId, path }`) require the broader
+  `operator.write` scope, a connected session host advertising folder support, and
+  node-local consent through `nodeHost.workerRuns.folders`. They do not grant
+  arbitrary node execution, but the selected folder becomes the session's
+  workspace root. If you rely on `tools.fs.workspaceOnly` or exec restrictions to
+  contain `operator.write` sessions, also set `nodeHost.workerRuns.folders` on the
+  device. Incognito sessions and any `execNode` request require
+  `operator.admin`.
+  For non-admin callers, the handler limits `cwd` to configured agent
+  workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
+  Cloning or reusing a repository by `projectGitUrl` with the Gateway's GitHub
+  identity requires `operator.write`. Without it, a `projectGitUrl` that names a
+  registered project the caller can open continues as that `projectId`; any
+  other URL is refused with the same error, whether or not it is registered, and
+  nothing is cloned or fetched.
+- Callers without `operator.write` (for example the `guest` and `contributor`
+  roles) only see and open agent-workspace projects, registry projects whose
+  origin is a public GitHub repository on the configured host, and registry
+  projects granted by their current role's `projects` field (private GitHub
+  repositories only when their verified GitHub account can read them; see
+  [Project grants](#project-grants)). Other GitHub `private` and Enterprise
+  `internal` repositories, non-GitHub origins, and failed or rate-limited
+  visibility lookups are hidden. This applies to
+  `projects.list` (projects, recents; the default repository is write-only),
+  `projects.checkoutOptions`, project skills in `commands.list`,
+  `sessions.create` with `projectId`, native background spawns with
+  `projectId`, and children that inherit their parent's checkout, which check
+  the child's requester. Discovery caches visibility for up to 10 minutes;
+  creating a session or child asks GitHub again. Existing checkouts are kept.
+- `projects.searchRemote` and `worktrees.list` need `operator.write`;
+  worktree listings include every session's paths, repository roots, and branches.
+- `environments.list` needs `operator.read` for plain inventory and
+  `operator.write` when `runtimeId` requests runtime-specific command eligibility.
+  Session placement methods derive
+  their scope from the requested target before schema validation:
+  `sessions.dispatch` needs `operator.write` for explicit `deviceId`, `autoDevice`,
+  or `profileId`. Cloud profile dispatch additionally requires an administrator
+  or a current role’s `workerProfiles` grant for the session’s verified creator.
+  Setup remains administrator-only. A target-less
+  `cloudWorkers.projectProfiles` lookup requires `operator.admin`. `sessions.move` needs `operator.write`
+  for Gateway or device targets and `operator.admin` for profile targets.
+  `abandonSource: true` remains `operator.write` but is schema-valid only with
+  a Gateway target and runtime-valid only for an exact offline device source.
+  `sessions.reclaim` remains `operator.write`. Malformed dispatch params or a
+  malformed move target use `operator.write` so the handler can return the
+  precise schema error. All three methods retain session ownership,
+  participation, and commit-time revalidation fences. `operator.read` alone
+  cannot start, stop, or move a session. Cloud profile setup and configuration,
+  pairing and Connect machine, raw `environments.create` or
+  `environments.destroy`, incognito sessions, direct `execNode` execution, and
+  arbitrary host or node paths remain `operator.admin`.
+- `worktrees.branches` needs `operator.write`. Its handler limits non-admin
+  callers to workspace-contained paths or registered-project roots. Other host
+  paths require `operator.admin`.
+- `talk.config` needs `operator.read`. `includeSecrets: true` also needs
+  `operator.talk.secrets`.
+- `talk.client.*`, `talk.session.*`, `talk.speak`, and `talk.mode` need
+  `operator.talk` (or the compatible broader `operator.write`).
+- `sessions.patch` and `sessions.patchMany` accept `operator.sessions.write`
+  for organization fields, `model`, `agentRuntime`, thinking level, fast mode,
+  and non-full permission modes on owned sessions. Metadata patches require
+  an existing owned session; they cannot claim an unused key. Broad
+  `operator.write` retains its existing session access. Full permission mode,
+  sandbox changes, native runtime consent, and privileged or unknown fields
+  require `operator.admin`. Runtime availability and sandbox checks still
+  apply. Persisting a selected model as the configured agent default is
+  admin-only.
+- `sessions.delete` requires `operator.write` for an archived-only request
+  with the supported fields, and `operator.admin` otherwise. Neither session
+  scope authorizes deletion.
+- `session.typing` accepts `operator.sessions.write` for draft previews in the
+  authenticated creator’s own session, or broader `operator.write` access under
+  the existing participation policy. Read-only access cannot publish typing;
+  session visibility and current authority are checked again before a delayed
+  preview is delivered.
+- `session.reactions.list` accepts `operator.sessions.read` or broader read
+  access and requires current session visibility. `session.reactions.set` requires `operator.write`, an identified
+  author, and permission to send to or suggest in the session. A view-only
+  operator role cannot react.
+
+Project RPCs use these scopes:
+
+| Method                                 | Required scope and additional gate                                                                                                                                                                            |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects.list`                        | `operator.sessions.read` or broader read access receives project names and optional read-safe `repositoryIdentity` (`org/repo`); only callers satisfying `operator.write` receive `repoRoot` and `originUrl`. |
+| `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
+| `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
+| `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
+
+`repositoryIdentity` describes only an already discoverable project, not a clone
+URL or permission to read private repository content. Origins outside the
+configured GitHub host or unsupported clone forms omit it. Remote search,
+repository reads, and publication retain their existing access checks.
+
+Some handlers then apply stricter checks based on the concrete thing being
+approved or mutated:
+
+- `device.pair.approve` is reachable with `operator.pairing`, but approving an
+  operator device can only mint or preserve scopes the caller already holds.
+- `node.pair.approve` is reachable with `operator.pairing`, then derives extra
+  approval scopes from the pending node's declared command list.
+- `chat.send` is a write-scoped method, but the `/config set` and
+  `/config unset` chat commands require `operator.admin` on top of that,
+  regardless of the caller's chat-send scope.
+
+This lets lower-scope operators perform low-risk pairing actions without
+making all pairing approval admin-only.
+
+Session mutation RPCs are authorized by their negotiated operator scopes,
+independent of the connecting client's `client.id` or `client.mode`. Client
+identity can still affect connection and device-auth policy, but it neither
+grants nor removes session mutation authority.
+
+At the Gateway boundary, native app UI connections can receive the same
+capability-supported presentation commands and display-safe plugin guidance as
+browser Control UI connections. Agent UI commands target only the requesting
+connection, never another person’s tab or device. Native dashboard command
+recipients must also advertise UI-command support; an operator connection alone
+does not prove that the app renders dashboards. Native node connections remain
+separate and do not gain operator authority.
+
+Native mobile shells retain their chat-first presentation policy and do not
+advertise agent-driven UI commands. This is separate from operator permissions:
+OS device access, browser-origin authentication, and host-owned navigation remain
+platform-specific. Native and CLI avatar responses also retain their inline-image
+contract instead of requiring browser-authenticated image requests.
+
+`audit.run.inspect` intentionally uses `operator.read`. Every client with that
+scope in a Gateway operator domain may receive the retained execution-identity
+context, including bounded pseudonymized references and secret-redacted display
+labels. `operator.read` is not a per-person or hostile multi-tenant privacy
+boundary. Operators who must keep this data separate need separate Gateway
+trust domains.
+
+## Device pairing approvals
+
+Device pairing records are the durable source of approved roles and scopes.
+An already-paired device does not get broader access silently: a reconnect
+that asks for a broader role or broader scopes creates a new pending upgrade
+request.
+
+A connected limited Control UI with broad read access can file that same pending request through
+**Settings > Profile > Your access > Request admin** without attempting a broader
+reconnect. The request is bound to the signed device identity on the live connection. Approval still
+comes from `device.pair.approve` and therefore requires `operator.pairing` plus
+authority for every requested scope. After approval rotates the operator token,
+the Gateway returns the new token only to that device's live waiter. The browser
+stores it before reconnecting. Canceling the wait or disconnecting before
+approval falls back to the ordinary pairing repair flow on the next connection.
+
+A role with only `operator.admin` permits the Control UI's full operator scope
+request. Approval is still required. The role ceiling does not grant device
+scopes on its own.
+
+Requests outside the authenticated person's assigned role ceiling are denied,
+not queued for device approval. The Gateway checks the current role again after
+approval, before returning the token, so a role demotion during the wait still
+blocks an out-of-role result. The Control UI shows the denial and administrator
+guidance without **Retry**. An administrator must change the role first.
+
+The explicit exception is the administrator-capable Control UI owner profile
+issued directly on the Gateway host by `openclaw dashboard` or graphical
+onboarding. Its short-lived, single-use bootstrap can approve the exact closed
+scope set for a fresh browser or upgrade an existing limited credential only
+when it binds to that same signed browser keypair. Generic Control UI and
+Telegram handoffs, mobile setup profiles, shared credentials, locality, and
+caller-selected scopes do not receive this exception.
+
+Approving a device request:
+
+- A request with no operator role does not need operator scope approval.
+- A request for a non-operator device role (for example `node`) requires
+  `operator.admin`, even though `device.pair.approve` itself only needs
+  `operator.pairing`.
+- A request for `operator.read`, `operator.write`, `operator.approvals`,
+  `operator.sessions.read`, `operator.sessions.write`, `operator.questions`, `operator.pairing`, `operator.talk`, or
+  `operator.talk.secrets` requires
+  the caller to already hold that scope, or `operator.admin`.
+- A request for `operator.admin` requires `operator.admin`.
+- A repair request with no explicit scopes can inherit the existing operator
+  token's scopes. If that token is admin-scoped, approval still requires
+  `operator.admin`.
+
+Non-admin shared-secret and trusted-proxy sessions can only approve
+operator-device requests within their own declared operator scopes. Approving
+non-operator roles is admin-only even when those sessions can otherwise use
+`operator.pairing`.
+
+For paired-device token sessions, management is self-scoped unless the caller
+has `operator.admin`: a non-admin caller sees only its own pairing entries, and
+can approve, reject, rotate, revoke, or remove only its own device entry. This
+holds on every transport: a device token used as the bearer on a Gateway HTTP
+plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
+The `/pair pending` and `/pair approve` commands use these same manual-pairing
+rules and lifecycle. A verified channel command owner can still approve a node;
+that channel authority grants only the `operator.pairing` ceiling for operator
+scopes.
+
+## Node pairing approvals
+
+`node.pair.*` capability approvals are stored on the paired device record in
+the shared SQLite pairing store. Gateways migrate any remaining entries from
+the retired standalone `nodes/paired.json` store into those records once at
+startup. See [Gateway pairing](/gateway/pairing) for details.
+
+`node.pair.approve` derives extra required scopes from the pending request's
+command list:
+
+| Declared commands                                                                                                                               | Required scopes                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| none                                                                                                                                            | `operator.pairing`                    |
+| ordinary node commands                                                                                                                          | `operator.pairing` + `operator.write` |
+| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
+
+Here, `fs.listDir` is the node command declared for relay through `node.invoke`,
+not the top-level Gateway RPC described above.
+
+Approving a node declaration records its command surface. For `computer.act`,
+the node advertises that surface only after Computer Control is enabled locally.
+Once the pairing update is approved, invoking it through `node.invoke` requires
+write scope but not admin scope for each action. Commands classified as
+dangerous or privacy-heavy still require a persistent
+`gateway.nodes.commands.allow` entry in addition to pairing.
+
+Node pairing establishes identity and trust. It does not replace a node's own
+`system.run` exec approval policy.
+
+## Shared-secret auth
+
+Shared gateway token/password auth is treated as trusted operator access for
+that Gateway. OpenAI-compatible HTTP surfaces, `/tools/invoke`, and HTTP
+session-history endpoints restore the full default operator scope set for
+shared-secret bearer auth, even if a caller sends narrower declared scopes.
+
+Identity-bearing modes, such as trusted proxy auth or private-ingress `none`,
+can still honor explicit declared scopes. Use separate Gateways for real trust
+boundary separation.
+
+## Recovering from inactive authority
+
+If a turn reports that operator source or execution authority is no longer active,
+reconnect to the Gateway, then send the message again. If reconnecting denies
+access, ask an administrator to restore your access. Starting a new conversation
+does not restore a revoked connection grant. Accepted work retains its original
+authority: reconnecting admits fresh requests but never reactivates old tools or
+callbacks.
+
+## Related
+
+- [Trusted proxy auth](/gateway/trusted-proxy-auth) — how a trusted proxy supplies the operator identity these scopes attach to
+- [Gateway protocol](/gateway/protocol) — the methods these scopes authorize
+- [Cloud Workers](/gateway/cloud-workers) — worker dispatch, whose environment and session calls are authorized against these scopes
+
+### Automation administrator delegation across UI clients
+
+Browser and native UI administrator turns use the same automation delegation
+policy. Authenticated macOS, Linux, iOS, and Android UI administrators retain
+this delegation when their recorded operator source is restored for scheduled
+runs, repair notices, and continuations. Restoration still revalidates the
+original device, profile, scopes, and live authority. Timing-only edits cannot
+upgrade a job's standing delegation. Historical browser grants remain valid;
+historical native sources without recorded delegation are not upgraded.
+
+This does not make native clients browser clients, grant direct-local command
+execution, or equate distinct personal administrators. Authenticated shared-owner native UI
+turns use the same continuation rules as shared-owner browser turns. Native UI
+also retains signed-in requester identity, can acknowledge provider reviews and
+submit human mentions, and can use task suggestions when advertising the required
+capability. Device-backed native reconnects use the same exact-identity custody
+checks. Explicit caller-only automation
+policy and tool restrictions still apply.
