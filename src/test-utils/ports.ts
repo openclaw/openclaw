@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { platform } from "node:os";
@@ -22,7 +22,30 @@ const hostPortPool = resolveGlobalSingleton<{ value?: PortPool }>(
   () => ({}),
 );
 
-function getPortPool(): PortPool {
+async function readWindowsPortRange(signal?: AbortSignal): Promise<string> {
+  const result = Promise.withResolvers<{ error: Error | null; stdout: string }>();
+  const child = execFile(
+    "netsh.exe",
+    ["int", "ipv4", "show", "dynamicport", "tcp"],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      ...(signal ? { signal } : { timeout: 5_000 }),
+    },
+    (error, stdout) => result.resolve({ error, stdout }),
+  );
+  const [{ error, stdout }] = await Promise.all([
+    result.promise,
+    new Promise<void>((resolve) => child.once("close", () => resolve())),
+  ]);
+  if (error) {
+    throw error;
+  }
+  return stdout;
+}
+
+async function getPortPool(signal?: AbortSignal): Promise<PortPool> {
+  signal?.throwIfAborted();
   if (hostPortPool.value) {
     return hostPortPool.value;
   }
@@ -37,13 +60,11 @@ function getPortPool(): PortPool {
   try {
     raw =
       host === "win32"
-        ? execFileSync("netsh.exe", ["int", "ipv4", "show", "dynamicport", "tcp"], {
-            encoding: "utf8",
-            windowsHide: true,
-            timeout: 5_000,
-          })
+        ? await readWindowsPortRange(signal)
         : readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
+    signal?.throwIfAborted();
   } catch (cause) {
+    signal?.throwIfAborted();
     throw new Error(
       `failed to read ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`,
       {
@@ -137,14 +158,17 @@ let nextTestPortOffset = 0;
 
 export async function getDeterministicFreePortBlock(params?: {
   offsets?: number[];
+  signal?: AbortSignal;
 }): Promise<number> {
-  return allocateDeterministicPortBlock(params?.offsets ?? [0, 1, 2, 3, 4], false);
+  return allocateDeterministicPortBlock(params?.offsets ?? [0, 1, 2, 3, 4], false, params?.signal);
 }
 
 async function allocateDeterministicPortBlock(
   offsets: number[],
   allowPermissionFallback: boolean,
+  signal?: AbortSignal,
 ): Promise<number> {
+  signal?.throwIfAborted();
   if (
     offsets.length === 0 ||
     offsets.some((offset) => !Number.isInteger(offset) || offset < 0 || offset > 65535 - 1024)
@@ -164,11 +188,15 @@ async function allocateDeterministicPortBlock(
       ? processShard
       : processShard + Math.abs(threadId);
 
-  const pool = getPortPool();
+  const pool = await getPortPool(signal);
   const canUseBlock = async (start: number): Promise<boolean> => {
+    signal?.throwIfAborted();
     try {
-      return await isPortBlockFree(start, offsets);
+      const free = await isPortBlockFree(start, offsets);
+      signal?.throwIfAborted();
+      return free;
     } catch (err) {
+      signal?.throwIfAborted();
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
       if (
         allowPermissionFallback &&
@@ -235,10 +263,12 @@ async function allocateDeterministicPortBlock(
 export async function getFreePortBlockWithPermissionFallback(params: {
   offsets: number[];
   fallbackBase: number;
+  signal?: AbortSignal;
 }): Promise<number> {
   try {
-    return await allocateDeterministicPortBlock(params.offsets, true);
+    return await allocateDeterministicPortBlock(params.offsets, true, params.signal);
   } catch (err) {
+    params.signal?.throwIfAborted();
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (code === "EPERM" || code === "EACCES") {
       return params.fallbackBase + (process.pid % 10_000);
