@@ -447,6 +447,36 @@ describe.each(["chat", "new-session"] as const)(
       });
     });
 
+    it("keeps recipients when a long paragraph is cut and pasted beside an introduction", async () => {
+      const intro = "Please review this draft.\n";
+      const paragraph =
+        "The review notes should stay with the selected person. ".repeat(24) + "@Alex";
+      const draft = intro + paragraph;
+      const selected = [mention("alex-one", draft.length - 5, draft.length)];
+      const f = composerFixture(kind, draft, selected);
+      vi.useRealTimers();
+      await expect.poll(() => f.query(".chat-composer-mention")).not.toBeNull();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      selectComposerInput(input, intro.length, draft.length);
+      const clipboard = new DataTransfer();
+      const transfer = (type: "cut" | "paste") =>
+        f
+          .query("[data-composer-editor]")!
+          .dispatchEvent(
+            new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: clipboard }),
+          );
+      transfer("cut");
+      f.refresh();
+      f.expectValue(intro, []);
+      transfer("paste");
+      f.refresh();
+      await expect.poll(() => f.value()).toEqual({ draft, mentions: selected });
+      expect(f.query(".chat-attachment-thumb")).toBeNull();
+      f.key("Enter");
+      expect(f.send).toHaveBeenCalledWith({ draft, mentions: selected });
+    });
+
     it("edits like a textarea and keeps owner clears and over-limit pastes safe", async () => {
       const f = composerFixture(kind, "  @Alex", [mention("alex-one", 2, 7)]);
       vi.useRealTimers();

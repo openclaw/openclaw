@@ -126,6 +126,8 @@ export function composerFixture(
         mentions,
         getDraft: () => draft,
         getMentions: () => mentions,
+        attachments: attachmentDraft.attachments,
+        onAttachmentsChange: (next) => attachmentDraft.replace(next),
         mentionDirectory: unsupported
           ? undefined
           : {

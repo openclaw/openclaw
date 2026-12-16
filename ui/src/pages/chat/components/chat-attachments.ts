@@ -1,6 +1,7 @@
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import { readHumanMentionClipboard } from "../../../lib/chat/human-mention-clipboard.ts";
 import { readComposerEditor } from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
@@ -224,7 +225,8 @@ export function handleChatAttachmentPaste(
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
-      (props.getDraft?.() ?? props.draft ?? "").length <= selected
+      (props.getDraft?.() ?? props.draft ?? "").length <= selected ||
+      readHumanMentionClipboard(e.clipboardData)
     ) {
       recoverDroppedTextPaste(e, text ?? "");
       return;
