@@ -112,7 +112,15 @@ async function promptFixture(
     modelToolsEnabled: true,
     skillsPrompt:
       mode === "direct"
-        ? "<available_skills><skill><name>weather</name></skill></available_skills>"
+        ? [
+            "<available_skills>",
+            "  <skill>",
+            "    <name>weather</name>",
+            "    <description>Check the forecast.</description>",
+            "    <location>skills/weather/SKILL.md</location>",
+            "  </skill>",
+            "</available_skills>",
+          ].join("\n")
         : "",
     codeModeActive: codeMode,
     toolSearchDirectoryEnabled: !codeMode && mode !== "direct",
@@ -253,6 +261,7 @@ it.each([
       expect(submittedPrompt.includes("- read: Read files")).toBe(toolsAllow === undefined);
       expect(submittedPrompt.includes("- write: Write files")).toBe(toolsAllow?.length !== 0);
       expect(submittedPrompt.includes("read exact `<location>`")).toBe(toolsAllow === undefined);
+      expect(submittedPrompt.includes("skills/weather/SKILL.md")).toBe(toolsAllow === undefined);
       expect(prepared.systemPromptReport?.skills.entries.map(({ name }) => name)).toEqual(
         toolsAllow === undefined ? ["weather"] : [],
       );
