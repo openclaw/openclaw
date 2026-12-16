@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -18,6 +19,7 @@ import type { RespondFn } from "../gateway/server-methods/types.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  closeOpenClawAgentDatabasesAsync,
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
@@ -117,10 +119,19 @@ async function eventTypes(target: Target) {
 
 it("preserves legacy text and compressed events across two recorders and retires the old rows", async () => {
   await withTrajectoryState("upgrade", async ({ target }) => {
-    const events = [10, 32000].map((payloadSize, seq) =>
-      createTrajectoryEvent({ type: "old", payloadSize, seq, sessionId: target.sessionId }),
+    const events = [0, 1].map((seq) =>
+      createTrajectoryEvent({ type: "old", seq, sessionId: target.sessionId }),
     );
+    events[1]!.data = {
+      text: Array.from({ length: 900 }, (_, i) => hash("sha256", String(i))).join("🦞"),
+    };
     appendSqliteTrajectoryRuntimeEvents(target, events);
+    const database = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+    const stored = database.db
+      .prepare("SELECT sum(length(event_payload)) AS bytes FROM trajectory_runtime_events")
+      .get()?.bytes;
+    assert(typeof stored === "number" && stored > 0);
+    const pageSize = Number(database.db.prepare("PRAGMA page_size").get()?.page_size);
     const recorder = await createRecorder(target);
     recorder.recordEvent("new");
     await recorder.flush();
@@ -129,15 +140,14 @@ it("preserves legacy text and compressed events across two recorders and retires
       { seq: 1, event: events[1] },
       { seq: 2, event: expect.objectContaining({ type: "new" }) },
     ]);
-    const database = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
     expect(
       database.db.prepare("SELECT count(*) AS rows FROM trajectory_runtime_events").get()?.rows,
     ).toBe(0);
     expect((await loadSqliteTrajectoryRuntimeEvents(target)).slice(0, 2)).toEqual(events);
+    const file = fs.statSync(logs.trajectoryLogPath(target.storePath, target.sessionId));
+    expect(file.size).toBeLessThanOrEqual(stored + pageSize);
     if (process.platform !== "win32") {
-      expect(
-        fs.statSync(logs.trajectoryLogPath(target.storePath, target.sessionId)).mode & 0o077,
-      ).toBe(0);
+      expect(file.mode & 0o077).toBe(0);
     }
     const next = await createRecorder(target);
     next.recordEvent("again");
@@ -347,6 +357,9 @@ it("persists repeated events and retains the worker owner without a main-thread 
   await withTrajectoryState("trajectory-duplicates", async ({ target, state }) => {
     const databaseOptions = { agentId: target.agentId, path: target.storePath, env: state.env };
     expect(getOpenClawAgentDatabaseIfOpen(databaseOptions)).toBeUndefined();
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+    const scans = vi.spyOn(logs, "trajectoryLogFiles");
+    const publications = vi.spyOn(logs, "publishTrajectoryLog");
     const sink = await createSink(state, target);
     const event = createTrajectoryEvent({ type: "repeated", sessionId: target.sessionId });
     const line = JSON.stringify(event);
@@ -392,6 +405,7 @@ it("persists repeated events and retains the worker owner without a main-thread 
     await sink.flush();
     await retention.accepted;
     expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual([event, event, event]);
+    expect([scans.mock.calls.length, publications.mock.calls.length]).toEqual([1, 1]);
     expect(getOpenClawAgentDatabaseIfOpen(databaseOptions)).toBeUndefined();
   });
 });

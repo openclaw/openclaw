@@ -25,6 +25,7 @@ import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import {
   readTrajectoryPayload,
+  shouldStoreCompressedTrajectory,
   trajectoryCompressionOptions,
   MIN_COMPRESS_BYTES,
   MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES,
@@ -48,7 +49,7 @@ export type LogRecord = {
   marker?: "session.started" | "session.ended";
   completedAtMs?: number;
   cursor?: number;
-  compressed?: boolean;
+  compressed?: true | "br";
   escaped?: boolean;
   payload: string;
 };
@@ -94,10 +95,43 @@ async function listLogFiles(database: string, purpose: "committed" | "deletion")
   }
 }
 
+export function encodeLogBrotli(bytes: Uint8Array) {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    .toString("latin1")
+    .replaceAll("~", "~~")
+    .replaceAll("\n", "~n")
+    .replaceAll("\x1e", "~r");
+}
+
+export function decodeLogBrotli(record: LogRecord) {
+  if (record.compressed === true) {
+    return Buffer.from(record.payload, "base64");
+  }
+  const bytes = record.payload.replace(/~.?/g, (code) => {
+    switch (code) {
+      case "~~":
+        return "~";
+      case "~n":
+        return "\n";
+      case "~r":
+        return "\x1e";
+      default:
+        throw new Error("Invalid compressed trajectory escape");
+    }
+  });
+  return Buffer.from(bytes, "latin1");
+}
+
 function decodeRecord(line: string): LogRecord {
   const separator = line.indexOf("\t");
-  const meta: Omit<LogRecord, "payload"> = JSON.parse(line.slice(0, separator));
-  return Object.assign(meta, { payload: line.slice(separator + 1) });
+  const meta: Omit<LogRecord, "payload"> = JSON.parse(
+    Buffer.from(line.slice(0, separator), "latin1").toString(),
+  );
+  const payload = line.slice(separator + 1);
+  return {
+    ...meta,
+    payload: meta.compressed ? payload : Buffer.from(payload, "latin1").toString(),
+  };
 }
 
 function decodeHeader(file: string, line: string) {
@@ -150,15 +184,15 @@ export async function visitTrajectoryLog(
     for await (const chunk of handle.createReadStream({
       start: position,
       end: end - 1,
-      encoding: "utf8",
+      encoding: "latin1",
     })) {
       const lines = (carry + String(chunk)).replaceAll("\n", "\x1e").split("\x1e");
       carry = lines.pop()!;
       for (const line of lines) {
         const start = position;
-        position += Buffer.byteLength(line) + 1;
+        position += line.length + 1;
         if (!header) {
-          header = decodeHeader(file, line);
+          header = decodeHeader(file, Buffer.from(line, "latin1").toString());
         } else {
           visit(header.sessionId, decodeRecord(line), {
             sessionId: header.sessionId,
@@ -193,7 +227,7 @@ export function readLogRecord(record: LogRecord) {
   }
   return readTrajectoryPayload({
     event_codec: "br",
-    event_payload: Buffer.from(record.payload, "base64"),
+    event_payload: decodeLogBrotli(record),
     event_json: "",
     event_utf8_bytes: record.bytes - 1,
   });
@@ -211,7 +245,7 @@ export async function encodeLogRecord(
       ? await compress(event.line, trajectoryCompressionOptions)
       : undefined;
   const compressed =
-    encoded && (encoded.byteLength * 4) / 3 <= rawBytes * 0.9 ? encoded : undefined;
+    encoded && shouldStoreCompressedTrajectory(rawBytes, encoded.byteLength) ? encoded : undefined;
   return {
     seq,
     runId: event.runId ?? null,
@@ -220,13 +254,20 @@ export async function encodeLogRecord(
     marker:
       event.type === "session.started" || event.type === "session.ended" ? event.type : undefined,
     bytes: rawBytes + 1,
-    compressed: compressed ? true : undefined,
-    payload: compressed ? compressed.toString("base64") : event.line,
+    compressed: compressed ? "br" : undefined,
+    payload: compressed ? encodeLogBrotli(compressed) : event.line,
   };
 }
 
-function encodeRecords(records: LogRecord[]) {
-  return records.map(({ payload, ...meta }) => JSON.stringify(meta) + "\t" + payload).join("\x1e");
+function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
+  const chunks: Buffer[] = [];
+  for (const { payload, ...meta } of records) {
+    const separator = chunks.length ? "\x1e" : prefix;
+    chunks.push(Buffer.from(separator + JSON.stringify(meta) + "\t"));
+    chunks.push(Buffer.from(payload, meta.compressed ? "latin1" : "utf8"));
+  }
+  chunks.push(Buffer.from(suffix));
+  return Buffer.concat(chunks);
 }
 
 export async function appendLogBatch(
@@ -234,13 +275,12 @@ export async function appendLogBatch(
   records: LogRecord[],
   assertCurrent: () => void,
 ) {
-  const batch = encodeRecords(records) + "\n";
+  const data = encodeRecords(records, "", "\n");
   const handle = await open(file, "r+");
   try {
     const { size } = await handle.stat();
     assertCurrent();
     try {
-      const data = Buffer.from(batch);
       const { bytesWritten } = await handle.write(data, 0, data.length, size);
       if (bytesWritten !== data.length) {
         throw new Error("Incomplete trajectory log batch");
@@ -256,11 +296,11 @@ export async function appendLogBatch(
 }
 
 function* encodeLog({ records, ...header }: TrajectoryLog) {
-  yield JSON.stringify(header);
+  yield Buffer.from(JSON.stringify(header));
   for (let offset = 0; offset < records.length; offset += 32) {
-    yield "\x1e" + encodeRecords(records.slice(offset, offset + 32));
+    yield encodeRecords(records.slice(offset, offset + 32), "\x1e", "");
   }
-  yield "\n";
+  yield Buffer.from("\n");
 }
 
 export async function publishTrajectoryLog(
@@ -330,7 +370,7 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
   const temp = file + ".tmp";
   rmSync(temp, { force: true });
   try {
-    writeFileSync(temp, Buffer.concat(Array.from(text, (chunk) => Buffer.from(chunk))), {
+    writeFileSync(temp, Buffer.concat(Array.from(text)), {
       flag: "wx",
       mode: 0o600,
       flush: true,
@@ -359,7 +399,7 @@ function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {
         continue;
       }
       if (committed) {
-        yield decodeRecord(buffer.toString("utf8", i + 1, end));
+        yield decodeRecord(buffer.toString("latin1", i + 1, end));
       } else if (buffer[i] === 10) {
         committed = true;
       }

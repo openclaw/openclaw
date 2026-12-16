@@ -53,6 +53,7 @@ import type {
 import {
   publishTrajectoryRuntimeWindowFacts,
   takeTrajectoryRuntimeWindowFacts,
+  trajectoryWindowOwner,
 } from "./runtime-window-facts.js";
 import type { TrajectoryEvent } from "./types.js";
 
@@ -290,9 +291,13 @@ function buildSqliteTrajectoryRuntimeSink(
               params.assertCommitAllowed?.();
             });
             session.assertCurrent();
-            const identity =
-              execution.fileIdentity ??
-              toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity;
+            const native = execution.fileIdentity;
+            const identity = trajectoryWindowOwner(
+              native,
+              native
+                ? undefined
+                : toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity,
+            );
             const windowFacts = identity
               ? takeTrajectoryRuntimeWindowFacts(identity, input.sessionId)
               : undefined;

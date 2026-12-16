@@ -14,6 +14,8 @@ import {
   TRAJECTORY_SETTLE_MS,
 } from "./runtime-archive.sqlite.js";
 import {
+  decodeLogBrotli,
+  encodeLogBrotli,
   readLogRecord,
   readTrajectoryLog,
   MIGRATION_SESSION_BATCH,
@@ -89,13 +91,9 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
             ? event.type
             : undefined,
         bytes: Buffer.byteLength(line) + 1,
-        compressed: compressed ? true : undefined,
+        compressed: compressed ? "br" : undefined,
         escaped: multiline || undefined,
-        payload: compressed
-          ? Buffer.from(compressed).toString("base64")
-          : multiline
-            ? JSON.stringify(line)
-            : line,
+        payload: compressed ? encodeLogBrotli(compressed) : multiline ? JSON.stringify(line) : line,
       };
     },
   );
@@ -164,7 +162,7 @@ export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sour
           run_id: record.runId,
           created_at: record.at,
           event_json: utf8 && record.compressed ? "" : readLogRecord(record),
-          event_payload: utf8 && record.compressed ? Buffer.from(record.payload, "base64") : null,
+          event_payload: utf8 && record.compressed ? decodeLogBrotli(record) : null,
           event_codec: utf8 && record.compressed ? "br" : null,
           event_utf8_bytes: utf8 ? record.bytes - 1 : null,
         }));

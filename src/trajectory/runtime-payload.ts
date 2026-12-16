@@ -55,6 +55,10 @@ export function readTrajectoryStorageEncoding(database: EngineConnection): strin
   return facts.textEncoding;
 }
 
+export function shouldStoreCompressedTrajectory(rawBytes: number, compressedBytes: number) {
+  return compressedBytes <= rawBytes - Math.max(64, Math.ceil(rawBytes / 10));
+}
+
 export function prepareTrajectoryPayload(
   database: EngineConnection,
   eventJson: string,
@@ -78,7 +82,7 @@ export function prepareTrajectoryPayload(
     return raw;
   }
   const payload = brotliCompressSync(eventJson, trajectoryCompressionOptions);
-  if (payload.byteLength > rawBytes - Math.max(64, Math.ceil(rawBytes / 10))) {
+  if (!shouldStoreCompressedTrajectory(rawBytes, payload.byteLength)) {
     return raw;
   }
   return { ...raw, event_json: "", event_payload: payload, event_codec: BROTLI_CODEC };
