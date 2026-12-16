@@ -90,6 +90,7 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+import { USAGE_COST_COMPONENTS } from "./usage.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
@@ -712,8 +713,36 @@ async function runPreparedCliAgentOwned(
           userTurnHandled,
         });
         if (childUsage && runResult.meta.agentMeta) {
-          const { totalTokens, ...buckets } = pricedUsage.usage;
-          runResult.meta.agentMeta.diagnosticUsage = { ...buckets, total: totalTokens };
+          const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
+          const parent = output.diagnosticUsage;
+          for (const key of USAGE_COST_COMPONENTS) {
+            buckets[key] =
+              (parent?.[key] ?? 0) +
+              childUsage.calls.reduce((sum, { usage }) => sum + (usage[key] ?? 0), 0);
+          }
+          const totalTokens =
+            Math.max(
+              parent?.total ?? 0,
+              USAGE_COST_COMPONENTS.reduce((sum, key) => sum + (parent?.[key] ?? 0), 0),
+            ) +
+            childUsage.calls.reduce(
+              (sum, { usage }) =>
+                sum + USAGE_COST_COMPONENTS.reduce((count, key) => count + (usage[key] ?? 0), 0),
+              0,
+            );
+          const parentReport = output.diagnosticUsage?.usageReport?.state;
+          const tokensComplete =
+            !childUsage.incomplete &&
+            parentReport !== "unavailable" &&
+            parent &&
+            [parent.total, ...USAGE_COST_COMPONENTS.map((key) => parent[key])].some(
+              (count) => count !== undefined && (count > 0 || parentReport === "available"),
+            );
+          runResult.meta.agentMeta.diagnosticUsage = {
+            ...buckets,
+            total: totalTokens,
+            usageReport: { state: tokensComplete ? "available" : "unavailable" },
+          };
         }
         if (!terminalInterruption && !output.yielded && assistantTranscript.idempotencyKey) {
           completed = runResult;

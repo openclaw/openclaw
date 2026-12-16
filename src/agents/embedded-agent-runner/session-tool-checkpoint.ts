@@ -78,7 +78,9 @@ export function resolveSessionToolPolicyDigest(
   agentId: string,
   toolBindings?: Readonly<Record<string, unknown>>,
   participantSeries?: ParticipationCeiling,
-  codeModeExecBudget?: CodeModeExecBudget,
+  advertisedLimits?:
+    | { codeModeExecBudget: CodeModeExecBudget }
+    | { toolSearchDefaultLimit: number },
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
@@ -101,8 +103,7 @@ export function resolveSessionToolPolicyDigest(
             },
           ]
         : []),
-      // Omit the slot entirely to preserve saved digests for the base tool surface.
-      ...(codeModeExecBudget ? [{ codeModeExecBudget }] : []),
+      ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
   );
 }

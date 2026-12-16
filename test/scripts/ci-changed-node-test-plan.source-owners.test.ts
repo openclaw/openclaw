@@ -12,7 +12,7 @@ import {
   createSelectedNodeTestShardBundles,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import * as testProjects from "../../scripts/test-projects.test-support.mts";
@@ -537,8 +537,8 @@ describe("CI changed Node test plan", () => {
     const directReader = "src/other/direct-reader.test.ts";
     const unrelated = "src/other/unrelated-contract.test.ts";
     const protectedConsumer = "src/state/local-onboarding-state.test.ts";
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(protectedConsumer);
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).not.toContain(unrelated);
+    expect(getPrProtectedRuntimeTestFiles()).toContain(protectedConsumer);
+    expect(getPrProtectedRuntimeTestFiles()).not.toContain(unrelated);
     const cwd = createSourceFixture("changed-bounded-owner-contracts-", {
       [source]: "export const value = 1;\n",
       [sibling]: "export {};\n",
@@ -562,14 +562,14 @@ describe("CI changed Node test plan", () => {
       "src/config/sessions/session-accessor.pending-input-retention.test.ts",
       "src/config/sessions/session-accessor.pending-inputs.test.ts",
     ];
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toEqual(expect.arrayContaining(pendingInputTests));
+    expect(getPrProtectedRuntimeTestFiles()).toEqual(expect.arrayContaining(pendingInputTests));
     expect(resolvePolicyTestTargets(["src/config/sessions/session-transcript.worker.ts"])).toEqual(
       expect.arrayContaining(pendingInputTests),
     );
   });
 
   it("keeps the extracted session database collection proof protected", () => {
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(
+    expect(getPrProtectedRuntimeTestFiles()).toContain(
       "src/gateway/session-database-retention.test.ts",
     );
   });

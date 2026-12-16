@@ -57,9 +57,20 @@ it("plans Node CI test ownership before dependencies are installed", () => {
       "--eval",
       `import { matchesVitestGlob } from './test/vitest/vitest.pattern-file.ts';
            import { nonBrowserTestBasenamePattern } from './test/vitest/vitest.include-patterns.ts';
-           console.log(matchesVitestGlob('ui/src/example.test.ts', 'ui/src/**/' + nonBrowserTestBasenamePattern));`,
+           console.log(String(matchesVitestGlob('ui/src/example.test.ts', 'ui/src/**/' + nonBrowserTestBasenamePattern)));`,
     ],
-    { cwd: root, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "", NODE_PATH: "" } },
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "",
+        NODE_PATH: "",
+        NO_COLOR: undefined,
+        NODE_DISABLE_COLORS: undefined,
+        FORCE_COLOR: "1",
+      },
+    },
   );
   expect(result.trim()).toBe("true");
 });

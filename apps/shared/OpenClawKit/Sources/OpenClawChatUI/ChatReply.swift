@@ -5,6 +5,7 @@ public struct OpenClawChatReplyTarget: Equatable, Sendable {
     public let messageID: UUID
     public let text: String
     public let senderLabel: String
+    private(set) var isExcerpt = false
     /// The original's transcript ID. With it the reply is sent linked to the original
     /// (`chat.send` `replyToId`); without it the reply quotes the original's text.
     public let sourceMessageID: String?
@@ -21,6 +22,11 @@ public struct OpenClawChatReplyTarget: Equatable, Sendable {
         self.text = text
         self.senderLabel = senderLabel
         self.sourceMessageID = ChatPayloadDecoding.trimmedNonEmptyString(sourceMessageID)
+    }
+
+    init(messageID: UUID, excerpt: String, senderLabel: String) {
+        self.init(messageID: messageID, text: excerpt, senderLabel: senderLabel)
+        self.isExcerpt = true
     }
 }
 
@@ -40,7 +46,8 @@ enum ChatReplyQuote {
     static func prepend(message: String, replyTarget: OpenClawChatReplyTarget) -> String {
         let senderLabel = replyTarget.senderLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = self.escapeMarkdownInline(senderLabel.isEmpty ? "User" : senderLabel)
-        let text = replyTarget.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = replyTarget.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = replyTarget.isExcerpt ? self.escapeMarkdownInline(body) : body
         // LF-only detection matches the web encoder (chat-send.ts
         // prependReplyQuote) byte-for-byte; normalizing CR here would make
         // native quotes diverge from web transcripts for identical targets.
@@ -88,6 +95,14 @@ extension OpenClawChatViewModel {
     }
 
     func setReplyTarget(_ message: OpenClawChatMessage, assistantName: String?) {
+        self.setReplyTarget(
+            messageID: message.id,
+            text: ChatMessageVisibleText.visibleText(in: message),
+            senderLabel: self.replySenderLabel(for: message, assistantName: assistantName),
+            sourceMessageID: message.transcriptMessageID)
+    }
+
+    func replySenderLabel(for message: OpenClawChatMessage, assistantName: String?) -> String {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sender = message.chatSender
@@ -98,11 +113,7 @@ extension OpenClawChatViewModel {
             fallbackLabel = ChatPeerAuthor.unattributed.name
         }
         #endif
-        self.setReplyTarget(
-            messageID: message.id,
-            text: ChatMessageVisibleText.visibleText(in: message),
-            senderLabel: sender?.name ?? fallbackLabel,
-            sourceMessageID: message.transcriptMessageID)
+        return sender?.name ?? fallbackLabel
     }
 
     func setReplyTarget(messageID: UUID, text: String, senderLabel: String, sourceMessageID: String? = nil) {

@@ -1,5 +1,6 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
@@ -36,6 +37,10 @@ export async function resolveRequestedChannel(params: {
     } catch (err) {
       return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(err)) };
     }
+  }
+  const reason = channelDisabledReason(cfg, channel);
+  if (reason) {
+    return { error: errorShape(ErrorCodes.INVALID_REQUEST, reason) };
   }
   return { cfg, channel };
 }

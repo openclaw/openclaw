@@ -208,12 +208,13 @@ export function createAcpNativeSessionControls(params: {
   };
   return {
     installed: () => inspect()?.launch.kind === "installed",
-    async list(chat: AcpNativeSessionChat, signal: AbortSignal) {
+    async list(chat: AcpNativeSessionChat, signal: AbortSignal, cursor?: string) {
       const { cwd } = await session(chat);
       const { listAgentSessions } = await import("acpx/runtime");
-      return await listAgentSessions(
-        agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
-      );
+      return await listAgentSessions({
+        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
+        cursor,
+      });
     },
     async fork(chat: AcpNativeSessionChat, sessionId: string, signal: AbortSignal) {
       const { cwd } = await session(chat);

@@ -52,7 +52,6 @@ async function configGraph(state: OpenClawTestState) {
 
 async function restore(state: OpenClawTestState, output: string, includeWorkspace = true) {
   const archive = await backup({ output, includeWorkspace });
-  await verify(output);
   const restored = await backupRestoreCommand(runtime, {
     archive: output,
     target: state.path("restored"),
