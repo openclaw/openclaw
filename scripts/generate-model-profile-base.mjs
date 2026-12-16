@@ -184,6 +184,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/minimax/model-profiles/m3.yml",
     { provider: "minimax", defaultThinkingLevels: ["adaptive"] },
   ],
+  [
+    "KIMI_K3",
+    "extensions/kimi-coding/model-profiles/k3.yml",
+    { provider: "kimi", model: "k3", scope: "catalog" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "DEEPINFRA_ANTHROPIC",
