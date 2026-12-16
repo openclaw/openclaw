@@ -1,3 +1,4 @@
+import Foundation
 import OpenClawKit
 import Testing
 @testable import OpenClawChatUI
@@ -121,6 +122,95 @@ struct ChatActivityRefreshTests {
         children.observe(page: [row], parentKey: parent, advertised: [])
         #expect(children.roster.first?.state == .waiting)
         row.subagentRunState = "historical"
+        children.receive(.init(rows: [row], isComplete: true))
+        #expect(children.roster.first?.state == .done)
+    }
+
+    @MainActor @Test func `partial session end does not finish delegation`() async {
+        let parent = "agent:main:main"
+        let child = OpenClawChatSessionEntry(
+            key: "agent:main:subagent:route", updatedAt: 100, sessionId: "session", parentSessionKey: parent,
+            status: "running", hasActiveRun: true, activeRunIds: ["route"], hasActiveSubagentRun: true,
+            subagentRunState: "active", startedAt: 100)
+        let sibling = OpenClawChatSessionEntry(key: "subagent:hotel", status: "queued", startedAt: 120)
+        let page = OpenClawChatSessionEntry(
+            key: child.key, updatedAt: 150, sessionId: child.sessionId, parentSessionKey: parent,
+            status: "done", hasActiveRun: false, endedAt: 150)
+        let model = OpenClawChatViewModel(sessionKey: parent, transport: TestChatTransport(
+            historyResponses: [], listSessionsHook: { _ in
+                .init(ts: 150, path: nil, count: 1, defaults: nil, sessions: [page])
+            }, listChildSessionsHook: { _ in .init(rows: [child, sibling], isComplete: true) }))
+        await model.loadActivityChildren(model.activityChildrenRequest)
+        await model.fetchSessions(limit: 50)
+        #expect(model.activityChildren.roster.map(\.state) == [.working, .queued])
+        #expect(model.activityInput(approvalPending: false, showsProgress: false).children.map(\.key) == [
+            child.key,
+            sibling.key,
+        ])
+        #expect(model.activityChildren.rows[child.key]?.startedAt == 100)
+        await model.loadActivityChildren(model.activityChildrenRequest)
+        #expect(model.activityChildren.roster.map(\.state) == [.working, .queued])
+    }
+
+    @Test(arguments: ["done", "failed", "killed", "timeout"])
+    func `only a new run can reopen a finished child`(status: String) {
+        var children = ChatActivityChildren()
+        var row = OpenClawChatSessionEntry(
+            key: "subagent:route", updatedAt: 150, sessionId: "same", parentSessionKey: "parent",
+            status: status, hasActiveRun: false, subagentRunState: "historical", startedAt: 100, endedAt: 150)
+        children.receive(.init(rows: [row], isComplete: true))
+        let finished = children.roster
+        #expect(finished.first?.state.isFinished == true)
+        row.status = "running"
+        row.hasActiveRun = true
+        row.subagentRunState = "active"
+        row.endedAt = nil
+        children.receive(.init(rows: [row], isComplete: true))
+        #expect(children.roster == finished)
+        row.updatedAt = 160
+        row.startedAt = nil
+        children.observe(page: [row], parentKey: "parent", advertised: [])
+        #expect(children.roster == finished)
+        row.startedAt = 170
+        children.receive(.init(rows: [row], isComplete: true))
+        #expect(children.roster.first?.state == .working)
+    }
+
+    @MainActor @Test func `a new queued run can reuse a finished session without a start time`() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "parent", transport: TestChatTransport(
+            historyResponses: [], listChildSessionsHook: { _ in .init(rows: [], isComplete: true) }))
+        let key = "agent:main:subagent:route"
+        let data = Data(#"{"key":"agent:main:subagent:route","sessionId":"one","lastRunId":"old","status":"done"}"#
+            .utf8)
+        let row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
+        model.activityChildren.receive(.init(rows: [row], isComplete: true))
+        let priorRequest = model.activityChildrenRequest
+        for id in ["old", "new"] {
+            model.observeActivityChildChange(.init(
+                sessionKey: key, reason: "lifecycle", phase: "start", runId: id,
+                status: "queued", activeRunIds: [id]))
+            #expect(model.activityChildren.roster.first?.state == (id == "old" ? .done : .queued))
+        }
+        model.activityChildren.receive(.init(rows: [row], isComplete: true))
+        await model.loadActivityChildren(priorRequest)
+        #expect(model.activityChildren.roster.first?.state == .queued)
+        #expect(model.activityChildren.rows[key].flatMap(OpenClawChildStopTarget.init)?.runID == "new")
+    }
+
+    @Test func `a yielded turn stays in Running until its descendants finish`() throws {
+        let data = Data(#"{"key":"subagent:route","status":"done","yieldWaitReasons":["children"]}"#.utf8)
+        var row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
+        var children = ChatActivityChildren()
+        children.receive(.init(rows: [row], isComplete: true))
+        #expect(children.roster.first?.state == .waiting)
+        row.yieldWaitReasons = nil
+        children.observe(page: [row], parentKey: "parent", advertised: [row.key])
+        #expect(children.roster.first?.state == .waiting)
+        row.hasActiveSubagentRun = true
+        row.subagentRunState = "historical"
+        children.receive(.init(rows: [row], isComplete: true))
+        #expect(children.roster.first?.state == .waiting)
+        row.hasActiveSubagentRun = false
         children.receive(.init(rows: [row], isComplete: true))
         #expect(children.roster.first?.state == .done)
     }

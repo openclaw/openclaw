@@ -88,7 +88,7 @@ extension OpenClawChatViewModel {
         }
         // A status receipt can omit the registry state; the parent-scoped read also sees off-window children.
         if change.reason == "subagent-status" || change.reason == "patch" || change.phase == "end" ||
-            change.phase == "error" || (row == nil && change.phase != "message")
+            change.phase == "error" || change.phase == "start" || (row == nil && change.phase != "message")
         {
             self.activityChildren.revision += 1
         }
