@@ -42,6 +42,7 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import {
   ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
@@ -322,6 +323,11 @@ async function executeAgentTurnInternalLoop(
       }
       if (!active) {
         return;
+      }
+      const recorder =
+        params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder;
+      if (recorder) {
+        getUserTurnTranscriptAdmissionOwner(recorder)?.observeExecutionPhase(runId, info.phase);
       }
       agentTurnTiming.logExecutionPhaseIfSlow({
         runId,

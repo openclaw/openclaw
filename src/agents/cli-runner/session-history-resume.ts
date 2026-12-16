@@ -76,6 +76,7 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
 ): T[] {
   const opener = turns.find(({ entry }) => entry.id === openerId);
   const kept = new Set(opener ? [opener] : []);
+  const stoppedInputs = new Set(turns.map(({ entry }) => stoppedPromptKey(entry.message)));
   const exchanges = new Map<string | SessionMessageEntry, T[]>();
   for (const turn of turns.toReversed()) {
     if (turn === opener) {
@@ -84,11 +85,10 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
     const { message } = turn.entry;
     const steeringKey = steeredPromptKey(message);
     const inputKey =
-      message.role === "assistant"
-        ? stoppedPromptKey(message)
-        : steeringKey && exchanges.has(steeringKey)
-          ? steeringKey
-          : asOptionalRecord(message)?.idempotencyKey;
+      stoppedPromptKey(message) ??
+      (steeringKey && stoppedInputs.has(steeringKey)
+        ? steeringKey
+        : asOptionalRecord(message)?.idempotencyKey);
     const key = typeof inputKey === "string" ? inputKey : turn.entry;
     const exchange = exchanges.get(key);
     if (exchange) {
@@ -129,26 +129,33 @@ export function selectCliResumeEntries(
     return entries.slice(start);
   }
 
-  const stoppedInputs = new Set<string>();
+  const candidates = entries
+    .slice(start)
+    .filter(
+      (entry): entry is SessionMessageEntry =>
+        entry.type === "message" &&
+        eligible.has(entry) &&
+        (entry.message.role === "user" || entry.message.role === "assistant") &&
+        !isExcludedFromModelReplay(entry.message),
+    );
+  const stoppedInputs = new Set(candidates.map(({ message }) => stoppedPromptKey(message)));
   const turns: SessionEntry[] = [];
-  for (let i = entries.length - 1; i >= start; i--) {
-    const entry = entries[i]!;
-    if (entry.type !== "message" || !eligible.has(entry)) {
-      continue;
-    }
+  for (const entry of candidates) {
     const message = entry.message;
-    if (message.role === "assistant" && !isExcludedFromModelReplay(message)) {
+    if (message.role === "assistant") {
       const key = stoppedPromptKey(message);
       if (key !== undefined) {
-        stoppedInputs.add(key);
         turns.push(entry);
       }
     } else if (message.role === "user") {
-      const key = steeredPromptKey(message) ?? asOptionalRecord(message)?.idempotencyKey;
+      const key =
+        stoppedPromptKey(message) ??
+        steeredPromptKey(message) ??
+        asOptionalRecord(message)?.idempotencyKey;
       if (isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key))) {
         turns.push(entry);
       }
     }
   }
-  return turns.toReversed();
+  return turns;
 }

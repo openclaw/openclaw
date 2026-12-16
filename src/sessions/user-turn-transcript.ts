@@ -33,6 +33,7 @@ import {
 import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-transcript-media.js";
 import { createUserTurnProcessingCompletion } from "./user-turn-transcript-processing.js";
 import {
+  annotateStoppedUserTurn,
   capturePersistedModelPromptProjection,
   createAudioApiKeyFailureCapture,
   confirmPersistedSteerTargetRunId,
@@ -125,6 +126,8 @@ export function createUserTurnTranscriptRecorder(
   let resolvedSourceMessage: PersistedUserTurnMessage | undefined;
   let runtimePersistedMessage: PersistedUserTurnMessage | undefined;
   let sentToProvider = false;
+  let executionRunId: string | undefined;
+  let stoppedInputWrite: Promise<void> | undefined;
   let admissionHandler:
     | ((admission: UserTurnTranscriptAdmissionReceipt) => void | Promise<void>)
     | undefined;
@@ -742,6 +745,32 @@ export function createUserTurnTranscriptRecorder(
   const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
     markInputAccepted: () => {
       inputAlreadyAccepted = true;
+    },
+    observeExecutionPhase: (runId, phase) => {
+      if (
+        phase === "turn_accepted" ||
+        phase === "process_spawned" ||
+        phase === "model_call_started" ||
+        phase === "tool_execution_started" ||
+        phase === "assistant_output_started"
+      ) {
+        executionRunId = runId;
+      }
+    },
+    recordStoppedInput: () => {
+      stoppedInputWrite ??= (async () => {
+        await waitForRuntimePersistence();
+        await selfPersistencePromise;
+        const runId = executionRunId ?? (sentToProvider ? acceptedPendingInputRunId : undefined);
+        if (!runId || blocked || confirmedSteerTargetRunId || !admissionReceipt) {
+          return;
+        }
+        const annotated = await annotateStoppedUserTurn(admissionReceipt, runId);
+        if (annotated) {
+          refreshAdmission(annotated.admission, annotated.message);
+        }
+      })();
+      return stoppedInputWrite;
     },
     onOriginalInputCommitted: (anchor) => {
       const sourceMessage = pendingInput?.message ?? resolvedSourceMessage ?? message;
