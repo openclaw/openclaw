@@ -21,7 +21,10 @@ import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { hasExclusiveIMessageLocalDatabase, resolveIMessageAccount } from "./accounts.js";
 import { IMESSAGE_ACTION_NAMES, IMESSAGE_ACTIONS } from "./actions-contract.js";
 import { chatContextFromIMessageTarget } from "./chat-context.js";
-import { DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS } from "./constants.js";
+import {
+  DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS,
+  DEFAULT_IMESSAGE_SEND_TIMEOUT_MS,
+} from "./constants.js";
 import { resolveAuthorizedIMessageActionReference } from "./message-action-reference.js";
 import { normalizeIMessageMessageId } from "./message-guid.js";
 import { describeIMessageMessageTool } from "./message-tool-api.js";
@@ -31,6 +34,7 @@ import {
   rememberIMessageReplyCache,
   type IMessageChatContext,
 } from "./monitor-reply-cache.js";
+import { sendWithIMessageBridgeEcho } from "./monitor/persisted-echo-cache.js";
 import {
   getCachedIMessagePrivateApiStatus,
   imessageRpcSupportsMethod,
@@ -405,11 +409,24 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       });
     };
 
-    const completeOutboundBridgeMessage = async (
-      result: { messageId: string },
+    const sendThroughBridge = async <T extends { messageId: string }>(
       targetChatGuid: string,
-      details?: Record<string, unknown>,
+      echoText: string | undefined,
+      send: () => Promise<T>,
+      details?: (result: T) => Record<string, unknown> | undefined,
     ) => {
+      const result = await sendWithIMessageBridgeEcho(
+        {
+          accountId: account.accountId,
+          chatGuid: targetChatGuid,
+          text: echoText,
+          sendTimeoutMs: Math.max(
+            account.config.probeTimeoutMs ?? 0,
+            DEFAULT_IMESSAGE_SEND_TIMEOUT_MS,
+          ),
+        },
+        send,
+      );
       const messageId = normalizeIMessageMessageId(result.messageId);
       if (messageId) {
         await rememberIMessageReplyCache({
@@ -423,7 +440,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       if (result.messageId !== "unknown") {
         clearIMessageSendFailure(account.accountId);
       }
-      return jsonResult({ ok: true, messageId: result.messageId, ...details });
+      return jsonResult({ ok: true, messageId: result.messageId, ...details?.(result) });
     };
 
     await assertPrivateApiEnabled();
@@ -528,17 +545,20 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         }
       }
       const partIndex = readNonNegativeIntegerParam(params, "partIndex");
-      const result = await runtime.sendRichMessage({
-        chatGuid: reference.chatGuid,
+      return await sendThroughBridge(
+        reference.chatGuid,
         text,
-        replyToMessageId: reference.messageId,
-        partIndex,
-        attachment,
-        options: opts,
-      });
-      return await completeOutboundBridgeMessage(result, reference.chatGuid, {
-        repliedTo: reference.messageId,
-      });
+        () =>
+          runtime.sendRichMessage({
+            chatGuid: reference.chatGuid,
+            text,
+            replyToMessageId: reference.messageId,
+            partIndex,
+            attachment,
+            options: opts,
+          }),
+        () => ({ repliedTo: reference.messageId }),
+      );
     }
 
     if (action === "sendWithEffect") {
@@ -550,13 +570,18 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         throw new Error("iMessage sendWithEffect requires text/message and effect/effectId.");
       }
       const resolvedChatGuid = await chatGuid();
-      const result = await runtime.sendRichMessage({
-        chatGuid: resolvedChatGuid,
+      return await sendThroughBridge(
+        resolvedChatGuid,
         text,
-        effectId,
-        options: opts,
-      });
-      return await completeOutboundBridgeMessage(result, resolvedChatGuid, { effect: effectId });
+        () =>
+          runtime.sendRichMessage({
+            chatGuid: resolvedChatGuid,
+            text,
+            effectId,
+            options: opts,
+          }),
+        () => ({ effect: effectId }),
+      );
     }
 
     if (action === "renameGroup") {
@@ -617,16 +642,17 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       const filename = readStringParam(params, "filename", { required: true });
       const asVoice = readBooleanParam(params, "asVoice");
       const resolvedChatGuid = await chatGuid();
-      const result = await withIMessageSendFailureStatus(account.accountId, () =>
-        runtime.sendAttachment({
-          chatGuid: resolvedChatGuid,
-          buffer: decodeBase64Buffer(params, action),
-          filename,
-          asVoice: asVoice ?? undefined,
-          options: opts,
-        }),
+      return await sendThroughBridge(resolvedChatGuid, undefined, () =>
+        withIMessageSendFailureStatus(account.accountId, () =>
+          runtime.sendAttachment({
+            chatGuid: resolvedChatGuid,
+            buffer: decodeBase64Buffer(params, action),
+            filename,
+            asVoice: asVoice ?? undefined,
+            options: opts,
+          }),
+        ),
       );
-      return await completeOutboundBridgeMessage(result, resolvedChatGuid);
     }
 
     if (action === "poll") {
@@ -642,13 +668,14 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       const rawChoices = readStringArrayParam(params, "pollOption", { required: true });
       const poll = normalizePollInput({ question, options: rawChoices }, { maxOptions: 12 });
       const resolvedChatGuid = await chatGuid();
-      const result = await runtime.sendPoll({
-        chatGuid: resolvedChatGuid,
-        question: poll.question,
-        choices: poll.options,
-        options: opts,
-      });
-      return await completeOutboundBridgeMessage(result, resolvedChatGuid);
+      return await sendThroughBridge(resolvedChatGuid, undefined, () =>
+        runtime.sendPoll({
+          chatGuid: resolvedChatGuid,
+          question: poll.question,
+          choices: poll.options,
+          options: opts,
+        }),
+      );
     }
 
     if (action === "poll-vote") {
@@ -695,18 +722,19 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         );
       }
       const pollReference = await messageReference({ messageId: pollRef });
-      const result = await runtime.sendPollVote({
-        chatGuid: pollReference.chatGuid,
-        pollGuid: pollReference.messageId,
-        optionIndex,
-        optionId: optionId ?? undefined,
-        optionText: optionText ?? undefined,
-        options: opts,
-      });
-      return await completeOutboundBridgeMessage(
-        result,
+      return await sendThroughBridge(
         pollReference.chatGuid,
-        result.optionText ? { pollVotedOption: result.optionText } : undefined,
+        undefined,
+        () =>
+          runtime.sendPollVote({
+            chatGuid: pollReference.chatGuid,
+            pollGuid: pollReference.messageId,
+            optionIndex,
+            optionId: optionId ?? undefined,
+            optionText: optionText ?? undefined,
+            options: opts,
+          }),
+        (result) => (result.optionText ? { pollVotedOption: result.optionText } : undefined),
       );
     }
 
