@@ -461,8 +461,9 @@ inode and each empty file’s original identity and mode. The plan records absen
 itself is interrupted, its private `.pending-*` directory is incomplete;
 preserve it when inspecting the result.
 
-Recovery refuses selected ignored, untracked files before publishing the
-backup. Recovery installs only the selected target bytes. After an interruption,
+Before publishing the backup, recovery refuses selected untracked files that
+Git ignores under either the current rules or the rules the batch will restore.
+Recovery installs only the selected target bytes. After an interruption,
 repeat the exact sealed command. It verifies the archive and remaining
 preimages before continuing. Once installation of a missing file starts, a
 retry can finish it only if the destination still exists as the same hard

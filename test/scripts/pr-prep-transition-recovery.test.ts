@@ -20,7 +20,7 @@ import {
 } from "./pr-baseline-native.test-support.js";
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const fixture = reuseBaselineFixture((root) => {
+function createFixture(root: string, restoredRule = "") {
   const f = createBaselineFixture(root, 2, "IMPORTANT", (repo) => {
     writeFileSync(join(repo, "docs/unchanged.md"), "preserve unchanged baseline\n");
     mkdirSync(join(repo, "nested"));
@@ -30,6 +30,10 @@ const fixture = reuseBaselineFixture((root) => {
   const added = Buffer.from([0, 10, 128, 255, 13]);
   writeFileSync(join(f.repo, paths[2]!), added);
   f.git(f.repo, "add", "--", paths[2]!);
+  if (restoredRule) {
+    appendFileSync(join(f.repo, ".gitignore"), restoredRule);
+    paths.push(".gitignore");
+  }
   writeFileSync(join(f.repo, "nested/held.md"), "target\n");
   const baseline = f.advanceMain("upstream change");
   const args = f.manifest(baseline);
@@ -44,6 +48,9 @@ const fixture = reuseBaselineFixture((root) => {
   rmSync(missing);
   writeFileSync(zero, "");
   writeFileSync(addition, "");
+  if (restoredRule) {
+    writeFileSync(leaf(".gitignore"), "");
+  }
   const bindingRef = "refs/openclaw/pr-workflow-bindings/42";
   const binding = f.prepGit("rev-parse", bindingRef);
   const rawIndex = readFileSync(index);
@@ -107,9 +114,44 @@ const fixture = reuseBaselineFixture((root) => {
     journal,
     baseline,
   };
-});
+}
+
+const fixture = reuseBaselineFixture(createFixture);
 
 describe.skipIf(process.platform === "win32")("sealed preparation working-file recovery", () => {
+  it.each([
+    { ignored: true, setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n")) },
+    {
+      ignored: false,
+      setup: reuseBaselineFixture((root) => createFixture(root, "/docs/*.md\n!/docs/added.md\n")),
+    },
+  ])(
+    "checks restored ignore rules against the source index (ignored=$ignored)",
+    ({ ignored, setup }) => {
+      const { f, run, authority, missing, zero, addition, added, args, target } = setup();
+      const result = run();
+      authority();
+      if (ignored) {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(
+          "Selected ignored file would block preparation replay: docs/added.md",
+        );
+        expect(existsSync(missing)).toBe(false);
+        for (const path of [zero, addition, join(f.worktree, ".gitignore")]) {
+          expect(readFileSync(path)).toHaveLength(0);
+        }
+        expect(
+          readdirSync(f.local("")).some((name) => name.startsWith("review-transition-recovery.")),
+        ).toBe(false);
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        f.pass("prepare-baseline-refresh", args);
+        expect(f.prepGit("rev-parse", "HEAD")).toBe(target);
+        expect(readFileSync(addition)).toEqual(added);
+        expect(existsSync(f.local("review-transition.json"))).toBe(false);
+      }
+    },
+  );
   it("preserves absent and empty preimages, repairs target bytes, then lets the bound preparation finish", () => {
     const {
       f,
