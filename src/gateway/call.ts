@@ -775,7 +775,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
               ? createGatewayUnreachableTransportError({
                   cause: info.connectError,
                   connectionDetails,
-                  requestDispatched: primaryRequestStarted,
                 })
               : info.connectError,
           );

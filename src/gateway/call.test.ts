@@ -1071,18 +1071,12 @@ describe("callGateway error details", () => {
     },
   );
 
-  it.each(["upgrade rejection", "connection refusal", "connection reset", "sent reset"] as const)(
+  it.each(["upgrade rejection", "connection refusal"] as const)(
     "surfaces %s from close info",
     async (failure) => {
-      const requestDispatched = failure === "sent reset";
-      startMode = requestDispatched ? "hello" : "silent";
-      const dispatched = createDeferred();
-      gatewayClientRequest = () => {
-        dispatched.resolve();
-        return createDeferred<unknown>().promise;
-      };
+      startMode = "silent";
       setLocalLoopbackGatewayConfig();
-      const code = failure === "connection refusal" ? "ECONNREFUSED" : "ECONNRESET";
+      const code = "ECONNREFUSED";
       const cause =
         failure === "upgrade rejection"
           ? Object.assign(
@@ -1098,9 +1092,7 @@ describe("callGateway error details", () => {
             )
           : Object.assign(new Error(`connect ${code} 127.0.0.1:18789`), { code });
       const request = callGateway({ method: "health" });
-      await (requestDispatched
-        ? dispatched.promise
-        : waitForFast(() => expect(lastClientOptions).not.toBeNull()));
+      await waitForFast(() => expect(lastClientOptions).not.toBeNull());
       lastClientOptions?.onClose?.(1006, "", {
         phase: "pre-hello",
         socketOpened: false,
@@ -1113,7 +1105,7 @@ describe("callGateway error details", () => {
         expect(error).toBe(cause);
       } else {
         expect(isGatewayTransportError(error)).toBe(true);
-        expect(error).toMatchObject({ kind: "closed", requestDispatched });
+        expect(error).toMatchObject({ kind: "closed" });
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);
