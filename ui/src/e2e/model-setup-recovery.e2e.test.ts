@@ -62,6 +62,7 @@ suite.define(() => {
         await waitText(alert, "The model could not finish setup");
         expect(await dialog.locator("details").count()).toBe(0);
         await button(dialog, "Close").click();
+        await openModelSetup(page);
         await expectCount(page.locator("[data-models-catalog]"), 1);
         await expect.poll(() => signIn.isDisabled()).toBe(outcome === "uncertain");
         const catalogConnect = page.locator("[data-models-catalog-provider] button").first();
@@ -95,7 +96,7 @@ suite.define(() => {
         methodResponses: { [rpc.detect]: makeDetection() },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?firstRun=1`);
-      await page.locator("[data-models-catalog]").waitFor();
+      await page.locator("[data-models-add-provider]").waitFor();
       await expect.poll(() => gateway.getRequests(rpc.detect).then((r) => r.length)).toBe(1);
       expect(await page.getByRole("button", { name: "Check model" }).count()).toBe(0);
 
@@ -205,9 +206,9 @@ suite.define(() => {
         expect(verify.params).toEqual({ provider: "lmstudio", agentId: "main" });
         await openModelSetup(page);
         expect(await page.locator('[data-candidate-kind="provider-auto:lmstudio"]').count()).toBe(
-          0,
+          1,
         );
-        expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(0);
+        expect(await page.locator('[data-prepare-choice="lmstudio"]').count()).toBe(1);
         await expectRequestCounts(gateway, { [rpc.prepare]: 0, [rpc.activate]: 0 });
       },
       { colorScheme: "dark", viewport: { height: 900, width: 1280 } },

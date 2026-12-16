@@ -21,8 +21,11 @@ export function installSetupGateway(page: Page, options: Parameters<typeof insta
 
 export async function openModelSetup(page: Page, baseUrl?: string) {
   const response = baseUrl ? await page.goto(`${baseUrl}settings/model-setup`) : null;
-  if (!(await page.locator("[data-models-catalog]").isVisible())) {
-    await page.locator("[data-models-add-provider]").click();
+  const catalog = page.locator("[data-models-catalog]");
+  const add = page.locator("[data-models-add-provider]");
+  await expect.poll(async () => (await catalog.isVisible()) || (await add.isEnabled())).toBe(true);
+  if (!(await catalog.isVisible())) {
+    await add.click();
   }
   await page.getByRole("heading", { name: "Add a provider", exact: true }).waitFor();
   expect(new URL(page.url()).pathname).toBe("/settings/model-providers");

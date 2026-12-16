@@ -50,6 +50,63 @@ const detection = setup.makeDetection({
 });
 
 suite.define(() => {
+  it("shows pending detection, retryable failure and empty search without hiding account choices", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [setup.setupRpc.detect, setup.setupRpc.prepare],
+          deferredMethods: [setup.setupRpc.detect],
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: [capability("openai", { quickApiKeySetup: true })],
+            },
+            [setup.setupRpc.detect]: setup.makeDetection({ setupComplete: true }),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        await page.getByRole("button", { name: "+ Add provider", exact: true }).click();
+        await gateway.waitForRequest(setup.setupRpc.detect);
+        const catalog = page.locator("[data-models-catalog]");
+        await catalog.getByRole("searchbox").waitFor();
+        const capture = async (name: string) => {
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            catalog,
+            [catalog.getByRole("searchbox")],
+            { animations: "disabled" },
+          );
+          await writeFile(path.join(suite.artifactDir, name + ".png"), frame.png);
+        };
+        await capture("catalog-loading");
+        const loadingVisible = await catalog.getByRole("status").isVisible();
+        expect(
+          await catalog.getByRole("button", { name: "Install OpenAI", exact: true }).count(),
+        ).toBe(1);
+        await gateway.rejectDeferred(setup.setupRpc.detect, {
+          code: "UNAVAILABLE",
+          message: "Synthetic discovery service unavailable",
+        });
+        await catalog
+          .getByRole("alert")
+          .filter({ hasText: "Synthetic discovery service unavailable" })
+          .waitFor();
+        await capture("catalog-error");
+        await gateway.deferNext(setup.setupRpc.detect);
+        await catalog.getByRole("button", { name: "Retry", exact: true }).click();
+        await gateway.waitForRequest(setup.setupRpc.detect, { after: 1 });
+        await gateway.resolveDeferred(setup.setupRpc.detect);
+        await expect.poll(() => catalog.getByRole("alert").count()).toBe(0);
+        await catalog.getByRole("searchbox").fill("synthetic-no-match-9000");
+        await catalog.getByText("No providers match your search.", { exact: true }).waitFor();
+        await capture("catalog-empty");
+        expect(loadingVisible).toBe(true);
+        expect(await gateway.getRequests(setup.setupRpc.detect)).toHaveLength(2);
+      },
+    );
+  });
   it("browses every eligible choice, intersects local search and returns from reviewed setup in one dialog", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" },

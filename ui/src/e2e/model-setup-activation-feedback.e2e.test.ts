@@ -126,7 +126,7 @@ suite.define(() => {
         });
         await openModelSetup(page, suite.server.baseUrl);
         await gateway.waitForRequest(rpc.detect);
-        await page.locator(".model-setup__loading").waitFor();
+        await page.getByRole("dialog").getByRole("status").waitFor();
         const initialContext = await getControlUiContextHandle(page);
         await page.waitForFunction(
           (context) => context.gateway.snapshot.client?.recoveryScopeReady,
@@ -146,7 +146,7 @@ suite.define(() => {
         await page.getByText(ready, { exact: true }).waitFor();
 
         await page.goBack();
-        await page.locator("[data-models-add-provider]").click();
+        await openModelSetup(page);
         await page.locator('.oc-dialog__header h2:text-is("Add a provider")').waitFor();
         await gateway.waitForRequest(rpc.detect, { after: 1 });
         await gateway.resolveDeferred(rpc.detect);
@@ -259,10 +259,7 @@ suite.define(() => {
         expect.soft(await viewportIntersection(failure)).toBeGreaterThan(0.99);
         expect(await dialog.textContent()).not.toContain("invalid-test-key");
 
-        await dialog
-          .getByRole("navigation", { name: "Provider setup" })
-          .getByRole("button", { name: "Add a provider", exact: true })
-          .click();
+        await button(dialog, "Close").click();
         await expectCount(page.locator("[data-models-catalog]"), 1);
         await expectCount(dialog.getByRole("alert"), 0);
         if (entry === "manual") {
@@ -309,8 +306,8 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
           await page.locator("[data-models-add-provider]").click();
-          const setup = page.locator(".model-setup");
-          const choose = setup.getByRole("button", { name: "Choose connection" });
+          const setup = page.getByRole("dialog");
+          const choose = setup.locator('button[data-prepare-choice="ollama"]');
           await choose.click();
           expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
             authChoice: "ollama",
@@ -354,6 +351,7 @@ suite.define(() => {
           expect(await failure.isVisible()).toBe(true);
           expect((await failure.textContent())?.trim()).toBe(timeoutMessage);
           await button(dialog, "Close").click();
+          await openModelSetup(page);
           await expectCount(page.locator("[data-models-catalog]"), 1);
           if (outcome === "request rejection") {
             await setup.getByText(/The previous activation is unresolved/u).waitFor();

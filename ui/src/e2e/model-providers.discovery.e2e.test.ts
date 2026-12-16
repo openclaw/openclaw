@@ -78,7 +78,7 @@ suite.define(() => {
         controlUiE2eBuiltModuleRequest("ui/src/pages/model-setup/model-setup-page.tsx"),
       );
       await installMockGateway(page);
-      await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
+      await page.goto(`${suite.server.baseUrl}settings/model-providers`);
       const discover = page.locator("[data-models-add-provider]");
       expect((await discover.textContent())?.trim()).toBe("+ Add provider");
       await discover.click();
@@ -96,7 +96,7 @@ suite.define(() => {
       );
       await page.route(module, (route) => route.abort("failed"));
       const gateway = await installMockGateway(page);
-      await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
+      await page.goto(suite.server.baseUrl + "settings/model-providers");
       const discover = page.locator("[data-models-add-provider]");
       await discover.click();
       const error = /Couldn’t complete the request/u;
@@ -137,7 +137,7 @@ suite.define(() => {
             "wizard.status": { status: "cancelled" },
           },
         });
-        await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
         await page.locator("[data-models-add-provider]").click();
         const choice = kind === "auth" ? "setup-only" : "ollama";
         await page.locator(`button[data-${kind}-choice="${choice}"]`).click();

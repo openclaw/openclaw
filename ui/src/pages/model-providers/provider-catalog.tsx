@@ -1,4 +1,5 @@
-import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
+import { createDeferred } from "@solidjs/signals";
+import { createMemo, createSignal, Errored, For, isPending, Loading, Show } from "solid-js";
 import "../../styles/plugins.css";
 import "../../styles/hub-tabs.css";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
@@ -70,7 +71,7 @@ export function ProviderCatalog(props: {
   const [localOnly, setLocalOnly] = createSignal(false);
   const result = () => (props.setup.page.phase === "ready" ? props.setup.page.result : undefined);
   const detectionIdentity = createMemo(() => props.setup.detectionIdentity());
-  const detection = createMemo(
+  const detection: () => null = createDeferred(
     () =>
       detectionIdentity()?.completion.then((outcome) => {
         if (outcome && "error" in outcome) {
@@ -404,7 +405,9 @@ export function ProviderCatalog(props: {
                     </InlineAlert>
                   )}
                 >
-                  {detection()}
+                  <Show when={isPending(detection)} fallback={detection()}>
+                    <p role="status">{t("common.loading")}</p>
+                  </Show>
                   <Show
                     when={
                       !entries().length &&

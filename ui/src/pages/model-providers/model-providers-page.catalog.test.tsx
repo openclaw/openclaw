@@ -18,13 +18,18 @@ it.each([false, true])(
   "opens one unified catalog with the correct agent (first run: %s)",
   async (firstRun) => {
     const harness = createHarness(firstRun ? "writer" : "main");
-    harness.snapshot.hello!.features!.methods.push(
+    const detectionParams: unknown[] = [];
+
+    (harness.snapshot.hello!.features!.methods ??= []).push(
       "openclaw.setup.detect",
       "openclaw.setup.prepare.start",
       "openclaw.setup.activate.start",
     );
     const original = harness.request.getMockImplementation()!;
-    harness.request.mockImplementation(async (method, ...args) => {
+    harness.request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "openclaw.setup.detect") {
+        detectionParams.push(params);
+      }
       if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
         return {
           candidates: [],
@@ -48,7 +53,7 @@ it.each([false, true])(
       if (method === "openclaw.setup.activate.start") {
         return { done: true, status: "done", modelActivation: { modelRef: "llama-cpp/example" } };
       }
-      return original(method, ...args);
+      return original(method);
     });
     const page = mountSolid(
       () => {
@@ -117,8 +122,8 @@ it.each([false, true])(
     );
     expect(detections.length).toBeGreaterThan(0);
     expect(
-      detections.every(
-        ([, params]) =>
+      detectionParams.every(
+        (params) =>
           params && typeof params === "object" && "agentId" in params && params.agentId === "main",
       ),
     ).toBe(true);
@@ -133,7 +138,7 @@ it.each(["summary", "restored"] as const)(
       ...harness.snapshot.hello!.auth,
       deviceToken: "synthetic-device-token",
     };
-    harness.snapshot.hello!.features!.methods.push(
+    (harness.snapshot.hello!.features!.methods ??= []).push(
       "openclaw.setup.detect",
       "openclaw.setup.activate.start",
     );
