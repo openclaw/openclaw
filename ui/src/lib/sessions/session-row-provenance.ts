@@ -221,8 +221,13 @@ export function createSessionRowProvenance() {
         }
       }
       const observation = observations.get(row);
-      if (observation && cleared.size > 0) {
-        observations.set(row, { ...observation, cleared });
+      const replacesChildren = observation?.childSample && fields.includes("childSessions");
+      if (observation && (cleared.size > 0 || replacesChildren)) {
+        observations.set(row, {
+          ...observation,
+          cleared,
+          childSample: replacesChildren ? undefined : observation.childSample,
+        });
       }
     },
     rowRevision,

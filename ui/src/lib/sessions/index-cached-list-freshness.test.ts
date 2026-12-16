@@ -243,3 +243,26 @@ it.each([
     }
   },
 );
+
+it("accepts live child additions and clears after a broader roster refresh", async () => {
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  const active = ["agent:main:active"];
+  let page = sessionsResult([{ ...background, childSessions: active }]);
+  const harness = setup(async () => structuredClone(page));
+  const { sessions } = harness;
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    page = sessionsResult([
+      { ...background, snapshotAt: 300, childSessions: [...active, "agent:main:archived"] },
+    ]);
+    await sessions.refreshList(roster);
+    const added = [...active, "agent:main:second"];
+    emitRuntime(harness, { ...background, snapshotAt: 400, childSessions: added });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(added);
+    emitRuntime(harness, { ...background, snapshotAt: 500 });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+  } finally {
+    stop();
+  }
+});
