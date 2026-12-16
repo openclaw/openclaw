@@ -171,7 +171,7 @@ export function ModelProvidersContent(props: {
   );
 }
 
-export type ModelProvidersPageProps = {
+type ModelProvidersPageProps = {
   routeData?: ModelProvidersRouteData;
   loaderPending?: boolean;
 };

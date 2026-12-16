@@ -373,7 +373,7 @@ Live execution requires the default-branch workflow and the tested SHA to equal
 the workflow SHA. A requested live run fails if that condition or
 `OPENAI_API_KEY` is missing. Omit `live_openai_candidate` for mock-only evidence.
 This mode runs no Kova lanes, source-check jobs, or report publication, and is not
-selected by the daily schedule. See [Gateway concurrency](/reference/test/performance#benchmarks)
+selected by the daily schedule. See [Gateway concurrency](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#benchmarks)
 for local invocation and result interpretation.
 
 ### Vitest paired benchmark

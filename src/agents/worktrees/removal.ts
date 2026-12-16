@@ -99,7 +99,7 @@ export type RemoveWorktreeParams = Pick<CreateManagedWorktreeParams, "signal" | 
 
 export async function removeManagedWorktreeWithAllocation(
   params: RemoveWorktreeParams & WorktreeAllocationGuard,
-  context: Parameters<typeof removeSettledManagedWorktree>[1],
+  context: Parameters<typeof removeSettledManagedWorktree>[1] & { callerSignal?: AbortSignal },
   timing: ReturnType<typeof startGitOperationTiming>,
   onDeferred?: (value: WorktreeRemovalDeferral | undefined) => void,
 ): Promise<RemoveManagedWorktreeResult> {
@@ -129,6 +129,7 @@ export async function removeManagedWorktreeWithAllocation(
   const claimToken = params.claimToken ?? (await claimManagedRemoval(context.env, record, params));
   createWorktreeRemovalClaimsGuard(context.env, [record.id], claimToken)();
   try {
+    timing?.markRemovalStage("preparation", "workspace");
     const { withSettledLocalWorkspace } =
       await import("../../gateway/worker-environments/local-workspace-projection.js");
     return await withSettledLocalWorkspace(
@@ -160,7 +161,7 @@ export async function removeManagedWorktreeWithAllocation(
         ),
     );
   } catch (error) {
-    timing?.markRemovalFailure();
+    timing?.markRemovalFailure(error, context.callerSignal, params.signal);
     timing?.markRemovalStage("finalization");
     if (hasWorktreeUnknownOutcome(error)) {
       throw error;
@@ -208,7 +209,7 @@ async function removeSettledManagedWorktree(
 ): Promise<RemoveManagedWorktreeResult> {
   const { env, getConfig, snapshotRetentionMs } = context;
   let params = input;
-  timing?.markRemovalStage("preparation");
+  timing?.markRemovalStage("preparation", "registry");
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   const registryContext = captureWorktreeRunEndContext(env);
@@ -246,12 +247,14 @@ async function removeSettledManagedWorktree(
       },
     };
   }
+  timing?.markRemovalStage("preparation", "repository");
   record = await rebindLiveWorktreeRepository(env, record, params);
   const gitOptions = {
     signal: params.signal,
     beforeRun: params.commitGuard,
     killProcessTree: true,
   };
+  timing?.markRemovalStage("preparation", "git");
   return await withManagedWorktreeGit({ record, env, getConfig, ...gitOptions }, async (git) => {
     const pendingRef = `refs/openclaw/removals/${record.id}`;
     const pending = await git.run(
@@ -275,6 +278,7 @@ async function removeSettledManagedWorktree(
     if (params.inspectedHead && params.inspectedHead !== head) {
       throw new Error("Worktree HEAD changed after lossless inspection; checkout preserved.");
     }
+    timing?.markRemovalStage("preparation", "lock");
     const state = await lockState(record);
     if (state.kind === "live" || state.kind === "foreign") {
       throw new WorktreeRemovalLockError(

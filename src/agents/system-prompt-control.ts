@@ -49,7 +49,10 @@ export function buildOpenClawControlSection({
   ];
 }
 
-export function buildExecApprovalPromptGuidance(params: {
+export const EXEC_APPROVAL_POLICY_GUIDANCE =
+  "Submit authorized commands through the tool. Let policy decide approval.";
+
+export function buildExecApprovalPendingGuidance(params: {
   runtimeChannel?: string;
   inlineButtonsEnabled?: boolean;
   runtimeCapabilities?: readonly string[];
@@ -59,9 +62,14 @@ export function buildExecApprovalPromptGuidance(params: {
     params.inlineButtonsEnabled ||
     hasNativeApprovalPromptRuntimeCapability(params.runtimeCapabilities) ||
     isKnownNativeApprovalPromptChannel(runtimeChannel);
-  const policyGuidance = "Submit authorized commands through the tool. Let policy decide approval.";
   if (usesNativeApprovalUi) {
-    return `${policyGuidance} When a result says approval is pending, rely on the native card or buttons; give a plain \`/approve\` only when approval is manual, copying \`Reply with:\` exactly.`;
+    return "When a result says approval is pending, rely on the native card or buttons; give a plain `/approve` only when approval is manual, copying `Reply with:` exactly.";
   }
-  return `${policyGuidance} When a result says approval is pending, send the exact \`/approve\` from its \`Reply with:\`.`;
+  return "When a result says approval is pending, send the exact `/approve` from its `Reply with:`.";
+}
+
+export function buildExecApprovalPromptGuidance(
+  params: Parameters<typeof buildExecApprovalPendingGuidance>[0],
+) {
+  return `${EXEC_APPROVAL_POLICY_GUIDANCE} ${buildExecApprovalPendingGuidance(params)}`;
 }
