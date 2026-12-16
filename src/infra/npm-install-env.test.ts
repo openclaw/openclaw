@@ -78,15 +78,21 @@ describe("npm project install env", () => {
     },
   );
 
-  it("keeps the Windows freshness override through case-insensitive env merging", () => {
-    withMockedPlatform("win32", () => {
-      const env: NodeJS.ProcessEnv = { NPM_CONFIG_BEFORE: "2026-01-01T00:00:00.000Z" };
-      applyNpmFreshnessBypassEnv(env, FROZEN_NOW);
-      expect(mergeProcessEnv([env], "win32")).toEqual({
-        npm_config_before: FROZEN_NOW.toISOString(),
-      });
-    });
-  });
+  it.each([
+    ["before", "before=2026-01-01T00:00:00.000Z", { npm_config_before: FROZEN_NOW.toISOString() }],
+    ["min-release-age", "min-release-age=7", { npm_config_min_release_age: "0" }],
+  ])(
+    "keeps one Windows %s override through case-insensitive env merging",
+    (_mode, policy, override) =>
+      withNpmConfig((dir, env) => {
+        writePolicy(path.join(dir, "home", ".npmrc"), policy);
+        withMockedPlatform("win32", () => {
+          const childEnv = { ...env, NPM_CONFIG_BEFORE: "2026-01-01T00:00:00.000Z" };
+          applyNpmFreshnessBypassEnv(childEnv, FROZEN_NOW, { npmConfigCwd: dir });
+          expect(mergeProcessEnv([childEnv], "win32")).toEqual({ ...env, ...override });
+        });
+      }),
+  );
 
   it("uses release-age args by default", () => {
     expect(createNpmFreshnessBypassArgs({}, FROZEN_NOW)).toEqual(["--min-release-age=0"]);
