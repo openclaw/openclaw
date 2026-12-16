@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -86,114 +87,132 @@ suite.define(() => {
       ),
   );
 
-  it("announces a delivered attachment by name, once, after its reply was spoken", () =>
-    suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const existing = {
+  // Opens chat after one earlier answer and records every non-empty live-region update, as a
+  // screen reader would hear them, while one reply id is published and republished.
+  const openReply = async (page: Page) => {
+    const existing = {
+      role: "assistant",
+      timestamp: 1,
+      __openclaw: { id: "existing-reply", seq: 1 },
+      content: [{ type: "text", text: "Earlier answer." }],
+    };
+    const gateway = await installMockGateway(page, { historyMessages: [existing] });
+    await page.goto(`${suite.server.baseUrl}chat`);
+    await page.getByText("Earlier answer.").waitFor();
+    await page.locator(".chat-transcript-announcement").evaluate((region) => {
+      const spoken: string[] = [];
+      Object.assign(window, { spoken });
+      new MutationObserver(() => {
+        if (region.textContent) {
+          spoken.push(region.textContent);
+        }
+      }).observe(region, { childList: true, characterData: true, subtree: true });
+    });
+    return {
+      spoken: () => page.evaluate(() => (window as unknown as { spoken: string[] }).spoken),
+      publish: async (content: unknown[]) => {
+        const reply = {
           role: "assistant",
-          timestamp: 1,
-          __openclaw: { id: "existing-reply", seq: 1 },
-          content: [{ type: "text", text: "Earlier answer." }],
+          timestamp: Date.now(),
+          __openclaw: { id: "files-reply", seq: 2 },
+          content,
         };
-        const gateway = await installMockGateway(page, { historyMessages: [existing] });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        await page.getByText("Earlier answer.").waitFor();
-        const announcement = page.locator(".chat-transcript-announcement");
-        expect(await announcement.textContent()).toBe("");
-        const publish = async (content: unknown[], seq: number) => {
-          const reply = {
-            role: "assistant",
-            timestamp: Date.now(),
-            __openclaw: { id: "report-reply", seq },
-            content,
-          };
-          await gateway.setHistoryMessages([existing, reply]);
-          await gateway.emitGatewayEvent("session.message", {
-            message: reply,
-            sessionKey: "agent:main:main",
-            messageId: "report-reply",
-            messageSeq: seq,
-            activeRunIds: [],
-            hasActiveRun: false,
-          });
-        };
-        await publish([{ type: "text", text: "Here is the report.\nMEDIA:/tmp/report.pdf" }], 2);
-        await expect.poll(() => announcement.textContent()).not.toBe("");
-        expect(await announcement.textContent()).toBe(
-          "Attached file: report.pdf Here is the report.",
-        );
-        await publish(
-          [
-            { type: "text", text: "Here is the report." },
-            {
-              type: "attachment",
-              attachment: { url: "/media/summary.pdf", kind: "document", label: "summary.pdf" },
-            },
-          ],
-          2,
-        );
-        await page.locator(".chat-assistant-attachment-card", { hasText: "summary.pdf" }).waitFor();
-        await expect.poll(() => announcement.textContent()).toBe("Attached file: summary.pdf");
-      },
-    ));
-  it("names an image reply once and stays on it when delivery replaces the directive", () =>
-    suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const existing = {
-          role: "assistant",
-          timestamp: 1,
-          __openclaw: { id: "existing-reply", seq: 1 },
-          content: [{ type: "text", text: "Earlier answer." }],
-        };
-        const gateway = await installMockGateway(page, { historyMessages: [existing] });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        await page.getByText("Earlier answer.").waitFor();
-        // Record every non-empty live-region update, as a screen reader would hear them.
-        await page.locator(".chat-transcript-announcement").evaluate((region) => {
-          const spoken: string[] = [];
-          Object.assign(window, { spoken });
-          new MutationObserver(() => {
-            if (region.textContent) {
-              spoken.push(region.textContent);
-            }
-          }).observe(region, { childList: true, characterData: true, subtree: true });
+        await gateway.setHistoryMessages([existing, reply]);
+        await gateway.emitGatewayEvent("session.message", {
+          message: reply,
+          sessionKey: "agent:main:main",
+          messageId: "files-reply",
+          messageSeq: 2,
+          activeRunIds: [],
+          hasActiveRun: false,
         });
-        const spoken = () =>
-          page.evaluate(() => (window as unknown as { spoken: string[] }).spoken);
-        const publish = async (content: unknown[]) => {
-          const reply = {
-            role: "assistant",
-            timestamp: Date.now(),
-            __openclaw: { id: "chart-reply", seq: 2 },
-            content,
-          };
-          await gateway.setHistoryMessages([existing, reply]);
-          await gateway.emitGatewayEvent("session.message", {
-            message: reply,
-            sessionKey: "agent:main:main",
-            messageId: "chart-reply",
-            messageSeq: 2,
-            activeRunIds: [],
-            hasActiveRun: false,
-          });
-        };
-        await publish([{ type: "text", text: "MEDIA:/tmp/report.png" }]);
-        await expect.poll(spoken).toEqual(["Attached file: report.png"]);
-        await publish([
-          { type: "image", data: PNG_PIXEL, mimeType: "image/png", alt: "report.png" },
-        ]);
-        await page
-          .locator('[data-entry-id="chart-reply"] img[src^="data:image/png"]')
-          .evaluate((image: HTMLImageElement) => image.decode());
-        await page.evaluate(
+      },
+      settle: () =>
+        page.evaluate(
           () =>
             new Promise<void>((resolve) => {
-              requestAnimationFrame(() => resolve());
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
             }),
-        );
-        expect(await spoken()).toEqual(["Attached file: report.png"]);
-      },
-    ));
+        ),
+    };
+  };
+  const file = (url: string, label = url.split("/").at(-1)) => ({
+    type: "attachment",
+    attachment: { url, kind: "document", label },
+  });
+  const card = (page: Page, name: string) =>
+    page.locator('[data-entry-id="files-reply"] .chat-assistant-attachment-card', {
+      hasText: name,
+    });
+  const ledgers = (period: string) =>
+    Array.from({ length: 12 }, (_, index) =>
+      file(
+        `/media/${period}/${index}/${period}-ledger-${String(index).padStart(2, "0")}-final.pdf`,
+      ),
+    );
+  const pageOptions = {
+    locale: "en-US",
+    serviceWorkers: "block",
+    viewport: { width: 1280, height: 900 },
+  } as const;
+
+  it("announces a delivered attachment by name, once, after its reply was spoken", () =>
+    suite.withPage(pageOptions, async ({ page }) => {
+      const reply = await openReply(page);
+      await reply.publish([{ type: "text", text: "Here is the report.\nMEDIA:/tmp/report.pdf" }]);
+      await expect.poll(reply.spoken).toEqual(["Attached file: report.pdf Here is the report."]);
+      await reply.publish([
+        { type: "text", text: "Here is the report." },
+        file("/media/summary.pdf"),
+      ]);
+      await card(page, "summary.pdf").waitFor();
+      await expect
+        .poll(reply.spoken)
+        .toEqual(["Attached file: report.pdf Here is the report.", "Attached file: summary.pdf"]);
+    }));
+
+  it("names an image reply once and stays on it when delivery replaces the directive", () =>
+    suite.withPage(pageOptions, async ({ page }) => {
+      const reply = await openReply(page);
+      await reply.publish([{ type: "text", text: "MEDIA:/tmp/report.png" }]);
+      await expect.poll(reply.spoken).toEqual(["Attached file: report.png"]);
+      await reply.publish([
+        { type: "image", data: PNG_PIXEL, mimeType: "image/png", alt: "report.png" },
+      ]);
+      await page
+        .locator('[data-entry-id="files-reply"] img[src^="data:image/png"]')
+        .evaluate((image: HTMLImageElement) => image.decode());
+      await reply.settle();
+      expect(await reply.spoken()).toEqual(["Attached file: report.png"]);
+    }));
+
+  it("announces a second distinct file with the same name on the same reply", () =>
+    suite.withPage(pageOptions, async ({ page }) => {
+      const reply = await openReply(page);
+      const first = [{ type: "text", text: "Two reports." }, file("/media/a/report.pdf")];
+      await reply.publish(first);
+      await expect.poll(reply.spoken).toEqual(["Attached file: report.pdf Two reports."]);
+      await reply.publish([...first, file("/media/b/report.pdf")]);
+      await expect.poll(() => card(page, "report.pdf").count()).toBe(2);
+      await expect
+        .poll(reply.spoken)
+        .toEqual(["Attached file: report.pdf Two reports.", "Attached file: report.pdf"]);
+    }));
+
+  it("keeps both publishes within 500 units and announces a name the cap left out", () =>
+    suite.withPage(pageOptions, async ({ page }) => {
+      const reply = await openReply(page);
+      await reply.publish([...ledgers("quarterly"), file("/media/s/summary.pdf")]);
+      await expect.poll(async () => (await reply.spoken()).length).toBe(1);
+      const [initial] = await reply.spoken();
+      expect(initial?.length).toBeLessThanOrEqual(500);
+      expect(initial).not.toContain("summary.pdf");
+      await reply.publish([file("/media/s/summary.pdf")]);
+      await expect.poll(reply.spoken).toEqual([initial, "Attached file: summary.pdf"]);
+      await reply.publish([file("/media/s/summary.pdf"), ...ledgers("annual")]);
+      await expect.poll(async () => (await reply.spoken()).length).toBe(3);
+      const update = (await reply.spoken())[2];
+      expect(update?.length).toBeLessThanOrEqual(500);
+      expect(update).toMatch(/^Attached file: annual-ledger-00-final\.pdf /u);
+    }));
 });

@@ -612,6 +612,88 @@ describe("chat transcript rendering", () => {
     expect(region()).toBe("Attached file: report.png");
   });
 
+  describe("attachment announcements for one reply", () => {
+    const file = (url: string, label = url.split("/").at(-1)) => ({
+      type: "attachment",
+      attachment: { url, kind: "document", label },
+    });
+    const longFiles = (count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        file(`/media/${index}/quarterly-ledger-${String(index).padStart(2, "0")}-final.pdf`),
+      );
+    // Publishes each content under one reply id and returns the live region after each.
+    const announce = async (...contents: unknown[]) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const history = [
+        { id: "ask-earlier", role: "user", content: "Hi" },
+        { id: "earlier", role: "assistant", content: "Earlier answer." },
+        { id: "ask", role: "user", content: "Send the files" },
+      ];
+      renderChatInto(container, { transcript, messages: history });
+      await waitForElement(container, ".chat-virtual-row");
+      return contents.map((content) => {
+        renderChatInto(container, {
+          transcript,
+          messages: [
+            ...history,
+            { id: "reply", role: "assistant", __openclaw: { id: "reply" }, content },
+          ],
+        });
+        return container.querySelector(".chat-transcript-announcement")?.textContent ?? "";
+      });
+    };
+
+    it("names an unnamed cross-origin SVG as its visible card does", async () => {
+      expect(await announce([{ type: "image", url: "https://cdn.example/vector.svg" }])).toEqual([
+        "Attached file: vector.svg",
+      ]);
+    });
+
+    it("announces a second distinct file that has the same name", async () => {
+      const first = [{ type: "text", text: "Two reports." }, file("/media/a/report.pdf")];
+      expect(await announce(first, [...first, file("/media/b/report.pdf")])).toEqual([
+        "Attached file: report.pdf Two reports.",
+        "Attached file: report.pdf",
+      ]);
+    });
+
+    it("announces a name the budget left out once delivery leaves room for it", async () => {
+      const [initial, delivered] = await announce(
+        [...longFiles(11), file("/media/s/summary.pdf")],
+        [file("/media/s/summary.pdf")],
+      );
+      expect(initial?.length).toBeLessThanOrEqual(500);
+      expect(initial).not.toContain("summary.pdf");
+      expect(delivered).toBe("Attached file: summary.pdf");
+    });
+
+    it("keeps a same-reply attachment update within the budget", async () => {
+      const [initial, update] = await announce(
+        [{ type: "text", text: "Here they are." }],
+        [{ type: "text", text: "Here they are." }, ...longFiles(12)],
+      );
+      expect(initial).toBe("Here they are.");
+      expect(update?.length).toBeLessThanOrEqual(500);
+      expect(update).toMatch(/^Attached file: quarterly-ledger-00-final\.pdf /u);
+    });
+
+    it("keeps a named failure first ahead of many attachments and long prose", async () => {
+      const [spoken] = await announce([
+        { type: "text", text: "Here is the requested summary. ".repeat(25) },
+        ...longFiles(12),
+        {
+          type: "attachment_error",
+          attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+        },
+      ]);
+      expect(spoken).toMatch(
+        /^missing\.pdf: Not sent\. File not found\. Check the path and try again\. Attached file: /u,
+      );
+      expect(spoken?.length).toBeLessThanOrEqual(500);
+    });
+  });
+
   it("does not announce attachments in restored history", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();

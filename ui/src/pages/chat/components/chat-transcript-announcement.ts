@@ -17,6 +17,8 @@ import {
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
+import { projectMessageMedia } from "./chat-message-media-projection.ts";
+import type { ImageBlock } from "./chat-message-media.ts";
 
 registerChatComposerEnglish();
 
@@ -25,8 +27,10 @@ registerChatMessageMetadataEnglish();
 type AnnouncementPart = {
   key: string;
   text: string;
-  // Attachment labels already in `text`, so a later update to the same reply speaks only new ones.
+  // Every attachment name the reply shows, one entry per card or image.
   attachments?: readonly string[];
+  // The names `text` actually speaks; a name the budget left out is still unannounced.
+  spokenAttachments?: readonly string[];
 };
 
 export type TranscriptAnnouncement = {
@@ -62,53 +66,95 @@ function spokenProse(text: string | null | undefined): string {
   return text ? splitMediaOutput(text, { extractAudioDirectives: false }).text.trim() : "";
 }
 
-// Delivery replaces a directive's attachment with an image block, so name images as the frame does.
+// Name each card and image the transcript shows, from the same projection that renders them.
 function assistantMessageAttachmentLabels(message: unknown): string[] {
+  const { orderedContent, supplementalImages, supplementalAttachments } = projectMessageMedia(
+    message,
+    normalizeMessage(message).content,
+  );
   const label = (name: string | undefined) =>
-    name ? `${t("chat.attachments.attachedFile")}: ${name}` : t("chat.attachments.attachedFile");
-  return normalizeMessage(message).content.flatMap((item) => {
-    if (item.type === "attachment") {
-      return [label(item.attachment.label)];
-    }
-    if (item.type !== "image") {
-      return [];
-    }
-    const named = item.sources.find((source) => source.fileName?.trim() || source.alt?.trim());
-    return [label(named?.fileName?.trim() || named?.alt?.trim())];
-  });
+    `${t("chat.attachments.attachedFile")}: ${name?.trim() || t("chat.imageLightbox.untitled")}`;
+  const imageLabel = (image: ImageBlock) => label(image.fileName?.trim() || image.alt);
+  return [
+    ...orderedContent.flatMap((item) =>
+      item.type === "attachment"
+        ? [label(item.attachment.label)]
+        : item.type === "image"
+          ? [imageLabel(item.image)]
+          : [],
+    ),
+    ...supplementalImages.map(imageLabel),
+    ...supplementalAttachments.flatMap((item) =>
+      item.type === "attachment" ? [label(item.attachment.label)] : [],
+    ),
+  ];
 }
 
-function assistantMessageAnnouncement(
-  message: unknown,
-): { text: string; attachments: string[] } | null {
+// Failures go first so they stay audible past long prose; names come next and are kept whole,
+// so a name is either spoken or left for a later update.
+function boundedAnnouncement(
+  lead: string | null | undefined,
+  labels: readonly string[],
+  prose = "",
+): { text: string; spokenAttachments: string[] } {
+  const parts: string[] = [];
+  const spokenAttachments: string[] = [];
+  let used = 0;
+  const room = () => ANNOUNCEMENT_MAX_CHARS - used - (parts.length ? 1 : 0);
+  const add = (text: string) => {
+    used += text.length + (parts.length ? 1 : 0);
+    parts.push(text);
+  };
+  if (lead) {
+    add(truncateUtf16Safe(lead, ANNOUNCEMENT_MAX_CHARS));
+  }
+  for (const label of labels) {
+    if (label.length > room()) {
+      break;
+    }
+    add(label);
+    spokenAttachments.push(label);
+  }
+  if (prose && room() > 0) {
+    add(truncateUtf16Safe(prose, room()));
+  }
+  return { text: parts.join(" "), spokenAttachments };
+}
+
+type MessageAnnouncement = Omit<AnnouncementPart, "key">;
+
+function assistantMessageAnnouncement(message: unknown): MessageAnnouncement | null {
   const attachments = assistantMessageAttachmentLabels(message);
-  const text = [
+  const { text, spokenAttachments } = boundedAnnouncement(
     assistantMessageAttachmentFailureText(message),
-    ...attachments,
+    attachments,
     spokenProse(extractTextCached(message)),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return text ? { text, attachments } : null;
+  );
+  return text ? { text, attachments, spokenAttachments } : null;
 }
 
-function assistantMessageFailureAnnouncement(message: unknown) {
+function assistantMessageFailureAnnouncement(message: unknown): MessageAnnouncement | null {
   const text = assistantMessageAttachmentFailureText(message);
-  return text ? { text, attachments: [] } : null;
+  return text ? { text } : null;
+}
+
+// Count how many times each name appears, so two files with one name stay two occurrences.
+function countNames(names: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const name of names) {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function latestTranscriptAnnouncement(
   items: readonly ChatRenderItem[],
   liveItem?: ChatRenderItem,
 ): AnnouncementPart | null {
-  const announcement = (
-    key: string,
-    text: string,
-    attachments: readonly string[] = [],
-  ): AnnouncementPart => ({
+  const announcement = (key: string, text: string, spoken?: MessageAnnouncement) => ({
+    ...spoken,
     key,
     text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS),
-    ...(attachments.length ? { attachments } : {}),
   });
   for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
     const base = items[itemIndex];
@@ -122,7 +168,7 @@ export function latestTranscriptAnnouncement(
         const owner = item.outcome.actionOwner;
         const spoken = owner ? assistantMessageAnnouncement(owner.message) : null;
         if (owner && spoken) {
-          return announcement(owner.key, spoken.text, spoken.attachments);
+          return announcement(owner.key, spoken.text, spoken);
         }
         messageAnnouncement = assistantMessageFailureAnnouncement;
       }
@@ -133,8 +179,10 @@ export function latestTranscriptAnnouncement(
     for (const part of item.kind === "agent-run-frame" ? item.parts.toReversed() : [item]) {
       if (part.kind === "stream-run") {
         if (item.kind === "agent-run-frame" && item.outcome.kind !== "completed") {
+          // A stream of only a directive speaks nothing yet, but still owns the reply, so an
+          // earlier reply is not read again; its attachment is named once delivered.
           const text = part.parts.findLast(
-            (streamPart) => streamPart.kind === "stream" && spokenProse(streamPart.text),
+            (streamPart) => streamPart.kind === "stream" && streamPart.text.trim(),
           );
           if (text?.kind === "stream") {
             return announcement(text.key, spokenProse(text.text));
@@ -176,7 +224,7 @@ export function latestTranscriptAnnouncement(
           const source = group.messages[index];
           const spoken = messageAnnouncement(source?.message);
           if (spoken) {
-            return announcement(source?.key ?? group.key, spoken.text, spoken.attachments);
+            return announcement(source?.key ?? group.key, spoken.text, spoken);
           }
         }
       }
@@ -199,6 +247,7 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private replyAttachments: readonly string[] = [];
+  private spokenAttachments = new Map<string, number>();
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
@@ -214,6 +263,10 @@ export class TranscriptAnnouncementState {
     const reply = announcement?.reply;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
+      // Restored history counts as heard; a quiet refresh of the reply keeps what was spoken.
+      if (!reply || reply.key !== this.replyKey) {
+        this.spokenAttachments = countNames(reply?.attachments ?? []);
+      }
       this.replyKey = reply?.key ?? null;
       this.replyAttachments = reply?.attachments ?? [];
       this.fallbackKey = fallback?.key;
@@ -228,11 +281,22 @@ export class TranscriptAnnouncementState {
       }
     }
     const newReply = reply && reply.key !== this.replyKey;
-    // The same reply can gain its attachment later, as when delivery replaces a provisional row.
-    const newAttachments =
-      reply && !newReply
-        ? (reply.attachments ?? []).filter((label) => !this.replyAttachments.includes(label))
-        : [];
+    // The same reply can gain attachments later, as when delivery replaces a provisional row.
+    // Delivery of a file already named keeps its count; another file with the same name adds one.
+    const attachments = reply?.attachments ?? [];
+    const changed =
+      reply &&
+      !newReply &&
+      (attachments.length !== this.replyAttachments.length ||
+        attachments.some((label, index) => label !== this.replyAttachments[index]));
+    const unspoken = new Map(this.spokenAttachments);
+    const newAttachments = changed
+      ? attachments.filter((label) => {
+          const remaining = unspoken.get(label) ?? 0;
+          unspoken.set(label, remaining - 1);
+          return remaining <= 0;
+        })
+      : [];
     const attempt = announcement?.attempt;
     const saved = announcement?.saved;
     const newFallback = fallback && fallback.key !== this.fallbackKey;
@@ -259,20 +323,26 @@ export class TranscriptAnnouncementState {
       this.pendingAttempts.models.add(attempt.model);
     }
     if (newReply || newAttempt || newAttachments.length || (newFallback && !alreadyAnnounced)) {
-      this.replyKey = reply?.key ?? this.replyKey;
-      if (reply) {
-        this.replyAttachments = reply.attachments ?? [];
-      }
       const modelText = newAttempt
         ? attempt.text
         : newFallback && !alreadyAnnounced && fallback.text;
-      const text = [
-        modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS),
-        newReply ? reply.text : newAttachments.join(" "),
-      ]
+      const update = newReply
+        ? { text: reply.text, spokenAttachments: reply.spokenAttachments ?? [] }
+        : boundedAnnouncement(null, newAttachments);
+      if (newReply) {
+        this.spokenAttachments = new Map();
+      }
+      for (const label of update.spokenAttachments) {
+        this.spokenAttachments.set(label, (this.spokenAttachments.get(label) ?? 0) + 1);
+      }
+      this.replyKey = reply?.key ?? this.replyKey;
+      const text = [modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS), update.text]
         .filter(Boolean)
         .join(" ");
       this.current = text ? { text } : null;
+    }
+    if (reply) {
+      this.replyAttachments = attachments;
     }
   }
 }
