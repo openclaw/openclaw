@@ -366,7 +366,7 @@ function withRunningAgents(
   projection: SessionRowProjection,
   { filters, presentation, prepared }: ReturnType<typeof prepareProjectedSessionList>,
 ) {
-  if (filters.opts.activeOnly || !selection.agentActivity) {
+  if (!selection.agentActivity || filters.opts.activeOnly || filters.opts.archived === true) {
     return selection;
   }
   const candidates = presentation.workingCandidateSessionIdsOrKeys();

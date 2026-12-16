@@ -814,6 +814,10 @@ it("summarizes caller-visible unread, working and reply facts before pagination"
         activeKeys: [second.sessionKey],
         reply: { key: second.sessionKey, text: "First", timestamp: 10 },
       });
+      expect((await read({ ...options, archived: true })).agentActivity).toEqual([]);
+      expect((await read({ ...options, archived: false })).agentActivity).toEqual(
+        page.agentActivity,
+      );
       const combined = await read({ includeAgentActivity: true, archived: "all" });
       expect(combined).toMatchObject({
         sessions: [],
