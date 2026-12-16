@@ -32,11 +32,11 @@ export async function listKnownThreads(
     const request: ConversationListParams = {
       channel,
       agentId,
-      limit,
+      limit: notice === "acknowledge" ? 1 : limit,
       threads: {
         accountId,
         parent,
-        ...(pageToken ? { pageToken } : {}),
+        ...(pageToken && notice !== "acknowledge" ? { pageToken } : {}),
         ...(notice ? { notice } : {}),
       },
     };
@@ -51,7 +51,7 @@ export async function listKnownThreads(
       ? gateway.request<ConversationListResult>(options, {})
       : callGatewayLeastPrivilege<ConversationListResult>(options));
     assertOutboundHandoffCurrent(ctx.input.assertDirectAdapterHandoff);
-    if (!result.threads) {
+    if (notice !== "acknowledge" && !result.threads) {
       throw new Error(
         "This Gateway did not return a scoped thread page. Update the Gateway and retry.",
       );

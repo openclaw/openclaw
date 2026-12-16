@@ -205,7 +205,6 @@ export async function readTelegramHistoryAction(
     const cacheScope = resolveTelegramTopicNameCacheScope({
       cfg: currentConfig,
       accountId: scope.accountId,
-      direct: scope.direct,
     });
     const topic =
       scope.threadId === undefined
@@ -233,7 +232,7 @@ export async function readTelegramHistoryAction(
                   source: "session",
                   closed: topic?.closed,
                   hidden: topic?.hidden,
-                  observedAt: topic?.observedBy?.[scope.accountId],
+                  observedAt: topic?.observedAt,
                 },
               },
             ],

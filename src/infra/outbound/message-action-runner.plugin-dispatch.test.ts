@@ -173,11 +173,16 @@ describe("runMessageAction plugin dispatch", () => {
     if (view.kind !== "action" || !view.acknowledgeThreadNotice) {
       throw new Error("Expected a notice acknowledgement");
     }
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ conversations: [] });
     await view.acknowledgeThreadNotice();
     expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "conversations.list",
-        params: { ...base, threads: { ...base.threads, notice: "acknowledge" } },
+        params: {
+          ...base,
+          limit: 1,
+          threads: { accountId: "default", parent: "chat", notice: "acknowledge" },
+        },
       }),
     );
     mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ conversations: [] });

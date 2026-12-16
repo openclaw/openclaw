@@ -808,9 +808,9 @@ describe("client-created DM topic adoption through the inbound handler", () => {
       getTopicMetadata(
         chat.id,
         900,
-        resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", direct: true }),
+        resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" }),
       );
-    await expect(read(after)).resolves.toMatchObject({ name: "hello", implicitName: true });
+    await expect(read(after)).resolves.toMatchObject({ name: "hello", nameSource: "automatic" });
     await expect(read(before)).resolves.toBeUndefined();
   });
 

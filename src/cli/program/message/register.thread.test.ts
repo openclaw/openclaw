@@ -92,6 +92,50 @@ describe("registerMessageThreadCommands", () => {
     },
   );
 
+  it.each([
+    [["--guild-id", "guild", "--page-token", "opaque"], /--page-token with --target/],
+    [["--target", "room-1", "--channel-id", "chan"], /with --guild-id/],
+    [["--target", "room-1", "--include-archived"], /with --guild-id/],
+    [["--target", "room-1", "--before", "timestamp"], /with --guild-id/],
+    [["--guild-id", "guild", "--before", "timestamp"], /--before with --include-archived/],
+  ] as const)("rejects incompatible thread filters %j", async (options, error) => {
+    await expect(
+      createMessageCliProgram("topic-chat").parseAsync(
+        ["message", "thread", "list", "--channel", "topic-chat", ...options],
+        { from: "user" },
+      ),
+    ).rejects.toThrow(error);
+    expect(messageCliMocks.command).not.toHaveBeenCalled();
+  });
+
+  it("preserves native archived thread paging", async () => {
+    const before = "2026-04-01T00:00:00Z";
+    await createMessageCliProgram("topic-chat").parseAsync(
+      [
+        "message",
+        "thread",
+        "list",
+        "--channel",
+        "topic-chat",
+        "--guild-id",
+        "guild",
+        "--channel-id",
+        "chan",
+        "--include-archived",
+        "--before",
+        before,
+      ],
+      { from: "user" },
+    );
+    expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
+      action: "thread-list",
+      guildId: "guild",
+      channelId: "chan",
+      includeArchived: true,
+      before,
+    });
+  });
+
   it("lists a single parent's known threads with a page token", async () => {
     await createMessageCliProgram("topic-chat").parseAsync(
       [
