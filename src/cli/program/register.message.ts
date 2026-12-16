@@ -133,7 +133,9 @@ function isGatewayOwnedMessageAction(
   return executionMode === "gateway";
 }
 
-async function resolveCliRequest(action: string, args: Record<string, unknown>) {
+async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
+  let action = requestedAction;
+  let args = options;
   if (action === "thread-create" || action === "thread-reply") {
     const { channel } = resolveMessageSecretScope(args);
     let plugin = channel ? getChannelPlugin(channel) : undefined;
@@ -153,9 +155,12 @@ async function resolveCliRequest(action: string, args: Record<string, unknown>) 
     }
   }
   // Gateway sends resolve attachments relative to the CLI's working directory.
-  if (action === "send" && args.media !== undefined) {
+  if (action === "send") {
     const { media, ...rest } = args;
-    return { action, args: { ...rest, mediaUrls: Array.isArray(media) ? media : [media] } };
+    return {
+      action,
+      args: { ...rest, mediaUrls: typeof media === "string" ? [media] : (media ?? rest.mediaUrls) },
+    };
   }
   return { action, args };
 }
