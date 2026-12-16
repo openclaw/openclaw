@@ -45,6 +45,30 @@ export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly 
   }
 }
 
+const dateLocales = ["en", "en-GB", "es", "fr", "de", "it", "pt", "ja", "zh"];
+
+function mentionsCalendarDate(text: string) {
+  if (!/\d/u.test(text)) {
+    return false;
+  }
+  if (/(?:19|20)\d{2}|\d[/-]\d|\d\.\d{1,2}\.\d|\d[年月日]/u.test(text)) {
+    return true;
+  }
+  const words = new Set(text.toLowerCase().match(/\p{L}+/gu));
+  for (const locale of dateLocales) {
+    for (const month of ["long", "short"] as const) {
+      const format = new Intl.DateTimeFormat(locale, { month, timeZone: "UTC" });
+      for (let i = 0; i < 12; i++) {
+        const name = format.format(Date.UTC(2000, i)).toLowerCase().replace(/\.$/u, "");
+        if (words.has(name)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function statesNoteDay(text: string, day: string) {
   const [year, month, date] = day.split("-");
   const m = "0?" + Number(month);
@@ -71,7 +95,7 @@ function statesNoteDay(text: string, day: string) {
       .replace(/[.\s-]+/gu, " ")
       .trim();
   const statement = normalize(text);
-  for (const locale of ["en", "en-GB", "es", "fr", "de", "it", "pt", "ja", "zh"]) {
+  for (const locale of dateLocales) {
     for (const dateStyle of ["long", "medium"] as const) {
       const value = new Intl.DateTimeFormat(locale, { dateStyle, timeZone: "UTC" }).format(instant);
       const needle = normalize(value);
@@ -97,6 +121,7 @@ export function dailyNoteClaims(
   }
   const day = path.basename(sourcePath).slice(0, 10);
   const excerpt = learning.excerpt.replace(/\s+/gu, " ");
+  const label = new RegExp(`^[\\s\\p{P}]*${day}\\s*[:–—-]\\s+`, "u");
   const items = learning.items.filter((item) => {
     const text = item.text.trim().replace(/\s+/gu, " ");
     return (["occurred_at", "due_at", "valid_from", "expires_at"] as const).every((field) => {
@@ -104,6 +129,7 @@ export function dailyNoteClaims(
       if (!value || value.slice(0, 10) !== day) {
         return true;
       }
+      const statement = text.replace(label, "");
       if (excerpt.includes(text)) {
         if (value.includes("T")) {
           const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
@@ -120,7 +146,7 @@ export function dailyNoteClaims(
             return false;
           }
         }
-        if (statesNoteDay(text, day)) {
+        if (statesNoteDay(statement, day)) {
           return true;
         }
       }
@@ -130,8 +156,9 @@ export function dailyNoteClaims(
         learning.excerpt.split(/\r?\n/u).some((line) => {
           const entry = line.trim().replace(/\s+/gu, " ");
           return (
-            entry.endsWith(text) &&
-            entry.slice(0, -text.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day
+            entry.endsWith(statement) &&
+            entry.slice(0, -statement.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day &&
+            !mentionsCalendarDate(statement)
           );
         })
       );
@@ -142,17 +169,15 @@ export function dailyNoteClaims(
 
 type PendingDate = {
   claim: string;
-  claimLength: number;
+  subject: string;
   passage: string;
   span?: [number, number];
-  remaining: number;
-  accepted: string[];
 };
 
 export type PendingImportDates = {
   sourceHash?: string;
   pendingDates: PendingDate[];
-  settledRequests: string[];
+  settledClaims: string[];
 };
 
 export function reconcileImportDates(
@@ -160,76 +185,58 @@ export function reconcileImportDates(
   learning: Pick<RememberInput, "excerpt" | "items">,
   accepted: RememberInput["items"],
   results: readonly RememberResult[],
-  replayed: boolean,
+  settled: Set<string>,
   start?: number,
 ) {
   const passage = digest(learning.excerpt);
   const span: [number, number] | undefined =
     start === undefined ? undefined : [start, start + Buffer.byteLength(learning.excerpt)];
-  const normalize = (text: string) =>
-    text
-      .trim()
-      .replace(/\s+/gu, " ")
-      .replace(/\p{P}+$/u, "");
-  const quote = normalize(learning.excerpt);
-  const unresolved = new Map<PendingDate, Set<string>>();
-  const current = new Map<string, PendingDate>();
-  for (const item of learning.items) {
-    const text = normalize(item.text);
-    const key = (value: string) => digest(JSON.stringify([item.kind, value]));
-    const claim = key(text);
-    let group = current.get(claim);
-    if (!group) {
-      const matches = pending.filter((prior) => {
-        const samePassage =
-          prior.passage === passage ||
-          (span &&
-            prior.span &&
-            ((prior.span[0] <= span[0] && span[1] <= prior.span[1]) ||
-              (span[0] <= prior.span[0] && prior.span[1] <= span[1])));
-        return (
-          samePassage &&
-          (prior.claim === claim ||
-            (text === quote &&
-              text[prior.claimLength] === " " &&
-              key(text.slice(0, prior.claimLength)) === prior.claim))
-        );
-      });
-      group =
-        matches.length === 1
-          ? matches[0]
-          : matches.find((p) => p.passage === passage && p.claim === claim);
-      if (!group) {
-        group = { claim, claimLength: text.length, passage, span, remaining: 0, accepted: [] };
-      }
-      current.set(claim, group);
+  const rejected = learning.items.filter((item) => !accepted.includes(item));
+  for (const [index, item] of [...accepted, ...rejected].entries()) {
+    const result = results[index];
+    if (result && settled.has(result.id)) {
+      continue;
     }
-    const date = digest(
-      JSON.stringify([item.occurred_at, item.due_at, item.valid_from, item.expires_at]),
+    const subject = digest(
+      JSON.stringify([
+        item.kind,
+        item.subject?.trim(),
+        item.subject ? undefined : item.about?.trim(),
+      ]),
     );
-    const result = results[accepted.indexOf(item)];
-    if (!result) {
-      const missing = unresolved.get(group) ?? new Set<string>();
-      missing.add(date);
-      unresolved.set(group, missing);
-    } else if (
-      !replayed &&
-      (result.status === "inserted" || group.passage === passage) &&
-      !group.accepted.includes(date)
-    ) {
-      group.accepted.push(date);
-      if (group.remaining > 0) {
-        group.remaining--;
+    const claim = digest(item.text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " "));
+    const verbatim = item.text.trim() === learning.excerpt.trim();
+    const matches = pending.filter((prior) => {
+      if (prior.subject !== subject) {
+        return false;
       }
+      if (prior.passage === passage) {
+        return prior.claim === claim || (result && verbatim);
+      }
+      return (
+        prior.claim === claim &&
+        span &&
+        prior.span &&
+        ((prior.span[0] <= span[0] && span[1] <= prior.span[1]) ||
+          (span[0] <= prior.span[0] && prior.span[1] <= span[1]))
+      );
+    });
+    if (!result) {
+      if (!matches.length) {
+        pending.push({ claim, subject, passage, ...(span && { span }) });
+      }
+      continue;
     }
-  }
-  for (const [group, missing] of unresolved) {
-    group.remaining = Math.max(group.remaining, missing.size);
-    if (!pending.includes(group)) {
-      pending.push(group);
+    const [match] = matches;
+    if (
+      match &&
+      matches.length === 1 &&
+      (result.status === "inserted" || match.passage === passage)
+    ) {
+      pending.splice(pending.indexOf(match), 1);
     }
+    settled.add(result.id);
   }
-  return pending.filter((group) => group.remaining > 0);
 }
 
 export async function listDailyMemoryPaths(

@@ -494,17 +494,16 @@ export function createKnowledgeService(
                   (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
                     ? prior
                     : undefined;
-                let pending = current?.pendingDates ?? [];
-                const settled = new Set(current?.settledRequests);
+                const pending = current?.pendingDates ?? [];
+                const settled = new Set(current?.settledClaims);
                 let counts;
                 if (learning) {
                   const checked = dailyNoteClaims(path, learning);
                   let results;
-                  let replayed = false;
                   if (checked.items.length) {
-                    const requestIdFor = (hash: string | undefined) =>
-                      publicationRequestId(canonical(["memory-import", sourceKey, hash, checked]));
-                    const requestId = requestIdFor(sha256);
+                    const requestId = publicationRequestId(
+                      canonical(["memory-import", sourceKey, sha256, checked]),
+                    );
                     const saved = await runtime.client.call("remember", access, {
                       value: { ...checked, attribution: path, requestId },
                     });
@@ -517,21 +516,22 @@ export function createKnowledgeService(
                       );
                     }
                     results = saved.items;
-                    const saveId = sourceHash === sha256 ? requestId : requestIdFor(sourceHash);
-                    replayed = settled.has(saveId);
-                    settled.add(saveId);
-                    const inserted = replayed
-                      ? 0
-                      : saved.items.filter((item) => item.status === "inserted").length;
+                    const inserted = saved.items.filter(
+                      (item) => item.status === "inserted" && !settled.has(item.id),
+                    ).length;
                     counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                   }
-                  if (pending.length || checked.items.length !== learning.items.length) {
-                    pending = reconcileImportDates(
+                  if (
+                    pending.length ||
+                    checked.items.length !== learning.items.length ||
+                    finishing.operation === "save"
+                  ) {
+                    reconcileImportDates(
                       pending,
                       learning,
                       checked.items,
                       results ?? [],
-                      replayed,
+                      settled,
                       source?.offset,
                     );
                   }
@@ -541,9 +541,9 @@ export function createKnowledgeService(
                   (finishing.operation === "save" && path.startsWith("memory/"))
                 ) {
                   await progress.register(pendingKey, {
-                    sourceHash,
+                    ...(sourceHash && { sourceHash }),
                     pendingDates: pending,
-                    settledRequests: [...settled],
+                    settledClaims: [...settled],
                   });
                 } else if (prior) {
                   await progress.delete(pendingKey);
