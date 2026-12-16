@@ -1,4 +1,3 @@
-// Doctor auth profile-health tests cover stale profile detection, repair notes, and store health.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,8 +5,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
+  createOAuthRefreshCredential,
 } from "../agents/auth-profiles/credential-fixtures.test-support.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/sqlite-json.js";
+import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/path-resolve.js";
 import { writePersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -115,11 +115,12 @@ describe("inspectAuthProfileHealth", () => {
         access: "access",
         refresh: "refresh",
         expires,
+        refreshExpiresAt: expires,
       },
     }) satisfies AuthProfileStore;
   }
 
-  it("keeps expiring warnings for static and custom Claude CLI profiles", async () => {
+  it("keeps static token warnings without warning about automatic OAuth renewal", async () => {
     useLocalStore({
       version: 1,
       profiles: {
@@ -143,11 +144,75 @@ describe("inspectAuthProfileHealth", () => {
       cfg: configForAgents("main"),
     });
 
-    expect(findings.map((finding) => finding.target)).toEqual([
-      "anthropic:custom-cli",
-      "anthropic:static-cli",
-    ]);
+    expect(findings.map((finding) => finding.target)).toEqual(["anthropic:static-cli"]);
   });
+
+  it.each([
+    { name: "automatic renewal", remainingMs: undefined, status: undefined, severity: undefined },
+    { name: "healthy grant", remainingMs: 2 * 86_400_000, status: "ok", severity: "info" },
+    { name: "ending grant", remainingMs: 3_600_000, status: "expiring", severity: "warning" },
+    { name: "ended grant", remainingMs: -1, status: "expired", severity: "warning" },
+  ])("reports $name by its sign-in deadline", async ({ remainingMs, status, severity }) => {
+    const refreshExpiresAt = remainingMs === undefined ? undefined : now + remainingMs;
+    useLocalStore(
+      createAuthProfileStoreFixture({
+        "google:plan": createOAuthRefreshCredential({
+          provider: "google",
+          expires: now + 3_600_000,
+          refreshExpiresAt,
+        }),
+      }),
+    );
+    const findings = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+    if (status === undefined) {
+      expect(findings).toEqual([]);
+      return;
+    }
+    expect(findings).toEqual([
+      expect.objectContaining({
+        target: "google:plan",
+        severity,
+        message: expect.stringContaining(`is ${status}`),
+      }),
+    ]);
+    if (refreshExpiresAt !== undefined && refreshExpiresAt > now) {
+      expect(findings[0]?.message).toContain(
+        `Sign in again by ${new Date(refreshExpiresAt).toISOString()}.`,
+      );
+    } else {
+      expect(findings[0]?.requirement).toBe("expired");
+    }
+  });
+
+  it.each([
+    { remainingMs: 3_600_000, status: "expiring" },
+    { remainingMs: -60_000, status: "expired" },
+  ])(
+    "warns for MiniMax access $status without a refresh endpoint",
+    async ({ remainingMs, status }) => {
+      const expires = now + remainingMs;
+      useLocalStore(
+        createAuthProfileStoreFixture({
+          "minimax-portal:legacy": createOAuthRefreshCredential({
+            provider: "minimax-portal",
+            expires,
+          }),
+          "minimax-portal:configured": createOAuthRefreshCredential({
+            provider: "minimax-portal",
+            expires,
+            tokenEndpoint: "https://account.minimax.io/oauth2/token",
+          }),
+        }),
+      );
+      expect(await collectAuthProfileHealthFindings({ cfg: configForAgents("main") })).toEqual([
+        expect.objectContaining({
+          target: "minimax-portal:legacy",
+          severity: "warning",
+          message: expect.stringContaining(`is ${status}`),
+        }),
+      ]);
+    },
+  );
 
   it("maps disabled auth profiles to structured findings", async () => {
     writeAuthStore(mainDir);
@@ -264,17 +329,17 @@ describe("inspectAuthProfileHealth", () => {
     expect(findings).toEqual([
       expect.objectContaining({
         target: "openai-codex:coder",
-        message: "Auth profile openai-codex:coder is expired (0m). (stores: Agent coder)",
+        message: "Auth profile openai-codex:coder is expired [expired]. (stores: Agent coder)",
         path: expectedAuthStorePath(coderDir),
       }),
       expect.objectContaining({
         target: "openai-codex:main",
-        message: "Auth profile openai-codex:main is expired (0m). (stores: Agent main)",
+        message: "Auth profile openai-codex:main is expired [expired]. (stores: Agent main)",
         path: expectedAuthStorePath(mainDir),
       }),
       expect.objectContaining({
         target: "openai-codex:shared",
-        message: "Auth profile openai-codex:shared is expired (0m).",
+        message: "Auth profile openai-codex:shared is expired [expired].",
         fixHint: "Re-authenticate this profile.",
       }),
     ]);
@@ -361,13 +426,11 @@ describe("inspectAuthProfileHealth", () => {
       checkAuthProfileRefreshPending({ cfg, env, inspectProfiles });
     useLocalStore(expiredStore("openai-codex:default", now - 60_000));
     await expect(pending()).resolves.toBe("work");
-    // The check reads the store as lint does and never refreshes.
     expect(authProfileMocks.resolveApiKeyForProfile).not.toHaveBeenCalled();
     expect(authProfileMocks.loadAuthProfileStoreForRuntimeAsync).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ readOnly: true, allowKeychainPrompt: false }),
     );
-    // Doctor skips the profile inspection when auth migration left the stores unready.
     await expect(pending({}, false)).resolves.toBe("none");
 
     useLocalStore(
@@ -384,7 +447,6 @@ describe("inspectAuthProfileHealth", () => {
   });
 
   it("cannot decide the profile inspection while its own state database is unheld", async () => {
-    // Doctor's env names another state root; the inspection, like the repair, reads this one.
     openOpenClawStateDatabase();
     closeOpenClawStateDatabaseForTest();
     const sidecars = () =>
@@ -405,7 +467,6 @@ describe("inspectAuthProfileHealth", () => {
 
   it("cannot decide the ambient-token notice while a legacy shared auth store is unheld", async () => {
     const env = { OPENCLAW_STATE_DIR: tempDir, GH_TOKEN: "synthetic-ambient-token" };
-    // The shared store is still the legacy main agent database, and main is not configured.
     updateConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, () => ({ location: "legacy-main" }), {
       env,
     });

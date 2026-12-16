@@ -2,7 +2,6 @@ import type { DevicePairingPendingRequest } from "../infra/device-pairing.types.
 import { isTrustedProxyAddress } from "./net.js";
 import type { NodePairingAutoApproveClientIpSource } from "./node-pairing-auto-approve.types.js";
 
-/** Remote auto-approval may grant only the fresh, capability-free node request it proved. */
 export function isScopelessNodePairingRequest(
   request: Pick<DevicePairingPendingRequest, "role" | "roles" | "scopes" | "isRepair">,
 ): boolean {
@@ -41,12 +40,6 @@ export type FreshNodePairingEligibilityParams = {
   reportedClientIp?: string;
 };
 
-/**
- * Shared floor for every non-interactive node pairing approval (trusted-CIDR,
- * SSH-verified): only a fresh, scopeless, non-browser `role: node` request
- * with a directly attributable client IP qualifies. Upgrades and spoofable
- * loopback trusted-proxy header paths always stay on the manual prompt.
- */
 export function isEligibleFreshNodePairingRequest(
   params: FreshNodePairingEligibilityParams,
 ): boolean {

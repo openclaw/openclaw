@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { collectAccountCommandOwnerWarnings } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   ChannelDoctorAdapter,
   ChannelDoctorSequenceResult,
@@ -72,7 +73,14 @@ function runNextcloudTalkDoctorSequence(params: {
 async function collectNextcloudTalkBotResponseWarnings(params: {
   cfg: CoreConfig;
 }): Promise<string[]> {
-  const warnings: string[] = [];
+  const warnings = collectAccountCommandOwnerWarnings({
+    cfg: params.cfg,
+    channelId: "nextcloud-talk",
+    accountIds: listNextcloudTalkAccountIds(params.cfg).filter((accountId) => {
+      const account = resolveNextcloudTalkAccount({ cfg: params.cfg, accountId });
+      return account.enabled && isNextcloudTalkAccountConfigured(account);
+    }),
+  });
   for (const accountId of listNextcloudTalkAccountIds(params.cfg)) {
     const account = resolveNextcloudTalkAccount({ cfg: params.cfg, accountId });
     if (!account.enabled || !account.secret || !account.baseUrl) {

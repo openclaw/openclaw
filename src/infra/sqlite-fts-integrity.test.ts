@@ -21,7 +21,6 @@ function fixture() {
   const pathname = path.join(roots.make("fts-repair-"), "agent.sqlite");
   {
     using db = new DatabaseSync(pathname);
-    // Extract every canonical virtual table, including the lazy memory variants.
     for (const match of schemas.join("\n").matchAll(/CREATE VIRTUAL TABLE[^;]+;/gu)) {
       if (!match[0].includes("content =")) {
         db.exec(match[0]);

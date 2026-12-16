@@ -2,6 +2,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { resolveStatusUtilityModel } from "../commands/models/list.status-utility.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
+import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import { loadPluginManifest } from "../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
@@ -15,21 +17,26 @@ import {
   resolveUtilityModelSelectionForAgent,
 } from "./utility-model.js";
 
-/** A string declares the provider's small model; a map declares a router's per-vendor models. */
-function snapshotWithDefaults(defaults: Record<string, string | Record<string, string>>) {
-  return createPluginMetadataSnapshotFixture({
-    plugins: Object.entries(defaults).map(([provider, utility], index) => ({
-      id: `plugin-${index}`,
-      modelCatalog: {
-        providers: {
-          [provider]:
-            typeof utility === "string"
-              ? { defaultUtilityModel: utility, models: [{ id: utility }] }
-              : { defaultUtilityModels: utility, models: [] },
+function snapshotWithDefaults(
+  defaults: Record<string, string | Record<string, string>>,
+  policyHash?: string,
+) {
+  return createPluginMetadataSnapshotFixture(
+    {
+      plugins: Object.entries(defaults).map(([provider, utility], index) => ({
+        id: `plugin-${index}`,
+        modelCatalog: {
+          providers: {
+            [provider]:
+              typeof utility === "string"
+                ? { defaultUtilityModel: utility, models: [{ id: utility }] }
+                : { defaultUtilityModels: utility, models: [] },
+          },
         },
-      },
-    })),
-  });
+      })),
+    },
+    policyHash,
+  );
 }
 
 describe("resolveConfiguredSetupModelForAgent", () => {
@@ -46,11 +53,16 @@ describe("resolveConfiguredSetupModelForAgent", () => {
       utilityModel: " local-utility/tiny@local-utility:setup ",
       expected: { modelRef: "local-utility/tiny@local-utility:setup", modelTarget: "utility" },
     },
+    {
+      utilityModel: "local-utility/unmarked",
+      unmarked: true,
+      expected: { modelRef: "local-utility/unmarked", modelTarget: "utility" },
+    },
   ])(
     "uses only an enabled utility setting for setup: %j",
-    ({ utilityModel, expected, agentId = "main" }) => {
+    ({ utilityModel, expected, agentId = "main", unmarked = false }) => {
       const cfg: OpenClawConfig = {
-        meta: { migrations: { utilityModelSeparation: true } },
+        meta: unmarked ? undefined : { migrations: { utilityModelSeparation: true } },
         agents: {
           ownership: "explicit",
           defaults: { utilityModel },
@@ -119,7 +131,6 @@ describe("resolveUtilityModelRefForAgent", () => {
     anthropic: "claude-haiku-4-5",
     router: { openai: "openai/luna", anthropic: "anthropic/haiku", google: "google/flash" },
   });
-  // The router credential's inventory does not grant google/flash.
   const catalog = {
     entries: ["openai/luna", "anthropic/haiku"].map((id) => ({ provider: "router", id })),
   };
@@ -208,20 +219,23 @@ it("retains automatic ownership when a lazy catalog read fails", () => {
   ).toBe("fixture/small@work");
 });
 
-it("resolves the shipped supported OpenAI utility default", () => {
-  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions/openai"));
+it.each([
+  { provider: "openai", primary: "gpt-6-sol", utility: "gpt-6-luna" },
+  { provider: "google", primary: "gemini-4-neon", utility: "gemini-3.5-flash-lite" },
+])("resolves the shipped supported $provider utility default", ({ provider, primary, utility }) => {
+  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions", provider));
   if (!loaded.ok) {
     throw new Error(loaded.error);
   }
   expect(
     resolveUtilityModelRefForAgent({
-      cfg: { agents: { defaults: { model: "openai/gpt-6-sol@work" } } },
+      cfg: { agents: { defaults: { model: `${provider}/${primary}@work` } } },
       agentId: "main",
       metadataSnapshot: createPluginMetadataSnapshotFixture({
-        plugins: [{ id: "openai", modelCatalog: loaded.manifest.modelCatalog }],
+        plugins: [{ id: provider, modelCatalog: loaded.manifest.modelCatalog }],
       }),
     }),
-  ).toBe("openai/gpt-6-luna@work");
+  ).toBe(`${provider}/${utility}@work`);
 });
 
 it.each([
@@ -338,6 +352,40 @@ it.each([
   },
 );
 
+it.each([
+  { name: "primary substituted", declared: "small", ref: "fixture/primary", notOffered: true },
+  { name: "declared small model", declared: "small", ref: "fixture/small", notOffered: false },
+  {
+    name: "declared model is the primary",
+    declared: "primary",
+    ref: "fixture/primary",
+    notOffered: false,
+  },
+])(
+  "status names the main-model fallback only when it runs: $name",
+  ({ declared, ref, notOffered }) => {
+    const cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/primary" } } };
+    setCurrentPluginMetadataSnapshot(
+      snapshotWithDefaults({ fixture: declared }, resolveInstalledPluginIndexPolicyHash(cfg)),
+      { config: cfg },
+    );
+    try {
+      expect(
+        resolveStatusUtilityModel({
+          cfg,
+          agentId: "main",
+          gatewayCatalog: {
+            models: [],
+            utilityModel: { modelRef: ref, source: "provider-default" },
+          },
+        }),
+      ).toMatchObject({ ref, notOffered });
+    } finally {
+      setCurrentPluginMetadataSnapshot(undefined);
+    }
+  },
+);
+
 it("disables utility work for a role that refuses it instead of spending the main model", () => {
   const cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/primary" } } };
   const catalog = {
@@ -358,12 +406,10 @@ it("disables utility work for a role that refuses it instead of spending the mai
       metadataSnapshot,
       modelPolicy,
     });
-  // A refusal does not depend on whether the catalog has published the small model.
   expect([select(catalog, onlyPrimary), select(withoutSmall, onlyPrimary)]).toEqual([
     { disabled: "role-policy" },
     { disabled: "role-policy" },
   ]);
-  // Absence, unlike a refusal, still recovers to the offered primary.
   expect(select(withoutSmall, { allows: () => true })).toEqual({
     modelRef: "fixture/primary",
     source: "provider-default",

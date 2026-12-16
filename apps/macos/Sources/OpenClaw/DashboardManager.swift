@@ -274,7 +274,7 @@ final class DashboardManager {
 
     /// The remote SSH tunnel can be recreated on a new ephemeral local port while
     /// the dashboard stays open; without following endpoint changes the WebView
-    /// keeps reconnecting to the dead old port forever (#100476).
+    /// keeps reconnecting to the dead old port forever.
     private func observeEndpointChanges() {
         guard self.observesGatewayChanges, self.endpointTask == nil else { return }
         self.endpointTask = Task { [weak self] in

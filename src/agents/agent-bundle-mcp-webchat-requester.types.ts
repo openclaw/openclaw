@@ -1,6 +1,6 @@
-/** This assertion belongs to one run's view, never the cached session MCP runtime. */
 export type WebchatMcpRequester = Readonly<{
   sessionId: string;
+  initiatingProfile?: Readonly<{ id: string }>;
   requesterSenderId: string;
   assertCurrent: () => void;
 }>;

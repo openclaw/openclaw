@@ -9,6 +9,7 @@ import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
 import { isProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   isCliRuntimeAliasForProvider,
   resolveCliRuntimeExecutionProvider,
@@ -18,48 +19,54 @@ import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js
 import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
 import type { AgentSimpleCompletionSelection } from "../agents/simple-completion.types.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { normalizeThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 export const SESSION_COMPANION_TOOLS = ["read", "sessions_history", "sessions_search"] as const;
 
-/** Reasoning and speed chosen for one Side chat question; omitted fields use model defaults. */
 export type SessionCompanionRunControls = { thinkLevel?: ThinkLevel; fastMode?: FastMode };
 
-/** Operator-chosen model controls for one Side chat question. */
 export type SessionCompanionAskSelection = {
-  /** Validated allowlisted model; omitted uses the utility model and its fallbacks. */
   model?: { provider: string; model: string };
   controls?: SessionCompanionRunControls;
 };
 
-/**
- * A chosen model is the answer route, like a pinned chat model: it answers alone.
- * Utility fallbacks describe only the default route.
- */
 export function resolveSessionCompanionRoute(
   cfg: OpenClawConfig,
   agentId: string,
-  selection: SessionCompanionAskSelection | undefined,
-): { modelRef: string | undefined; fallbacks: string[] } {
+  entry?: SessionEntry,
+  selection?: SessionCompanionAskSelection,
+): { modelRef: string | undefined; fallbacks: string[]; cliPrimary?: ModelRef } {
   if (selection?.model) {
     return { modelRef: `${selection.model.provider}/${selection.model.model}`, fallbacks: [] };
   }
   const utility = readUtilityModelSetting(cfg, agentId);
+  const primary =
+    utility.kind === "auto"
+      ? resolveSessionUtilityPrimary(cfg, agentId, entry, "agent")
+      : undefined;
+  const route = resolveUtilityModelSelectionForAgent({ cfg, agentId, ...primary });
+  if ("disabled" in route) {
+    return {
+      modelRef: route.disabled === "not-offered" ? primary?.primaryModelRef : undefined,
+      fallbacks: [],
+    };
+  }
   return {
-    modelRef: resolveUtilityModelRefForAgent({ cfg, agentId }),
+    modelRef: route.modelRef,
+    cliPrimary:
+      primary && route.source === "provider-default"
+        ? { provider: primary.primaryProvider, model: primary.primaryModelId }
+        : undefined,
     fallbacks: utility.kind === "disabled" ? [] : utility.fallbacks,
   };
 }
 
-/**
- * Validates a question's model controls against the agent's model allowlist, the
- * same catalog check a chat model selection uses. Account pins stay with chat
- * sessions: Side chat has no per-operator account selection to prove ownership.
- */
 export async function resolveSessionCompanionAskSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -105,11 +112,11 @@ export async function resolveSessionCompanionAskSelection(params: {
   return Object.keys(selection).length ? { ok: true, selection } : { ok: true };
 }
 
-/** Side chat uses its utility route when permitted, then the requester's configured default. */
 export function resolveSessionCompanionModel(params: {
   cfg: OpenClawConfig;
   agentId: string;
   modelRef: string;
+  cliPrimary?: ModelRef;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }) {
   let selection = resolveSimpleCompletionSelectionForAgent({
@@ -119,10 +126,14 @@ export function resolveSessionCompanionModel(params: {
     useUtilityModel: true,
   });
   if (!selection) {
-    throw new Error("No utility model is configured for this session.");
+    throw new Error(
+      "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+    );
   }
   const policy = params.operatorAuthority?.modelPolicy;
+  let cliPrimary = params.cliPrimary;
   if (policy && !policy.allows({ provider: selection.provider, model: selection.modelId })) {
+    cliPrimary = undefined;
     const permitted = policy.models[0];
     assertOperatorModelAllowed(params.operatorAuthority, permitted);
     selection = permitted
@@ -140,17 +151,15 @@ export function resolveSessionCompanionModel(params: {
   if (!selection) {
     throw new Error("No permitted model is configured for this session.");
   }
-  return selection;
+  return { ...selection, cliPrimary };
 }
 
-/**
- * Use a CLI side question only when the existing direct route lacks provider
- * authentication. Working direct routes retain images and read-only tools.
- */
 export async function resolveSessionCompanionCliRuntime(params: {
   cfg: OpenClawConfig;
   agentId: string;
-  selection: Pick<AgentSimpleCompletionSelection, "provider" | "modelId" | "profileId">;
+  selection: Pick<AgentSimpleCompletionSelection, "provider" | "modelId" | "profileId"> & {
+    cliPrimary?: ModelRef;
+  };
 }): Promise<string | undefined> {
   const selected = resolveCliRuntimeExecutionProvider({
     provider: params.selection.provider,
@@ -162,7 +171,9 @@ export async function resolveSessionCompanionCliRuntime(params: {
   if (!selected && readUtilityModelSetting(params.cfg, params.agentId).kind !== "auto") {
     return undefined;
   }
-  const primary = resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
+  const primary =
+    params.selection.cliPrimary ??
+    resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
   const runtime =
     primary &&
     resolveCliRuntimeExecutionProvider({
@@ -214,11 +225,10 @@ export function buildSessionCompanionSystemPrompt(sessionKey: string): string {
     "Answer only the operator's current question about the session without taking over, continuing, or changing its task.",
     "You have only read-only tools and must not attempt any mutation, write, edit, command execution, message send, or session action.",
     "Answer from evidence in the inherited context, observer notes, and permitted tool reads; say plainly when you cannot know.",
-    "Return a concise plain-text answer in American English with no markdown or JSON wrapper.",
+    "Return a concise plain-text answer with no markdown or JSON wrapper.",
   ].join(" ");
 }
 
-/** Validate the runner’s prepared model without a second route resolution or provider probe. */
 export function assertSessionCompanionImageInput(model: Pick<Model, "input">): void {
   if (!model.input?.includes("image")) {
     throw new SessionCompanionAskError(

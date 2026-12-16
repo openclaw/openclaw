@@ -223,7 +223,10 @@ sessions do not passively receive session content
   a `disconnect` reason, and their visible watched sessions. Device, network,
   connection, scope, and email fields are omitted, and rows without a resolved
   profile carry no person. `presence.query` remains `operator.read` only.
-- Transport events such as `heartbeat` and `tick` remain available to every
+- `heartbeat` events require `operator.read`, the same scope as
+  `last-heartbeat`: they carry the reply preview and delivery target of a
+  proactive check.
+- Transport events such as `tick` and `shutdown` remain available to every
   authenticated session.
 - Unknown broadcast event families are blocked unless the caller has the required scope
   unless a registered handler explicitly relaxes them.
@@ -231,6 +234,21 @@ sessions do not passively receive session content
 Each client connection keeps its own per-client sequence number, so broadcasts
 stay monotonically ordered on that socket even when different clients see
 different scope-filtered subsets of the event stream.
+
+### Legacy node chat streams
+
+New chat clients should use the operator connection and
+`sessions.messages.subscribe`. A legacy node can send `chat.subscribe` through
+`node.event` only while an operator connection on the same device can read the
+requested session. The Gateway checks that reader again before sending queued
+content. A stored operator credential alone does not authorize the stream.
+
+After the operator reconnects, legacy clients should repeat `chat.subscribe`
+automatically and refresh history through an authorized operator request. A
+retryable `UNAVAILABLE` response means the node connection or pairing could not
+be verified; retry after reconnecting. `FORBIDDEN` means the companion needs
+session read access. Repeating an authorized subscription preserves pending
+deliveries for its original reader.
 
 ### Optional live tool output
 

@@ -51,7 +51,6 @@ export const LEGACY_SESSION_ENTRY_STATE_FIELDS = [
   "memoryFlushLastFailureError",
 ] as const;
 
-/** Detection grants no read-through compatibility; Doctor owns the conversion. */
 export function hasLegacySessionEntryState(value: object): boolean {
   return (
     ("status" in value && (value.status === "running" || value.status === "queued")) ||

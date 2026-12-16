@@ -26,6 +26,7 @@ import { registerSkillLibraryEnglish } from "../../i18n/locales/en-skill-library
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { clampText } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../../lib/reactive/progressive-list.ts";
 import "../../styles/carapace-control-ui.css";
@@ -55,10 +56,17 @@ const STATUS_TABS: Array<{ id: SkillsStatusFilter; labelKey: string }> = [
   { id: "ready", labelKey: "skillsPage.tabs.ready" },
   { id: "needs-setup", labelKey: "skillsPage.tabs.needsSetup" },
   { id: "disabled", labelKey: "skillsPage.tabs.disabled" },
+  { id: "missing-files", labelKey: "skillsPage.missingFiles" },
 ];
 
 function skillStatus(skill: SkillStatusEntry): Exclude<SkillsStatusFilter, "all"> {
-  return skill.disabled ? "disabled" : isSkillAvailable(skill) ? "ready" : "needs-setup";
+  return skill.disabled
+    ? "disabled"
+    : !isSkillAvailable(skill)
+      ? "needs-setup"
+      : skill.missingFiles
+        ? "missing-files"
+        : "ready";
 }
 
 function skillControlsLocked(view: SkillsProps): boolean {
@@ -77,7 +85,6 @@ export function Skills(props: SkillsProps) {
     const value = acceptedReport();
     return receipt?.completion ?? Promise.resolve({ value, error: null });
   });
-  // Toolbar counts and selection stay available outside the inventory's first-load boundary.
   const skills = createMemo(() => props.mutationSkills);
   const readError = () => {
     const outcome = latest(read);
@@ -101,6 +108,7 @@ export function Skills(props: SkillsProps) {
       ready: 0,
       "needs-setup": 0,
       disabled: 0,
+      "missing-files": 0,
     };
     for (const skill of skills()) {
       counts[skillStatus(skill)]++;
@@ -122,7 +130,6 @@ export function Skills(props: SkillsProps) {
       : afterStatus;
   };
   const acceptedFiltered = createMemo(() => filterSkills(skills()));
-  const groups = createMemo(() => groupSkills(acceptedFiltered()));
   const detailSkill = createMemo(() =>
     props.state.skillsDetailKey
       ? (skills().find((skill) => skill.skillKey === props.state.skillsDetailKey) ?? null)
@@ -133,8 +140,7 @@ export function Skills(props: SkillsProps) {
   let opener: HTMLElement | null = null;
   return (
     <>
-      {/* The list stays mounted behind a skill's page, so going back finds it as it was. The
-          wrapper only hides it: the list keeps its own page as the layout owner. */}
+      {}
       <div
         class="skills-list-surface"
         hidden={pageOpen()}
@@ -181,7 +187,7 @@ export function Skills(props: SkillsProps) {
                       </Show>
                     }
                   >
-                    <SkillsInventory groups={groups()} view={props} />
+                    <SkillsInventory skills={acceptedFiltered()} view={props} />
                   </Show>
                 </Show>
               </>
@@ -195,7 +201,7 @@ export function Skills(props: SkillsProps) {
       <Show when={pageOpen()}>
         <SkillPageFocus list={() => list} opener={() => opener}>
           <SettingsPage wide carapace={props.surface === "discovery"}>
-            {/* Library notices and its import dialog also serve a ClawHub skill's page. */}
+            {}
             <Show when={props.surface === "discovery"}>{props.library}</Show>
             <Show when={props.state.skillsDetailKey}>
               {(skillKey) => (
@@ -248,7 +254,6 @@ function SkillPageFocus(props: {
       region.focus();
     }
     return () => {
-      // Back first unhides the retained list; leaving Skills entirely must not move focus.
       queueMicrotask(() => {
         if (!list.isConnected || list.hidden || document.activeElement !== document.body) {
           return;
@@ -275,13 +280,12 @@ function SkillPageFocus(props: {
   );
 }
 
-function SkillsInventory(props: { groups: SkillGroup[]; view: SkillsProps }) {
-  const skills = createMemo(() => props.groups.flatMap((group) => group.skills));
-  const visible = createProgressiveList(skills, { initial: 1, batch: 500 });
-  const groups = createMemo(() => {
+function SkillsInventory(props: { skills: SkillStatusEntry[]; view: SkillsProps }) {
+  const groups = createMemo(() => groupSkills(props.skills));
+  const visible = createProgressiveList(() => props.skills, { initial: 1, batch: 500 });
+  const visibleGroups = createMemo(() => {
     let remaining = visible.items().length;
-    // Reveal one grouped prefix so adding earlier rows never moves a later heading.
-    return props.groups.flatMap((group) => {
+    return groups().flatMap((group) => {
       const count = Math.min(remaining, group.skills.length);
       remaining -= count;
       return count > 0
@@ -295,7 +299,7 @@ function SkillsInventory(props: { groups: SkillGroup[]; view: SkillsProps }) {
     });
   });
   return (
-    <For each={groups()} keyed={(entry) => entry.group.id}>
+    <For each={visibleGroups()} keyed={(entry) => entry.group.id}>
       {(entry) => (
         <SkillGroupView
           group={entry().group}
@@ -397,13 +401,18 @@ function SkillRow(props: { skill: SkillStatusEntry; view: SkillsProps }) {
     return verdictStatus(verdict(), isPending(props.view.readClawHubVerdicts));
   };
   return (
-    <div class="settings-row plugins-item plugins-item--clickable skill-inventory-row">
+    <div
+      class="settings-row plugins-item plugins-item--clickable skill-inventory-row"
+      id={`skills.entries.${props.skill.skillKey}`}
+    >
       <SkillTile emoji={props.skill.emoji} />
-      <button
-        type="button"
+      <a
         class="settings-row__text plugins-item__detail-button"
         aria-label={t("skillsPage.openDetails", { name: props.skill.name })}
-        onClick={() => props.view.onDetailOpen(props.skill.skillKey)}
+        href={props.view.installedHref(props.skill.skillKey)}
+        onClick={(event) =>
+          handleNavigationClick(event, () => props.view.onDetailOpen(props.skill.skillKey))
+        }
       >
         <span class="settings-row__title">
           <span class="skill-inventory-row__name">{props.skill.name}</span>
@@ -412,7 +421,7 @@ function SkillRow(props: { skill: SkillStatusEntry; view: SkillsProps }) {
           </Show>
         </span>
         <span class="settings-row__desc">{clampText(props.skill.description, 140)}</span>
-      </button>
+      </a>
       <div class="settings-row__control">
         <SkillStateStatus skill={props.skill} verdict={verdict()} showLabel />
         <Show

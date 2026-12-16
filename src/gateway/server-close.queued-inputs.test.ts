@@ -24,7 +24,6 @@ import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import * as restartResume from "./session-restart-resume.js";
 
-// Grant revocation applies when queued work next starts, so restart keeps the accepted input.
 it("preserves accepted ingress input through real Gateway restart", async ({ signal }) => {
   const fixture = await createGatewayMetadataCloseFixture("gateway-queued-ingress-close");
   const markerEntered = createDeferred();
@@ -180,7 +179,9 @@ it("preserves accepted ingress input through real Gateway restart", async ({ sig
       sessionKey,
     );
     const marker = JSON.parse(String(session?.entry_json)).resumeAfterRestart;
-    expect(marker).toEqual({});
+    expect(marker).toEqual({
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+    });
     const [stored] = readClosedDatabase(
       databasePath,
       "SELECT state, message_json, run_id, origin_source_json FROM session_pending_inputs WHERE input_id = ?",

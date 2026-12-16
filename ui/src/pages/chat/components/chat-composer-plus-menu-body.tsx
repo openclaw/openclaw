@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, mapArray, onSettled, Show } from "solid-js";
 import PluginArtwork from "../../../components/plugin-artwork.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
@@ -11,6 +11,7 @@ import {
 } from "../../../lib/sessions/tool-overrides.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
+import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import "./chat-camera-capture.tsx";
 import {
   composerAttachmentMenuItems,
@@ -23,11 +24,13 @@ import {
   renderCapabilityToggleRow,
   menuDivider,
 } from "./chat-composer-menu-rows.tsx";
+import type { MicrophoneMenuActions } from "./chat-composer-microphone-menu.tsx";
 import { ChatComposerPlusMenuFrame } from "./chat-composer-plus-menu-frame.tsx";
 import type {
   ChatComposerPlusMenuContentProps,
   ChatComposerPlusMenuResolvedProps,
 } from "./chat-composer-plus-menu.types.ts";
+import { createComposerResourceMenu } from "./chat-composer-resource-menu.tsx";
 
 registerEnglishCatalog(registerChatComposerMenuEnglish);
 
@@ -35,15 +38,56 @@ const Subview = lazy(() => import("./chat-composer-plus-menu-subview.tsx"), {
   export: "ChatComposerPlusMenuSubview",
 });
 
+const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"), {
+  export: "MicrophoneMenu",
+});
+
+function MobileMicrophoneOptions(
+  props: ChatComposerPlusMenuResolvedProps & {
+    picker: MicrophonePickerProps;
+    back: () => void;
+  },
+) {
+  const [actions, setActions] = createSignal<MicrophoneMenuActions>();
+  onSettled(() => {
+    const { onOpen, onClose } = props.picker;
+    onOpen(false);
+    return onClose;
+  });
+  const back = renderBackRow(t("chat.composer.microphoneOptions"));
+  const items = () => [back, ...(actions()?.items() ?? [])];
+  return (
+    <MicrophoneMenu
+      picker={props.picker}
+      onReady={setActions}
+      renderItems={() => (
+        <ChatComposerPlusMenuFrame
+          {...props}
+          items={items}
+          select={(item, event) => {
+            if (item.id === "back") {
+              event.preventDefault();
+              props.back();
+            } else {
+              actions()?.select(item.id);
+            }
+          }}
+        />
+      )}
+    />
+  );
+}
+
 function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   const inputs: unknown[] = [i18nRevision()];
   for (const action of menu.pluginActions ?? []) {
     inputs.push(action.pluginId, action.pluginName);
   }
   inputs.push(
-    uploadsEnabled(menu.attachments.uploadConfig),
     menu.showCapabilities,
     Boolean(menu.capabilityMenu),
+    Boolean(menu.resourceCatalog),
+    Boolean(menu.microphoneOptions),
   );
   for (const toggle of menu.rootToggles ?? []) {
     inputs.push(
@@ -67,20 +111,12 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   return inputs;
 }
 
-function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
+function rootItems(
+  menu: ChatComposerPlusMenuContentProps,
+  plugins: readonly MenuItem[],
+  attachments: MenuEntry[],
+): MenuEntry[] {
   const entries: MenuEntry[] = [];
-  const attachments = composerAttachmentMenuItems(menu);
-  const plugins = Array.from(
-    new Map(menu.pluginActions?.map((action) => [action.pluginId, action.pluginName])),
-    ([id, label]): MenuItem => ({
-      id: `plugin:${id}`,
-      label,
-      icon: <PluginArtwork pluginId={id} fallback={<Icon name="plug" />} />,
-      details: menuChevron(),
-      class: "agent-chat__capability-menu-item",
-      closeOnSelect: false,
-    }),
-  );
   const finish = (): MenuEntry[] => {
     if (plugins.length) {
       if (entries.length) {
@@ -88,14 +124,32 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
       }
       entries.push(...plugins);
     }
+    if (menu.resourceCatalog) {
+      entries.push({
+        id: "open-resources",
+        label: t("mcpApp.resources"),
+        icon: <Icon name="link" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
+    }
+    if (menu.microphoneOptions) {
+      entries.push({
+        id: "open-microphone",
+        label: t("chat.composer.microphoneOptions"),
+        icon: <Icon name="mic" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
+    }
     if (!entries.length) {
       return attachments;
     }
     if (attachments.length) {
       entries.push(menuDivider("attachment-divider"));
     }
-    // Capabilities can arrive mid-click. Grow their scroll region above the
-    // attachment controls so those controls stay at the menu's anchored edge.
     return [
       { kind: "group", id: "root-list", class: "chat-plugin-menu-scroll", items: entries },
       ...attachments,
@@ -145,25 +199,13 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
   if (menu.mutationBlockedReason === t("chat.composer.menu.offlineBlocked")) {
     entries.push(renderCapabilityMenuState("capability-blocked", menu.mutationBlockedReason));
   }
-  const overrideCount = countSessionToolOverrides(menu.toolOverrides);
-  if (overrideCount > 0) {
+  if (countSessionToolOverrides(menu.toolOverrides) > 0) {
     entries.push(menuDivider("overrides-divider"), {
-      id: "clear-overrides",
-      label: t(
-        overrideCount === 1
-          ? "chat.composer.menu.sessionChange"
-          : "chat.composer.menu.sessionChanges",
-        { count: String(overrideCount) },
-      ),
-      class: "agent-chat__capability-menu-item agent-chat__capability-menu-overrides",
-      disabled: menu.mutationBlockedReason !== null,
-      attributes: { title: menu.mutationBlockedReason ?? "" },
-      icon: <Icon name="rotateCcw" />,
-      details: (
-        <span class="agent-chat__capability-menu-clear-overrides" aria-hidden="true">
-          {t("chat.composer.menu.reset")}
-        </span>
-      ),
+      id: "open-session-tools",
+      label: t("chat.composer.menu.sessionTools"),
+      class: "agent-chat__capability-menu-item",
+      icon: <Icon name="slidersHorizontal" />,
+      details: menuChevron(),
       closeOnSelect: false,
     });
   }
@@ -171,7 +213,6 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
 }
 
 export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProps) {
-  // These values outlive subview mounts, including the controlled reset on close.
   const [searching, setSearching] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [searchHeight, setSearchHeight] = createSignal<number>();
@@ -199,7 +240,6 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     props.menu.onViewChange(view);
     onSettled(() => {
       const active = surface.ownerDocument.activeElement;
-      // A controlled close can settle before Menu applies it; newer focus also wins.
       if (
         overlay.open &&
         props.open &&
@@ -237,6 +277,17 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       }
       return;
     }
+    if (value === "open-microphone") {
+      event.preventDefault();
+      changeView("microphone");
+      return;
+    }
+    if (value === "open-resources") {
+      event.preventDefault();
+      resources()?.reopen();
+      changeView("resources");
+      return;
+    }
     if (value === "open-skills" || value === "open-connectors") {
       event.preventDefault();
       changeView(value === "open-skills" ? "skills" : "connectors");
@@ -263,11 +314,9 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       );
       return;
     }
-    if (value === "clear-overrides") {
+    if (value === "open-session-tools") {
       event.preventDefault();
-      if (!menu.mutationBlockedReason) {
-        menu.onPatchToolOverrides(null);
-      }
+      changeView("session-tools");
     }
   };
   const rootInputs = createMemo(
@@ -279,16 +328,45 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
         previous.values.every((value, index) => Object.is(value, next.values[index])),
     },
   );
+  const attachmentMode = createMemo(() => {
+    const { attachments } = props.menu;
+    return !uploadsEnabled(attachments.uploadConfig)
+      ? "off"
+      : attachments.imagesOnly
+        ? "images"
+        : "all";
+  });
+  const plugins = mapArray(
+    () =>
+      Array.from(
+        new Map(
+          rootInputs().menu.pluginActions?.map((action) => [action.pluginId, action.pluginName]),
+        ),
+      ),
+    (plugin): MenuItem => ({
+      id: `plugin:${plugin()[0]}`,
+      get label() {
+        return plugin()[1];
+      },
+      icon: <PluginArtwork pluginId={plugin()[0]} fallback={<Icon name="plug" />} />,
+      details: menuChevron(),
+      class: "agent-chat__capability-menu-item",
+      closeOnSelect: false,
+    }),
+    { keyed: ([id]) => id },
+  );
+  const root = () =>
+    rootItems(rootInputs().menu, plugins(), composerAttachmentMenuItems(attachmentMode()));
   const items = createMemo(
     (): MenuEntry[] => {
       if (!props.view.startsWith("plugin:")) {
-        return rootItems(rootInputs().menu);
+        return root();
       }
       const actions = props.menu.pluginActions?.filter(
         (entry) => entry.pluginId === props.view.slice("plugin:".length),
       );
       if (!actions?.length) {
-        return rootItems(rootInputs().menu);
+        return root();
       }
       return [
         renderBackRow(actions[0]!.pluginName),
@@ -314,26 +392,49 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       props.menu.onLoadSkills();
     }
   });
+  const visitedResources = createMemo((visited = false) => visited || props.view === "resources");
+  const resources = createMemo(() =>
+    visitedResources() ? createComposerResourceMenu(props, changeView) : undefined,
+  );
   return (
     <Show
-      when={props.view === "root" || props.view.startsWith("plugin:")}
+      when={props.view === "root" || props.view.startsWith("plugin:") || props.view === "resources"}
       fallback={
-        <Subview
-          {...props}
-          searching={searching()}
-          query={query()}
-          searchHeight={searchHeight()}
-          expanded={expanded()}
-          onSearchingChange={setSearching}
-          onQueryChange={setQuery}
-          onSearchHeightChange={setSearchHeight}
-          onExpandedChange={setExpanded}
-          closeSearch={closeSearch}
-          changeView={changeView}
-        />
+        <Show
+          when={props.view === "microphone" && props.open && props.menu.microphoneOptions}
+          fallback={
+            <Subview
+              {...props}
+              searching={searching()}
+              query={query()}
+              searchHeight={searchHeight()}
+              expanded={expanded()}
+              onSearchingChange={setSearching}
+              onQueryChange={setQuery}
+              onSearchHeightChange={setSearchHeight}
+              onExpandedChange={setExpanded}
+              closeSearch={closeSearch}
+              changeView={changeView}
+            />
+          }
+        >
+          {(picker) => (
+            <MobileMicrophoneOptions {...props} picker={picker()} back={() => changeView("root")} />
+          )}
+        </Show>
       }
     >
-      <ChatComposerPlusMenuFrame {...props} items={items} select={select} />
+      <ChatComposerPlusMenuFrame
+        {...props}
+        items={() => (props.view === "resources" ? resources()!.items() : items())}
+        select={(item, event) => {
+          if (props.view === "resources") {
+            resources()?.select(item, event);
+          } else {
+            select(item, event);
+          }
+        }}
+      />
     </Show>
   );
 }

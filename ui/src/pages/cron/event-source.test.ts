@@ -90,11 +90,36 @@ it("validates JSON and the selected event schema before allowing a save", () => 
     schema: { eventArguments: "cron.events.eventArgumentsSchema" },
     json: { eventArguments: "cron.events.eventArgumentsInvalid" },
   });
-  for (const unavailable of [{ loading: true }, { events: [] }, { available: false }]) {
+  expect(events.validateCronEventSelection(form, { ...source, loading: true })).toEqual({});
+  for (const unavailable of [{ loading: true, events: [] }, { events: [] }, { available: false }]) {
     expect(events.validateCronEventSelection(form, { ...source, ...unavailable })).toHaveProperty(
       "eventName",
     );
   }
+});
+
+it("shows the time-based recovery for a saved script moved to an event schedule", async () => {
+  const job = scheduledJob("script-job", {
+    payload: { kind: "script", script: "return { ready: true };" },
+  });
+  const state = createInitialCronState();
+  startCronEdit(state, job);
+  const scriptEventForm = {
+    ...state.cronForm,
+    scheduleKind: form.scheduleKind,
+    eventServer: form.eventServer,
+    eventName: form.eventName,
+    eventArguments: form.eventArguments,
+  };
+  const container = await renderCronView({
+    form: scriptEventForm,
+    editingJob: job,
+    fieldErrors: validateCronForm(scriptEventForm, job),
+    eventSource: source,
+  });
+  expect(container.querySelector("#cron-error-payloadText")?.textContent).toBe(
+    "Events can only start agent tasks. To keep this task, choose a time-based schedule.",
+  );
 });
 
 it("loads all catalog pages and rejects late results from the retired server", async () => {
@@ -131,7 +156,7 @@ it("retains current diagnostics when the catalog fails and ignores retired sourc
   });
   const { controller, scope } = eventCatalog(request);
   await controller.load({ ...scope, jobId: "job", sourceIdentity: "new" });
-  expect(controller.error).toContain("catalog offline");
+  expect(controller.error).toEqual({ message: "catalog offline" });
   expect(controller.subscriptions).toEqual([current]);
   expect(controller.loading).toBe(false);
 });
@@ -165,7 +190,9 @@ it("renders the real event editor, schema error, and subscription replay gap", a
   expect(attribute(container, "#cron-event-arguments", "aria-invalid")).toBe("true");
   const args = fillInput(container, "#cron-event-arguments", '{"project":"api"}');
   expect(onFormChange).toHaveBeenCalledWith({ eventArguments: args.value });
-  expect(container.textContent).toContain("Replay gap:");
+  expect(
+    container.querySelector('[data-test-id="cron-event-status"] .cron-error-banner')?.textContent,
+  ).toBe("The MCP server couldn’t resend every event. This automation may have missed some.");
   expect(container.querySelector("#cron-cron-expr")).toBeNull();
   expect(container.textContent).not.toContain("Delete after it runs");
   for (const field of ["eventServer", "eventName"]) {

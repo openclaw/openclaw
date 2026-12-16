@@ -229,6 +229,12 @@ Allowlists and policies:
 - `channels.line.groups."*"` is the defaults entry for every group and room, not a fallback that a named entry replaces. A named entry overrides `"*"` field by field, so each field the named entry omits is taken from `"*"`. This matches how `requireMention` already resolves through the shared group scope tree. See [Groups](/channels/groups).
 - Upgrade check: if you set `enabled` or `allowFrom` only on `channels.line.groups."*"` while also listing a named group or room, those wildcard values now apply to that named entry as well. Earlier releases returned the named entry alone, so wildcard-only fields never reached it. Before upgrading, review any `"*"` entry that sets `enabled: false` or narrows `allowFrom`, and repeat the value on a named entry that should keep its current access.
 - Quoting one of the bot's own messages counts as addressing it, so a group reply made with LINE's quote gesture reaches the agent without an explicit mention. Set `channels.defaults.implicitMentions.quotedBot: false` to stop it from bypassing the mention requirement. LINE reads that shared default and has no channel-scoped `implicitMentions` block of its own. See [Groups](/channels/groups). The bot recognizes a quote of its own message from the most recent ones it remembers sending (a few hundred per account), so quoting an older message, or one sent before the last Gateway restart, still needs a mention.
+- Editing a skipped group message before asking a question updates the history
+  the bot sees. An edit alone does not start a reply.
+- If a question is waiting to steer an active reply, the built-in agent uses edits
+  received before it records the question in the session. Codex uses edits
+  received before it submits the question to the model. Claude CLI may still use
+  the earlier text. An edit does not change a question already submitted.
 - Static sender access groups can be referenced from `allowFrom`, `groupAllowFrom`, and per-group `allowFrom` with `accessGroup:<name>`. See [Access groups](/channels/access-groups).
 - Runtime note: if `channels.line` is completely missing, runtime falls back to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set).
 
@@ -268,6 +274,12 @@ as untrusted.
 ## Message behavior
 
 - Text is chunked at 5000 characters.
+- `channels.line.historyLimit` bounds the automatic group-history context included
+  with a reply. Account overrides use `channels.line.accounts.<accountId>.historyLimit`;
+  otherwise the channel setting falls back to `messages.groupChat.historyLimit`, then
+  50 messages. The automatic window is capped at 200 messages, and the JSON integer
+  maximum (`9007199254740991`) selects the 50-message default. Set `0` to disable this
+  extra context; it does not erase the session transcript.
 - Markdown formatting is stripped. Code blocks and tables are converted into Flex
   cards when possible.
 - Streaming responses are buffered. LINE receives full chunks. The loading
@@ -547,6 +559,20 @@ become text links. Explicit video still requires `previewImageUrl`.
 Outbound media URLs must be public HTTPS URLs of at most 2000 characters. OpenClaw
 validates the target hostname before handing the URL to LINE and rejects loopback,
 link-local, and private-network targets.
+
+To send local images, video, or audio, set `gateway.publicOrigin` to the public HTTPS
+origin that reaches your Gateway. LINE publishes only the attachment selected for
+the send, using the same authorized file access as other channels. Its temporary,
+secret-bearing URL expires after 10 minutes; anyone with that URL can fetch it
+until then. The reverse proxy must forward `/line/media/` to the Gateway.
+CLI local-media sends run through the configured Gateway so it publishes and serves
+the same attachment. The Gateway must be running. Text and existing public HTTPS
+media URLs can still be sent directly without it.
+Local video previews can also be supplied in `channelData.line.previewImageUrl`.
+`channels.line.mediaMaxMb` limits each local attachment (default 10 MB). The LINE
+plugin retains at most 64 attachments and 64 MiB of live attachment bytes; when
+full, a new send fails rather than invalidating an earlier attachment's URL.
+Without a public HTTPS origin, local sends fail with configuration guidance.
 
 ## Troubleshooting
 

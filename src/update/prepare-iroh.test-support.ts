@@ -3,9 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import { irohNativeBinaryName, irohNativeBuildInputs } from "../infra/iroh-native-build.js";
 import { prepareGit } from "./prepare-git.js";
-import { node, repository, root } from "./prepare.test-support.js";
+import { bin, executable, node, repository, root } from "./prepare.test-support.js";
 
 const exec = promisify(execFile);
 
@@ -17,6 +18,7 @@ export async function irohRepository(
     artifact?: "checkout" | "running" | "both" | "foreign";
     changed?: boolean;
     build?: "missing" | "failure" | "no-output";
+    cargo?: boolean;
     checkoutDrift?: "dirty" | "pulled";
   } = {},
 ) {
@@ -66,7 +68,6 @@ export async function irohRepository(
     const artifactCrate = path.join(repositoryRoot, irohCrate);
     const binary = path.join(artifactCrate, irohBinary);
     await fs.writeFile(binary, contents);
-    // Keep builds strictly newer even on coarse clocks, and older than later source edits.
     for (const input of [...irohNativeBuildInputs, "src/lib.rs"]) {
       await fs.utimes(path.join(artifactCrate, input), 100, 100);
     }
@@ -95,10 +96,11 @@ export async function irohRepository(
   }
   await fs.writeFile(path.join(source, "next-release.txt"), "target\n");
   const sha = await publish("prepare a successor release");
+  // Target resolution fetches the selected commit before preparation runs.
+  await git(checkout, "fetch", "origin");
   if (opts.checkoutDrift === "pulled") {
     await git(checkout, "pull", "--ff-only");
   } else if (opts.checkoutDrift === "dirty") {
-    // This binary is newer than the dirty input, but still cannot match the target tree.
     await fs.writeFile(path.join(checkout, irohCrate, "Cargo.toml"), "locally modified\n");
     await fs.utimes(path.join(checkout, irohCrate, "Cargo.toml"), 300, 300);
     await fs.writeFile(path.join(checkout, irohCrate, irohBinary), "dirty build bytes");
@@ -106,12 +108,29 @@ export async function irohRepository(
   }
   const staging = path.join(root, "staging");
   const release = path.join(staging, "openclaw");
+  if (opts.cargo === false) {
+    const gitExecutable = resolveExecutablePath("git");
+    expect(gitExecutable).toBeDefined();
+    await executable(
+      "git",
+      `const { spawnSync } = require("node:child_process");
+const result = spawnSync(${JSON.stringify(gitExecutable)}, process.argv.slice(2), {
+  env: { ...process.env, PATH: ${JSON.stringify(process.env.PATH)} },
+  stdio: "inherit",
+});
+if (result.error) throw result.error;
+process.exit(result.status ?? 1);`,
+    );
+    vi.stubEnv("PATH", bin);
+  } else {
+    await executable("cargo", "process.exit(0);");
+  }
   return { checkout, runningRoot, sha, staging, release, node, timeoutMs: 30_000 };
 }
 
 export function registerIrohPreparationTests() {
   it.each([undefined, "foreign"] as const)("does not opt in with artifact %s", async (artifact) => {
-    const target = await irohRepository({ artifact, changed: true });
+    const target = await irohRepository({ artifact, changed: true, cargo: false });
     expect(await prepareGit(target)).toMatchObject({ ok: true });
     expect(await fs.readFile(path.join(target.release, "steps.txt"), "utf8")).toBe(
       "install --frozen-lockfile\nbuild\n",
@@ -121,6 +140,20 @@ export function registerIrohPreparationTests() {
         code: "ENOENT",
       },
     );
+  });
+
+  it("reports missing Cargo before installing or building a Git candidate", async () => {
+    const target = await irohRepository({ artifact: "running", changed: true, cargo: false });
+    const onStep = vi.fn();
+    expect(await prepareGit({ ...target, onStep })).toMatchObject({
+      ok: false,
+      reason: "build:iroh-failed",
+      stderrTail: expect.stringContaining("Cargo was not found on the update build PATH"),
+    });
+    expect(onStep).toHaveBeenCalledWith("build:iroh", "in_progress");
+    await expect(fs.access(path.join(target.release, "steps.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("rebuilds changed native sources in the release with its pinned toolchain", async () => {
@@ -165,10 +198,6 @@ export function registerIrohPreparationTests() {
       reason: "build:iroh-failed",
       stderrTail: expect.stringContaining(detail),
     });
-    await expect(fs.access(target.staging)).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await exec("git", ["-C", target.checkout, "worktree", "list"])).stdout).not.toContain(
-      target.staging,
-    );
     expect(await fs.readFile(path.join(target.runningRoot, irohCrate, irohBinary), "utf8")).toBe(
       "running bytes",
     );

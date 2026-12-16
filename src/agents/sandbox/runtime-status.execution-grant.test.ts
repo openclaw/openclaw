@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import { prepareChannelRunAdmission } from "../../auto-reply/reply/channel-run-admission.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { decideSessionExecutionGrant, readRunExecutionGrant } from "../admitted-run-context.js";
+import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
+import { resolveSandboxRuntimeStatusAsync } from "./runtime-status.js";
+
+const sessionKey = "agent:main:main";
+const peerKey = "agent:main:telegram:default:direct:guest-peer";
+
+it.each([
+  {
+    mode: "off" as const,
+    sandbox: "required" as const,
+    expected: {
+      sandboxed: true,
+      sandboxRequired: true,
+      isolationSubject: { kind: "profile", profileId: "guest" },
+    },
+  },
+  {
+    mode: "off" as const,
+    sandbox: undefined,
+    expected: { sandboxed: false, sandboxRequired: false },
+  },
+  {
+    mode: "non-main" as const,
+    sandbox: undefined,
+    expected: { sandboxed: true, sandboxRequired: false },
+  },
+])(
+  "classifies a peer key over a $sandbox session in mode $mode",
+  async ({ mode, sandbox, expected }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg: OpenClawConfig = { agents: { defaults: { sandbox: { mode } } } };
+      setRuntimeConfigSnapshot(cfg);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: "main-session",
+          updatedAt: 1,
+          ...(sandbox ? { sandbox } : {}),
+          createdActor: { type: "human", source: "profile", id: "guest" },
+        },
+      );
+      expect(
+        await resolveSandboxRuntimeStatusAsync({
+          cfg,
+          agentId: "main",
+          sessionKey,
+          classificationSessionKey: peerKey,
+        }),
+      ).toMatchObject(expected);
+    });
+  },
+);
+
+const permissionCells = [
+  { permissionMode: undefined, sessionRoot: undefined },
+  { permissionMode: "read-only", sessionRoot: undefined },
+  { permissionMode: "guarded", sessionRoot: "/srv/project" },
+  { permissionMode: "workspace", sessionRoot: "/srv/project" },
+  { permissionMode: "full", sessionRoot: "/srv/project" },
+] as const;
+
+const admissionEntries = {
+  "agent command": (entry: (typeof permissionCells)[number]) =>
+    prepareAgentCommandExecutionIdentity({
+      opts: { message: "hi" },
+      prepared: {
+        cfg: {},
+        runId: "run-agent-command",
+        sessionAgentId: "main",
+        sessionId: "session",
+        sessionEntry: { sessionId: "session", updatedAt: 1, ...entry },
+      },
+      ingress: { kind: "system", boundary: "test", state: "present" },
+      lifecycleGeneration: "generation",
+    }),
+  "channel reply": (entry: (typeof permissionCells)[number]) =>
+    prepareChannelRunAdmission({
+      cfg: {},
+      runId: "run-channel-reply",
+      agentId: "main",
+      ingressKind: "channel",
+      boundary: "test",
+      executionGrant: decideSessionExecutionGrant(entry),
+    }),
+};
+
+describe.each(Object.entries(admissionEntries))("%s admission", (_entry, prepare) => {
+  it.each(permissionCells)(
+    "fixes mode $permissionMode and root $sessionRoot on the admitted run",
+    async (cell) => {
+      const prepared = prepare(cell);
+      try {
+        const admitted = await prepared.admit("embedded");
+        expect(readRunExecutionGrant({ preparedRunAdmission: prepared })).toEqual(cell);
+        expect(readRunExecutionGrant({ admittedRunContext: admitted })).toEqual(cell);
+      } finally {
+        prepared.close();
+      }
+    },
+  );
+});

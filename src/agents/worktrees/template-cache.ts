@@ -36,6 +36,7 @@ import {
 } from "./preparation-timing.js";
 import {
   deleteTemplateAsync,
+  hasTemplatesAsync,
   listTemplatesAsync,
   hasTemplateReadersAsync,
   retainTemplateReaderAsync,
@@ -107,7 +108,6 @@ export async function retainWorktreeTemplate(
   }
 }
 
-/** The cache key lease and retained readers jointly own template retirement. */
 async function retireWorktreeTemplate(
   env: NodeJS.ProcessEnv,
   record: WorktreeTemplateRecord,
@@ -158,8 +158,6 @@ async function retireWorktreeTemplate(
         })
       ).some((entry) => path.resolve(entry.path) === record.path);
     assertCurrent();
-    // An interrupted clone may still carry the source generation's Git link.
-    // Remove only our owned tree before Git retires its registered metadata.
     await nativeWorktreeFilesystem.remove(record.path, options);
     if (registered) {
       await requireGit(record.repoRoot, ["worktree", "remove", "--force", record.path], {
@@ -181,12 +179,142 @@ async function retireWorktreeTemplate(
   }
 }
 
-/** Collection rechecks each generation after acquiring its template custody. */
+const isRetiredTemplate = (record: WorktreeTemplateRecord) =>
+  record.cacheKey.startsWith("retired:");
+
+async function collectTemplate(
+  env: NodeJS.ProcessEnv,
+  record: WorktreeTemplateRecord,
+  options: WorktreeFilesystemOptions,
+  eligible: (current: WorktreeTemplateRecord) => boolean,
+): Promise<boolean> {
+  let removed = false;
+  await withWorktreeMutationLease(
+    { env, ...options, id: `template:${worktreeTemplateMutationKey(record.cacheKey)}` },
+    async (guard) => {
+      const current = await readTemplateAsync(
+        env,
+        record.cacheKey,
+        guard.commitGuard,
+        undefined,
+        guard.workerAuthority,
+      );
+      if (current?.id === record.id && eligible(current)) {
+        removed = await retireWorktreeTemplate(env, current, guard);
+      }
+    },
+  );
+  return removed;
+}
+
+type TemplateSortKey = Pick<WorktreeTemplateRecord, "lastUsedAt" | "createdAt" | "id">;
+export type RetiredWorktreeTemplateCursor = {
+  missing?: TemplateSortKey;
+  present?: TemplateSortKey;
+};
+
+const sortsAfter = (record: TemplateSortKey, cursor: TemplateSortKey) =>
+  record.lastUsedAt !== cursor.lastUsedAt
+    ? record.lastUsedAt > cursor.lastUsedAt
+    : record.createdAt !== cursor.createdAt
+      ? record.createdAt > cursor.createdAt
+      : record.id > cursor.id;
+
+export async function collectRetiredWorktreeTemplates(
+  env: NodeJS.ProcessEnv,
+  {
+    admitRemoval,
+    beforeRemoval,
+    cursor = {},
+    presentFirst,
+    ...options
+  }: WorktreeFilesystemOptions & {
+    admitRemoval?: (alreadyRemoved: boolean) => boolean | Promise<boolean>;
+    beforeRemoval?: (alreadyRemoved: boolean) => Promise<void>;
+    cursor?: RetiredWorktreeTemplateCursor;
+    presentFirst?: boolean;
+  },
+  onError?: (error: unknown, id: string) => void,
+): Promise<void> {
+  if (
+    !(await hasTemplatesAsync(env, options.commitGuard, options.workerAuthority)) ||
+    (admitRemoval && !(await admitRemoval(true)))
+  ) {
+    return;
+  }
+  const records = (
+    await listTemplatesAsync(env, options.commitGuard, options.workerAuthority)
+  ).filter(isRetiredTemplate);
+  const passes = [
+    ["missing", true],
+    ["present", false],
+  ] as const;
+  const attempted = new Set<string>();
+  for (const [kind, alreadyRemoved] of presentFirst ? passes.toReversed() : passes) {
+    const after = cursor[kind];
+    const start = after
+      ? Math.max(
+          0,
+          records.findIndex((record) => sortsAfter(record, after)),
+        )
+      : 0;
+    for (const record of [...records.slice(start), ...records.slice(0, start)]) {
+      if (attempted.has(record.id)) {
+        continue;
+      }
+      const inspected = () => {
+        cursor[kind] = {
+          lastUsedAt: record.lastUsedAt,
+          createdAt: record.createdAt,
+          id: record.id,
+        };
+      };
+      try {
+        options.signal?.throwIfAborted();
+        options.commitGuard();
+        if (admitRemoval && !(await admitRemoval(true))) {
+          return;
+        }
+        if ((await worktreePathExists(record.path).catch(() => true)) === alreadyRemoved) {
+          inspected();
+          continue;
+        }
+        if (!alreadyRemoved) {
+          if (
+            await hasTemplateReadersAsync(
+              env,
+              record.id,
+              options.commitGuard,
+              options.workerAuthority,
+            )
+          ) {
+            inspected();
+            continue;
+          }
+          if (admitRemoval && !(await admitRemoval(false))) {
+            break;
+          }
+        }
+        inspected();
+        attempted.add(record.id);
+        await beforeRemoval?.(alreadyRemoved);
+        await collectTemplate(env, record, options, isRetiredTemplate);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        options.commitGuard();
+        onError?.(error, record.id);
+        log.warn(`retired worktree template cleanup failed: ${String(error)}`);
+      }
+    }
+  }
+}
+
 export async function collectWorktreeTemplates(
   env: NodeJS.ProcessEnv,
   before: number,
   options: WorktreeFilesystemOptions & {
     beforeRemoval?: () => Promise<void>;
+    excludeRetired?: true;
     maxRemovals?: number;
     readyOnly?: boolean;
     scope?: Pick<WorktreeTemplateRecord, "commonDir" | "worktreeRoot">;
@@ -207,7 +335,6 @@ export async function collectWorktreeTemplates(
     record.backend.startsWith("sandbox-")
       ? JSON.stringify([record.commonDir, record.worktreeRoot])
       : worktreeTemplateMutationKey(record.cacheKey);
-  // Bound across runtime identities, so a changed image/store cannot add another allowance.
   for (const record of records.toReversed()) {
     if (record.status !== "ready" || record.cacheKey.startsWith("warm:")) {
       continue;
@@ -224,7 +351,10 @@ export async function collectWorktreeTemplates(
   }
   let removed = 0;
   for (const record of records) {
-    if (options.readyOnly && record.status !== "ready") {
+    if (
+      (options.readyOnly && record.status !== "ready") ||
+      (options.excludeRetired && isRetiredTemplate(record))
+    ) {
       continue;
     }
     const sandbox = record.backend.startsWith("sandbox-");
@@ -242,32 +372,20 @@ export async function collectWorktreeTemplates(
       continue;
     }
     try {
-      // Wait for maintenance IO capacity without blocking this identity's foreground readers.
       await options.beforeRemoval?.();
-      await withWorktreeMutationLease(
-        { env, ...options, id: `template:${worktreeTemplateMutationKey(record.cacheKey)}` },
-        async (guard) => {
-          const current = await readTemplateAsync(
-            env,
-            record.cacheKey,
-            guard.commitGuard,
-            undefined,
-            guard.workerAuthority,
-          );
-          if (
-            !current ||
-            current.id !== record.id ||
-            (current.status === "ready" &&
-              current.lastUsedAt >= expiresBefore &&
-              (!overCapacity || current.lastUsedAt !== record.lastUsedAt))
-          ) {
-            return;
-          }
-          if (await retireWorktreeTemplate(env, current, guard)) {
-            removed++;
-          }
-        },
-      );
+      if (
+        await collectTemplate(
+          env,
+          record,
+          options,
+          (current) =>
+            current.status !== "ready" ||
+            current.lastUsedAt < expiresBefore ||
+            (overCapacity && current.lastUsedAt === record.lastUsedAt),
+        )
+      ) {
+        removed++;
+      }
     } catch (error) {
       options.signal?.throwIfAborted();
       options.commitGuard();
@@ -284,7 +402,6 @@ export type PreparedWorktreeTemplate = WorktreeTemplateRecord & {
   release: (outcome?: unknown) => Promise<void>;
 };
 
-/** Source and sandbox templates share persisted build and reader custody. */
 export async function prepareWorktreeTemplate(params: {
   env: NodeJS.ProcessEnv;
   now: () => number;
@@ -298,8 +415,7 @@ export async function prepareWorktreeTemplate(params: {
   backend: string;
   reuseOnly?: boolean;
   backgroundUsedAt?: number;
-  requireSpace: () => Promise<void>;
-  /** Immutable generations consume producer validation; mutable templates revalidate on reuse. */
+  requireSpace: (options: WorktreeAllocationGuard) => Promise<void>;
   validate?: (
     record: WorktreeTemplateRecord,
     options: WorktreeFilesystemOptions,
@@ -314,6 +430,7 @@ export async function prepareWorktreeTemplate(params: {
   setWorktreePreparationTemplate(undefined, {
     refreshRejectReason: undefined,
     validationFailure: undefined,
+    checkoutPolicyComponent: undefined,
     refreshErrorClass: undefined,
   });
   const { validate } = params;
@@ -394,8 +511,6 @@ export async function prepareWorktreeTemplate(params: {
         );
         break;
       }
-      // Wait for local publication, then acquire our own reader. Idle templates
-      // still need validation; the persisted lease coordinates other processes.
       const waiting = startWorktreeWait(params.options.waitBudget);
       const finishWait = startWorktreePreparationPhase("mutationWait");
       const deadline = AbortSignal.timeout(waiting.waitMs);
@@ -424,8 +539,6 @@ export async function prepareWorktreeTemplate(params: {
         finishWait();
       }
     }
-    // Validation only reads an existing generation. A different commit's builder
-    // must not hold up a session that can already use its own exact base.
     const ready = await readTemplateAsync(
       params.env,
       params.cacheKey,
@@ -484,8 +597,6 @@ export async function prepareWorktreeTemplate(params: {
           (existing.contentKey === params.contentKey ||
             (params.refresh && !params.reuseOnly && (!hasReaders || retainCommits)))
         ) {
-          // Idle validation is read-only and owned by the selection lease. Publishing
-          // no reader until it succeeds keeps fast readers behind that validation.
           const valid = hasReaders || (await validateExisting(existing, options));
           if (valid && existing.contentKey === params.contentKey) {
             retained = await retainWorktreeTemplate(
@@ -523,7 +634,6 @@ export async function prepareWorktreeTemplate(params: {
           });
           return undefined;
         }
-        // Preserve the observed miss after build progress replaces reason with ready.
         setWorktreePreparationTemplate("cold", {
           reason: "template-disk-admission",
           missReason: !existing
@@ -540,7 +650,7 @@ export async function prepareWorktreeTemplate(params: {
           priorSourceCommit: existing?.sourceCommit.slice(0, 12),
           requestedSourceCommit: params.sourceCommit.slice(0, 12),
         });
-        await params.requireSpace();
+        await params.requireSpace(options);
         const id = randomUUID();
         const directory = path.join(params.worktreeRoot, WORKTREE_TEMPLATE_DIRECTORY);
         const record: WorktreeTemplateRecord & { status: "preparing" } = {
@@ -628,7 +738,6 @@ export async function prepareWorktreeTemplate(params: {
       await collectWorktreeTemplates(params.env, 0, {
         ...params.options,
         maxRemovals: 1,
-        // Invalid managed generations remain deferred to maintenance, not request-path IO.
         readyOnly: !params.backend.startsWith("sandbox-"),
         scope: { commonDir: params.commonDir, worktreeRoot: params.worktreeRoot },
       });

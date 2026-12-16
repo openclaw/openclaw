@@ -19,8 +19,6 @@ const auditConfigGroups = [
   ],
 ];
 
-// Mixed commands run one process per config. Only the named failure-bearing
-// config may publish to their shared audit directory.
 export function resolveCiTestAuditConfig(configs) {
   return auditConfigGroups.find(
     ([expected]) =>
@@ -40,6 +38,9 @@ export const isObservationPath = (value) =>
   !value.startsWith("/") &&
   !/^[A-Za-z]:/u.test(value) &&
   value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+export const isObservationDependencyPath = (value) =>
+  isObservationPath(value) && !value.startsWith(".artifacts/vitest-workers/");
 
 export function observationFile(value) {
   assert(object(value) && isObservationPath(value.file), "Invalid observation file path");
@@ -103,9 +104,10 @@ function dependenciesFor(record, file, root) {
   if (!paths.every(isObservationPath)) {
     return null;
   }
-  return [
-    ...new Set([file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))]),
-  ].toSorted((a, b) => a.localeCompare(b));
+  const dependencies = [file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))];
+  return dependencies.every(isObservationDependencyPath)
+    ? [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b))
+    : null;
 }
 
 /**
@@ -211,7 +213,6 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
           counts.pending === 0 &&
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
-        // Native caches omit pool/runtime identity. Never share edges across incompatible runs.
         const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
         const dependencies = unambiguous
           ? dependenciesFor(dependencyRecord, file, event.dependencyRoot)
@@ -250,8 +251,6 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
   };
 }
 
-// Large native graphs repeat the same paths across many files. Compact only the
-// exchange representation; selection and model code keep resolved path arrays.
 export function compactTestObservations(observations) {
   const indexes = new Map();
   const dependencyPaths = [];

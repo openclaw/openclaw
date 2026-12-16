@@ -2,7 +2,6 @@ import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { UPDATE_PREFLIGHT_DETAILS } from "../infra/update-preflight-details.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 
-/** Native probe facts are diagnostic only; they never grant lifecycle authority. */
 const SERVICE_INSPECTION_MESSAGES = {
   "service-membership-unverified": UPDATE_PREFLIGHT_DETAILS["service-membership-unverified"],
   "service-ancestry-unverified": UPDATE_PREFLIGHT_DETAILS["service-ancestry-unverified"],
@@ -118,7 +117,6 @@ const SERVICE_OWNERSHIP_REFUSALS = {
   "launchd-system-owned": SERVICE_INSPECTION_MESSAGES["launchd-system-owned"],
 } as const;
 
-/** An observed ownership decision must never become diagnostic fallback authority. */
 export class ServiceOwnershipRefusalError extends Error {
   constructor(
     readonly reason: keyof typeof SERVICE_OWNERSHIP_REFUSALS,
@@ -129,28 +127,14 @@ export class ServiceOwnershipRefusalError extends Error {
   }
 }
 
-export const SYSTEMD_STATE_SELECTOR_KEYS = [
-  "HOME",
-  "OPENCLAW_HOME",
-  "OPENCLAW_STATE_DIR",
-  "OPENCLAW_CONFIG_PATH",
-  "OPENCLAW_PROFILE",
-] as const;
-
-/** A loaded system unit observed running under an account other than this process. */
 export type SystemdServiceAccountMismatch = {
   unitName: string;
   unitPath: string;
   serviceUser: string;
   programArguments: string[];
   workingDirectory: string;
-  /** State selectors from inline Environment= only; other values, such as tokens, are not kept. */
-  selectors: Partial<Record<(typeof SYSTEMD_STATE_SELECTOR_KEYS)[number], string>>;
-  /** EnvironmentFile= or UnsetEnvironment= may change the selectors and were not read. */
-  selectorsIncomplete: boolean;
 };
 
-/** The same refusal, carrying what was observed so callers can name the unit and its account. */
 export class SystemdServiceAccountRefusalError extends ServiceOwnershipRefusalError {
   constructor(readonly mismatch: SystemdServiceAccountMismatch) {
     super("systemd-account-refused");
@@ -185,7 +169,6 @@ export function findServiceOwnershipRefusal(
   return undefined;
 }
 
-/** Diagnostic fallback cannot hide unsettled native work or an ownership refusal. */
 export function assertServiceInspectionFallbackAllowed(error: unknown): void {
   if (hasCommandProcessCleanupError(error)) {
     throw error;
@@ -201,7 +184,6 @@ export type SystemdServiceStartRefusal = {
   message: string;
 };
 
-/** A known native start restriction must not collapse into unavailable inspection. */
 export class ServiceStartRefusalError extends Error {
   constructor(readonly refusal: SystemdServiceStartRefusal) {
     super(refusal.message);
@@ -222,14 +204,12 @@ export class GatewayServiceStopUnsafeError extends Error {
   override name = "GatewayServiceStopUnsafeError";
 }
 
-/** The Gateway that answers a maintenance drain is not the process its caller inspected. */
 export class GatewayMaintenanceResidentChangedError extends Error {
   constructor() {
     super("Gateway process changed during maintenance drain");
   }
 }
 
-/** Native preparation can wrap a custody refusal alongside an authority or cleanup failure. */
 export function hasGatewayServiceStopUnsafeError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(
     (candidate) => candidate instanceof GatewayServiceStopUnsafeError,

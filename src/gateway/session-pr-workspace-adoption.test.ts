@@ -18,6 +18,7 @@ import {
 } from "../agents/bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
 import { truncateOversizedToolResultsInSessionManager } from "../agents/embedded-agent-runner/tool-result-truncation.js";
+import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import * as sandboxContext from "../agents/sandbox/context.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -49,17 +50,17 @@ import {
 } from "../state/user-profile-writes.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as integration from "./github-pr-workspace-integration.js";
 import { performSessionGitHubPreparation } from "./github-pr-workspace-preparation.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import * as availability from "./github-publication-availability.js";
-import * as baseRefresh from "./github-publication-base-refresh.js";
 import * as inspect from "./github-publication-inspect.js";
 import * as preflight from "./github-publication-pr-preflight.js";
 import * as requester from "./github-publication-requester.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "./operator-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { sessionsFilesHandlers } from "./server-methods/sessions-files.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
@@ -80,20 +81,12 @@ async function requestSessionFile(
   params: Record<string, unknown>,
   client: GatewayClient | null = null,
 ) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "sessions.files.get",
-      method: "sessions.files.get",
-      params: { sessionKey, path: "notes.md", ...params },
-    },
-    client,
-    context,
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: sessionsFilesHandlers,
-  });
+  const { request, respond } = startExactAuthorizationRequest(
+    "sessions.files.get",
+    { sessionKey, path: "notes.md", ...params },
+    { client, context, extraHandlers: sessionsFilesHandlers },
+  );
+  await request;
   expect(respond).toHaveBeenCalledOnce();
   return respond.mock.calls[0]!;
 }
@@ -107,7 +100,6 @@ it("adopts one empty owner and keeps original message files separate from same-n
       sessionKey: "agent:main:adopt",
       storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
     };
-    // A guest's first turn records its selected skill libraries before adoption.
     const entry = {
       sessionId: "adopt",
       updatedAt: 1,
@@ -143,20 +135,12 @@ it("adopts one empty owner and keeps original message files separate from same-n
       params: Record<string, unknown> = {},
     ) => {
       const method = `sessions.files.${operation}`;
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: method,
-          method,
-          params: { sessionKey: target.sessionKey, path: "notes.md", ...params },
-        },
-        client: null,
-        context,
-        respond,
-        isWebchatConnect: () => false,
-        extraHandlers: sessionsFilesHandlers,
-      });
+      const { request: pending, respond } = startExactAuthorizationRequest(
+        method,
+        { sessionKey: target.sessionKey, path: "notes.md", ...params },
+        { client: null, context, extraHandlers: sessionsFilesHandlers },
+      );
+      await pending;
       expect(respond).toHaveBeenCalledOnce();
       return respond.mock.calls[0]!;
     };
@@ -170,7 +154,6 @@ it("adopts one empty owner and keeps original message files separate from same-n
         workspaceSource: undefined,
       },
     });
-    // The lower-level adoption fixture starts from the fully persisted conversation.
     const handlerEntry = loadSessionEntryReadOnly(target);
     assert(handlerEntry, "The adoption fixture must read the conversation");
     const input = {
@@ -220,7 +203,6 @@ it("adopts one empty owner and keeps original message files separate from same-n
       await process.execute("stop-fixture", { action: "kill", sessionId: background.sessionId });
       await waitForExecScope(target.sessionKey);
     }
-    // A requested stop that was never polled leaves no competing execution.
     const stopped = listExecSessionsForCancellation().find(
       (candidate) => candidate.id === background.sessionId,
     );
@@ -469,7 +451,6 @@ it("keeps earlier message files original after a maintenance rewrite re-appends 
         ],
       }),
     );
-    // An oversized pre-switch result makes recovery rewrite from inside the original prefix.
     await manager.appendMessageAsync(
       makeTextToolResult("call-notes", "write", "x".repeat(40_000), false, 2),
     );
@@ -516,7 +497,6 @@ it("keeps earlier message files original after a maintenance rewrite re-appends 
         assert(entry && entry.id !== earlier, `The rewrite must re-append "${text}"`);
         return entry.id;
       };
-      // A link rendered before the rewrite names the superseded id; reloading supplies its copy.
       expect(
         await requestSessionFile(context, target.sessionKey, { messageEntryId: earlier }),
       ).toMatchObject([false, undefined, { message: expect.stringContaining("reload") }]);
@@ -552,24 +532,28 @@ const pullRequest = {
   head: { repository: "guest/repo", repositoryId: 2, branch: "topic", commit: "a".repeat(40) },
 };
 
-/** GitHub I/O and the container runtime stay synthetic; the handler, its session read,
- * allocation, binding, file-source checks and the PR association write are real. */
 function stubPullRequestPreparation(sessionKey: string) {
+  const author = { accountId: 9, login: "guest" };
+  const identity: PreparedGitHubPublicationIdentity = {
+    source: "system-detected",
+    host: pullRequest.host,
+    account: { ...author, avatarUrl: null },
+    env: {},
+  };
   vi.spyOn(inspect, "inspectOwnGitHubPullRequest").mockImplementation(
     async ({ assertCurrent }) => ({
-      result: { ...pullRequest, author: { accountId: 9, login: "guest" }, state: "open" },
+      result: { ...pullRequest, author, state: "open" },
       details: {},
+      identity,
       assertCurrent,
       ownPublication: false,
       requirePublicRepositories: false,
     }),
   );
-  vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue({
-    account: { accountId: 9 },
-  } as never);
+  vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue(identity);
   vi.spyOn(availability, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
   vi.spyOn(preflight, "assertExistingPullRequestWriteAccess").mockResolvedValue(undefined);
-  const resolveSandbox = vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
+  vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
     async (params) =>
       ({
         ...createSandboxTestContext({
@@ -583,20 +567,24 @@ function stubPullRequestPreparation(sessionKey: string) {
       }) as never,
   );
   const integrate = vi
-    .spyOn(baseRefresh, "integrateManagedWorkspaceSource")
-    .mockImplementation(async (params) => {
-      await params.source!.accept();
+    .spyOn(integration, "prepareWorkspacePullRequest")
+    .mockImplementation(async (workspace, _params, input) => {
+      await integration.writeBinding(workspace, {
+        ...structuredClone(pullRequest),
+        ...(input.origin ? { origin: input.origin } : {}),
+        preparedHeadCommit: pullRequest.head.commit,
+      });
       return {
-        status: "refreshed",
-        repository: "guest/repo",
-        baseBranch: "main",
-        baseCommit: "b".repeat(40),
+        status: "prepared",
+        url: pullRequest.url,
+        headCommit: pullRequest.head.commit,
+        headChanged: false,
         changedPaths: ["pr.txt"],
         conflictPaths: [],
         review: { mode: "local", base: "b".repeat(40) },
       };
     });
-  return { resolveSandbox, integrate };
+  return { integrate };
 }
 
 function createPreparationContext(cfg: OpenClawConfig) {
@@ -613,7 +601,6 @@ function createPreparationContext(cfg: OpenClawConfig) {
   });
 }
 
-/** The conversation's own sandboxed agent asks for its PR through the registered handler. */
 async function preparePullRequest(params: {
   context: ReturnType<typeof createPreparationContext>;
   sessionKey: string;
@@ -674,7 +661,6 @@ it("prepares an own PR in an ordinary sandboxed chat through the registered hand
       sessionKey: "agent:main:adopt-handler",
       storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
     };
-    // Any earlier turn records a skills snapshot before the PR link arrives.
     const skillsSnapshot = {
       prompt: "",
       skills: [],
@@ -700,7 +686,7 @@ it("prepares an own PR in an ordinary sandboxed chat through the registered hand
     const earlier = await manager.appendMessageAsync(makeUserMessage("Open notes.md", 1));
     assert(earlier, "The earlier message must be persisted");
     await fs.writeFile(path.join(state.workspaceDir, "notes.md"), "original notes\n");
-    vi.spyOn(requester, "prepareGitHubPublicationRequesterV2").mockResolvedValue({
+    vi.spyOn(requester, "admitGitHubPublicationRequester").mockResolvedValue({
       requester: {
         snapshot: {
           actor: { kind: "system" },
@@ -760,7 +746,6 @@ it("admits registered PR-base source for its authorized guest and finishes after
           roles: {
             default: "guest",
             definitions: {
-              // Team guests can view shared conversations they do not own.
               guest: { sessions: { others: "view" }, agents: ["main"], scopes },
               admin: { sessions: { others: "write" }, agents: "*", scopes: ["operator.admin"] },
               revoked: { sessions: { others: "none" }, agents: [], scopes: [] },
@@ -778,7 +763,6 @@ it("admits registered PR-base source for its authorized guest and finishes after
         await setCanonicalUserProfileRole(guest, role);
         invalidateOperatorRolePolicy(guest);
       };
-      // Each caller is an authenticated connection; only the creator owns the conversation.
       const connect = (profileId: string, clientScopes: string[] = scopes) => {
         const client = createOperatorWsClient({ connId: profileId, scopes: clientScopes });
         client.authenticatedUserProfile = {
@@ -810,7 +794,6 @@ it("admits registered PR-base source for its authorized guest and finishes after
       ]);
       const origin = "https://github.com/example/repo.git";
       await requireGit(repoRoot, ["remote", "add", "origin", origin]);
-      // Keep the canonical GitHub identity while native default-base transport stays local.
       const gitConfig = path.join(state.root, "transport.gitconfig");
       await requireGit(repoRoot, [
         "config",
@@ -908,12 +891,10 @@ it("admits registered PR-base source for its authorized guest and finishes after
         };
         const allocate = vi.spyOn(allocation, "prepareSessionWorktree");
         try {
-          // Another guest fails the publication requester.
           await expect(prepare(otherClient)).rejects.toThrow("not authorized to publish");
           expect(allocate).not.toHaveBeenCalled();
           unbound();
 
-          // A role change affects the next request, not this admitted source handoff.
           visibility.mockImplementationOnce(async () => {
             await setGuestRole("revoked");
             return { visibility: "public" };
@@ -930,7 +911,6 @@ it("admits registered PR-base source for its authorized guest and finishes after
             true,
             { file: { content: "original notes\n" } },
           ]);
-          // A viewing guest or an admin sees the current files, never the owner's originals.
           const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
           assert(worktree, "Preparation must bind the PR workspace");
           expect(loadSessionEntryReadOnly(target)?.projectId).toBe(project.id);

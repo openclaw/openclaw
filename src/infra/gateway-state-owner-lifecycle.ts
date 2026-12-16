@@ -16,7 +16,6 @@ export type StateOwnerFile = Pick<
   "lockPath" | "verifyStillHeld" | "release"
 >;
 
-/** Carry the same physical sidecar through relocation and accepted schema work. */
 export function createGatewayStateProjection(lock: StateOwnerFile): GatewayStateProjection {
   let references = 1;
   const reference = (): GatewayStateProjection => {
@@ -58,9 +57,7 @@ export type ProcessOwner = {
   heartbeat?: ReturnType<typeof startGatewayStateOwnerHeartbeat>;
   lost: AbortController;
   projectionDirectories: StateOwnerDirectoryIdentity[];
-  // Retained leases keep custody after this stops new admission.
   accepting: boolean;
-  /** Runs once physical custody ends, after the last retained lease. */
   onReleased?: () => void;
 };
 
@@ -68,7 +65,6 @@ export function hasPhysicalOwnership(owner: ProcessOwner): boolean {
   try {
     return verifyOwnerLock(owner, owner.locks.values().next().value);
   } catch (error) {
-    // Observers report their own unavailable-read contract; lease assertions keep the loss cause.
     if (owner.lost.signal.aborted) {
       return false;
     }
@@ -86,8 +82,6 @@ export function verifyOwnerLock(owner: ProcessOwner, lock: StateOwnerFile | unde
   if (projection && owner.heartbeat && !owner.heartbeat.paths.has(projection.lockPath)) {
     owner.heartbeat.register(projection);
   }
-  // Live process custody cannot be reclaimed by a peer. Its worker observes physical loss;
-  // supported release and retirement revoke the local owner immediately.
   const role = owner.payload.role ?? "gateway";
   if (
     owner.kind === "process" &&

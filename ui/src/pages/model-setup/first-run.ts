@@ -5,8 +5,6 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { readSessionDefaults } from "../../lib/sessions/session-key.ts";
 
 export function isDefaultChatLanding(location: RouteLocation, basePath: string): boolean {
-  // Only an implicit landing may adopt a saved session or first-run setup.
-  // Unknown deep links belong to the router's visible not-found state.
   return (
     !new URLSearchParams(location.search + "&" + location.hash.slice(1)).has("session") &&
     (isApplicationEntryPath(location.pathname, basePath) ||
@@ -42,7 +40,7 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
   const { context } = params;
   const isStillDefaultLanding = () => sameRouteLocation(params.history.location(), initialLocation);
   const redirect =
-    params.redirect ?? (() => context.replace("model-setup", { search: "?firstRun=1" }));
+    params.redirect ?? (() => context.replace("model-providers", { search: "?firstRun=1" }));
   let initialDecisionSettled = false;
   const settleInitialDecision = () => {
     if (!initialDecisionSettled) {
@@ -55,9 +53,6 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
       return;
     }
     if (snapshot.phase !== "connected") {
-      // A build fence can move a previously authenticated client straight into
-      // reconnecting or reload-required, while a terminal first attempt returns
-      // to stopped. Do not hold the router when the shell needs to present recovery.
       if (snapshot.hello || snapshot.phase === "reload-required" || snapshot.phase === "stopped") {
         settleInitialDecision();
       }
@@ -76,7 +71,6 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
         try {
           if (localStorage.getItem("openclaw.modelSetup.pendingActivation.v1")) {
             const ownerRevision = context.gateway.connectionRevision;
-            // Crypto stays lazy; only an existing receipt suspends startup.
             void import("./first-run-activation-receipt.ts")
               .then(({ readFirstRunActivationReceipt }) => {
                 const current = context.gateway.snapshot;
@@ -90,7 +84,6 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
                   isStillDefaultLanding()
                     ? readFirstRunActivationReceipt(context)
                     : null;
-                // A Models sign-in record reopens its own dialog, not first-run setup.
                 if (receipt && receipt.kind !== "provider-login") {
                   redirect();
                 }
@@ -99,14 +92,11 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
               .catch(settleInitialDecision);
             return;
           }
-        } catch {
-          // Blocked browser storage cannot own durable activation recovery.
-        }
+        } catch {}
       }
     }
     settleInitialDecision();
   };
-  // The first terminal connection decision settles the router gate exactly once.
   const unsubscribe = context.gateway.subscribe(handleSnapshot);
   handleSnapshot(context.gateway.snapshot);
   return () => {

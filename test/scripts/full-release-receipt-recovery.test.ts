@@ -272,7 +272,6 @@ describe("receipt-backed aggregate recovery", () => {
         expectedRunAttempts: undefined,
       });
     await expect(authenticate()).resolves.toMatchObject({ valid: true, waivers });
-    // Later publication commands restore this carrier record instead of re-running recovery.
     const consumed = await authenticateFullReleaseValidationEvidence(
       { ...consumptionOptions(f.direct), run: f.run, manifest: f.manifest, expectedRunId: "900" },
       client,
@@ -308,8 +307,6 @@ describe("receipt-backed aggregate recovery", () => {
         test.steps[2]!.number = 1;
       }
       if (fault === "changed observations") {
-        // Rebind a real, internally consistent ZIP to different observation content.
-        // The byte comparison, not a transport digest failure, must reject it.
         const changed = makeStoredZip({
           "publication-observations.json": JSON.stringify({
             ...test.observations,
@@ -420,8 +417,6 @@ describe("receipt-backed aggregate recovery", () => {
           ? "original parent differs"
           : "required job did not succeed exactly once",
       );
-      // This is the real admission verifier and immutable archive, not a supplied
-      // successful strict-verifier result. Failure occurs before candidate download.
       expect(old.admission.calls.slice(callsBefore)).toContain(
         `repos/${old.repository}/actions/artifacts/70`,
       );

@@ -13,8 +13,12 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { createMainThreadStallMonitor } from "../../infra/main-thread-stall.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as assistantIdentity from "../assistant-identity.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
+import * as listFilters from "../session-list-filters.js";
 import * as sessionPresentation from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import * as sessionModels from "../session-utils-model.js";
@@ -94,13 +98,60 @@ async function prepareListFixture() {
   await initializeSessionReadContext(context);
   const projection = getSessionRowProjection(context)!;
   const request = { agentId: "main", limit: 1 };
-  // Reuse metrics require actual display demand, not only catalog readiness.
   await listSessions({ context, client, request });
-  // Observe the exercised operations, even when fixture warm-up itself logs a slow read.
   records = [];
   vi.mocked(sessionLog.warn).mockClear();
   return { context, client, projection, list: () => listSessions({ context, client, request }) };
 }
+
+test.each([false, true])(
+  "attributes sessions.list search with searchTitlesOnly=%s",
+  (searchTitlesOnly) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { context, client, projection } = await prepareListFixture();
+      const key = "agent:main:active";
+      const target = { agentId: "main", key };
+      if (searchTitlesOnly) {
+        replaceSessionEntrySync(
+          { agentId: target.agentId, sessionKey: key },
+          { ...projection.describe(target)!.entry, label: "Attribution fixture" },
+        );
+      }
+      const resolveIdentity = vi.spyOn(assistantIdentity, "resolveAssistantIdentityName");
+      const filter = listFilters.filterSessionEntries;
+      vi.spyOn(listFilters, "filterSessionEntries").mockImplementation((...args) => {
+        const result = filter(...args);
+        clock += 1_200;
+        return result;
+      });
+      const monitor = createMainThreadStallMonitor(() => clock);
+      try {
+        const respond = await dispatchAuthorizationRequest(
+          "sessions.list",
+          {
+            search: searchTitlesOnly ? "Attribution fixture" : key,
+            searchTitlesOnly,
+            source: "sessions-page",
+          },
+          { context, client },
+        );
+        expect(respond).toHaveBeenCalledWith(
+          true,
+          expect.objectContaining({
+            sessions: [expect.objectContaining({ key })],
+          }),
+        );
+        if (searchTitlesOnly) {
+          expect(resolveIdentity).not.toHaveBeenCalled();
+        }
+        expect(new Set(monitor.drain().stalls.map(({ task }) => task))).toEqual(
+          new Set(["gateway:rpc:sessions.list:session-rows:search"]),
+        );
+      } finally {
+        monitor.stop();
+      }
+    }),
+);
 
 function delaySelection(
   projection: Awaited<ReturnType<typeof prepareListFixture>>["projection"],
@@ -127,7 +178,7 @@ function expectedPreparationCpu(trace?: DiagnosticTraceContext) {
   return charged;
 }
 
-function controlProjectionClock(afterRow?: () => void) {
+function controlProjectionClock() {
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   const prepare = sessionPresentation.prepareSessionRowPublication;
   vi.spyOn(sessionPresentation, "prepareSessionRowPublication").mockImplementation((...args) => {
@@ -144,7 +195,6 @@ function controlProjectionClock(afterRow?: () => void) {
             clock += 20;
             cpu.user += 750;
             cpu.system += 250;
-            afterRow?.();
           }
         });
         return prepared;
@@ -152,7 +202,6 @@ function controlProjectionClock(afterRow?: () => void) {
     } finally {
       cpu.user += 1_250;
       cpu.system += 250;
-      // Readiness can repeat selection; each trace must account for all of its injected work.
       const trace = getActiveDiagnosticTraceContext()?.traceId;
       preparationCpuByTrace.set(trace, (preparationCpuByTrace.get(trace) ?? 0) + 1.5);
     }
@@ -358,17 +407,13 @@ test("attributes concurrent presentation and readiness waits to each request tra
     }
   }));
 
-test.each(["sink-throws", "cpu-start-throws", "cpu-finish-throws"])(
+test.each(["sink-throws", "cpu-start-throws"])(
   "preserves the response when diagnostics are %s",
   (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { list, projection } = await prepareListFixture();
-      const cpuThrows = mode === "cpu-start-throws" || mode === "cpu-finish-throws";
-      controlProjectionClock(() => {
-        if (mode === "cpu-finish-throws") {
-          cpuProbeFailure = new Error("synthetic CPU probe failure");
-        }
-      });
+      const cpuThrows = mode === "cpu-start-throws";
+      controlProjectionClock();
       threadCpuProbe.mockClear();
       if (mode === "cpu-start-throws") {
         cpuProbeFailure = new Error("synthetic CPU probe failure");

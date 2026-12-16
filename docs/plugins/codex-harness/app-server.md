@@ -143,6 +143,8 @@ file prompts use OpenClaw's two-phase operator approval route. The prompt shows
 only decisions that the native request can preserve. A command with only a
 one-shot native decision offers allow-once and deny; byte-bound script approvals
 also remain one-shot. File prompts support both one-shot and session approval.
+A command prompt adds a `CWD:` line when the command runs in a directory other
+than the turn's working directory.
 For commands, Allow Always uses session trust when Codex offers it. Otherwise,
 it can request a persistent native allow rule when the prompt can show the exact
 command prefix or network host and its scope across future sessions. Codex owns
@@ -199,7 +201,10 @@ If a subscription profile hits a Codex usage limit, OpenClaw records the
 reset time when Codex reports one and tries the next ordered auth profile
 for the same Codex run. When the reset time passes, the subscription
 profile becomes eligible again without changing the selected `openai/gpt-*`
-model or Codex runtime.
+model or Codex runtime. Purchased credits can cover exhausted included usage.
+Before clearing a saved block, OpenClaw checks that the usage response identifies
+both the active ChatGPT account and user. A model stays blocked while the provider
+still names it as restricted. Separate quota limits and spending caps still apply.
 
 An exhausted usage percentage does not put a model on cooldown when Codex
 reports ordinary usage as available or unknown. A known exhausted quota can

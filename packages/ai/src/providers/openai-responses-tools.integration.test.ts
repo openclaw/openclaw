@@ -12,7 +12,6 @@ import { registerBuiltInApiProviders } from "./register-builtins.js";
 const options = { apiKey: "synthetic-key", cacheRetention: "none" as const };
 const transport = createOpenAIResponsesTransportStreamFn();
 const string = { type: "string" };
-const filename = { type: "string", pattern: "^(?![\\\\/])(?![A-Za-z]:)(?!.*\\.\\.).+$" };
 function schema(properties: Record<string, unknown>, required = Object.keys(properties)) {
   return { type: "object", properties, required, additionalProperties: false };
 }
@@ -58,11 +57,10 @@ function completedResponseEvents() {
 it.each(
   (["provider", "transport"] as const).flatMap((entrypoint) =>
     [
-      // An undeclared custom endpoint sends tools exactly as before: no strict field.
       { endpointClass: "custom", supportsStrictMode: undefined, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: false, strict: undefined },
-      { endpointClass: "custom", supportsStrictMode: true, strict: true },
-      { endpointClass: "openai-public", supportsStrictMode: undefined, strict: true },
+      { endpointClass: "custom", supportsStrictMode: true, strict: false },
+      { endpointClass: "openai-public", supportsStrictMode: undefined, strict: false },
     ].map((settings) => Object.assign({ entrypoint }, settings)),
   ),
 )(
@@ -129,28 +127,32 @@ it.each(
   },
 );
 
-// Strict is per tool on the schema as written: a fully required, closed tool is strict; a
-// lookaround pattern or an optional key keeps its own tool non-strict and unchanged.
-it("decides strict for each tool in one request", async () => {
-  const model = { ...responsesLoopbackModel, compat: { supportsStrictMode: true } };
-  const lookaround = schema({ filename });
-  const optionalValue = schema({ value: { type: "integer" } }, []);
-  const context = contextFor([
-    { name: "record_value", description: "Record", parameters: lookaround },
-    { name: "set_value", description: "Set", parameters: optionalValue },
-    { name: "write_note", description: "Write", parameters: schema({ note: string }) },
-  ]);
-  for (const stream of [
-    () => owner.stream(model, context, options),
-    () => transport(model, context, options),
-  ]) {
-    expect((await (await stream()).result()).stopReason).toBe("stop");
-  }
-  expect(server.requests.map((request) => request.tools)).toEqual(
-    Array.from({ length: 2 }, () => [
-      wireTool("record_value", lookaround, false, "Record"),
-      wireTool("set_value", optionalValue, false, "Set"),
-      wireTool("write_note", schema({ note: string }), true, "Write"),
-    ]),
+it("sends the declared schema profile without changing the shared Responses tool", async () => {
+  const title = { type: "string", pattern: "\\S", minLength: 1, maxLength: 120 };
+  const parameters = schema({ title });
+  const context = contextFor([{ name: "task", description: "Start a task", parameters }]);
+  const run = async (toolSchemaProfile?: string) => {
+    const model = {
+      ...responsesLoopbackModel,
+      compat: { supportsStrictMode: false, toolSchemaProfile },
+    };
+    const stream = await transport(model, context, { ...options, transport: "sse" });
+    expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+  };
+  await run("llamacpp");
+  await run();
+  await run("llamacpp");
+  const projected = wireTool(
+    "task",
+    schema({ title: { type: "string", minLength: 1, maxLength: 120 } }),
+    undefined,
+    "Start a task",
   );
+  const original = wireTool("task", parameters, undefined, "Start a task");
+  expect(server.requests.map((request) => request.tools)).toEqual([
+    [projected],
+    [original],
+    [projected],
+  ]);
+  expect(title.pattern).toBe("\\S");
 });

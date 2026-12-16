@@ -13,7 +13,6 @@ export const sessionPullRequestStateIcons = {
   closed: "gitPullRequestClosed",
 } as const;
 
-/** All session surfaces put active work before merged/closed history. */
 export function orderSessionPullRequests<T extends { state?: PullRequestState }>(
   requests: readonly T[],
 ): T[] {
@@ -36,13 +35,11 @@ export type SessionDisplayPullRequest = (
   | ControlUiSessionPullRequest
   | (Omit<ControlUiSessionPullRequest, "state"> & { state?: undefined })
 ) & {
-  /** The current checkout cannot inspect or monitor CI for this task receipt. */
   taskOnly?: true;
   sourceSessionKey?: string;
   sourceAgentId?: string;
 };
 
-/** Presentation only: task results never become evidence that the current branch was published. */
 export function displaySessionPullRequests(
   snapshot: ControlUiSessionPullRequestSnapshot | undefined,
 ): SessionDisplayPullRequest[] {

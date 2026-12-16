@@ -35,7 +35,7 @@ const userPrompt = (content: string, id: string, runId: string, at: number) => (
 suite.define(() => {
   const canvasView = useCanvasSandboxFixture();
 
-  it("hands an interactive widget from live tool output to its completed reply without reloading", () =>
+  it("retains an interactive widget before the completed reply without reloading", () =>
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const sessionKey = "agent:main:dashboard:widget-retention";
       const runId = "widget-run";
@@ -84,7 +84,7 @@ suite.define(() => {
         sessionKey,
         historyMessages: messages,
         inFlightRun: { runId, startedAt, text: "" },
-        sessionInfo: { hasActiveRun: true, activeRunIds: [runId] },
+        sessionInfo: { key: sessionKey, hasActiveRun: true, activeRunIds: [runId] },
         methodResponses: { "canvas.document.view": canvasView(html) },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
@@ -100,7 +100,6 @@ suite.define(() => {
       expect(await gateway.getRequests("canvas.document.view")).toHaveLength(1);
 
       const finalText = "The interactive preview is ready.";
-      // Enough transcript below the widget to exercise forwarded wheel input.
       const details = "Preview detail.\n\n".repeat(12);
       const finalMessage = {
         role: "assistant",
@@ -154,9 +153,17 @@ suite.define(() => {
       });
 
       await finalReply.getByText(finalText, { exact: true }).waitFor();
-      await page.locator(".chat-work-group").waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      expect(await page.locator(".chat-work-group").count()).toBe(0);
       await expect.poll(() => widgets.count()).toBe(1);
-      await expect.poll(() => finalReply.locator("openclaw-canvas-widget-view").count()).toBe(1);
+      const summary = await finalReply.elementHandle();
+      expect(
+        await widgets.evaluate(
+          (widget, reply) =>
+            Boolean(widget.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING),
+          summary,
+        ),
+      ).toBe(true);
       expect(await outer.evaluate((frame, original) => frame === original, retainedFrame)).toBe(
         true,
       );

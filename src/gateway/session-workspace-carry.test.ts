@@ -3,7 +3,11 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { requireGit } from "../agents/worktrees/git.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { importCarriedWork, listCarryCheckouts } from "./session-workspace-carry.js";
+import {
+  CarryWorkRefusedError,
+  importCarriedWork,
+  listCarryCheckouts,
+} from "./session-workspace-carry.js";
 
 const commit = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit"];
 
@@ -21,15 +25,18 @@ it("refuses an unrelated branch even when its clone has the project tip", async 
     await requireGit(checkout, [...commit, "--allow-empty", "-m", "Unrelated work"]);
 
     const refName = "refs/openclaw/carry/review";
-    await expect(
+    const carry = (checkoutPath: string) =>
       importCarriedWork({
         source: { kind: "host", workspaceDir: state.workspaceDir },
-        checkout: "checkout",
+        checkout: checkoutPath,
         projectRoot: project,
         refName,
         assertCurrent() {},
-      }),
-    ).rejects.toThrow("shares no history");
+      });
+    const unrelated = carry("checkout");
+    await expect(unrelated).rejects.toBeInstanceOf(CarryWorkRefusedError);
+    await expect(unrelated).rejects.toThrow("shares no history");
+    await expect(carry("../project")).rejects.toBeInstanceOf(CarryWorkRefusedError);
     expect(await requireGit(project, ["for-each-ref", "--format=%(refname)", refName])).toBe("");
   });
 });
@@ -44,7 +51,6 @@ it.each(routes)(
       await fs.writeFile(path.join(project, "README.md"), "project\n");
       await requireGit(project, ["add", "."]);
       await requireGit(project, [...commit, "-q", "-m", "Project base"]);
-      // A private repository elsewhere on the host that shares the project's history.
       const victim = path.join(state.root, "victim");
       await requireGit(state.root, ["clone", "-q", project, victim]);
       await fs.writeFile(path.join(victim, "secret.txt"), "host secret\n");
@@ -62,7 +68,6 @@ it.each(routes)(
       } else if (route === "alternates") {
         await requireGit(state.workspaceDir, ["clone", "-q", "--shared", victim, checkout]);
       } else if (route === "symlinked objects and refs") {
-        // A real .git folder in the workspace whose objects and refs live elsewhere.
         const dotGit = path.join(checkout, ".git");
         await fs.mkdir(dotGit, { recursive: true });
         await fs.symlink(path.join(victim, ".git", "objects"), path.join(dotGit, "objects"));
@@ -70,7 +75,6 @@ it.each(routes)(
         await fs.writeFile(path.join(dotGit, "HEAD"), "ref: refs/heads/main\n");
         await requireGit(checkout, ["reset", "-q", "--hard"]);
       } else {
-        // Git data that cannot be walked cannot be shown to be the conversation's own.
         await requireGit(state.workspaceDir, ["clone", "-q", victim, checkout]);
         locked = path.join(checkout, ".git", "locked");
         await fs.mkdir(locked, { mode: 0o000 });
@@ -78,25 +82,23 @@ it.each(routes)(
       try {
         expect(await requireGit(checkout, ["rev-parse", "HEAD"])).toBe(secret);
 
-        await expect(
-          importCarriedWork({
-            source: { kind: "host", workspaceDir: state.workspaceDir },
-            checkout: "checkout",
-            projectRoot: project,
-            refName: "refs/openclaw/carry/review",
-            assertCurrent() {},
-          }),
-        ).rejects.toThrow("outside this conversation's workspace");
+        const refused = importCarriedWork({
+          source: { kind: "host", workspaceDir: state.workspaceDir },
+          checkout: "checkout",
+          projectRoot: project,
+          refName: "refs/openclaw/carry/review",
+          assertCurrent() {},
+        });
+        await expect(refused).rejects.toBeInstanceOf(CarryWorkRefusedError);
+        await expect(refused).rejects.toThrow("outside this conversation's workspace");
         await expect(
           requireGit(project, ["cat-file", "-e", `${secret}^{commit}`]),
         ).rejects.toThrow();
-        // The move dialog does not list it, and one such checkout does not break the list.
         expect(
           await listCarryCheckouts({ kind: "host", workspaceDir: state.workspaceDir }),
         ).toEqual([]);
         expect(await requireGit(victim, ["count-objects"])).toBe(victimObjects);
       } finally {
-        // The test state is removed next, which needs the folder readable again.
         if (locked) {
           await fs.chmod(locked, 0o755);
         }

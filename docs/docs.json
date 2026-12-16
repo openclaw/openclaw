@@ -39,6 +39,10 @@
       "destination": "/platforms/linux#retired-linux-canvas"
     },
     {
+      "source": "/plugins/reference/openclaw-id-access",
+      "destination": "/concepts/experimental-features#managing-remote-access"
+    },
+    {
       "source": "/plugins/reference/open-prose",
       "destination": "/prose"
     },
@@ -964,7 +968,7 @@
     },
     {
       "source": "/test",
-      "destination": "/reference/test"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md"
     },
     {
       "source": "/thinking",
@@ -1333,6 +1337,38 @@
     {
       "source": "/plugins/webhooks",
       "destination": "/automation#background-execution-and-workflows"
+    },
+    {
+      "source": "/providers/liquid-inference",
+      "destination": "/providers/architect-inference"
+    },
+    {
+      "source": "/reference/test",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md"
+    },
+    {
+      "source": "/reference/test/docker",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/docker.md"
+    },
+    {
+      "source": "/reference/test/lanes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/lanes.md"
+    },
+    {
+      "source": "/reference/test/local",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md"
+    },
+    {
+      "source": "/reference/test/performance",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md"
+    },
+    {
+      "source": "/reference/test/remote-proof",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md"
+    },
+    {
+      "source": "/reference/test/runner-internals",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/runner-internals.md"
     }
   ],
   "navigation": {
@@ -1851,7 +1887,6 @@
                     "group": "Models and memory",
                     "pages": [
                       "plugins/apple-fm",
-                      "plugins/gbrain",
                       "plugins/knowledge",
                       {
                         "group": "Knowledge",
@@ -2259,6 +2294,7 @@
                       "providers/github-copilot",
                       "providers/gmi",
                       "providers/google",
+                      "providers/google-ai-ultra-plan",
                       "providers/google-vertex",
                       "providers/groq",
                       "providers/huggingface",
@@ -2308,7 +2344,13 @@
                   },
                   {
                     "group": "Decision models",
-                    "pages": ["providers/celeris", "providers/fastino", "providers/liquid-ai", "providers/nace", "providers/rerank"]
+                    "pages": [
+                      "providers/celeris",
+                      "providers/fastino",
+                      "providers/liquid-ai",
+                      "providers/nace",
+                      "providers/rerank"
+                    ]
                   },
                   {
                     "group": "Speech and audio",
@@ -2336,12 +2378,12 @@
                   {
                     "group": "Gateways and routers",
                     "pages": [
+                      "providers/architect-inference",
                       "providers/bifrost",
                       "providers/claude-max-api-proxy",
                       "providers/clawrouter",
                       "providers/cloudflare-ai-gateway",
                       "providers/kilocode",
-                      "providers/liquid-inference",
                       "providers/litellm",
                       "providers/neon",
                       "providers/openrouter",
@@ -3255,6 +3297,7 @@
                     "pages": [
                       "reference/scripts/pr-preparation",
                       "reference/scripts/pr-tooling",
+                      "reference/scripts/pr-orphan-refs",
                       "reference/scripts/remote-gates",
                       "reference/scripts/github-transport",
                       "reference/scripts/prior-ci",
@@ -3273,9 +3316,25 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.13",
+                  "releases/2026.12.12",
+                  "releases/2026.12.11",
+                  "releases/2026.12.10",
+                  "releases/2026.12.9",
+                  "releases/2026.12.8",
+                  "releases/2026.12.7",
+                  "releases/2026.12.6",
+                  "releases/2026.12.5",
+                  "releases/2026.12.4",
+                  "releases/2026.12.3",
+                  "releases/2026.12.2",
+                  "releases/2026.12.1",
+                  "releases/2026.11.13",
+                  "releases/2026.11.12",
+                  "releases/2026.11.11",
                   "releases/2026.11.10",
-              "releases/2026.11.9",
-              "releases/2026.11.8",
+                  "releases/2026.11.9",
+                  "releases/2026.11.8",
                   "releases/2026.11.7",
                   "releases/2026.11.6",
                   "releases/2026.11.5",
@@ -3344,18 +3403,6 @@
               {
                 "group": "Testing and CI",
                 "pages": [
-                  "reference/test",
-                  {
-                    "group": "Tests",
-                    "pages": [
-                      "reference/test/local",
-                      "reference/test/lanes",
-                      "reference/test/docker",
-                      "reference/test/performance",
-                      "reference/test/runner-internals",
-                      "reference/test/remote-proof"
-                    ]
-                  },
                   "ci",
                   {
                     "group": "CI",

@@ -65,13 +65,11 @@ describe("command handler registration", () => {
       }),
     ).toEqual({ ok: true });
 
-    // A handled result still wins when it asks the agent to continue afterward.
     expect(await dispatch("/login")).toMatchObject({
       shouldContinue: true,
       reply: { text: "registry plugin reply" },
     });
     expect(plugin).toHaveBeenCalledTimes(1);
-    // This plugin declines arguments; the real built-in must reach its owner gate.
     expect(await dispatch("/login ignored")).toMatchObject({
       shouldContinue: false,
       reply: {

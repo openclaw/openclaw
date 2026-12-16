@@ -18,6 +18,7 @@ struct LocalDeviceSettingsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var notificationStatus: UNAuthorizationStatus?
     @State private var locationServicesEnabled: Bool?
+    @State private var eventKitStatus: IOSDeviceSettingsPermissions.EventKitStatus?
     @State private var refreshID = UUID()
     @State private var isVisible = false
     @State private var actionTask: Task<Void, Never>?
@@ -25,12 +26,15 @@ struct LocalDeviceSettingsScreen: View {
     @State private var consent = IOSDeviceSettingsConsentPresenter()
     @State private var consentAnchor = UIView(frame: .zero)
     @State private var permissions = IOSDeviceSettingsPermissions()
+    /// Empty is Automatic. Talk reads it each time it starts listening (TalkSpeechLocale).
+    @AppStorage(TalkSpeechLocale.phoneSelectionKey) private var talkLanguage = ""
 
     private var snapshot: DeviceSettingsSnapshot {
         IOSDeviceSettingsSnapshotProducer(appModel: self.appModel, appearanceModel: self.appearanceModel)
             .snapshot(
                 notificationStatus: self.notificationStatus,
-                locationServicesEnabled: self.locationServicesEnabled)
+                locationServicesEnabled: self.locationServicesEnabled,
+                eventKitStatus: self.eventKitStatus)
     }
 
     var body: some View {
@@ -41,9 +45,11 @@ struct LocalDeviceSettingsScreen: View {
                 self.appearanceSection(snapshot)
                 self.deviceSection(snapshot)
                 self.voiceSection(snapshot)
+                self.statusChimesSection(snapshot.voice)
                 self.permissionsSection(snapshot)
             case .voiceAndTalk:
                 self.voiceSection(snapshot)
+                self.statusChimesSection(snapshot.voice)
                 Section {
                     // Read-only: the phrase Siri answers to. A bare label read as a dead action row.
                     SettingsDescriptionRow(
@@ -130,16 +136,29 @@ struct LocalDeviceSettingsScreen: View {
         }
     }
 
+    /// Without voice support (the Simulator) a voice switch can't be turned on, but one that is
+    /// already on (Talk from the composer, a restored preference) can always be turned off.
     private func voiceSection(_ snapshot: DeviceSettingsSnapshot) -> some View {
-        Section {
-            self.toggle("Voice Wake", key: .wakeEnabled, value: snapshot.voice.wakeEnabled)
-            self.toggle("Talk", key: .talkEnabled, value: snapshot.voice.talkEnabled)
-            self.toggle("Show Talk control", key: .talkButtonEnabled, value: snapshot.voice.talkButtonEnabled)
+        let onlyOff = !snapshot.voice.supported
+        return Section {
+            self.toggle("Voice Wake", key: .wakeEnabled, value: snapshot.voice.wakeEnabled, onlyOff: onlyOff)
+            self.toggle("Talk", key: .talkEnabled, value: snapshot.voice.talkEnabled, onlyOff: onlyOff)
+            self.toggle(
+                "Show Talk control",
+                key: .talkButtonEnabled,
+                value: snapshot.voice.talkButtonEnabled,
+                onlyOff: onlyOff)
             self.toggle(
                 "Background listening",
                 key: .talkBackgroundEnabled,
-                value: snapshot.voice.talkBackgroundEnabled)
-            self.toggle("Speakerphone", key: .speakerphoneEnabled, value: snapshot.voice.speakerphoneEnabled)
+                value: snapshot.voice.talkBackgroundEnabled,
+                onlyOff: onlyOff)
+            self.toggle(
+                "Speakerphone",
+                key: .speakerphoneEnabled,
+                value: snapshot.voice.speakerphoneEnabled,
+                onlyOff: onlyOff)
+            self.talkLanguagePicker
         } header: {
             SettingsSectionTitle("Voice")
         } footer: {
@@ -150,7 +169,49 @@ struct LocalDeviceSettingsScreen: View {
                 """)
                 .font(SettingsType.footnote)
         }
-        .disabled(!snapshot.voice.supported)
+    }
+
+    private func statusChimesSection(_ voice: DeviceSettingsSnapshot.Voice) -> some View {
+        let canReply = voice.talkReplyChimeAvailable == true
+        return Section {
+            self.toggle("Listening", key: .talkStartChimeEnabled, value: voice.talkStartChimeEnabled)
+            self.toggle("Call end", key: .talkEndChimeEnabled, value: voice.talkEndChimeEnabled)
+            self.toggle(
+                "Ready for reply",
+                key: .talkReplyChimeEnabled,
+                value: canReply && voice.talkReplyChimeEnabled == true)
+                .disabled(!canReply)
+        } header: {
+            SettingsSectionTitle("Status chimes")
+        } footer: {
+            if !canReply {
+                SettingsFootnote("Live is always listening")
+            }
+        }
+        .disabled(!voice.supported)
+    }
+
+    /// The language Talk listens in: Automatic, the phone's own languages, then every other one the
+    /// recognizer supports, each named in its own language.
+    private var talkLanguagePicker: some View {
+        let choices = TalkSpeechLocale.choices()
+        return Picker(selection: self.$talkLanguage) {
+            Text("Automatic").font(OpenClawType.body).tag("")
+            Section {
+                ForEach(choices.phone) { choice in
+                    Text(verbatim: choice.name).font(OpenClawType.body).tag(choice.id)
+                }
+            }
+            Section {
+                ForEach(choices.others) { choice in
+                    Text(verbatim: choice.name).font(OpenClawType.body).tag(choice.id)
+                }
+            }
+        } label: {
+            Text("Language").font(SettingsType.label)
+        }
+        .pickerStyle(.navigationLink)
+        .accessibilityIdentifier("LocalDeviceSettings.talkLanguage")
     }
 
     /// Each permission is a short row with its iOS state as the value. A permission iOS has not
@@ -210,14 +271,20 @@ struct LocalDeviceSettingsScreen: View {
         }
     }
 
-    private func toggle(_ title: LocalizedStringKey, key: DeviceSettingKey, value: Bool?) -> some View {
+    private func toggle(
+        _ title: LocalizedStringKey,
+        key: DeviceSettingKey,
+        value: Bool?,
+        onlyOff: Bool = false) -> some View
+    {
         Toggle(isOn: Binding(
             get: { value ?? false },
             set: { self.perform(.set(key, .boolean($0))) }))
         {
             Text(title).font(SettingsType.label)
         }
-        .tint(OpenClawBrand.ok)
+        .tint(OpenClawBrand.switchOn)
+        .disabled(onlyOff && value != true)
         .accessibilityIdentifier("LocalDeviceSettings." + key.rawValue)
     }
 
@@ -236,13 +303,14 @@ struct LocalDeviceSettingsScreen: View {
                 let registrationChanged: Bool
                 switch request {
                 case let .set(key, value):
-                    registrationChanged = try await IOSDeviceSettingsActions.set(
+                    let result = try await IOSDeviceSettingsActions.set(
                         key,
                         value: value,
                         appModel: self.appModel,
                         appearanceModel: self.appearanceModel,
                         confirm: confirm,
                         isCurrent: isCurrent)
+                    registrationChanged = result.registrationChanged
                 case let .requestPermission(permission):
                     let changed = try await IOSDeviceSettingsActions.requestPermission(
                         permission,
@@ -250,7 +318,7 @@ struct LocalDeviceSettingsScreen: View {
                         permissions: self.permissions,
                         confirm: confirm,
                         isCurrent: isCurrent)
-                    registrationChanged = changed && !Task.isCancelled && isCurrent()
+                    registrationChanged = changed.registrationChanged && !Task.isCancelled && isCurrent()
                 case .openSystemSettings:
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     await UIApplication.shared.open(url)
@@ -271,11 +339,14 @@ struct LocalDeviceSettingsScreen: View {
     }
 
     private func refreshPermissions() async {
+        guard self.layout != .voiceAndTalk else { return }
         let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         let servicesEnabled = await LocationService.servicesEnabled()
+        let eventKitStatus = await IOSDeviceSettingsPermissions.eventKitStatus()
         guard !Task.isCancelled else { return }
         self.notificationStatus = status
         self.locationServicesEnabled = servicesEnabled
+        self.eventKitStatus = eventKitStatus
     }
 
     private static func permissionTitle(_ permission: DeviceSettingsPermission) -> String {

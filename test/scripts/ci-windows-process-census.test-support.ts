@@ -81,15 +81,12 @@ export function expectCensusClosed(root: string, actorPids: number[]) {
   expect(created).toEqual({ event: "spawn", pid: expect.any(Number) });
   expect(closed).toMatchObject({ event: "close", pid: created.pid, reportExists: false });
   expect(actorPids).not.toContain(created.pid);
-  // The creator-owned close proves this instance retired; its PID may already be reused.
   expect(typeof closed.code === "number" || typeof closed.signal === "string").toBe(true);
   expect(existsSync(path.join(root, "census.json"))).toBe(false);
 }
 
 export function registerWindowsCensusTests() {
   const censusTestTimeoutMs = 55_000;
-  // Exercise the real broker/stdio owner on any platform; only the native sampler
-  // is replaced. The concurrent matrix and PID-reuse test retain native API proof.
   it.each([
     "ready",
     "delayed",
@@ -285,7 +282,6 @@ fs.rmSync(root, { recursive: true });
       child.stdout?.on("data", (data) => (stdout += String(data)));
       child.stderr?.on("data", (data) => (stderr += String(data)));
       const result = await completion;
-      // Simulated census faults do not revoke the outer process owner's actual join.
       expect(result, stdout + stderr).toEqual({
         code: 0,
         signal: null,
@@ -376,7 +372,6 @@ for line in sys.stdin:
       signal,
       (root) => {
         writeFileSync(path.join(root, "checkout.sh"), "exit 99\n");
-        // Fault only the asynchronous startup boundary; keep the real safe preflight.
         return censusPreload(
           root,
           String.raw`
@@ -551,7 +546,6 @@ if (mode === "supervise") {
         },
         (_report, _result, _stderr, directory) => {
           completedReport = true;
-          // Preserve evidence before the existing outer owner removes an accepted report.
           events = readEvents(directory);
         },
       ).catch((error: unknown) => {
@@ -594,8 +588,6 @@ if (mode === "supervise") {
       expect(existsSync(directory), "failed cleanup must retain its namespace").toBe(true);
       expect(existsSync(path.join(directory, "report.json"))).toBe(false);
       expectCensusClosed(directory, []);
-      // Missing-report rejection follows the outer owner's actual supervisor-close join.
-      // Every spawned writer above also has a creator-held close; failures retain evidence.
       rmSync(directory, { recursive: true });
     },
   );

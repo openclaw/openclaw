@@ -97,7 +97,6 @@ it.each(["owner", "tile"] as const)(
     expect(
       tiles[1]?.querySelector(".chat-attachment-loading")?.getAttribute("data-indeterminate"),
     ).toBe("true");
-    // Complete the later batch first. Its tile and payload must keep admission order.
     load(2, "c2Vjb25k");
     await waitForFast(() => expect(fileNames()).toEqual(["second.txt"]));
     expectStableTiles();
@@ -110,7 +109,7 @@ it.each(["owner", "tile"] as const)(
     expect([...container.querySelectorAll(".chat-attachment-thumb")]).toEqual([tiles[0], tiles[2]]);
     expect(container.querySelector(".chat-attachment-error")).toBeNull();
     expect(notify).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not attach file. Try again.",
+      message: "Couldn’t attach this file. Try adding it again.",
       placement: "top-center",
       severity: "error",
     });

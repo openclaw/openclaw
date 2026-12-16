@@ -53,7 +53,6 @@ export async function reclaimChatPanePlacement(params: {
     params.publishError(access.reason);
     return;
   }
-  // Capture the worker the operator saw, never retarget a pending confirmation.
   const key = params.row.key;
   const sessionId = params.row.sessionId;
   const generation = placement?.generation;
@@ -144,7 +143,6 @@ export async function reclaimChatPanePlacement(params: {
           message: formatUiError(error),
           severity: "error",
         });
-        // A refresh failure must not offer to repeat a successful stop.
         return stopped ? "close" : "retry";
       } finally {
         params.onReclaimingChange(null);

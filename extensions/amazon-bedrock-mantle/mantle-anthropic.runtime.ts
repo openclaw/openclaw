@@ -1,7 +1,3 @@
-/**
- * Anthropic Messages stream adapter for Bedrock Mantle. It rewrites Mantle
- * endpoints to Anthropic-compatible URLs and adjusts thinking-token budgets.
- */
 import Anthropic from "@anthropic-ai/sdk";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -15,11 +11,14 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveAnthropicThinkingEffort } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   buildGuardedModelFetch,
   copyProviderAcceptanceObserver,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL } from "./model-profiles/claude-effort.generated.js";
 
 const MANTLE_ANTHROPIC_BETA = "fine-grained-tool-streaming-2025-05-14";
 
@@ -40,15 +39,13 @@ function resolveMantleReasoning(
   model: Model,
   options: SimpleStreamOptions | undefined,
 ): NonNullable<SimpleStreamOptions["reasoning"]> | undefined {
-  if (model.id.includes("claude-opus-4-7")) {
-    return undefined;
-  }
   const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
   const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
   const mythosPreview = isClaudeMythosPreviewModel(model);
   const mandatoryMythos = resolveClaudeMythos5ModelIdentity(model) !== undefined || mythosPreview;
   const reasoning =
-    options?.reasoning ?? (mandatoryMythos || opus5 || sonnet5 ? "high" : undefined);
+    options?.reasoning ??
+    (mandatoryMythos || opus5 || sonnet5 ? MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL : undefined);
   if (opus5) {
     return reasoning === "minimal" ? "low" : reasoning;
   }
@@ -66,6 +63,7 @@ function resolveMantleReasoning(
 
 export function createMantleAnthropicStreamFn(): StreamFn {
   return (model, context, options) => {
+    const messagesModel = model as Model<"anthropic-messages">;
     const apiKey = options?.apiKey ?? "";
     const trimmed = model.baseUrl.replace(/\/+$/, "");
     const baseURL = trimmed.endsWith("/anthropic")
@@ -110,7 +108,7 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
     const mythos5 = resolveClaudeMythos5ModelIdentity(model) !== undefined;
     if (!reasoning || reasoning === "off") {
-      return stream(model as Model<"anthropic-messages">, context, {
+      return stream(messagesModel, context, {
         ...base,
         client,
         thinkingEnabled: false,
@@ -126,11 +124,20 @@ export function createMantleAnthropicStreamFn(): StreamFn {
               ? reasoning
               : "high"
           : reasoning;
-      return stream(model as Model<"anthropic-messages">, context, {
+      return stream(messagesModel, context, {
         ...base,
         client,
         thinkingEnabled: true,
         effort,
+      });
+    }
+
+    if (supportsClaudeAdaptiveThinking(model)) {
+      return stream(messagesModel, context, {
+        ...base,
+        client,
+        thinkingEnabled: true,
+        effort: resolveAnthropicThinkingEffort(messagesModel, reasoning),
       });
     }
 
@@ -141,21 +148,15 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     };
     const adjusted = adjustMaxTokensForThinking(base.maxTokens || 0, model.maxTokens, reasoning, {
       ...thinkingBudgets,
-      // Mantle's xhigh budget is independent of a custom high budget.
       ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
     });
-    const adaptiveThinking = isClaudeMythosPreviewModel(model);
-    const thinkingEnabled = adaptiveThinking || adjusted.thinkingBudget >= 1024;
-    return stream(model as Model<"anthropic-messages">, context, {
+    const thinkingEnabled = adjusted.thinkingBudget >= 1024;
+    return stream(messagesModel, context, {
       ...base,
       client,
       maxTokens: adjusted.maxTokens,
       thinkingEnabled,
-      ...(adaptiveThinking
-        ? { effort: reasoning }
-        : thinkingEnabled
-          ? { thinkingBudgetTokens: adjusted.thinkingBudget }
-          : {}),
+      ...(thinkingEnabled ? { thinkingBudgetTokens: adjusted.thinkingBudget } : {}),
     });
   };
 }

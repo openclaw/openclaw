@@ -161,7 +161,6 @@ it.each(["new-error", "pending-aggregate"] as const)(
     });
     const publish = vi.fn(async (failure?: unknown) => {
       if (publication === "pending-aggregate") {
-        // Recovery publication preserves a changed settlement exception from its executor.
         throw failure;
       }
       throw new Error("Update result publication failed");

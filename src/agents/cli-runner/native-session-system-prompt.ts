@@ -1,34 +1,74 @@
-// The system prompt a native CLI session last received, so a later native control
-// operation (manual compaction) on that session sends the same prefix and reads the
-// provider cache instead of rewriting it. Turns build their prompt from reply-pipeline
-// inputs (inbound metadata, vision, delivery mode) a control operation does not have.
-// Process memory only: after a Gateway restart compaction falls back to a rebuilt prompt,
-// which can miss the cache once. Native session ids are unique per session, so the id is
-// the whole identity of the answer.
-const MAX_REMEMBERED_SESSIONS = 256;
-const remembered = new Map<string, string>();
+import { LruCache } from "../../infra/lru-cache.js";
+import type { ResolvedCliBackend } from "../cli-backends.js";
+import { findCliModelAlias, isClaudeCliBackendId, normalizeCliModel } from "./helpers.js";
+import type { PreparedCliRunContext } from "./types.js";
 
-const key = (backendId: string, nativeSessionId: string) => `${backendId}\0${nativeSessionId}`;
+const sessionPrompts = new LruCache<string>(256);
+const replyPrompts = new LruCache<{ systemPrompt: string; contextWindow?: string }>(256);
+
+const sessionKey = (backendId: string, sessionId: string) => `${backendId}\0${sessionId}`;
+function withoutWindowSuffix(model: string, backend: ResolvedCliBackend): string {
+  const suffix = "[1m]";
+  return isClaudeCliBackendId(backend.id) && backend.resolveModelId && model.endsWith(suffix)
+    ? model.slice(0, -suffix.length)
+    : model;
+}
+
+function replyKey(
+  backend: ResolvedCliBackend,
+  sessionId: string,
+  resolvedModel: string,
+  replyId: string,
+) {
+  return `${sessionKey(backend.id, sessionId)}\0${withoutWindowSuffix(resolvedModel, backend)}\0${replyId}`;
+}
+
+export function resolveCliModelSelection(modelId: string, backend: ResolvedCliBackend) {
+  const requested = modelId.trim();
+  const exact = findCliModelAlias(requested, backend.config);
+  const selected = exact || requested;
+  const bare = withoutWindowSuffix(selected, backend);
+  if (bare === selected) {
+    return { modelId: selected, contextWindow: undefined };
+  }
+  const model = exact ? bare : normalizeCliModel(bare, backend.config);
+  return { modelId: withoutWindowSuffix(model, backend), contextWindow: "1m" };
+}
 
 export function rememberNativeSessionSystemPrompt(
   backendId: string,
-  nativeSessionId: string,
+  sessionId: string,
   systemPrompt: string,
 ): void {
-  const entry = key(backendId, nativeSessionId);
-  remembered.delete(entry);
-  remembered.set(entry, systemPrompt);
-  if (remembered.size > MAX_REMEMBERED_SESSIONS) {
-    const oldest = remembered.keys().next().value;
-    if (oldest !== undefined) {
-      remembered.delete(oldest);
-    }
-  }
+  sessionPrompts.set(sessionKey(backendId, sessionId), systemPrompt);
 }
 
 export function recallNativeSessionSystemPrompt(
   backendId: string,
-  nativeSessionId: string,
+  sessionId: string,
 ): string | undefined {
-  return remembered.get(key(backendId, nativeSessionId));
+  return sessionPrompts.peek(sessionKey(backendId, sessionId));
+}
+
+export function rememberNativeReplyPrompt(
+  context: PreparedCliRunContext,
+  sessionId: string,
+  replyId: string,
+): void {
+  const model =
+    context.params.nativeModelId ??
+    resolveCliModelSelection(context.modelId, context.backendResolved).modelId;
+  replyPrompts.set(replyKey(context.backendResolved, sessionId, model, replyId), {
+    systemPrompt: context.systemPrompt,
+    contextWindow: context.params.contextWindow,
+  });
+}
+
+export function readNativeReplyPrompt(
+  backend: ResolvedCliBackend,
+  sessionId: string,
+  normalizedCatalogModel: string,
+  replyId: string,
+) {
+  return replyPrompts.peek(replyKey(backend, sessionId, normalizedCatalogModel, replyId));
 }

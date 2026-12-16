@@ -170,7 +170,6 @@ describe("system agent greeting cache", () => {
     const result = await cache.greet({ facts });
 
     expect(result).toBe(`All systems nominal.\n${SYSTEM_AGENT_EXTERNAL_EDIT_ALERT}`);
-    // The cache stores only the model text; the alert is delivery-scoped.
     expect(cache.read()?.text).toBe("All systems nominal.");
 
     await expect(cache.greet({ facts: { ...facts, recentExternalEdit: false } })).resolves.toBe(

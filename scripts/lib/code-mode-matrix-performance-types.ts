@@ -9,7 +9,6 @@ export type MatrixPerformanceEvaluation = {
   taskRecords?: readonly unknown[];
 };
 
-/** Mode-neutral inputs and outcome checks shared by both treatment arms. */
 export type MatrixPerformanceFixture = {
   prompt: string;
   rubricVersion: string;
