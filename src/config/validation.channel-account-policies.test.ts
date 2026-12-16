@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { getBundledChannelPluginAsync } from "../channels/plugins/contracts/test-helpers/bundled-channel-plugin-loader.js";
 import { mergeAccountConfig } from "./channel-account-config.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 
@@ -48,3 +49,50 @@ it.each([
     }
   },
 );
+
+describe.each(["irc", "line", "nextcloud-talk", "sms"])("%s open DM policy", (channel) => {
+  it.each([
+    {
+      name: "accepts an account that inherits the root wildcard",
+      config: { allowFrom: ["*"], accounts: { work: { dmPolicy: "open" } } },
+      issuePath: null,
+    },
+    {
+      name: "flags an account that narrows the wildcard under an open root",
+      config: {
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        accounts: { work: { allowFrom: ["operator"] } },
+      },
+      issuePath: ["accounts", "work", "allowFrom"],
+    },
+    {
+      name: "accepts an account with its own wildcard",
+      config: { accounts: { work: { dmPolicy: "open", allowFrom: ["*"] } } },
+      issuePath: null,
+    },
+    {
+      name: "flags an open root without a wildcard",
+      config: { dmPolicy: "open", allowFrom: ["operator"] },
+      issuePath: ["allowFrom"],
+    },
+  ])("$name", async ({ config, issuePath }) => {
+    const parser = (await getBundledChannelPluginAsync(channel))?.configSchema?.runtime;
+    if (!parser) {
+      throw new Error("Missing channel config parser for " + channel);
+    }
+    const parsed = parser.safeParse(config);
+    expect(parsed.success).toBe(issuePath === null);
+    expect(parsed.success ? [] : parsed.issues.map(({ path }) => path)).toEqual(
+      issuePath ? [issuePath] : [],
+    );
+
+    const loaded = validateConfigObjectWithPlugins({ channels: { [channel]: config } });
+    expect(loaded.ok).toBe(true);
+    const prefix = "channels." + channel + ".";
+    const warningPaths = loaded.warnings
+      .filter(({ path }) => path.startsWith(prefix))
+      .map(({ path }) => path);
+    expect(warningPaths).toEqual(issuePath ? [prefix + issuePath.join(".")] : []);
+  });
+});

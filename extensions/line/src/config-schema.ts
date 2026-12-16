@@ -5,9 +5,8 @@ import {
   buildChannelConfigSchema,
   buildGroupEntrySchema,
   buildMultiAccountChannelSchema,
-  requireOpenAllowFrom,
+  refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { requireChannelOpenAllowFrom } from "openclaw/plugin-sdk/extension-shared";
 import { z } from "zod";
 
 const ThreadBindingsSchema = z
@@ -53,29 +52,21 @@ export const LineAccountConfigSchema = LineCommonConfigSchemaBase.extend({
   groups: z.record(z.string(), LineGroupConfigSchema.optional()).optional(),
 }).strict();
 
-function validateLineDmPolicy(
-  value: z.output<typeof LineAccountConfigSchema>,
-  ctx: z.RefinementCtx,
-) {
-  requireChannelOpenAllowFrom({
-    channel: "line",
-    policy: value.dmPolicy,
-    allowFrom: value.allowFrom,
-    ctx,
-    requireOpenAllowFrom,
-  });
-}
-
 export const LineConfigSchema = buildMultiAccountChannelSchema(
   LineAccountConfigSchema.extend({
     dmPolicy: LineAccountConfigSchema.shape.dmPolicy.default("pairing"),
     groupPolicy: LineAccountConfigSchema.shape.groupPolicy.default("allowlist"),
   }),
   {
-    accountSchema: LineAccountConfigSchema.superRefine(validateLineDmPolicy),
+    accountSchema: LineAccountConfigSchema,
     optionalAccount: true,
   },
-).superRefine(validateLineDmPolicy);
+).superRefine((value, ctx) => {
+  refineChannelDmPolicy({ channelId: "line", value, ctx });
+  for (const accountId of Object.keys(value.accounts ?? {})) {
+    refineChannelDmPolicy({ channelId: "line", value, accountId, ctx });
+  }
+});
 
 export const LineChannelConfigSchema = buildChannelConfigSchema(LineConfigSchema, {
   uiHints: {

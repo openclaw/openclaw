@@ -62,7 +62,7 @@ describe("LineConfigSchema", () => {
     expect(result.error.issues).toHaveLength(1);
     expect(result.error.issues[0]?.path).toEqual(["accounts", "work", "allowFrom"]);
     expect(result.error.issues[0]?.message).toBe(
-      'channels.line.dmPolicy="open" requires channels.line.allowFrom to include "*"',
+      'channels.line.accounts.*.dmPolicy="open" requires channels.line.accounts.*.allowFrom (or channels.line.allowFrom) to include "*"',
     );
   });
 });

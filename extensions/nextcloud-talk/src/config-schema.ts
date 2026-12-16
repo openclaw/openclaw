@@ -7,9 +7,8 @@ import {
   buildChannelConfigSchema,
   buildGroupEntrySchema,
   buildMultiAccountChannelSchema,
-  requireOpenAllowFrom,
+  refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { requireChannelOpenAllowFrom } from "openclaw/plugin-sdk/extension-shared";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { z } from "zod";
 
@@ -61,29 +60,21 @@ export const NextcloudTalkAccountSchemaBase = z
   })
   .strict();
 
-function validateNextcloudTalkDmPolicy(
-  value: z.output<typeof NextcloudTalkAccountSchemaBase>,
-  ctx: z.RefinementCtx,
-) {
-  requireChannelOpenAllowFrom({
-    channel: "nextcloud-talk",
-    policy: value.dmPolicy,
-    allowFrom: value.allowFrom,
-    ctx,
-    requireOpenAllowFrom,
-  });
-}
-
 export const NextcloudTalkConfigSchema = buildMultiAccountChannelSchema(
   NextcloudTalkAccountSchemaBase.extend({
     dmPolicy: NextcloudTalkAccountSchemaBase.shape.dmPolicy.default("pairing"),
     groupPolicy: NextcloudTalkAccountSchemaBase.shape.groupPolicy.default("allowlist"),
   }),
   {
-    accountSchema: NextcloudTalkAccountSchemaBase.superRefine(validateNextcloudTalkDmPolicy),
+    accountSchema: NextcloudTalkAccountSchemaBase,
     optionalAccount: true,
   },
-).superRefine(validateNextcloudTalkDmPolicy);
+).superRefine((value, ctx) => {
+  refineChannelDmPolicy({ channelId: "nextcloud-talk", value, ctx });
+  for (const accountId of Object.keys(value.accounts ?? {})) {
+    refineChannelDmPolicy({ channelId: "nextcloud-talk", value, accountId, ctx });
+  }
+});
 
 export const NextcloudTalkChannelConfigSchema = buildChannelConfigSchema(
   NextcloudTalkConfigSchema,

@@ -7,7 +7,7 @@ import {
   ReplyToModeSchema,
   buildChannelConfigSchema,
   buildMultiAccountChannelSchema,
-  requireOpenAllowFrom,
+  refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
 import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/core";
@@ -103,26 +103,21 @@ const IrcAccountSchemaBase = z
 
 export type IrcAccountConfigInput = z.input<typeof IrcAccountSchemaBase>;
 
-function validateIrcDmPolicy(value: z.output<typeof IrcAccountSchemaBase>, ctx: z.RefinementCtx) {
-  requireOpenAllowFrom({
-    policy: value.dmPolicy,
-    allowFrom: value.allowFrom,
-    ctx,
-    path: ["allowFrom"],
-    message: 'channels.irc.dmPolicy="open" requires channels.irc.allowFrom to include "*"',
-  });
-}
-
 const IrcConfigSchema = buildMultiAccountChannelSchema(
   IrcAccountSchemaBase.extend({
     dmPolicy: IrcAccountSchemaBase.shape.dmPolicy.default("pairing"),
     groupPolicy: IrcAccountSchemaBase.shape.groupPolicy.default("allowlist"),
   }),
   {
-    accountSchema: IrcAccountSchemaBase.superRefine(validateIrcDmPolicy),
+    accountSchema: IrcAccountSchemaBase,
     optionalAccount: true,
   },
-).superRefine(validateIrcDmPolicy);
+).superRefine((value, ctx) => {
+  refineChannelDmPolicy({ channelId: "irc", value, ctx });
+  for (const accountId of Object.keys(value.accounts ?? {})) {
+    refineChannelDmPolicy({ channelId: "irc", value, accountId, ctx });
+  }
+});
 
 export const IrcChannelConfigSchema = buildChannelConfigSchema(IrcConfigSchema, {
   uiHints: ircChannelConfigUiHints,

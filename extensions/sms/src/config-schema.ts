@@ -3,9 +3,8 @@ import {
   buildChannelConfigSchema,
   buildMultiAccountChannelSchema,
   DmPolicySchema,
-  requireOpenAllowFrom,
+  refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { requireChannelOpenAllowFrom } from "openclaw/plugin-sdk/extension-shared";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { z } from "zod";
 
@@ -31,25 +30,20 @@ export const SmsAccountConfigSchema = z
   })
   .strict();
 
-function validateSmsDmPolicy(value: z.output<typeof SmsAccountConfigSchema>, ctx: z.RefinementCtx) {
-  requireChannelOpenAllowFrom({
-    channel: "sms",
-    policy: value.dmPolicy,
-    allowFrom: value.allowFrom,
-    ctx,
-    requireOpenAllowFrom,
-  });
-}
-
 export const SmsConfigSchema = buildMultiAccountChannelSchema(
   SmsAccountConfigSchema.extend({
     dmPolicy: SmsAccountConfigSchema.shape.dmPolicy.default("pairing"),
   }),
   {
-    accountSchema: SmsAccountConfigSchema.superRefine(validateSmsDmPolicy),
+    accountSchema: SmsAccountConfigSchema,
     optionalAccount: true,
   },
-).superRefine(validateSmsDmPolicy);
+).superRefine((value, ctx) => {
+  refineChannelDmPolicy({ channelId: "sms", value, ctx });
+  for (const accountId of Object.keys(value.accounts ?? {})) {
+    refineChannelDmPolicy({ channelId: "sms", value, accountId, ctx });
+  }
+});
 
 export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, {
   uiHints: {
