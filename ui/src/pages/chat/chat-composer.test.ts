@@ -512,13 +512,14 @@ it.each(["insert", "dismiss"])(
   },
 );
 
-it("shows direct Send audio eligibility while listening and drops it at the clip limit", async () => {
+async function mountRecordedDictation(draft: string) {
   const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
   mockMicrophone().mockResolvedValue(audioFixture().stream);
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
   const view = await mountTalk(
     { transcription: { ready: true } },
     {
+      draft,
       dictationIncludeAudio: true,
       selectedSession: {
         key: "main",
@@ -539,6 +540,7 @@ it("shows direct Send audio eligibility while listening and drops it at the clip
     },
     true,
   );
+  view.textarea.setSelectionRange(0, draft.length);
   const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
   voiceButton(view.container).click();
   await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
@@ -547,6 +549,57 @@ it("shows direct Send audio eligibility while listening and drops it at the clip
       inputBuffer: { getChannelData: () => new Float32Array(4096) },
     });
   frame();
+  await vi.waitFor(() =>
+    expect(view.query(".agent-chat__dictation-phase--listening")).not.toBeNull(),
+  );
+  return { view, status, frame };
+}
+
+it.each(["", "old draft"])(
+  "keeps direct Send consistent with the starting draft %j",
+  async (draft) => {
+    const { view, status } = await mountRecordedDictation(draft);
+    expect(status()).toContain(
+      draft
+        ? t("chat.composer.dictationAudioUnavailable")
+        : t("chat.composer.dictationAudioAttached"),
+    );
+    button(view.container, t("chat.runControls.send")).click();
+    await vi.waitFor(() =>
+      expect(view.request).toHaveBeenCalledWith(
+        "talk.session.close",
+        { sessionId: "dictation-1" },
+        { timeoutMs: null },
+      ),
+    );
+    for (const [listener] of view.addEventListener.mock.calls) {
+      for (const payload of [
+        { type: "transcript", text: "Same transcript", final: true },
+        { type: "close", reason: "completed" },
+      ]) {
+        listener({
+          type: "event",
+          event: "talk.event",
+          payload: { transcriptionSessionId: "dictation-1", ...payload },
+        });
+      }
+    }
+    await vi.waitFor(() => expect(view.props.onSend).toHaveBeenCalledOnce());
+    expect(view.props.draft).toBe("Same transcript");
+    if (draft) {
+      expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(MouseEvent));
+    } else {
+      expect(view.props.onSend).toHaveBeenCalledWith(
+        undefined,
+        expect.any(MouseEvent),
+        expect.stringMatching(/^UklGR/),
+      );
+    }
+  },
+);
+
+it("shows direct Send audio eligibility while listening and drops it at the clip limit", async () => {
+  const { view, status, frame } = await mountRecordedDictation("");
   await vi.waitFor(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
   renderComposerInto(view.container, { ...view.props, modelCatalog: [] });
   expect(status()).toContain(t("chat.composer.dictationAudioUnavailable"));

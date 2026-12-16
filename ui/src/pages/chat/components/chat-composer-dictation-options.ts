@@ -30,6 +30,7 @@ export function createComposerDictationOptions(
         }
       });
     },
+    canCaptureAudio: () => state.dictationSelection?.value === "",
     onRecording: props.dictationIncludeAudio
       ? (transcript: string, audio?: string) => {
           if (!props.dictationIncludeAudio || state.composerTextarea?.value !== transcript) {

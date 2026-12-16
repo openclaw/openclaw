@@ -42,6 +42,7 @@ type ComposerDictationOwnerOptions = {
   recovery?: ComposerDictationRecoveryTarget;
   canRestore?: () => boolean;
   onRecovered?: () => void;
+  canCaptureAudio?: () => boolean;
   onRecording?: (transcript: string, audio?: string) => void;
   onCommit: (
     text: string,
@@ -306,7 +307,9 @@ export class ComposerDictationOwner extends EventTarget {
       await this.stop({ commit: false });
       return;
     }
-    const captureStart = { onRecording: this.options.onRecording };
+    const captureStart = {
+      onRecording: this.options.canCaptureAudio?.() ? this.options.onRecording : undefined,
+    };
     this.captureStart = captureStart;
     this.setPhase("connecting");
     if (this.captureStart !== captureStart) {
