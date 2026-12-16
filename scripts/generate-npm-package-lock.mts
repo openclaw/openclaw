@@ -1123,6 +1123,17 @@ const NPM_BUNDLED_DEPENDENCY_POLICIES = new Map<
       ]),
     },
   ],
+  [
+    "12.2.2",
+    {
+      allowMissingBundleMarker: false,
+      exceptions: new Map([
+        ["node_modules/npm/node_modules/minimatch", "10.2.5"],
+        ["node_modules/npm/node_modules/ip-address", "10.7.5"],
+        ["node_modules/npm/node_modules/tar", "7.5.22"],
+      ]),
+    },
+  ],
 ]);
 
 function isApprovedNpmBundledDependency(packages: UnknownRecord, lockPath: string) {
