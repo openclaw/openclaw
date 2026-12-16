@@ -52,3 +52,12 @@ it("advertises the available hold lifecycle tools even without page editing", ()
     expect(prompt(tools)).not.toContain(tool);
   }
 });
+
+it("guides the available claim operation in a write-only session", () => {
+  for (const tool of ["knowledge_remember", "knowledge_correct", "knowledge_supersede"]) {
+    const text = prompt([tool]);
+    expect(text).toContain(tool);
+    expect(text).not.toMatch(/knowledge_(grep|lookup|record)\b/u);
+  }
+  expect(prompt(["sessions_history"])).toBe("");
+});
