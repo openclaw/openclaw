@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
 import {
+  containsTrigger,
   createNativeTypeScriptParser,
   type NativeTypeScriptParser,
 } from "./lib/native-typescript.mts";
@@ -158,6 +159,7 @@ function scanAssertionNodes(
   observe?: (node: AssertionNode, exemption: AssertionExemption) => void,
 ) {
   const safetyCommentLines = collectSafetyCommentLines(sourceFile, source);
+  const descend = containsTrigger(source, /\bas\b|</g);
   let count = 0;
   const visit = (node: ts.Node): void => {
     if (ts.isAsExpression(node) || ts.isTypeAssertion(node)) {
@@ -185,7 +187,9 @@ function scanAssertionNodes(
       }
       observe?.(node, exemption);
     }
-    node.forEachChild(visit);
+    if (descend(node)) {
+      node.forEachChild(visit);
+    }
   };
   visit(sourceFile);
   return count;

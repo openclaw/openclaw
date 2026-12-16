@@ -103,6 +103,38 @@ afterEach(() => {
 });
 
 describe("check-assertion-safety-ratchet", () => {
+  it("does not materialize unrelated syntax while counting nested assertion forms", () => {
+    const materialized = (values: string) => {
+      let nodes: number | undefined;
+      using nativeParser = createNativeTypeScriptParser({
+        observer: (phase, facts) => {
+          if (phase === "counted" && typeof facts?.nodesMaterialized === "number") {
+            nodes = facts.nodesMaterialized;
+          }
+        },
+      });
+      const source = `\uFEFFexport const values = [${values}];
+        export function cast(value: unknown) {
+          return [value as Shape, <Other>value];
+        }`;
+      const sourceFile = nativeParser.parseSourceFile("src/example.ts", source);
+      expect(countAssertions(source, "src/example.ts", sourceFile, nativeParser)).toBe(2);
+      nativeParser.checkpoint?.("counted");
+      if (nodes === undefined) {
+        throw new Error("Missing native materialization count");
+      }
+      return nodes;
+    };
+    const values = Array.from({ length: 2_000 }, (_, index) => String(index)).join(",");
+    expect(materialized(values)).toBeLessThanOrEqual(materialized("") + 10);
+    expect(
+      count(
+        "export const view = <div>{`value ${(input as Shape).value}`}</div>;",
+        "ui/src/example.tsx",
+      ),
+    ).toBe(1);
+  });
+
   it("counts mixed source files and reports the first malformed source in path order", () => {
     const sources = sourceFiles(
       36,
