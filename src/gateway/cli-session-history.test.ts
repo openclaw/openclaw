@@ -1300,6 +1300,89 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     expect(collectBlocks(fencedAssistants, "image")).toHaveLength(1);
   });
 
+  const chartUrl = "https://example.com/chart.png";
+  const chartTail = `Final C\nMEDIA:${chartUrl}`;
+  const chartText = `Step A\n\n${chartTail}`;
+  const readChart = (displayContent: unknown[], mediaUrls?: string[]) =>
+    reconcileAssistants(
+      "Chart",
+      makeAgg("chart", chartText, { displayContent, ...(mediaUrls ? { mediaUrls } : {}) }),
+      [seg("a", "Step A", 1_001), seg("b", chartTail, 1_002)],
+    );
+
+  it("keeps a distinct text-only caption alongside a delivered native link", () => {
+    const captionText = "A separate caption";
+    const assistants = readChart([{ type: "text", text: captionText }], [chartUrl]);
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail, captionText]);
+  });
+
+  it("keeps a native link when a saved attachment has no label", () => {
+    const assistants = readChart([
+      { type: "text", text: "Step A\n\nFinal C" },
+      { type: "attachment", attachment: { kind: "image", url: chartUrl } },
+    ]);
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
+  });
+
+  it.each([
+    { kind: "image", code: "file-not-found" },
+    { kind: "image", label: "chart.png", code: "unknown" },
+    { kind: "unknown", label: "chart.png", code: "file-not-found" },
+  ])("keeps a native link when the attachment error cannot be displayed: %j", (attachment) => {
+    const assistants = readChart(
+      [
+        { type: "text", text: "Step A\n\nFinal C" },
+        { type: "attachment_error", attachment },
+      ],
+      [chartUrl],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
+  });
+
+  it("shows one image when the saved URL also appears in the combined display text", () => {
+    const assistants = readChart([
+      { type: "text", text: chartText },
+      { type: "image", url: chartUrl, mimeType: "image/png" },
+    ]);
+    expect(collectTexts(assistants)).toEqual(["Step A", "Final C"]);
+    expect(collectBlocks(assistants, "image")).toMatchObject([{ url: chartUrl }]);
+  });
+
+  it("keeps an unmatched link without repeating the narration around a saved image", () => {
+    const other = "https://example.com/other.png";
+    const tail = `Final C\nMEDIA:"${chartUrl}" "${other}"`;
+    const assistants = reconcileAssistants(
+      "Send both images",
+      makeAgg("chart", `Step A\n\n${tail}`, {
+        displayContent: [
+          { type: "text", text: chartText },
+          { type: "image", url: chartUrl, mimeType: "image/png" },
+        ],
+        mediaUrls: [other],
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", `Final C\nMEDIA:"${other}"`]);
+    expect(collectBlocks(assistants, "image")).toMatchObject([{ url: chartUrl }]);
+  });
+
+  it("matches the original file when the saved display repeats its managed URL", () => {
+    const tail = "Final C\nMEDIA:/tmp/chart.png";
+    const assistants = reconcileAssistants(
+      "Chart",
+      makeAgg("chart", `Step A\n\n${tail}`, {
+        displayContent: [
+          { type: "text", text: `Step A\n\nFinal C\nMEDIA:${canonicalImageUrl}` },
+          canonicalImageBlock,
+        ],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", "Final C"]);
+    expect(collectBlocks(assistants, "image")).toEqual([canonicalImageBlock]);
+  });
+
   it("keeps the second native target when one saved image has two URL fields", () => {
     const url = "https://example.com/chart.png";
     const other = "https://example.com/other.png";

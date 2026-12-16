@@ -28,6 +28,7 @@ import {
   readCoveredCliAggregateReconciliation,
 } from "./cli-session-history-index.coverage.js";
 import {
+  type AggregateTextRemoval,
   createCliAssistantCoverage,
   inspectCliAssistantAggregate,
   isCliAssistantAggregateMessage,
@@ -74,7 +75,7 @@ export class CliSessionHistoryIndex {
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
-  private stripAggregateTextIds = new Set<number>();
+  private aggregateTextRemovals = new Map<number, AggregateTextRemoval>();
   count = 0;
 
   constructor() {
@@ -206,7 +207,7 @@ export class CliSessionHistoryIndex {
     this.coverage.release();
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
-    this.stripAggregateTextIds.clear();
+    this.aggregateTextRemovals.clear();
     this.database.close();
   }
 
@@ -494,7 +495,7 @@ export class CliSessionHistoryIndex {
     ).rows;
     if (this.hasAggregates) {
       const reconciliation = readCoveredCliAggregateReconciliation(this.database);
-      this.stripAggregateTextIds = reconciliation.stripAggregateTextIds;
+      this.aggregateTextRemovals = reconciliation.aggregateTextRemovals;
       if (reconciliation.updatedImportPayloads.size > 0) {
         this.writeReconciledImportPayloads(reconciliation.updatedImportPayloads, selected);
       }
@@ -595,9 +596,8 @@ export class CliSessionHistoryIndex {
   }
 
   projectLocalMessage(id: number, message: unknown): unknown {
-    return this.stripAggregateTextIds.has(id)
-      ? stripCoveredAggregateTextForDisplay(message)
-      : message;
+    const removal = this.aggregateTextRemovals.get(id);
+    return removal ? stripCoveredAggregateTextForDisplay(message, removal) : message;
   }
 
   localOrdinal(seq: number): number | undefined {

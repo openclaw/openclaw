@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   resolveCoveredCliAggregates,
+  type AggregateTextRemoval,
   type CliAssistantAggregatePlan,
   type LocalCoverageUser,
 } from "./cli-session-history.merge-aggregates.js";
@@ -28,7 +29,7 @@ type CoverageDatabase = {
 
 type CoveredCliAggregateReconciliation = {
   droppedAggregateIds: Set<number>;
-  stripAggregateTextIds: Set<number>;
+  aggregateTextRemovals: Map<number, AggregateTextRemoval>;
   droppedImportRefs: Set<number>;
   updatedImportPayloads: Map<number, string>;
 };
@@ -121,7 +122,7 @@ export function readCoveredCliAggregateReconciliation(
   database: DatabaseSync,
 ): CoveredCliAggregateReconciliation {
   const droppedAggregateIds = new Set<number>();
-  const stripAggregateTextIds = new Set<number>();
+  const aggregateTextRemovals = new Map<number, AggregateTextRemoval>();
   const droppedImportRefs = new Set<number>();
   const updatedImportPayloads = new Map<number, string>();
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
@@ -150,7 +151,7 @@ export function readCoveredCliAggregateReconciliation(
   if (aggregateRows.length === 0 || segmentRows.length === 0) {
     return {
       droppedAggregateIds,
-      stripAggregateTextIds,
+      aggregateTextRemovals,
       droppedImportRefs,
       updatedImportPayloads,
     };
@@ -215,8 +216,8 @@ export function readCoveredCliAggregateReconciliation(
       for (const id of resolved.droppedAggregateIds) {
         droppedAggregateIds.add(id);
       }
-      for (const id of resolved.stripAggregateTextIds) {
-        stripAggregateTextIds.add(id);
+      for (const [id, removal] of resolved.aggregateTextRemovals) {
+        aggregateTextRemovals.set(id, removal);
       }
       for (const id of resolved.droppedImportRefs) {
         droppedImportRefs.add(id);
@@ -228,7 +229,7 @@ export function readCoveredCliAggregateReconciliation(
   }
   return {
     droppedAggregateIds,
-    stripAggregateTextIds,
+    aggregateTextRemovals,
     droppedImportRefs,
     updatedImportPayloads,
   };

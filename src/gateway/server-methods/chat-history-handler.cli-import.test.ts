@@ -1166,6 +1166,22 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         "legacy-inline-turn",
       );
 
+      const captionImage = {
+        type: "image",
+        mimeType: "image/png",
+        url: "https://example.com/chart.png",
+      };
+      const captionTail = `Captioned final\nMEDIA:${captionImage.url}`;
+      await append("user", "Add a caption", timestamp + 80);
+      await appendAggregate(
+        "legacy-caption",
+        `Captioned narration\n\n${captionTail}`,
+        `A separate caption\nMEDIA:${captionImage.url}`,
+        captionImage,
+        captionImage.url,
+        timestamp + 85,
+      );
+
       const assistant = (id: string, text: string, offset: number, parent: string) =>
         native(id, "assistant", [{ type: "text", text }], timestamp + offset, parent);
       await write([
@@ -1181,6 +1197,9 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         native("u4", "user", "Show inline snapshot", timestamp + 60, "seg-mixed-tail"),
         assistant("seg-f", "Inline narration", 61, "u4"),
         assistant("seg-g", "Inline done", 62, "seg-f"),
+        native("u5", "user", "Add a caption", timestamp + 80, "seg-g"),
+        assistant("seg-h", "Captioned narration", 81, "u5"),
+        assistant("seg-caption", captionTail, 82, "seg-h"),
       ]);
       const nativeJsonlBefore = await fs.readFile(sourcePath, "utf8");
 
@@ -1206,11 +1225,15 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         'Mixed final\nMEDIA:"https://example.com/other.png?sig=abc,"',
         "Inline narration",
         "Inline done",
+        "Captioned narration",
+        "Captioned final",
+        "A separate caption",
       ]);
       expect(assistantField(full.messages, "image", "url")).toEqual([
         chartImage.url,
         secondImage.url,
         mixedOwnedImage.url,
+        captionImage.url,
       ]);
       const historyInlineMessage = messageWithId(full, "legacy-inline-turn") as
         | { content?: Array<{ type?: string; artifactId?: string }> }
@@ -1289,6 +1312,14 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
             { type: "text", text: 'Mixed final\nMEDIA:"https://example.com/other.png?sig=abc,"' },
           ],
         },
+      });
+      expect(await getMessage("legacy-caption")).toMatchObject({
+        ok: true,
+        message: { content: [{ type: "text", text: "A separate caption" }, captionImage] },
+      });
+      expect(await getMessage("seg-caption")).toMatchObject({
+        ok: true,
+        message: { content: [{ type: "text", text: "Captioned final" }] },
       });
       expect(await getMessage("seg-media-only")).toEqual(notFound);
 

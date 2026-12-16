@@ -1055,6 +1055,12 @@ describe("stripMatchingMediaDirectives", () => {
       ]
     > = [
       [
+        'MEDIA:/tmp/saved.png "/tmp/a.png" /tmp/b.png "/tmp/c.png"',
+        "/tmp/saved.png",
+        undefined,
+        { text: "", mediaUrls: ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"] },
+      ],
+      [
         'Final C\nMEDIA:"/tmp/chart.png" "https://example.com/other.png?sig=abc,"',
         "/tmp/chart.png",
         'Final C\nMEDIA:"https://example.com/other.png?sig=abc,"',

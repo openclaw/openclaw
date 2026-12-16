@@ -355,7 +355,15 @@ type ParsedMediaDirectiveLine = {
   wholePayloadBacktickWrapped: boolean;
 };
 
-function quotePromotedBacktickToken(rawToken: string): string {
+function leadingMediaToken({ rawToken, leadingBacktickConsumed }: MediaDirectiveLineItem): string {
+  if (
+    leadingBacktickConsumed ||
+    rawToken.length < 2 ||
+    !rawToken.startsWith("`") ||
+    !rawToken.endsWith("`")
+  ) {
+    return rawToken;
+  }
   const inner = rawToken.slice(1, -1);
   if (!inner.includes('"')) {
     return `"${inner}"`;
@@ -527,24 +535,27 @@ export function stripMatchingMediaDirectives(
       .join(" ")
       .trim();
     if (survivingMediaAndRejected.length > 0) {
-      const joinedMedia = survivingMediaAndRejected
-        .map((item, index) =>
-          index === 0 &&
-          !item.leadingBacktickConsumed &&
-          item.rawToken.length >= 2 &&
-          item.rawToken.startsWith("`") &&
-          item.rawToken.endsWith("`")
-            ? quotePromotedBacktickToken(item.rawToken)
-            : item.rawToken,
-        )
+      const separator = sep || (raw.includes("\r\n") ? "\r\n" : "\n");
+      let payload = survivingMediaAndRejected
+        .map((item, index) => (index === 0 ? leadingMediaToken(item) : item.rawToken))
         .join(" ");
-      const mediaLine = parsedLine.wholePayloadBacktickWrapped
-        ? `${parsedLine.prefix}\`${joinedMedia}\``
-        : `${parsedLine.prefix}${joinedMedia}`;
+      if (parsedLine.wholePayloadBacktickWrapped) {
+        payload = `\`${payload}\``;
+      } else if (
+        survivingMediaAndRejected.length > 1 &&
+        !survivingMediaAndRejected[0]?.leadingBacktickConsumed &&
+        unwrapQuoted(payload) !== undefined &&
+        !readQuotedMediaReferenceList(payload)
+      ) {
+        payload = survivingMediaAndRejected
+          .map(leadingMediaToken)
+          .join(`${separator}${parsedLine.prefix}`);
+      }
+      const mediaLine = parsedLine.prefix + payload;
       if (survivingText) {
         entries.push({
           text: mediaLine,
-          sep: sep || (raw.includes("\r\n") ? "\r\n" : "\n"),
+          sep: separator,
           dropped: false,
         });
         entries.push({ text: survivingText, sep, dropped: false });
