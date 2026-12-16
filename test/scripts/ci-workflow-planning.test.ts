@@ -13667,7 +13667,7 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const gate = workflow.jobs["ci-gate"];
     const requiredJobs = ["preflight", "security-fast"];
-    const transitiveJobs = new Set(["qa-smoke-runtime"]);
+    const transitiveJobs = new Set(["qa-smoke-runtime", "node-worker-seed"]);
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
@@ -13685,6 +13685,7 @@ describe("ci workflow guards", () => {
       "checks-fast-channel-contracts-shard",
       "checks-node-compat",
       "checks-node-core-test-nondist-shard",
+      "checks-node-core-test-shared-shard",
       "check-shard",
       "check-lint-hosted-core-shard",
       "check-lint-hosted-extension-shard",

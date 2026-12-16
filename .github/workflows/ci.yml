@@ -151,6 +151,9 @@ jobs:
       release_fast_lane: ${{ steps.manifest.outputs.release_fast_lane }}
       validation_tier: ${{ steps.manifest.outputs.validation_tier }}
       run_node: ${{ steps.manifest.outputs.run_node }}
+      run_node_worker_seed: ${{ steps.manifest.outputs.run_node_worker_seed }}
+      node_worker_seed_matrix: ${{ steps.manifest.outputs.node_worker_seed_matrix }}
+      node_shared_matrix: ${{ steps.manifest.outputs.node_shared_matrix }}
       # docker-seed-e2e-contract-v1: frozen targets without this marker skip the lane.
       run_docker_seed_e2e: ${{ steps.manifest.outputs.run_docker_seed_e2e }}
       docker_seed_lanes: ${{ steps.manifest.outputs.docker_seed_lanes }}
@@ -3806,6 +3809,65 @@ jobs:
           pnpm test:build:singleton
           pnpm test src/config/sessions/session-accessor.test.ts src/config/sessions/store-writer.test.ts src/config/sessions/sessions.test.ts
 
+  node-worker-seed:
+    permissions:
+      contents: read
+    name: Prepare shared full workers
+    needs: [preflight]
+    if: ${{ github.run_attempt == 1 && needs.preflight.outputs.run_node_worker_seed == 'true' && needs.preflight.outputs.cache_mode != 'off' }}
+    runs-on: &node_test_runner ${{ needs.preflight.outputs.effective_runner_backend == 'boat' && matrix.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(needs.preflight.outputs.node_runner_backend == 'runson' && matrix.runner == 'runson-c8i-8xlarge' && github.run_attempt == 1 && format('runs-on={0}-{1}/family=c8i.8xlarge/cpu=32/ram=64/spot=true/retry=false/image=ubuntu24-full-x64/volume=80gb', github.run_id, matrix.check_name) || matrix.runner == 'runson-c8i-8xlarge' && 'ubuntu-24.04' || (needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1 && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.preflight.outputs.node_runner_backend == 'github' && github.run_attempt == 1 && needs.preflight.outputs.boat_node_job_limit != '' && fromJSON(needs.preflight.outputs.boat_node_job_limit) > 0 && contains(fromJSON('["boat-large","boat-xlarge"]'), matrix.runner) && matrix.runner || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || 'ubuntu-24.04')))) || (needs.preflight.outputs.node_runner_backend == 'runson' && matrix.runner == 'runson-c8i-8xlarge' && github.run_attempt == 1 && format('runs-on={0}-{1}/family=c8i.8xlarge/cpu=32/ram=64/spot=true/retry=false/image=ubuntu24-full-x64/volume=80gb', github.run_id, matrix.check_name) || matrix.runner == 'runson-c8i-8xlarge' && 'ubuntu-24.04' || (needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1 && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.preflight.outputs.node_runner_backend == 'github' && github.run_attempt == 1 && needs.preflight.outputs.boat_node_job_limit != '' && fromJSON(needs.preflight.outputs.boat_node_job_limit) > 0 && contains(fromJSON('["boat-large","boat-xlarge"]'), matrix.runner) && matrix.runner || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || 'ubuntu-24.04')) }}
+    timeout-minutes: 5
+    continue-on-error: true
+    strategy:
+      matrix: ${{ fromJSON(needs.preflight.outputs.node_worker_seed_matrix) }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: *owned_checkout_run
+      - name: Setup Node environment
+        uses: *ci_setup_node_env
+        with:
+          semantic-checks: "true"
+          cache-mode: ${{ needs.preflight.outputs.cache_mode }}
+          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.22.1' }}"
+          native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
+          install-bun: "false"
+          # Only Node 24 consumes the trusted compile seed.
+          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          vitest-fs-cache: "false"
+          vitest-worker-cache: "true"
+          vitest-worker-preset: "full"
+          node-compile-cache: "true"
+
+      - name: Prepare shared full workers
+        env:
+          OPENCLAW_VITEST_WORKER_CACHE: "1"
+        run: node scripts/prepare-vitest-worker-cache.mts
+      - name: Pack shared full workers
+        env:
+          CHECKOUT_SHA: *checkout_sha
+          WORKER_SEED_RUNNER: ${{ matrix.runner_label }}
+        run: node scripts/ci-vitest-worker-seed.mts pack
+      - name: Upload shared full workers
+        timeout-minutes: 2
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: vitest-full-workers-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/ci-vitest-worker-seed/
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
   checks-node-core-test-nondist-shard:
     permissions:
       contents: read
@@ -3814,14 +3876,21 @@ jobs:
     name: ${{ matrix.check_name || 'checks-node-core-test-nondist-shard' }}
     needs: [preflight]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_checks_node_core_nondist == 'true' }}
-    runs-on: ${{ needs.preflight.outputs.effective_runner_backend == 'boat' && matrix.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(needs.preflight.outputs.node_runner_backend == 'runson' && matrix.runner == 'runson-c8i-8xlarge' && github.run_attempt == 1 && format('runs-on={0}-{1}/family=c8i.8xlarge/cpu=32/ram=64/spot=true/retry=false/image=ubuntu24-full-x64/volume=80gb', github.run_id, matrix.check_name) || matrix.runner == 'runson-c8i-8xlarge' && 'ubuntu-24.04' || (needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1 && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.preflight.outputs.node_runner_backend == 'github' && github.run_attempt == 1 && needs.preflight.outputs.boat_node_job_limit != '' && fromJSON(needs.preflight.outputs.boat_node_job_limit) > 0 && contains(fromJSON('["boat-large","boat-xlarge"]'), matrix.runner) && matrix.runner || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || 'ubuntu-24.04')))) || (needs.preflight.outputs.node_runner_backend == 'runson' && matrix.runner == 'runson-c8i-8xlarge' && github.run_attempt == 1 && format('runs-on={0}-{1}/family=c8i.8xlarge/cpu=32/ram=64/spot=true/retry=false/image=ubuntu24-full-x64/volume=80gb', github.run_id, matrix.check_name) || matrix.runner == 'runson-c8i-8xlarge' && 'ubuntu-24.04' || (needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1 && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.preflight.outputs.node_runner_backend == 'github' && github.run_attempt == 1 && needs.preflight.outputs.boat_node_job_limit != '' && fromJSON(needs.preflight.outputs.boat_node_job_limit) > 0 && contains(fromJSON('["boat-large","boat-xlarge"]'), matrix.runner) && matrix.runner || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && ((matrix.runner == 'blacksmith-8vcpu-ubuntu-2404' && contains(fromJSON('["checks-node-compact-large-9","checks-node-compact-large-5"]'), (matrix.base_check_name || matrix.check_name))) && 'blacksmith-4vcpu-ubuntu-2404' || (startsWith(matrix.runner, 'boat') && github.run_attempt != 1 && 'ubuntu-24.04' || matrix.runner_label || matrix.runner) || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404')) || 'ubuntu-24.04')) }}
-    timeout-minutes: ${{ matrix.timeout_minutes || 60 }}
+    runs-on: *node_test_runner
+    timeout-minutes: &node_test_timeout ${{ matrix.timeout_minutes || 60 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'pull_request' && github.repository == 'openclaw/openclaw' && github.run_attempt == 1 && needs.preflight.outputs.frozen_target != 'true' && contains(fromJSON('["blacksmith","hybrid","boat"]'), needs.preflight.outputs.node_runner_backend) && contains(fromJSON('["","blacksmith","hybrid"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && 130 || 96 }}
       matrix: ${{ fromJson(needs.preflight.outputs.checks_node_core_nondist_matrix) }}
-    steps:
-      - *linux_node_checkout_step
+    steps: &node_test_steps
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: *owned_checkout_run
       - name: Initialize RunsOn
         if: matrix.runner == 'runson-c8i-8xlarge' && runner.environment == 'self-hosted'
         uses: runs-on/action@17b59092eb37ebfdbb034460892887c09100eaa3 # v2.5.0
@@ -3845,11 +3914,21 @@ jobs:
           # c8i uses EBS; do not claim the pilot's unmeasured c8id NVMe path.
           findmnt -T /tmp -o TARGET,SOURCE,FSTYPE
 
+      - name: Download shared full workers
+        timeout-minutes: 2
+        id: worker-seed-download
+        if: matrix.shared_worker_seed == true && env.WORKER_SEED_ARTIFACT_ID != '' && env.WORKER_SEED_ATTEMPT == github.run_attempt
+        continue-on-error: true
+        uses: *ci_download_artifact
+        with:
+          artifact-ids: ${{ env.WORKER_SEED_ARTIFACT_ID }}
+          path: .artifacts/ci-vitest-worker-seed
+          merge-multiple: true
       - name: Setup Node environment
         uses: *ci_setup_node_env
         with:
           semantic-checks: "true"
-          cache-mode: *cache_mode
+          cache-mode: ${{ needs.preflight.outputs.cache_mode }}
           node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.22.1' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
@@ -3858,6 +3937,7 @@ jobs:
           vitest-fs-cache: "true"
           vitest-worker-cache: ${{ needs.preflight.outputs.frozen_target != 'true' && matrix.pretest_build_mode == null && (matrix.node_version == null || matrix.node_version == '24.x') && 'true' || 'false' }}
           vitest-worker-preset: ${{ matrix.worker_cache_preset || 'full' }}
+          vitest-worker-seed: ${{ steps.worker-seed-download.outcome == 'success' && 'true' || 'false' }}
           node-compile-cache: "true"
 
       - name: Apply frozen Node test compatibility
@@ -4132,6 +4212,25 @@ jobs:
         with:
           path: ${{ steps.docs-i18n-go-cache-key.outputs.paths }}
           key: ${{ steps.docs-i18n-go-cache.outputs.cache-primary-key }}
+
+  checks-node-core-test-shared-shard:
+    permissions:
+      contents: read
+    env:
+      CHECKOUT_GIT_COMMITS_JSON: ${{ toJson(matrix.git_commits) }}
+      CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
+      WORKER_SEED_RUNNER: ${{ matrix.runner_label || matrix.runner }}
+      WORKER_SEED_ARTIFACT_ID: ${{ needs.node-worker-seed.outputs.artifact_id }}
+      WORKER_SEED_ATTEMPT: ${{ needs.node-worker-seed.outputs.attempt }}
+    name: ${{ matrix.check_name || 'checks-node-core-test-shared-shard' }}
+    needs: [preflight, node-worker-seed]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_node_worker_seed == 'true' }}
+    runs-on: *node_test_runner
+    timeout-minutes: *node_test_timeout
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.preflight.outputs.node_shared_matrix) }}
+    steps: *node_test_steps
 
   check-plan:
     permissions:
@@ -6943,6 +7042,7 @@ jobs:
       - checks-fast-channel-contracts-shard
       - checks-node-compat
       - checks-node-core-test-nondist-shard
+      - checks-node-core-test-shared-shard
       - check-shard
       - check-lint-hosted-core-shard
       - check-lint-hosted-extension-shard
@@ -7029,6 +7129,7 @@ jobs:
       - checks-fast-channel-contracts-shard
       - checks-node-compat
       - checks-node-core-test-nondist-shard
+      - checks-node-core-test-shared-shard
       - check-shard
       - check-lint-hosted-core-shard
       - check-lint-hosted-extension-shard
@@ -7103,6 +7204,7 @@ jobs:
             checks-fast-channel-contracts-shard=${{ needs.checks-fast-channel-contracts-shard.result }}|${{ needs.preflight.outputs.run_channel_contracts_shards }}
             checks-node-compat=${{ needs.checks-node-compat.result }}|${{ needs.preflight.outputs.run_build_artifacts == 'true' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && (needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') }}
             checks-node-core-test-nondist-shard=${{ needs.checks-node-core-test-nondist-shard.result }}|${{ needs.preflight.outputs.run_checks_node_core_nondist }}
+            checks-node-core-test-shared-shard=${{ needs.checks-node-core-test-shared-shard.result }}|${{ needs.preflight.outputs.run_node_worker_seed }}
             check-shard=${{ needs.check-shard.result }}|${{ needs.preflight.outputs.run_check }}
             check-lint-hosted-core-shard=${{ needs.check-lint-hosted-core-shard.result }}|${{ needs.preflight.outputs.run_check == 'true' && (needs.preflight.outputs.run_check_plan == 'true' && needs.check-plan.outputs.run_lint_core || needs.preflight.outputs.run_lint_core) == 'true' && (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && (needs.preflight.outputs.frozen_target != 'true' || needs.preflight.outputs.hosted_runner_profile_contract == 'true') }}
             check-lint-hosted-extension-shard=${{ needs.check-lint-hosted-extension-shard.result }}|${{ needs.preflight.outputs.run_check == 'true' && (needs.preflight.outputs.run_check_plan == 'true' && needs.check-plan.outputs.run_lint_extensions || needs.preflight.outputs.run_lint_extensions) == 'true' && needs.preflight.outputs.runner_profile == 'hybrid' && needs.preflight.outputs.frozen_target != 'true' && (!inputs.release_gate || needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') }}
@@ -7141,7 +7243,7 @@ jobs:
             echo "${name}: ${result} (selected=${selected:-missing})"
             if [[ "${ALLOW_KNOWN_MAIN_RED:-false}" == "true" && "$selected:$result" == "true:failure" ]]; then
               case "$name" in
-                checks-node-core-test-nondist-shard|check-shard|check-test-types-hosted-core-shard|check-lint-hosted-core-shard|check-lint-hosted-extension-shard)
+                checks-node-core-test-nondist-shard|checks-node-core-test-shared-shard|check-shard|check-test-types-hosted-core-shard|check-lint-hosted-core-shard|check-lint-hosted-extension-shard)
                   echo "::notice title=known main red, owned by main::Exact failures match hourly main; failing files and direct subjects are unchanged."
                   continue
                   ;;
@@ -7183,11 +7285,13 @@ jobs:
       - checks-fast-core
       - checks-baseline-ratchets
       - qa-smoke-runtime
+      - node-worker-seed
       - qa-smoke-ci-profile
       - checks-fast-plugin-contracts-shard
       - checks-fast-channel-contracts-shard
       - checks-node-compat
       - checks-node-core-test-nondist-shard
+      - checks-node-core-test-shared-shard
       - check-shard
       - check-lint-hosted-core-shard
       - check-lint-hosted-extension-shard
