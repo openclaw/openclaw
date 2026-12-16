@@ -103,6 +103,26 @@ proposal; it does not implicitly save a permission mode or standing grant. If th
 proposal explicitly changes `tools.openclaw.autoApproveChanges` or a per-agent
 override, approving it saves that standing policy for future permitted changes.
 
+Configuration approvals show the same proposed operation in the Control UI,
+CLI, and requesting chat. Known credential fields and recognized credential
+arguments are hidden. Environment and secret-store references keep their source,
+provider, and entry name visible when authored.
+Environment templates also identify the variables they read, including when a
+variable is embedded in a value or has a default; sensitive literal and default
+text stays hidden. If an exact file or exec reference could itself contain
+credentials, OpenClaw declines that delegated
+change. An admin with access to the computer running OpenClaw can inspect and
+apply it through the existing [config CLI](/cli/config#config-set-modes).
+For MCP servers, local model services, configured media/link commands, the
+installation policy command, and plugin-declared executable arguments, submit
+the complete `args` list as a string array for delegated review.
+The approval includes the currently configured command when one exists.
+OpenClaw declines individual indexed argument changes because the proposal does
+not include the surrounding arguments needed to identify credential values.
+Retry by submitting the complete updated list through the same delegated flow.
+Likewise, submit a complete SecretRef instead of changing its identity fields
+individually. The configuration writer continues to validate proposed values.
+
 Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
 globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to
 control this standing authorization. The per-agent value overrides the global

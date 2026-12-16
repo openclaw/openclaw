@@ -147,6 +147,9 @@ export function createSessionDescribeReads(host: {
     describe,
     clear: () => reads.clear(),
     invalidateEvent(payload: unknown) {
+      if (reads.size === 0) {
+        return;
+      }
       const completeAncestors = Array.isArray(
         parseSessionChangedEvent(payload)?.[1].ancestorSessions,
       );

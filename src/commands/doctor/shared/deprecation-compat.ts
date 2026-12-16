@@ -288,8 +288,11 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "audio.transcription",
     migration: "src/commands/doctor/shared/legacy-config-migrations.audio.ts",
-    replacement: "capability-tagged tools.media.models",
+    replacement:
+      "Add the CLI command to tools.media.models with the audio capability unless an audio model is already configured.",
     docsPath: "/tools/media-overview",
+    notes:
+      "The 2026.6.35 and 2026.7.35 config schemas still accept audio.transcription. Keep the repair while supported upgrades can preserve the command, its arguments and timeout.",
   }),
   compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",
@@ -366,6 +369,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "TTS provider speaker selection fields named voice, voiceName, and voiceId",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "speakerVoice and speakerVoiceId",
+    notes:
+      "v2026.5.7 supported provider and persona voice fields. Voice Call v2026.12.12 accepts voice and voiceId for defaults and numbers. Its Doctor contract leaves ambiguous or layered speakers for review.",
     docsPath: "/tools/tts",
   }),
   compatRecord("doctor-bundled-plugin-load-paths", "removal-pending", {
@@ -377,6 +382,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/bundled-plugin-load-paths.ts",
     replacement: "packaged bundled plugins and the persisted plugin registry",
     docsPath: "/cli/plugins#registry",
+    notes:
+      "The v2026.6.35 updater wrote bundled paths for explicit path installs. Keep the repair while direct upgrades can carry these aliases. Preserve unrelated paths from plugins install --link.",
   }),
   compatRecord("doctor-bundled-provider-discovery-allowlist", "removal-pending", {
     owner: "plugin",
@@ -446,8 +453,10 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-04-26",
     source: "untyped toolsBySender keys",
     migration: "src/commands/doctor/shared/legacy-tools-by-sender.ts",
-    replacement: "typed id:, e164:, username:, or name: sender keys",
-    docsPath: "/tools/exec-approvals",
+    replacement: "Convert untyped sender IDs to id: keys. Preserve typed keys and the * wildcard.",
+    docsPath: "/gateway/doctor/config-migrations#sender-tool-policies",
+    notes:
+      "OpenClaw 2026.9.35 accepted unprefixed keys as sender IDs. Keep the repair for upgrades from that format. Strip a leading @ and preserve the first policy when IDs match without regard to case.",
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 

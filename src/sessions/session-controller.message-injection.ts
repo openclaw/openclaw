@@ -83,8 +83,9 @@ export { canInjectReplyMessageTarget } from "./session-controller.message-inject
 
 export function captureReplyMessageInjectionTarget(
   operation: ReplyOperation | undefined,
+  childReport?: true,
 ): ReplyMessageInjectionTarget | undefined {
-  const resolved = resolveReplyMessageInjectionRejection({ operation });
+  const resolved = resolveReplyMessageInjectionRejection({ operation, childReport });
   const backend = "injection" in resolved ? resolved.backend : undefined;
   if (!operation || !backend) {
     return undefined;
@@ -169,7 +170,7 @@ export function captureReplyMessageInjectionTarget(
       },
       resolve: (params) =>
         getAttachedBackendAttachment(operation) === backendAttachment
-          ? resolveReplyMessageInjectionRejection({ ...params, operation })
+          ? resolveReplyMessageInjectionRejection({ ...params, operation, childReport })
           : { reason: "no_active_run" },
       recordAccepted: (options) => {
         operation.watchdog.progress("source_arrival");
@@ -191,6 +192,15 @@ export function captureReplyMessageInjectionTarget(
   return target;
 }
 
+/** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
+export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  return claim?.operation === operation
+    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
+        ?.permissionCeiling
+    : undefined;
+}
+
 function resolveReplyMessageInjectionRejection(params: {
   operation: ReplyOperation | undefined;
   options?: ReplyBackendQueueMessageOptions;
@@ -200,6 +210,7 @@ function resolveReplyMessageInjectionRejection(params: {
   allowPendingUserInputAnswer?: false;
   assertCurrent?: () => void;
   preparation?: ReplyToolAuthorityPreparation;
+  childReport?: true;
 }): ReplyMessageInjectionResolution {
   const { operation } = params;
   if (!operation || !isCurrentSessionControllerOperation(operation)) {
@@ -211,6 +222,11 @@ function resolveReplyMessageInjectionRejection(params: {
   }
   if (isReplyRunEvidenceStale(operation)) {
     return { reason: "stale_run" };
+  }
+  // A turn narrowed to a restricted sender's mode never takes broader input; it queues as its
+  // own next turn with its own grant. A child's report to its completion owner still joins.
+  if (!params.childReport && readReplyOperationPermissionCeiling(operation)) {
+    return { reason: "injection_unavailable", runtimeReason: "turn_not_steerable" };
   }
   const attachment = getSessionControllerEntryForOperation(operation).attachment;
   const backendAttachment = getAttachedBackendAttachment(operation);

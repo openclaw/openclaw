@@ -1336,9 +1336,10 @@ receipt coverage and the deprecated synchronous writer path can be removed
 after its stable-release migration period.
 
 Bundled accepted-input completion writes use the async pending-input owner. The
-deprecated synchronous recorder SDK retains native completion until the next
-Plugin SDK major. Public receipt
-reads, catalog pages and titles, terminal fallback-model reads, and durable
+deprecated synchronous recorder still commits before returning through
+December 31, 2026. [Migrate completion callbacks](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#sessionmanager-extension-persistence-and-replay)
+before the first January 2027 stable release. Public receipt reads, catalog pages
+and titles, terminal fallback-model reads, and durable
 post-lifecycle counts use the existing read workers. Catalog pages retain raw
 event identity and payload byte bounds. Durable lifecycle deletion also uses the
 worker when initializer rollback or harness cleanup is present; initializer
@@ -1953,10 +1954,10 @@ performs a host SQLite read.
 
 Bundled run-start callbacks use `onPreparedAgentRunStart` and its required
 transcript facts, prepared asynchronously by the runtime. The released
-`onAgentRunStart` callback remains deprecated and supported; only a legacy
-producer that omits those facts enters the named synchronous watermark adapter.
-Its retirement requires the next Plugin SDK major and explicit breaking-release
-approval. CLI history retains its current final cross-account disclosure guard.
+`onAgentRunStart` callback remains supported through December 31, 2026.
+Missing facts can trigger a synchronous watermark read. See the
+[release notice requirements](https://docs.openclaw.ai/plugins/sdk-migration/removal-timeline).
+CLI history retains its final cross-account disclosure guard.
 
 The session S–Z inventory still includes shared native kernels. They must not be
 marked worker-only merely because their ordinary durable callers use workers:
@@ -2791,10 +2792,12 @@ existing durable worker transaction; initialization or a mixed released
 participant can explicitly select the existing native atomic settlement
 before dispatch. This compatibility selection is never a recovery fallback.
 
-Released synchronous stores, binding services, and opaque callbacks remain named
-compatibility paths until removed in the next Plugin SDK major. They preserve
-commit-before-return and use one shared migration-warning budget per plugin and
-capability family. Exact final-authority reads remain at ClickClack/peer delivery,
+Through December 31, 2026, synchronous keyed stores commit before returning.
+The V1 `update` and `deleteIf` callbacks and deprecated
+[conversation binding methods](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#conversation-and-native-session-bindings)
+share this deadline. V1 data-only operations remain supported. Each deprecated
+method warns once per plugin and capability family. Exact final-authority reads
+remain at ClickClack/peer delivery,
 native binding leases, channel route ownership, resource policy, MCP effects,
 placement activation, and model-selection commit boundaries. Their retirement
 requires complete owner publication and removal of raw synchronous writers.
@@ -3384,10 +3387,13 @@ at the effect boundary. Owning-writer receipts invalidate retained row facts;
 schema changes made by OpenClaw's migration or repair owner arrive through its
 fact publication.
 
-The released `getMany`, `retireSessionPlacement`, and restart-clear methods retain
-synchronous SDK adapters through the next Plugin SDK major. Bundled reset and
-deletion await retirement; legacy writer use shares one warning per plugin and
-capability family. Native source and final
+Deprecated placement signatures remain until a separately announced stable
+release removes them. In the built-in Gateway, `get` and `getMany` require
+committed in-process receipts. Cold reads throw.
+Synchronous inventories and mutations always throw with the name of the
+[awaited replacement](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
+Bundled reset and deletion await retirement. Legacy reads and writes share one
+warning per plugin and capability family. Native source and final
 workspace-effect predicates also retain their current checks where synchronous
 SDK writers bypass complete owner publication. They remain explicit migration
 debt, as do synchronous result compatibility readers and pending-result guards.
@@ -5060,8 +5066,10 @@ through the existing readers before assembling its permission posture. Each
 construction and permission refresh reads current policy from its captured
 physical store; there is no run-wide approvals snapshot. Source and run authority
 are rechecked after preparation, and unavailable approval state still blocks execution.
-Bundled tool factories await preparation; released synchronous harness factories
-remain deprecated SDK compatibility paths until the next Plugin SDK major.
+Bundled tool factories await preparation. Released synchronous harness factories
+retain their return types through December 31, 2026. Switch to the
+[async factories](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#reply-observer-and-harness-preparation)
+before the first January 2027 stable release.
 Schemas, stored bytes, permissions, retention, and update behavior are unchanged.
 
 Channel pairing allowlist preparation uses the existing shared-state reader.
@@ -5489,9 +5497,9 @@ store retirement revoke them. Doctor/merge kernels keep their existing owners.
 Schemas, credential bytes, retention, RPC envelopes, and update behavior are unchanged.
 The synchronous `modelAccountConnectService.listLinks`, `link`, `unlink`, `list`,
 `select`, `status`, and `cancel` methods shipped through the 2026.9.8 Gateway
-Plugin SDK retain their native storage kernels as deprecated compatibility
-through the next Plugin SDK major. Their synchronous SQL sites remain T1 debt;
-core and bundled callers use the corresponding `Async` methods. The
+Plugin SDK keep their native storage kernels through December 31, 2026.
+These synchronous SQL sites remain T1 debt. Core and bundled callers
+use the corresponding `Async` methods. The
 [SDK migration guide](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations)
 records the unchanged synchronous signatures and timing, per-plugin warnings,
 and removal gate.
@@ -5815,9 +5823,9 @@ await preparation at their formatting boundary and carry the timestamp through
 synchronous history formatting. Missing stores remain absent; later session creation
 retains its own worker admission. Each message reads current activity from its
 captured physical source, and timestamp facts never grant channel or turn authority.
-Released synchronous timestamp and envelope SDK helpers retain their compatibility
-contract until the next Plugin SDK major. Schemas, stored bytes, retention, and
-update behavior are unchanged.
+Synchronous [timestamp and envelope helpers](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#session-reads-and-inbound-envelopes)
+keep their signatures and callback timing through December 31, 2026.
+Schemas, stored bytes, retention, and update behavior are unchanged.
 
 Before yielding, capture the physical store target, source/admission scope,
 request identity, and the owning projection revision. The lifecycle owner retains
@@ -6165,9 +6173,11 @@ replacement use the same worker, retaining the original physical store across
 network waits. Catalog replacement batches its writes in one transaction, and
 model-runtime close joins accepted refreshes before database retirement.
 
-The synchronous keyed-store SDK and its callback mutations remain available under
-the released `v2026.9.8` contract until the next Plugin SDK major. The deprecated
-OpenRouter synchronous capability getter also retains its cold persisted read;
+Synchronous keyed stores retain the `v2026.9.8` commit-before-return contract
+through December 31, 2026. Before the first January 2027 stable release, switch
+to [keyed state V2](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#keyed-state) and replace
+`update` and `deleteIf` callbacks with `observe` and `compareAndApply`.
+The deprecated OpenRouter synchronous capability getter retains its cold persisted read;
 bundled model resolution uses the awaited loader and memory-only getter. Context
 engine activation already joins worker cleanup on runtime paths; its synchronous
 cleanup remains for the released provider-catalog SDK and CLI onboarding. These
@@ -6590,9 +6600,10 @@ custody until its disposition settles. Recorder and database cleanup owners join
 accepted work before releasing their resources. Source receipts stay distinct
 from collected transcript messages, and processing completion remains distinct
 from transcript consumption. Incognito uses the memory actor. Bundled durable
-callers complete through the worker. Host-created durable recorders retain the deprecated
-synchronous completion adapter and immediate transaction semantics until the next
-Plugin SDK major; it warns on use. Plugin-supplied legacy callbacks remain accepted.
+callers complete through the worker. Through December 31, 2026, host-created durable
+recorders warn on synchronous completion and commit before returning. Await
+`completeProcessingAsync` before publishing completion. The first January 2027
+stable release retires the synchronous adapter. Plugin-supplied legacy callbacks remain accepted.
 Confirmed worker receipts publish custody under the current owner
 without rereading a native handle's mutation revision: an independent committed
 write does not invalidate that receipt. Schemas, stored
@@ -7263,7 +7274,9 @@ through the shared-state read worker. One admitted read scope serves the cohort;
 bounded connection-owned results reuse its current revision, invalidating on local
 writer receipts, schema changes, and disposal. Synchronous projection
 preserves actor order, missing profiles, merge aliases, and secondary GitHub logins.
-Released synchronous SDK projectors remain available through the next SDK major.
+The synchronous projector factories stay available through December 31, 2026.
+Await `prepareSessionCatalogSourceActorProjector` and
+`prepareSessionCatalogGitHubLinker` to prepare facts for synchronous projection.
 Final source-session disclosure prepares the selected stores through the ordered
 worker cohort, then retains the existing native selected-key guard on the host.
 While those sources remain retained, the shared-state worker selects the chosen
@@ -7670,11 +7683,15 @@ Hook-blocked worker turns carry their existing prepared transcript-source author
 through persistence, so the append worker checks the source in its committing
 transaction. Run, cancellation, and hook checks retain their existing boundaries;
 the redacted user message is unchanged.
-Unbound harness deletion callbacks are deprecated in favor of the native binding
-lifecycle or commit-finalizer helpers; their native transaction behavior remains
-until the next Plugin SDK major. Initialization rollback and offline maintenance
-also retain their existing native transaction. These mixed kernels are not
-classified as worker-only. The native incognito owner is removed.
+Durable Gateway deletion and context resets run an unbound `commit`
+callback only after the worker confirms the change. They never invoke
+the unbound `rollback` callback. For reversible state or post-commit
+cleanup, use a [binding lifecycle or commit finalizer](https://docs.openclaw.ai/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+The unbound signatures remain available through December 31, 2026.
+Offline maintenance, incognito deletion and incognito resets can still roll
+back. Initialization rollback keeps its transaction behavior.
+These kernels use both local and worker execution. The native incognito
+owner is removed.
 
 Session-event capture and admission prepare agent-deletion status through the
 shared-state reader. Their final host guards consume the journal owner's published
