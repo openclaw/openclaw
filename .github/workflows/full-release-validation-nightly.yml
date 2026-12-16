@@ -243,7 +243,7 @@ jobs:
             }
             core.setFailed("The managed runner did not complete the canary within five minutes.");
       - name: Cancel an unfinished canary before cleanup
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' && steps.canary_wait.outputs.terminal != 'true'
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' && needs.boat_nightly_runner.result == 'success' && steps.canary_wait.outputs.terminal != 'true'
         timeout-minutes: 6
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:

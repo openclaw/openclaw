@@ -5,6 +5,7 @@ import {
 import { resolveThinkingSelectionForModel, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
+import { isCatalogOnlyProfileDefault } from "../../../plugins/provider-manifest-defaults.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { resolveRunModelFallbacksOverride } from "../../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../defaults.js";
@@ -145,7 +146,12 @@ export function resolveInitialThinkLevel(params: {
         { provider: params.provider, id: params.modelId, reasoning: params.model.reasoning },
       ],
     });
-  if (!hasProfileDefault) {
+  const source = profile?.selection.source;
+  const explicitProfile = source === "agent-explicit" || source === "defaults-explicit";
+  if (
+    !hasProfileDefault ||
+    (!explicitProfile && isCatalogOnlyProfileDefault(params.model.compat))
+  ) {
     return resolveLegacyDefault();
   }
   const configured = resolveConfiguredThinkingDefault(defaults);

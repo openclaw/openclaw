@@ -15,6 +15,34 @@ extension OpenClawChatViewModel {
         self.updateStreamingAssistantText(nil)
     }
 
+    #if os(iOS)
+    func settleToolActivitiesAfterStop() {
+        self.cliAssistantStream = nil
+        self.runStartup = nil
+        self.stoppedToolRunIDs.formUnion(self.turnToolCallsById.values.compactMap(\.runID))
+        self.turnToolCallsById = self.turnToolCallsById.mapValues { call in
+            var settled = call
+            settled.isComplete = true
+            return settled
+        }
+        self.retireRecordedStoppedTools()
+        self.updateStreamingAssistantText(nil)
+    }
+
+    /// A stopped run's settled step leaves once history records its own run's call.
+    func retireRecordedStoppedTools() {
+        guard !self.stoppedToolRunIDs.isEmpty else { return }
+        let recorded = ChatAssistantRunGroup.recordedToolCalls(in: self.messages)
+        let kept = self.turnToolCallsById.filter { _, call in
+            guard let run = call.runID, self.stoppedToolRunIDs.contains(run) else { return true }
+            return !recorded.contains("\(run):\(call.id)")
+        }
+        if kept.count != self.turnToolCallsById.count { self.turnToolCallsById = kept }
+        let live = Set(kept.values.compactMap(\.runID))
+        self.stoppedToolRunIDs.formIntersection(live)
+    }
+    #endif
+
     public var pendingToolCalls: [OpenClawChatPendingToolCall] {
         self.toolActivities.filter { !$0.isComplete }
     }

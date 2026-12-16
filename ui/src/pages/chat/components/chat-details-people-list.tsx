@@ -4,6 +4,7 @@ import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { PeopleAvatar, uniquePeople, type ChatDetailsPeopleProps } from "./chat-details-people.tsx";
+import { ChatSessionToolGrants } from "./chat-session-tool-grants.tsx";
 
 export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
   const people = createMemo(() => uniquePeople(props.people));
@@ -18,6 +19,10 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
             person().identity.type === "profile"
               ? personActivityLink(person().identity.id, props.personActivity, name())
               : null;
+          const grants = () =>
+            person().identity.type === "profile"
+              ? props.toolGrants?.get(person().identity.id)
+              : undefined;
           const content = () => (
             <>
               <span class="chat-details-people__avatar" aria-hidden="true">
@@ -45,6 +50,20 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
                   >
                     {content()}
                   </a>
+                )}
+              </Show>
+              <Show when={grants()?.length ? grants() : undefined}>
+                {(rows) => (
+                  <ChatSessionToolGrants
+                    name={name()}
+                    grants={rows()}
+                    disabledReason={props.revokeToolGrantDisabledReason}
+                    onRevoke={
+                      props.onRevokeToolGrant
+                        ? (tool) => props.onRevokeToolGrant?.(person().identity.id, tool)
+                        : undefined
+                    }
+                  />
                 )}
               </Show>
             </li>

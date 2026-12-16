@@ -155,7 +155,7 @@ it.for(["message", "interrupted", "shared-message"] as const)(
               event.type === "custom_message" &&
               event.customType === "openclaw.system-note" &&
               event.content ===
-                "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+                "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           );
           expect(notices).toHaveLength(1);
           expect(JSON.stringify(notices[0])).not.toContain(completion.resultText);

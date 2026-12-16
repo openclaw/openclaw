@@ -766,6 +766,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     var presentationOwnsFooter = true
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
+    /// Saved text an older Gateway's stop repeated and this row leaves out.
+    var removedSavedText: [String]?
     public var id: UUID = .init()
     public var transcriptMessageID: String?
     public var activity: [OpenClawAgentActivityItem]?
@@ -802,8 +804,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public let stopReason: String?
     public let errorMessage: String?
     public internal(set) var details: AnyCodable?
+    private(set) var runFailureNotice: AnyCodable?
     #if os(macOS)
-    private var runFailureNotice: AnyCodable?
 
     var desktopFailureSummary: String? {
         guard self.role == "custom",
@@ -887,9 +889,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         case stopReason
         case errorMessage
         case details
-        #if os(macOS)
         case runFailureNotice = "openclawRunError"
-        #endif
         case isError
         case is_error
         case customType
@@ -977,9 +977,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
         self.errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
         self.details = try container.decodeIfPresent(AnyCodable.self, forKey: .details)
-        #if os(macOS)
         self.runFailureNotice = try? container.decode(AnyCodable.self, forKey: .runFailureNotice)
-        #endif
         self.isError = try container.decodeIfPresent(Bool.self, forKey: .isError) ??
             container.decodeIfPresent(Bool.self, forKey: .is_error)
         self.provenance = try? container.decodeIfPresent(
@@ -995,8 +993,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
         self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
-        self.isOwnerAborted = (try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort))
-            .flatMap { try? $0.decode(Bool.self, forKey: .aborted) } == true
+        let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
+        self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
         let completions = (try? container.decodeIfPresent(
             [ChatLossySubagentCompletion].self,
@@ -1007,6 +1005,11 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.streamFallback = try? container.decodeIfPresent(OpenClawChatStreamFallback.self, forKey: .streamFallback)
         self.transcriptMessageID = decodedOpenClaw?.id
         self.transcriptRunID = decodedOpenClaw?.runId
+        #if os(iOS)
+        if self.transcriptRunID == nil, self.isOwnerAborted {
+            self.transcriptRunID = try? abort?.decode(String.self, forKey: .runId)
+        }
+        #endif
         self.historyMarker = decodedOpenClaw?.kind.map {
             OpenClawChatHistoryMarker(
                 kind: $0,
@@ -1189,9 +1192,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.stopReason, forKey: .stopReason)
         try container.encodeIfPresent(self.errorMessage, forKey: .errorMessage)
         try container.encodeIfPresent(self.details, forKey: .details)
-        #if os(macOS)
         try container.encodeIfPresent(self.runFailureNotice, forKey: .runFailureNotice)
-        #endif
         try container.encodeIfPresent(self.isError, forKey: .isError)
         if self.isNestedToolActivity {
             try container.encode("openclaw.nested-tool.v1", forKey: .customType)
@@ -1215,7 +1216,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum AbortKeys: String, CodingKey {
-        case aborted
+        case aborted, runId
     }
 }
 
@@ -1554,6 +1555,7 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public let errorMessage: String?
     /// With `state == "status"`: what the run is doing before it produces anything.
     public var phase: String?
+    public var stopReason: String?
     public var retry: Retry?
     public var seq: Int?
     /// With `state == "error"`: the Gateway's kind for the failure, such as `state_contention`.

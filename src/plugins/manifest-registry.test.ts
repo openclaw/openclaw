@@ -9,9 +9,30 @@ import type { PluginCandidate } from "./discovery.js";
 import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore, type PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import { hasProfileDefaultOrigin } from "./provider-manifest-defaults.js";
 import { mkdirSafeDir as mkdirSafe, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 vi.unmock("../version.js");
+
+vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./provider-manifest-defaults.generated.js")>();
+  const profile = {
+    profileId: "fixture/static",
+    pluginId: "particle",
+    provider: "particle",
+    model: "fixture-model",
+    defaultThinkingLevel: "off",
+  };
+  return {
+    ...actual,
+    PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+      ...actual.PROVIDER_MANIFEST_MODEL_DEFAULTS,
+      profile,
+      { ...profile, pluginId: "particle/child" },
+      { ...profile, provider: "extra" },
+    ],
+  };
+});
 
 const makeTempDir = usePluginTempDir(afterEach, "openclaw-manifest-registry", () => {
   vi.restoreAllMocks();
@@ -543,6 +564,58 @@ describe("loadPluginManifestRegistry", () => {
     ]);
     expect(registry.plugins.map(resolvePluginManifestInstallOwner)).toEqual(["diffs", "diffs"]);
   });
+
+  it.each([
+    ["global", "npm", "trusted-official", true],
+    ["config", "clawhub", "trusted-official", true],
+    ["global", "unrecorded", "record-missing", false],
+    ["global", "ambiguous", "owner-ambiguous", false],
+    ["config", "stale-path", "install-path-mismatch", false],
+    ["global", "child", "trusted-official", false],
+    ["global", "different-manifest", "trusted-official", false],
+    ["global", "cli-only", "trusted-official", false],
+  ] as const)(
+    "attributes installed manifest defaults only to the official provider (%s, %s)",
+    (origin, variant, reason, admitted) => {
+      const packageName = "@openclaw/particle-provider";
+      const id = variant === "child" ? "particle/child" : "particle";
+      const models = [{ id: "fixture-model", compat: { defaultThinkingLevel: "off" } }];
+      const dir = makePluginDir(variant === "different-manifest" ? "other" : id, {
+        providers: variant === "cli-only" ? ["extra"] : ["particle", "extra"],
+        cliBackends: variant === "cli-only" ? ["particle"] : [],
+        modelCatalog: { providers: { particle: { models }, extra: { models } } },
+      });
+      const candidate = createPluginCandidate(id, dir, origin, { packageName });
+      candidate.effectivePluginId = id;
+      recordPluginCandidateInstallOwner(candidate, "particle", variant === "ambiguous");
+      const record: PluginInstallRecord =
+        variant === "clawhub"
+          ? officialInstallRecord("clawhub", dir, {
+              spec: `clawhub:${packageName}`,
+              clawhubPackage: packageName,
+            })
+          : {
+              source: "npm",
+              spec: packageName,
+              installPath: variant === "stale-path" ? makeTempDir() : dir,
+            };
+      const [plugin] = loadPluginManifestRegistryCore({
+        candidates: [candidate],
+        installRecords: variant === "unrecorded" ? {} : { particle: record },
+      }).plugins;
+      expect(plugin).toMatchObject({ id, origin, trust: { reason } });
+      const catalog = plugin?.modelCatalog?.providers;
+      const compat = catalog?.particle?.models[0]?.compat;
+      expect(compat?.defaultThinkingLevel).toBe("off");
+      expect(hasProfileDefaultOrigin(compat)).toBe(admitted);
+      const extra = catalog?.extra?.models[0]?.compat;
+      expect(extra?.defaultThinkingLevel).toBe("off");
+      expect(hasProfileDefaultOrigin(extra)).toBe(false);
+      expect(structuredClone(plugin?.manifestModelDefaults)).toStrictEqual(
+        admitted ? { particle: { models } } : undefined,
+      );
+    },
+  );
 
   it.each([
     [

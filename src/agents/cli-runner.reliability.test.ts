@@ -286,13 +286,13 @@ const syntheticNoResponse = [
   .map((frame) => JSON.stringify(frame))
   .join("\n");
 
-function blockBeforeAgentRun(message = "The agent cannot read this message.") {
+function blockBeforeAgentRun() {
   return vi.fn(async () => ({
     pluginId: "policy-plugin",
     decision: {
       outcome: "block" as const,
       reason: "matched secret prompt: secret prompt",
-      message,
+      message: "The agent cannot read this message.",
     },
   }));
 }

@@ -21,6 +21,7 @@ import {
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
+  hasUnconfirmedChildLinks,
   hasSessionChangedAncestorCoverage,
   createExistingSessionMatcher,
   parseSessionChangedEvent,
@@ -68,6 +69,25 @@ export function canApplySessionListSnapshot(
   viewerProfileId?: string,
 ): boolean {
   const parsed = parseSessionChangedEvent(payload);
+  if (options.unreadAgentsOnly) {
+    if (!result?.unreadAgentIds || !parsed) {
+      return false;
+    }
+    const [info, event, row] = parsed;
+    const agentId = info.agentId ?? parseAgentSessionKey(info.key)?.agentId;
+    return Boolean(
+      agentId &&
+      event.catalogChanged !== true &&
+      event.phase !== "reset" &&
+      info.reason !== "delete" &&
+      Array.isArray(event.ancestorSessions) &&
+      event.ancestorSessions.length === 0 &&
+      !event.ancestorSessionRefs &&
+      typeof row.unread === "boolean" &&
+      result.unreadAgentIds.includes(normalizeAgentId(agentId)) ===
+        (row.unread && row.archived !== true && row.isDock !== true),
+    );
+  }
   const countsOnly = options.includeOwnerSessionCounts === true;
   if (
     !result ||
@@ -263,6 +283,7 @@ export function canApplySessionListSnapshot(
       !existing ||
       !next ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
+      hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||
       existing.kind !== next.kind ||
       (sortBy === "activity" && next.createdVia === "cron") ||
@@ -569,6 +590,7 @@ export function sessionListsNeedingEventRefresh(
       matches(entry.query, entry.snapshot.result) &&
       (entry.connectionEpoch !== connectionEpoch ||
         entry.snapshot.error !== null ||
+        (entry.scope.unreadAgentsOnly && entry.snapshot.loading) ||
         !canApplySessionListSnapshot(
           entry.snapshot.result,
           payload,
@@ -623,6 +645,7 @@ export function sessionListReadNeedsEventRefresh(
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   if (
     options.backgroundOnly ||
+    options.unreadAgentsOnly ||
     options.includeDerivedTitles === false ||
     options.includeLastMessage === false
   ) {
