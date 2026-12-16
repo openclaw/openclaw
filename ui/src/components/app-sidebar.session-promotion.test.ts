@@ -15,7 +15,11 @@ import {
   createTestGatewayClient,
 } from "../test-helpers/gateway-client.ts";
 import { createModalDialogTestFixture, submitInputDialog } from "../test-helpers/modal-dialog.ts";
-import { createSessionGroup, runSessionAction } from "./session-organizer-menu.runtime.ts";
+import {
+  createSessionGroup,
+  runSessionAction,
+  setSessionsStatusFilter,
+} from "./session-organizer-menu.runtime.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
@@ -26,6 +30,7 @@ async function mountFamily(
     destinations?: boolean;
     promoted?: boolean;
     chosenParent?: boolean;
+    archivedChild?: boolean;
   } = {},
 ) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
@@ -43,6 +48,7 @@ async function mountFamily(
     }),
     child: row("child", 2, {
       label: "Surviving child",
+      ...(options.archivedChild ? { archived: true, archivedAt: 10 } : {}),
       ...(options.chosenParent ? { sidebarParentKey: "agent:main:planning" } : {}),
       ...(options.promoted ? { sidebarRoot: true } : {}),
       parentSessionKey: "agent:main:parent",
@@ -51,7 +57,10 @@ async function mountFamily(
   };
   const destinations = options.destinations
     ? [
-        row("planning", 3, { label: "Release planning" }),
+        row("planning", 3, {
+          label: "Release planning",
+          ...(options.archivedChild ? { category: "Projects" } : {}),
+        }),
         row("descendant", 4, { label: "Nested work", parentSessionKey: family.child.key }),
         row("subagent:run", 5, { label: "Hidden run" }),
       ]
@@ -328,4 +337,44 @@ it("restores the chosen parent when undoing a move to top level", async () => {
       expectedCategory: null,
       expectedSidebarParentKey: null,
     });
+});
+
+it("retains the existing filing drag on an archived subsession without offering promotion", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    activeParent: true,
+    chosenParent: true,
+    archivedChild: true,
+    destinations: true,
+  });
+  sidebar.sessionsGrouping = "category";
+  setSessionsStatusFilter(sidebar.sessionOrganizer, "all");
+  const source = await vi.waitFor(() => {
+    const el = sidebar.querySelector<HTMLElement>(
+      `[data-session-key="${family.child.key}"].sidebar-recent-session`,
+    );
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  expect(source.draggable).toBe(true);
+  const transfer = createDataTransferStub();
+  const drag = (el: Element, type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    el.dispatchEvent(event);
+  };
+  drag(source, "dragstart");
+  await sidebar.updateComplete;
+  expect(sidebar.querySelector("[data-session-root-drop]")).toBeNull();
+  const section = await vi.waitFor(() => {
+    const sections = Array.from(sidebar.querySelectorAll("[data-session-section]"));
+    expect(sections.map((el) => el.getAttribute("data-session-section"))).toContain(
+      "category:Projects",
+    );
+    return sidebar.querySelector('[data-session-section="category:Projects"]')!;
+  });
+  drag(section, "dragover");
+  drag(section, "drop");
+  await expect
+    .poll(() => patches[0])
+    .toMatchObject({ key: family.child.key, category: "Projects", sidebarRoot: true });
 });

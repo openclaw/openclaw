@@ -29,7 +29,7 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { persistentMoveRow, sessionMoveAccess } from "./session-move-target.ts";
 import {
@@ -198,7 +198,9 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         session: session(),
       }).allowed,
   );
-  const rowDraggable = createMemo(() => pinnable() || movable() || promotable());
+  const rowDraggable = createMemo(
+    () => pinnable() || movable() || promotable() || canWriteSidebarGroups(host()),
+  );
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
