@@ -156,10 +156,13 @@ final class ChatCatalogUITests: XCTestCase {
 
         let failed = try await self.policyRequest(fixtureURL, path: "fail", method: "POST")
         XCTAssertTrue(failed.reads.contains { $0.phase == "held" && $0.outcome == "failed" })
+        // Observe the failure in the same open sheet before reopening can reload the cache.
+        let catalogLoadError = app.staticTexts["Couldn’t load models."]
+        XCTAssertFalse(catalogLoadError.waitForExistence(timeout: 3))
+        self.assertGuestCustomChoice(in: opened, failureID: "guest-model-policy:failed:open-cached-custom")
+        self.capture(app, named: "guest-model-failed-open-actions")
         self.dismissPolicyModels(app)
-        // A failed refresh keeps the cached choices visible and read-only.
-        let inlineLoadError = app.staticTexts["Couldn’t load models."]
-        XCTAssertFalse(inlineLoadError.waitForExistence(timeout: 3))
+        XCTAssertFalse(catalogLoadError.exists)
         self.assertGuestInlineModel(
             inlineModel,
             app: app,
@@ -177,7 +180,7 @@ final class ChatCatalogUITests: XCTestCase {
         let recovered = try await self.policyRequest(fixtureURL, path: "await-catalog")
         self.assertGuestInlineModel(
             inlineModel, app: app, value: "primary", failureID: "guest-model-policy:recovered:current-selection")
-        XCTAssertTrue(inlineLoadError.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(catalogLoadError.waitForNonExistence(timeout: 3))
         XCTAssertEqual(input.value as? String, draft)
         XCTAssertTrue(history.exists)
         XCTAssertEqual(recovered.savedModel, initial.savedModel)
@@ -247,7 +250,10 @@ final class ChatCatalogUITests: XCTestCase {
     private func assertGuestCustomChoice(in picker: XCUIElement, failureID: String) {
         let choices = picker.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
-        XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 3), failureID)
+        let custom = picker.buttons["chat-model-picker-model-fixture/custom"]
+        XCTAssertTrue(custom.waitForExistence(timeout: 5), failureID)
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 1"), object: choices)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed, failureID)
         XCTAssertEqual(
             choices.allElementsBoundByIndex.map(\.identifier),
             ["chat-model-picker-model-fixture/custom"],

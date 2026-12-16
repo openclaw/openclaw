@@ -54,7 +54,11 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
         XCTAssertTrue(loadedTail.isHittable, "The complete retained page is still reachable")
         app.swipeUp()
         XCTAssertTrue(loadedTail.isHittable)
-        XCTAssertFalse(laterPage.exists, "The rejected page must be absent at the end of the loaded list")
+        for index in 200...204 {
+            XCTAssertFalse(
+                app.buttons["SessionDashboard.Session.agent:main:navigation-\(index)"].exists,
+                "Every row from the rejected page must be absent at the loaded tail")
+        }
         self.capture("partial-roster-tail", in: app)
         let retry = app.buttons["Sessions.PartialLoad.Refresh"]
         for _ in 0..<40 where !retry.isHittable {
@@ -75,17 +79,22 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
         for _ in 0..<40 where !laterPage.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(laterPage.isHittable, "Try again loads the rest of the roster")
+        XCTAssertTrue(laterPage.isHittable, "Try again reaches the end of the roster")
+        for index in 200...204 {
+            XCTAssertTrue(
+                app.buttons["SessionDashboard.Session.agent:main:navigation-\(index)"].exists,
+                "Try again restores every row from the rejected page")
+        }
         self.capture("complete-roster-tail", in: app)
 
         let trace = XCTAttachment(
             string: """
             launch arguments: \(app.launchArguments.joined(separator: " "))
             fixture: \(fixture.absoluteString)
-            retained rows seen while partial: Synthetic sessions 1 and 199; session 204 absent at the loaded tail
+            retained rows seen while partial: Synthetic sessions 1 and 199; sessions 200–204 absent at the loaded tail
             notice: Couldn’t load some sessions. Try again.
             in-screen Try again: \(retryIdentity)
-            after recovery: Synthetic session 204 listed, notice gone
+            after recovery: Synthetic sessions 200–204 listed, notice gone
             """)
         trace.name = "sessions-partial-roster-trace"
         trace.lifetime = .keepAlways
