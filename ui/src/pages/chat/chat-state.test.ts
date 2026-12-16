@@ -1649,11 +1649,13 @@ describe("chat state render lifecycle", () => {
         unsubscribe = controller.composerDraft.subscribe(() => {
           publishedDrafts.push(controller.composerDraft.read().draft);
         });
+        const revision = state.getComposerDraftRevision?.();
         const input = createInputHistoryKey(selection, selection);
         const result = state.handleChatInputHistoryKey!(input);
 
         expect(result).toBe(handled);
         expect(publishedDrafts).toEqual(handled ? ["earlier prompt"] : []);
+        expect(state.getComposerDraftRevision?.() !== revision).toBe(handled);
         controller.composerPersistence.persistChangedState();
         expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({
           draft,
