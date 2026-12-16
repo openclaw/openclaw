@@ -17,8 +17,9 @@ import {
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { GatewayCronState } from "../../gateway/server-cron-contract.js";
 import { createLazyGatewayCronState } from "../../gateway/server-cron-lazy.js";
-import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
+import type { SqliteWorkerCommand, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { openOpenClawStateDatabase, runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import type { OpenClawStateWorkerOperations } from "../../state/openclaw-state-worker-contract.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -47,7 +48,7 @@ vi.mock("node:diagnostics_channel", async (importOriginal) => {
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-start-arm-" });
 
-function captureStartupWorker() {
+function captureStartupWorker(onSchedulerStop?: (storeKey: string) => void) {
   const carrier = createDeferred<Worker>();
   // oxlint-disable-next-line typescript/unbound-method -- Preserve the real Worker receiver.
   const postMessage = Worker.prototype.postMessage;
@@ -56,8 +57,15 @@ function captureStartupWorker() {
     request: SqliteWorkerRequest,
     transferList,
   ) {
-    if (request.type === "execute" && deserialize(request.input).type === "cron.schedulerStart") {
-      carrier.resolve(this);
+    if (request.type === "execute") {
+      const command = deserialize(
+        request.input,
+      ) as SqliteWorkerCommand<OpenClawStateWorkerOperations>;
+      if (command.type === "cron.schedulerStart") {
+        carrier.resolve(this);
+      } else if (command.type === "cron.schedulerStop") {
+        onSchedulerStop?.(command.input.storeKey);
+      }
     }
     postMessage.call(this, request, transferList);
   });
@@ -143,7 +151,14 @@ it("retires an empty enabled scheduler's worker and delivers the first provision
       }
     },
   });
-  const { capture, worker } = captureStartupWorker();
+  let provisionDuringRelease: (() => void) | undefined;
+  const { capture, worker } = captureStartupWorker((storeKey) => {
+    if (storeKey === cronStoreKey(storePath)) {
+      const provision = provisionDuringRelease;
+      provisionDuringRelease = undefined;
+      provision?.();
+    }
+  });
   try {
     await cron.start();
     expect(await cron.status()).toMatchObject({ enabled: true, jobs: 0, nextWakeAtMs: null });
@@ -157,10 +172,14 @@ it("retires an empty enabled scheduler's worker and delivers the first provision
     job.agentId = "main";
     job.sessionTarget = "main";
     job.payload = { kind: "systemEvent", text: job.id };
-    runOpenClawStateWriteTransaction((database) => {
-      saveCronStoreInDatabase(database, cronStoreKey(storePath), { version: 1, jobs: [job] });
-      publishCronJobsStoreMutation(storePath, database.db);
-    });
+    provisionDuringRelease = () => {
+      runOpenClawStateWriteTransaction((database) => {
+        saveCronStoreInDatabase(database, cronStoreKey(storePath), { version: 1, jobs: [job] });
+        publishCronJobsStoreMutation(storePath, database.db);
+      });
+    };
+    cron.pauseScheduling();
+    cron.resumeScheduling();
     await withinTest(finished.promise, signal);
     await waitForCronRunQueue(state);
     expect(runSessionEvent).toHaveBeenCalledOnce();

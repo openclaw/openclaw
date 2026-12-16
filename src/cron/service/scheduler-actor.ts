@@ -62,32 +62,61 @@ function executeScheduler(
     input: CronSchedulerOperations["cron.schedulerStart"]["input"];
   },
 ): Promise<CronSchedulerResult> {
-  if (connection.lease) {
-    return connection.lease.execute(command);
-  }
-  const pending = connection.pending
-    .catch(() => {})
-    .then(async () => {
-      if (connections.get(state) !== connection || state.stopped) {
-        throw new Error("Cron scheduler is closed");
-      }
-      const lease = connection.acquireLease();
-      connection.borrowedLease = lease;
-      try {
-        return await lease.execute({ type: "cron.schedulerStart", input: command.input });
-      } finally {
-        try {
-          await lease.release();
-        } finally {
-          connection.borrowedLease = undefined;
-        }
-      }
-    });
+  const pending = connection.pending.catch(() => {}).then(async () => {
+    if (connections.get(state) !== connection || state.stopped) {
+      throw new Error("Cron scheduler is closed");
+    }
+    const lease = connection.lease ?? connection.acquireLease();
+    if (state.deps.cronEnabled) {
+      const subscribe = !connection.lease && command.type === "cron.schedulerRefresh";
+      connection.lease = lease;
+      const result = await lease.execute(
+        subscribe
+          ? { type: "cron.schedulerRefresh", input: { ...command.input, subscribe } }
+          : command,
+      );
+      await releaseEmptyLease(state, connection, lease, result);
+      return result;
+    }
+    connection.borrowedLease = lease;
+    try {
+      return await lease.execute({ type: "cron.schedulerStart", input: command.input });
+    } finally {
+      await releaseBorrowedLease(connection, lease);
+    }
+  });
   connection.pending = pending.then(
     () => {},
     () => {},
   );
   return pending;
+}
+
+async function releaseEmptyLease(
+  state: CronServiceState,
+  connection: ActorConnection,
+  lease: OpenClawStateWorkerLease,
+  result: CronSchedulerResult,
+) {
+  if (
+    result.canReleaseLease &&
+    connections.get(state) === connection &&
+    !state.stopped &&
+    !state.schedulingPaused &&
+    !getCronRunQueueRequests(state, { includePendingEvents: true }).length
+  ) {
+    connection.lease = undefined;
+    connection.borrowedLease = lease;
+    await releaseBorrowedLease(connection, lease);
+  }
+}
+
+async function releaseBorrowedLease(connection: ActorConnection, lease: OpenClawStateWorkerLease) {
+  try {
+    await lease.release();
+  } finally {
+    connection.borrowedLease = undefined;
+  }
 }
 
 async function publish(
@@ -134,23 +163,24 @@ export async function startCronScheduler(
   const channel = new BroadcastChannel(channelName);
   channel.unref();
   const context = captureOpenClawStateWorkerContext();
-  const acquireLease = (onNativeLost?: () => void) =>
-    createOpenClawStateWorkerLease(
+  const acquireLease = () => {
+    const lease = createOpenClawStateWorkerLease(
       context,
       async (scope) => {
         await scope.execute({ type: "cron.schedulerStop", input: { storeKey, channelName } });
       },
-      onNativeLost,
+      () => {
+        if (connection.lease === lease) {
+          connection.nativeLost = true;
+          refreshCronScheduler(state);
+        }
+      },
     );
-  const lease = state.deps.cronEnabled
-    ? acquireLease(() => {
-        connection.nativeLost = true;
-        refreshCronScheduler(state);
-      })
-    : undefined;
+    return lease;
+  };
   const connection: ActorConnection = {
     assertCurrent: () => context.admission.assertCurrent(),
-    lease,
+    lease: state.deps.cronEnabled ? acquireLease() : undefined,
     acquireLease,
     channel,
     channelName,
@@ -203,7 +233,7 @@ export async function startCronScheduler(
   };
   let started = false;
   try {
-    await lease?.ready;
+    await connection.lease?.ready;
     const observedRevision = getCronJobsStoreRevision(storeKey);
     const result = await executeScheduler(state, connection, {
       type: "cron.schedulerStart",
@@ -368,6 +398,7 @@ async function runCronSchedulerTick(
           monotonicMs: performance.now(),
         },
       });
+      await releaseEmptyLease(state, connection, lease, result);
       adoptCronRunRequests(state, result.accepted, { source: "scheduled" }, undefined, generation);
       const publishedRevision = await publish(state, result, observedRevision);
       await locked(state, () =>
