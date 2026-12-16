@@ -90,6 +90,7 @@ type RewindChatHistoryState = ChatHistoryHost &
   Parameters<typeof persistChatComposerState>[0] &
   Parameters<typeof scheduleChatScroll>[0] & {
     handleChatDraftChange: (next: string, mentions?: ChatState["chatMentions"]) => void;
+    composerDraftChanged?: (change?: "replace") => void;
     sessions: Pick<SessionCapability, "rewind">;
   };
 
@@ -220,6 +221,7 @@ export async function rewindChatHistory(
     const restored = restoreChatEditorDraft(result, state.chatAttachments);
     state.chatAttachments = restored.attachments;
     state.handleChatDraftChange(restored.draft, []);
+    state.composerDraftChanged?.("replace");
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
     }

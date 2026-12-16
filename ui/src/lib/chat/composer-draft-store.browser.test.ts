@@ -1,17 +1,105 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
+  getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "../../pages/chat/attachment-payload-store.ts";
+import { rewindChatHistory } from "../../pages/chat/chat-history-actions.ts";
+import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import * as sessionKeys from "../sessions/session-key.ts";
 import * as draftApi from "./composer-draft-store.runtime.ts";
 import * as databaseApi from "./control-ui-database.runtime.ts";
 import * as scopes from "./outbox-store-scope.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
+
+it.each(["rewind", "retry"] as const)(
+  "settles saved attachment hydration with %s and reopens the expected bytes",
+  async (operation) => {
+    const client = createTestGatewayClient(async () => ({ messages: [] }));
+    const dataUrl = (text: string) => `data:image/png;base64,${btoa(text)}`;
+    const open = () => {
+      const { pane, state, sessions } = createTestChatPane({ client });
+      state.settings = { ...state.settings, gatewayUrl: `${namespace}:${operation}` };
+      const owner = getPaneTestRuntime(pane).chatState;
+      const persistence = owner.composerPersistence;
+      persistence.restore();
+      persistence.start();
+      return { state, sessions, owner, persistence };
+    };
+    const original = dataUrl("original bytes");
+    const replacement = dataUrl("replacement bytes");
+    const first = open();
+    await first.persistence.restoring;
+    const scope = first.persistence.durableScope!;
+    first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+    first.state.handleChatDraftChange("Original caption");
+    first.persistence.persistNow();
+    const waitForBytes = (files: string[]) =>
+      expect
+        .poll(async () => {
+          const result = await draftApi.readDurableComposerDraft(scope);
+          return result.status === "found"
+            ? Promise.all(result.draft.attachments.map(({ blob }) => blob.text()))
+            : result.status;
+        })
+        .toEqual(files);
+    await waitForBytes(["original bytes"]);
+    first.persistence.stop();
+
+    const held = createDeferred<() => void>();
+    const read = FileReader.prototype.readAsDataURL;
+    const intercept = vi
+      .spyOn(FileReader.prototype, "readAsDataURL")
+      .mockImplementationOnce(function (this: FileReader, blob: Blob) {
+        held.resolve(() => {
+          if (operation === "retry") {
+            this.dispatchEvent(new ProgressEvent("error"));
+          } else {
+            read.call(this, blob);
+          }
+        });
+      });
+    onTestFinished(() => intercept.mockRestore());
+    const { sessions, state, owner, persistence } = open();
+    const settle = await held.promise;
+    expect(state.chatAttachments).toEqual([]);
+    if (operation === "rewind") {
+      vi.spyOn(sessions, "rewind").mockResolvedValue({
+        editorText: "Rewound caption",
+        editorAttachments: [{ mimeType: "image/png", data: btoa("replacement bytes") }],
+      });
+      try {
+        await expect(
+          rewindChatHistory(state, "entry", owner.attachmentReads),
+        ).resolves.toMatchObject({ editorText: "Rewound caption" });
+      } finally {
+        settle();
+      }
+    } else {
+      settle();
+      await persistence.restoring;
+      state.chatAttachments = [{ id: "added", mimeType: "image/png", dataUrl: replacement }];
+      state.handleChatDraftChange("Updated caption");
+      persistence.persistNow();
+    }
+    await persistence.restoring;
+    const expected = operation === "rewind" ? [replacement] : [original, replacement];
+    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expected);
+    await waitForBytes(
+      operation === "rewind" ? ["replacement bytes"] : ["original bytes", "replacement bytes"],
+    );
+    persistence.stop();
+    const reloaded = open();
+    await reloaded.persistence.restoring;
+    expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expected);
+  },
+);
 
 it("atomically consumes pending dictation with the draft across competing tabs", async () => {
   const scope = {

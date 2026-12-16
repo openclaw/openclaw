@@ -281,9 +281,12 @@ export function createChatState<TState extends ChatPageHost>(
         stopChatRealtimeTalk(stateValue);
       }
       stateValue = state;
-      state.composerDraftChanged = () => {
+      state.composerDraftChanged = (change) => {
         if (stateValue !== state || disposed) {
           return;
+        }
+        if (change === "replace") {
+          composerPersistence.schedule(change);
         }
         publishStateEffects();
       };
@@ -551,6 +554,7 @@ export function createChatState<TState extends ChatPageHost>(
         state.chatGoalDraftMode = null;
         state.chatReplyTarget = null;
         state.handleChatDraftChange("", []);
+        composerPersistence.schedule("replace");
       }
       const retained = state.captureComposerRecoveryOwner?.()?.retainedAttachmentIds(attachments);
       releaseDisplacedChatAttachmentPayloads(

@@ -351,12 +351,18 @@ export class ChatComposerPersistence {
     return stored;
   }
 
-  schedule() {
+  schedule(change?: "replace") {
     const state = this.#getState();
     if (!this.#ready || !state) {
       return;
     }
-    const unchanged = this.#isUnchanged(state);
+    const unresolved =
+      this.#unresolvedAttachments && this.#unresolvedFor(this.#resolveDurableScope(state));
+    const supersedesAttachments = change === "replace" && unresolved !== undefined;
+    if (supersedesAttachments) {
+      unresolved.manifest = { visible: [] };
+    }
+    const unchanged = !supersedesAttachments && this.#isUnchanged(state);
     if (unchanged && !this.#pending) {
       this.#clearTimer();
       return;
@@ -367,6 +373,9 @@ export class ChatComposerPersistence {
       this.#latestDraftRevision = draftRevision;
       this.#pending = this.#snapshot(state, draftRevision);
       markChatComposerEdit(state, draftRevision);
+    }
+    if (unresolved) {
+      this.#synchronizeDurablePersistence();
     }
     this.#clearTimer();
     this.#timer = globalThis.setTimeout(

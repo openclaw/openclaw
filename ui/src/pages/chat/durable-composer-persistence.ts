@@ -233,20 +233,28 @@ export class DurableChatComposerPersistence {
           (active.signature === baseline.signature && active.revision === baseline.latestRevision))
       );
     };
+    const restoreFailed = () => {
+      if (generation === this.restoreGeneration) {
+        const report = isCurrent();
+        this.resetRestoreScope();
+        if (report) {
+          this.onStorageError("restore");
+        }
+      }
+    };
     this.restoring = (async () => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
         await loadDurableComposerStore();
       if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
         const recovery = await prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
+          restoreFailed();
           return;
         }
       }
       const result = await readDurableComposerDraft(baseline.scope);
       if (result.status === "storage-failed") {
-        if (isCurrent()) {
-          this.onStorageError("restore");
-        }
+        restoreFailed();
         return;
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
@@ -270,9 +278,7 @@ export class DurableChatComposerPersistence {
         try {
           attachments = await hydrateDurableComposerAttachments(draft.attachments, draft.writeId);
         } catch {
-          if (isCurrent()) {
-            this.onStorageError("restore");
-          }
+          restoreFailed();
           return;
         }
       }
