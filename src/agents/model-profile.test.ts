@@ -329,6 +329,11 @@ describe("OpenClaw model profiles", () => {
   );
 
   it.each([
+    ...["glm-5-turbo", "glm-5v-turbo", "glm-5.1"].map((modelId) => ({
+      modelId,
+      profileId: "openclaw/zai-glm-binary",
+      level: "off",
+    })),
     { modelId: "glm-5.2", profileId: "openclaw/zai-glm-5-2", level: "off" },
     { modelId: "glm-5.3", profileId: "openclaw/zai-glm-5-3", level: "max" },
     { modelId: "glm-5.3-flash", profileId: "openclaw/zai-glm-5-3", level: "max" },
