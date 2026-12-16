@@ -267,7 +267,7 @@ export function projectSessionMetaPatch(params: {
     ...clientPatch,
   };
   const title = params.prepared.privateThreadTitle;
-  if (title) {
+  if (title && (title.source === "explicit" || params.existing?.topicNameSource !== "explicit")) {
     patch.topicName = title.name;
     patch.topicNameSource =
       title.source ??
