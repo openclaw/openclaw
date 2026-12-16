@@ -54,7 +54,7 @@ export function registerNativeDeviceDispatchTests({
           profiles: {
             "dedicated-native": {
               provider: "device",
-              settings: { device: "scenario2-paired-node", inference: "worker" },
+              settings: { device: "scenario2-paired-node", inference: "gateway" },
             },
           },
         },
@@ -114,7 +114,7 @@ export function registerNativeDeviceDispatchTests({
               providerId: "device",
               profileSnapshot: {
                 executionMode: "remote-exec",
-                settings: { device: node.nodeId, inference: "worker" },
+                settings: { device: node.nodeId, inference: "gateway" },
               },
             });
             expect(intent.profileSnapshot.settings).not.toBe(
@@ -134,7 +134,7 @@ export function registerNativeDeviceDispatchTests({
               nodeDeviceId: node.nodeId,
               sharedHost: true,
               sshEndpoint: null,
-              profileSnapshot: { settings: { device: node.nodeId, inference: "worker" } },
+              profileSnapshot: { settings: { device: node.nodeId, inference: "gateway" } },
             });
             return {
               ...activeDevicePlacement(node.nodeId),
@@ -189,6 +189,20 @@ export function registerNativeDeviceDispatchTests({
         expect(provision).not.toHaveBeenCalled();
         expect(store.list()).toEqual([]);
 
+        config.cloudWorkers.profiles["dedicated-native"].settings.inference = "worker";
+        const workerInference = await request("operator.admin");
+        expect(workerInference).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({
+            message: expect.stringContaining(
+              'Profile "dedicated-native" uses worker-local inference',
+            ),
+          }),
+        );
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(provision).not.toHaveBeenCalled();
+        config.cloudWorkers.profiles["dedicated-native"].settings.inference = "gateway";
         const accepted = await request("operator.admin");
         expect(accepted).toHaveBeenCalledWith(
           true,
@@ -202,16 +216,16 @@ export function registerNativeDeviceDispatchTests({
           runSetupScript: true,
         });
         expect(provision).toHaveBeenCalledExactlyOnceWith(
-          { device: node.nodeId, inference: "worker" },
+          { device: node.nodeId, inference: "gateway" },
           expect.any(String),
           expect.objectContaining({ assertCurrent: expect.any(Function) }),
         );
         expect(ensureNodeWorkerBundle).toHaveBeenCalledOnce();
         expect(bootstrapWorker).not.toHaveBeenCalled();
-        config.cloudWorkers.profiles["dedicated-native"].settings.inference = "gateway";
+        config.cloudWorkers.profiles["dedicated-native"].settings.inference = "worker";
         expect(store.list()[0]?.profileSnapshot.settings).toEqual({
           device: node.nodeId,
-          inference: "worker",
+          inference: "gateway",
         });
       } finally {
         await service.stop();

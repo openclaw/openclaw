@@ -114,24 +114,6 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         "The worker's workspace result is pending. Retry after it is saved or recovered.",
       );
     }
-    if (
-      owner &&
-      owner.state !== "local" &&
-      owner.state !== "reclaimed" &&
-      (owner.state !== "active" ||
-        owner.executionMode !== "remote-exec" ||
-        (await resolveWorkerPlacementSessionRuntimeAsync({
-          cfg: context.getRuntimeConfig(),
-          entry: selected.entry,
-          agentId: selected.agentId,
-          sessionKey: selected.key,
-          assertCurrent,
-        })) !== OPENCLAW_AGENT_RUNTIME_ID)
-    ) {
-      throw new Error(
-        "This session's remote process owner is unavailable. Reconnect its worker and retry.",
-      );
-    }
     const canonicalKey = resolveSessionStoreKey({
       cfg: context.getRuntimeConfig(),
       sessionKey: selected.key,
@@ -141,6 +123,25 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
       scopeKeys: [canonicalKey, selected.key, sessionId],
       agentId: selected.agentId,
     };
+    if (
+      owner &&
+      owner.state !== "local" &&
+      owner.state !== "reclaimed" &&
+      (owner.state !== "active" ||
+        owner.executionMode !== "remote-exec" ||
+        (readBackgroundProcesses(scope).processes.length === 0 &&
+          (await resolveWorkerPlacementSessionRuntimeAsync({
+            cfg: context.getRuntimeConfig(),
+            entry: selected.entry,
+            agentId: selected.agentId,
+            sessionKey: selected.key,
+            assertCurrent,
+          })) !== OPENCLAW_AGENT_RUNTIME_ID))
+    ) {
+      throw new Error(
+        "This session's remote process owner is unavailable. Reconnect its worker and retry.",
+      );
+    }
     let result: SessionsProcessesListResult | SessionsProcessesStopResult =
       operation.action === "list"
         ? { sessionId, ...readBackgroundProcesses(scope) }

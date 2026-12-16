@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
+import {
+  mixedAgentConnection,
+  useMixedAgentPair,
+} from "../infra/database-engine/mixed-agent.conformance.test-support.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  hasWorkerPlacementExecutionModeWork,
+  migrateWorkerPlacementExecutionMode,
+} from "./doctor-worker-placement-execution-mode.js";
+
+type Tables = Pick<DB, "worker_session_placements" | "worker_environments">;
+
+function kysely() {
+  const { db } = openOpenClawStateDatabase();
+  return { db, query: getNodeSqliteKysely<Tables>(db) };
+}
+
+function seedEnvironment(environmentId: string, executionMode: string) {
+  const { db, query } = kysely();
+  executeSqliteQuerySync(
+    db,
+    query.insertInto("worker_environments").values({
+      environment_id: environmentId,
+      provider_id: "node",
+      profile_id: "device",
+      profile_snapshot_json: JSON.stringify({ provider: "node", settings: {}, executionMode }),
+      provision_operation_id: `op-${environmentId}`,
+      state: "provisioning",
+      created_at_ms: 1,
+      updated_at_ms: 2,
+      state_changed_at_ms: 3,
+    }),
+  );
+}
+
+function seedPlacement(sessionId: string, executionMode: string | null, claimed: boolean) {
+  const { db, query } = kysely();
+  executeSqliteQuerySync(
+    db,
+    query.insertInto("worker_session_placements").values({
+      session_id: sessionId,
+      agent_id: "main",
+      session_key: `agent:main:${sessionId}`,
+      execution_mode: executionMode,
+      state: claimed ? "active" : "starting",
+      environment_id: claimed ? "env-claimed" : "env-free",
+      transition_generation: 4,
+      active_owner_epoch: claimed ? 3 : null,
+      workspace_base_manifest_ref: "manifest-1",
+      remote_workspace_dir: "/remote/workspace",
+      worker_bundle_hash: "bundle-1",
+      turn_claim_owner: claimed ? "worker" : null,
+      turn_claim_id: claimed ? `claim-${sessionId}` : null,
+      turn_claim_run_id: claimed ? `run-${sessionId}` : null,
+      turn_claim_generation: claimed ? 4 : null,
+      turn_claim_owner_epoch: claimed ? 3 : null,
+      created_at_ms: 1,
+      updated_at_ms: 2,
+      state_changed_at_ms: 3,
+    }),
+  );
+}
+
+function snapshot() {
+  const { db, query } = kysely();
+  const placements = executeSqliteQuerySync(
+    db,
+    query
+      .selectFrom("worker_session_placements")
+      .select(["session_id", "execution_mode"])
+      .orderBy("session_id"),
+  ).rows;
+  const environments = executeSqliteQuerySync(
+    db,
+    query
+      .selectFrom("worker_environments")
+      .select(["environment_id", "profile_snapshot_json"])
+      .orderBy("environment_id"),
+  ).rows;
+  return {
+    placements: Object.fromEntries(placements.map((row) => [row.session_id, row.execution_mode])),
+    environments: Object.fromEntries(
+      environments.map((row) => [
+        row.environment_id,
+        (JSON.parse(String(row.profile_snapshot_json)) as { executionMode?: string }).executionMode,
+      ]),
+    ),
+  };
+}
+
+describe.skipIf(!mixedAgentConnection)(
+  "Doctor worker placement execution mode migration on PostgreSQL",
+  () => {
+    installDatabaseProcessRole("cli-oneshot");
+    useMixedAgentPair("postgres", "sqlite");
+
+    it("rewrites unclaimed rows and environment snapshots once, leaving claimed ones", async () => {
+      seedEnvironment("env-free", "worker-turn");
+      seedEnvironment("env-claimed", "worker-turn");
+      seedPlacement("free-worker-turn", "worker-turn", false);
+      seedPlacement("free-unset", null, false);
+      seedPlacement("claimed", "worker-turn", true);
+
+      expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(true);
+      const first = await migrateWorkerPlacementExecutionMode(process.env);
+      expect(first.changes).toHaveLength(3);
+      expect(snapshot()).toEqual({
+        placements: {
+          claimed: "worker-turn",
+          "free-unset": "remote-exec",
+          "free-worker-turn": "remote-exec",
+        },
+        environments: { "env-claimed": "worker-turn", "env-free": "remote-exec" },
+      });
+
+      const settled = snapshot();
+      expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(false);
+      expect(await migrateWorkerPlacementExecutionMode(process.env)).toEqual({
+        changes: [],
+        warnings: [],
+      });
+      expect(snapshot()).toEqual(settled);
+    });
+  },
+);

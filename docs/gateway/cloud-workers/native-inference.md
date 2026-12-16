@@ -10,9 +10,10 @@ read_when:
 # Worker-local inference
 
 <Warning>
-OpenClaw sessions now run every turn on the Gateway, so a profile with
-`settings.inference: "worker"` refuses new OpenClaw turns. Set it to
-`"gateway"` to keep using the device.
+OpenClaw sessions now run every turn on the Gateway, so dispatch refuses an
+OpenClaw session to a profile with `settings.inference: "worker"`. Set it to
+`"gateway"` to keep using the device. A session already placed with worker
+inference: Stop the cloud device, change the profile, then dispatch again.
 </Warning>
 
 Worker turns normally proxy model requests through the Gateway. A configured

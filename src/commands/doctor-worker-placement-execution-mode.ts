@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { jsonPathValue, jsonSetPath } from "../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
@@ -19,7 +20,10 @@ const environmentPinnedByClaim = (environmentId: ReturnType<typeof sql.ref>) =>
 const migratablePlacement = sql<boolean>`(turn_claim_owner IS NULL AND ${legacyPlacementMode} AND (
   environment_id IS NULL OR NOT ${environmentPinnedByClaim(sql.ref("worker_session_placements.environment_id"))}
 ))`;
-const migratableEnvironment = sql<boolean>`(json_extract(profile_snapshot_json, '$.executionMode') = 'worker-turn'
+type MigrationConnection = Parameters<typeof jsonPathValue>[0];
+const executionModePath = sql<string>`${"$.executionMode"}`;
+const migratableEnvironment = (db: MigrationConnection) =>
+  sql<boolean>`(${jsonPathValue(db, sql.ref("profile_snapshot_json"), executionModePath)} = 'worker-turn'
   AND NOT ${environmentPinnedByClaim(sql.ref("worker_environments.environment_id"))})`;
 
 async function countMigratableRows(env: NodeJS.ProcessEnv): Promise<number> {
@@ -42,10 +46,10 @@ async function countMigratableRows(env: NodeJS.ProcessEnv): Promise<number> {
             kysely
               .selectFrom("worker_environments")
               .select((eb) => eb.fn.countAll<number>().as("count"))
-              .where(migratableEnvironment),
+              .where(migratableEnvironment(db)),
           ).rows[0]!.count
         : 0;
-      return placements + environments;
+      return Number(placements) + Number(environments);
     },
     { env },
   );
@@ -86,9 +90,14 @@ export async function migrateWorkerPlacementExecutionMode(
             kysely
               .updateTable("worker_environments")
               .set({
-                profile_snapshot_json: sql<string>`json_set(profile_snapshot_json, '$.executionMode', 'remote-exec')`,
+                profile_snapshot_json: jsonSetPath(
+                  db,
+                  sql.ref("profile_snapshot_json"),
+                  executionModePath,
+                  sql<string>`${"remote-exec"}`,
+                ),
               })
-              .where(migratableEnvironment),
+              .where(migratableEnvironment(db)),
           ).numAffectedRows
         : 0;
       return {

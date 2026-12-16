@@ -427,7 +427,7 @@ export async function executeRemoteExecTurn(params: {
   }
   if (workerInferencePlacement(environment) === "worker") {
     throw new Error(
-      'Worker-local inference is no longer available for OpenClaw sessions. Set this profile\'s settings.inference to "gateway", then retry.',
+      'This session was placed with worker-local inference, which OpenClaw sessions no longer support. Stop the cloud device from the placement chip, set the profile\'s settings.inference to "gateway", then dispatch the session again.',
     );
   }
   params.assertRunCurrent?.();

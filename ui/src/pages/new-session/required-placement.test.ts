@@ -348,7 +348,7 @@ it("does not hold an ordinary local start behind unrelated pending inventory", a
   }
 });
 async function inferenceFixture(reason: "missing-auth" | "auth-failed" = "missing-auth") {
-  const deviceProfile = { providerId: "device", executionModes: ["worker-turn"] };
+  const deviceProfile = { providerId: "device", executionModes: ["remote-exec"] };
   const result = placementFixture(
     {
       id: "gpt-4.1-mini",
@@ -383,22 +383,14 @@ async function inferenceFixture(reason: "missing-auth" | "auth-failed" = "missin
 }
 
 describe("worker inference New Session scope", () => {
-  it("uses worker credentials only for the selected direct profile", async () => {
+  it("does not waive Gateway model credentials for worker-inference profiles", async () => {
     const { flow, place } = await inferenceFixture("auth-failed");
-    expect(flow.submitBlock()?.gate).toBe("model-unavailable");
-    place.selectCloudProfile("direct");
-    expect(flow.canSubmit()).toBe(true);
-    expect(place.modelControl.modelForSubmission()).toBe("");
-    place.selectCloudProfile("proxied");
-    expect(flow.submitBlock()?.gate).toBe("model-unavailable");
-    place.selectCloudProfile("raw-settings");
-    expect(flow.submitBlock()?.gate).toBe("model-unavailable");
+    for (const profileId of ["direct", "proxied", "raw-settings"]) {
+      place.selectCloudProfile(profileId);
+      expect(flow.submitBlock()?.gate).toBe("model-unavailable");
+    }
     place.selectDevice("paired");
     expect(flow.submitBlock()?.gate).toBe("model-unavailable");
-    place.selectDevice("");
-    expect(flow.submitBlock()?.gate).toBe("model-unavailable");
-    place.selectCloudProfile("direct");
-    expect(flow.canSubmit()).toBe(true);
   });
 
   it("preserves explicit model/runtime validation instead of discarding a selection", async () => {
@@ -410,15 +402,5 @@ describe("worker inference New Session scope", () => {
     expect(place.modelControl.modelForSubmission()).toBe("openai/gpt-4.1-mini");
     place.modelControl.agentRuntime = "unavailable-runtime";
     expect(flow.submitBlock()?.gate).toBe("model-unavailable");
-  });
-
-  it("still waits for current agent defaults on a worker-inference profile", async () => {
-    const { flow, place, context } = await inferenceFixture();
-    place.selectCloudProfile("direct");
-    const agentsList = context.agents.state.agentsList;
-    context.agents.state.agentsList = null;
-    expect(flow.submitBlock()?.gate).toBe("agents");
-    context.agents.state.agentsList = agentsList;
-    expect(flow.canSubmit()).toBe(true);
   });
 });

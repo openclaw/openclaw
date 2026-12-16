@@ -10,6 +10,7 @@ import { bindGatewayDeviceRevocation } from "./device-revocation.js";
 import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js";
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
+import { workerInferenceProfileError } from "./worker-environments/inference-placement.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
 export function createRequiredWorkerSessionPreparation(options: {
@@ -31,6 +32,10 @@ export function createRequiredWorkerSessionPreparation(options: {
       throw new RequiredWorkerProfileError(
         'Required worker profile "' + required + '" is not configured; configure it and retry.',
       );
+    }
+    const inferenceError = workerInferenceProfileError(options.getConfig(), required);
+    if (inferenceError) {
+      throw new RequiredWorkerProfileError(inferenceError);
     }
     const snapshot = structuredClone(profile);
     const assertPolicyCurrent = bindGatewayDeviceRevocation(

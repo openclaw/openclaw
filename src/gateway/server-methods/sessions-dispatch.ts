@@ -28,6 +28,7 @@ import { resolveDevicePlacementEligibility } from "../worker-environments/device
 import { selectDevicePlacementCandidates } from "../worker-environments/device-placement-selector.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provider-identity.js";
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
+import { workerInferenceProfileError } from "../worker-environments/inference-placement.js";
 import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
 import {
   isPairedDeviceDestination,
@@ -303,6 +304,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         return;
       }
       const validateExecutionMode = async (target: { profileId: string; deviceId?: string }) => {
+        const inferenceError = devicePlacement?.sandboxExec
+          ? workerInferenceProfileError(cfg, target.profileId)
+          : undefined;
+        if (inferenceError) {
+          respondInvalidWorkerSession(respond, inferenceError);
+          return false;
+        }
         if (target.deviceId !== undefined) {
           const eligibility = await resolveDevicePlacementEligibility({
             environmentService: context.workerEnvironmentService,

@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WorkerProviderError } from "../../plugins/capability-provider.types.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 
@@ -40,4 +41,27 @@ export function workerInferenceMetadata(environment: WorkerInferenceProfile): {
   } catch {
     return {};
   }
+}
+
+export function workerInferenceProfileError(
+  config: OpenClawConfig,
+  profileId: string,
+): string | undefined {
+  const profile = config.cloudWorkers?.profiles?.[profileId];
+  if (!profile) {
+    return undefined;
+  }
+  try {
+    if (
+      workerInferencePlacement({
+        providerId: profile.provider,
+        profileSnapshot: { settings: profile.settings },
+      }) !== "worker"
+    ) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return `Profile "${profileId}" uses worker-local inference, which OpenClaw sessions no longer support. Set cloudWorkers.profiles.${profileId}.settings.inference to "gateway" or remove it, then dispatch again.`;
 }

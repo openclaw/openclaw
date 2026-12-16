@@ -1,6 +1,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { repositoryChatDispatchCredentialReader } from "../repository-dispatch.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { workerInferencePlacement } from "./inference-placement.js";
 import type { WorkerDevicePlacementRequirementResolver } from "./placement-dispatch-startup.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
@@ -54,6 +55,14 @@ export function createWorkerPlacementRedispatch(params: {
         throw new Error("Node-backed redispatch has no authoritative runtime requirement");
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
+      if (
+        devicePlacement.sandboxExec &&
+        workerInferencePlacement(previousEnvironment) === "worker"
+      ) {
+        throw new Error(
+          `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Set cloudWorkers.profiles.${profileId}.settings.inference to "gateway", then dispatch the session again.`,
+        );
+      }
     }
     signal?.throwIfAborted();
     assertCurrent();
