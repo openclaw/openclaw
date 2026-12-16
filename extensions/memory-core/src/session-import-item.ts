@@ -174,7 +174,13 @@ function indexSessionImportItems(
       const limit = span.end;
       const stop = Math.min(limit + 1, nextImport);
       for (let i = end; i < stop; i++) {
-        if (code.has(i) || (citations.has(i) && lines[i]!.includes(IMPORT_PREFIX))) {
+        const child = citations.get(i);
+        if (
+          code.has(i) ||
+          (child &&
+            (lines[i]!.includes(IMPORT_PREFIX) ||
+              (marker && !matchesCitation(marker, child.citation, sources))))
+        ) {
           break;
         }
         const comment = comments.get(i);

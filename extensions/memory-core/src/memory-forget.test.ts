@@ -521,10 +521,10 @@ describe("memory forget", () => {
 
   it("forgets a continuation but preserves nested and sibling citations to another session", () => {
     const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
-    const nested = "  - [main/sessions/main/other#L3] Nested detail.\n";
+    const nested = "  - [main/sessions/main/other#L3] Meeting changed\n    to Thursday at noon.\n";
     const sibling = " - [main/sessions/main/other#L2] Keep this.\n";
     const result = scrubMemoryContent({
-      content: `- [main/sessions/main/target#L1] Original ${marker}\nLazy continuation.\n\n${nested}${sibling}`,
+      content: `- [main/sessions/main/target#L1] Original ${marker}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${sibling}`,
       sessionIds: new Set(["target"]),
       agentId: "main",
       entryKeys: new Set(),
