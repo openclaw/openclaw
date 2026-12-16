@@ -456,6 +456,7 @@ suite.define(() => {
 
   it.each([
     "unchanged",
+    "no-op-backspace",
     "revoked-after-support",
     "revoked-rejected",
     "direct",
@@ -540,6 +541,11 @@ suite.define(() => {
         await expect.poll(() => textarea.isEditable()).toBe(true);
         await expectDraft(textarea, draft);
         await textarea.selectText();
+        if (mode === "no-op-backspace") {
+          await textarea.press("ArrowLeft");
+          await textarea.press("Backspace");
+          await expectDraft(textarea, draft);
+        }
         if (mode === "identical") {
           await page.keyboard.insertText(words);
         }
@@ -574,7 +580,7 @@ suite.define(() => {
       await gateway.waitForRequest("chat.send");
       const sent = asOptionalRecord((await gateway.getRequests("chat.send"))[0]?.params);
       expect(sent).toMatchObject({ message: mode === "edited" ? "Revised." : draft });
-      if (mode === "unchanged" || mode === "direct") {
+      if (mode === "unchanged" || mode === "direct" || mode === "no-op-backspace") {
         const wav = Buffer.concat([
           Buffer.from(
             "524946462402000057415645666d74201000000001000100401f0000803e0000020010006461746100020000",

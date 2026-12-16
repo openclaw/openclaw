@@ -35,7 +35,11 @@ import {
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import {
+  moveQueuedChatMessage,
+  retryQueuedChatMessage,
+  resumeStoredChatOutboxes,
+} from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
@@ -193,6 +197,45 @@ it.each(["supported", "unsupported", "quota"])(
     expect(send).toHaveBeenCalledTimes(1);
   },
 );
+
+it("keeps a reordered recording interrupted until a deliberate retry", async () => {
+  const { host, item, send, release } = await holdDictationPreflight();
+  const owner = chatOutboxOwner(host);
+  const scope = { sessionKey: host.sessionKey, agentId: item.agentId };
+  owner.keep(
+    host,
+    scope,
+    {
+      ...item,
+      id: "peer",
+      sendRunId: "other",
+      text: "Other",
+      createdAt: item.createdAt + 10,
+      orderKey: undefined,
+    },
+    true,
+  );
+  expect(moveQueuedChatMessage(host, "peer", item.id)).toBe("moved");
+  const position = owner.locate(host, item.id)?.item.orderKey;
+  expect(position).not.toBe(item.orderKey);
+  host.chatMessage = "Newer draft";
+  host.connected = false;
+  host.connectionEpoch++;
+  markQueuedChatSendsWaitingForReconnect(host);
+  await release(true);
+  expect(owner.locate(host, item.id)?.item).toMatchObject({
+    orderKey: position,
+    sendState: "failed",
+  });
+  owner.remove(host, "peer", { discard: true });
+  host.connected = true;
+  await resumeStoredChatOutboxes(host);
+  expect(send).not.toHaveBeenCalled();
+  expect(host.chatMessage).toBe("Newer draft");
+  await retryQueuedChatMessage(host, item.id, { source: "user" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
+});
 
 it.each(["blank", "new draft", "other session"])(
   "recovers interrupted dictation without sending into a stale composer: %s",

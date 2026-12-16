@@ -403,7 +403,6 @@ export function createChatComposerContext(
       inputType: event.inputType,
     };
     if (!state.composerComposing && !event.isComposing) {
-      state.dictation?.discardClip();
       markComposerInputIntent(state, composerDraftKey(props));
       state.emojiMenu.complete(event, canCompose);
     }

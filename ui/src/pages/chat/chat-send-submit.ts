@@ -652,15 +652,14 @@ export async function handleSendChat(
     const outbox = chatOutboxOwner(host);
     const pendingRecordingRow = () => {
       const current = readQueuedMessageById(host, queued.id);
-      return current &&
-        sameQueuedDeliveryVersion(
-          current,
-          current.sendState === "waiting-reconnect"
-            ? { ...queued, sendState: "waiting-reconnect" }
-            : queued,
-        )
-        ? current
-        : undefined;
+      if (!current) {
+        return undefined;
+      }
+      const expected = { ...queued, orderKey: current.orderKey };
+      if (current.sendState === "waiting-reconnect") {
+        expected.sendState = current.sendState;
+      }
+      return sameQueuedDeliveryVersion(current, expected) ? current : undefined;
     };
     const recordingOwnerIsCurrent = () =>
       submissionOwnerIsCurrent() &&
@@ -740,6 +739,7 @@ export async function handleSendChat(
         if (!current) {
           return false;
         }
+        queued = current;
         if (recording.interrupted || current.sendState === "waiting-reconnect") {
           return rejectRecording();
         }
