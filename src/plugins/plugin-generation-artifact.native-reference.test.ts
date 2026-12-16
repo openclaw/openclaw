@@ -395,16 +395,17 @@ it.each([
         const fixture = createFixture(state.path("installed"), false);
         const otherState = state.path("other-state");
         const firstRoots = resolvePluginInstallRoots(state.env);
-        const scopes = [false, true].map((second) => ({
+        const scopes = persistedCaptureIndexes.map((expectedIndex, index) => ({
+          expectedIndex,
           storage: {
-            stateDir: second && change === "state root" ? otherState : state.stateDir,
+            stateDir: index === 1 && change === "state root" ? otherState : state.stateDir,
             placement:
-              second && change === "temporary placement"
+              index === 1 && change === "temporary placement"
                 ? ("temporary" as const)
                 : ("state" as const),
           },
           roots:
-            second && change === "publication root"
+            index === 1 && change === "publication root"
               ? { ...firstRoots, stateDir: otherState }
               : firstRoots,
         }));
@@ -439,11 +440,10 @@ it.each([
           }
           expect(capturedPaths[0]).not.toBe(capturedPaths[1]);
           await settlePluginNativeAdmissions(cache);
-          for (const [index, { roots }] of scopes.entries()) {
+          for (const { roots, expectedIndex } of scopes) {
             const persisted = await readPersistedInstalledPluginIndex({ stateDir: roots.stateDir });
+            expect(persisted?.plugins).toHaveLength(1);
             const receipt = Object.values(persisted?.plugins[0]?.sourceAdmissions ?? {})[0];
-            // Only captures owned by the publication state directory become durable.
-            const expectedIndex = persistedCaptureIndexes[index];
             if (expectedIndex === null) {
               expect(receipt).toBeUndefined();
             } else {

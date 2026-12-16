@@ -726,16 +726,12 @@ it("keeps redirected capture storage receipts out of the pinned operator index",
               expect(fs.existsSync(state.statePath("tmp", "plugin-captures"))).toBe(false);
               const captured = fs.realpathSync(artifact.resolve(fixture.filename));
               expectBytes(captured, fixture.bytes);
-              // Captures owned by the redirected storage stay live-overlay only; the
-              // pinned operator index must not gain receipts pointing into that run.
-              const persisted = await readPersistedInstalledPluginIndex({
-                stateDir: roots.stateDir,
-              });
-              expect(Object.values(persisted?.plugins[0]?.sourceAdmissions ?? {})).toHaveLength(0);
-              const redirected = await readPersistedInstalledPluginIndex({
-                stateDir: state.stateDir,
-              });
-              expect(Object.keys(redirected?.plugins[0]?.sourceAdmissions ?? {})).toHaveLength(0);
+              // The worker keeps the live capture without publishing it to either index.
+              for (const stateDir of [roots.stateDir, state.stateDir]) {
+                const persisted = await readPersistedInstalledPluginIndex({ stateDir });
+                expect(persisted?.plugins).toHaveLength(1);
+                expect(Object.keys(persisted?.plugins[0]?.sourceAdmissions ?? {})).toHaveLength(0);
+              }
             });
           }),
         ),
