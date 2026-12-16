@@ -328,7 +328,7 @@ async function generateDashboardSessionTitle(params: {
   sourceText: string;
   task?: "automation" | "history";
   onRefinement?: (needed: boolean) => void;
-  resolveLinks?: boolean;
+  linkSource?: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
   abortSignal?: AbortSignal;
@@ -366,11 +366,11 @@ async function generateDashboardSessionTitle(params: {
     modelPolicy: params.operatorAuthority?.modelPolicy,
   });
   const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;
-  if (params.resolveLinks && /https:\/\/github\.com\//iu.test(sourceText)) {
+  if (params.linkSource && /https:\/\/github\.com\//iu.test(params.linkSource)) {
     const { resolveSessionTitleLinks } = await import("./session-title-links.js");
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
-    const links = await resolveSessionTitleLinks(sourceText, params.abortSignal);
+    const links = await resolveSessionTitleLinks(params.linkSource, params.abortSignal);
     if (links) {
       sourceText = JSON.stringify({ request: sourceText, linkedIssues: links });
     }
@@ -675,11 +675,15 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText,
-        resolveLinks:
+        linkSource:
+          currentText &&
+          (sourceText === currentText || sourceText.startsWith(`${currentText}\n`)) &&
           !memory &&
           !entry.incognito &&
           autoTitleSessionKind(sessionKey) === "dashboard" &&
-          params.cfg.gateway?.controlUi?.automaticallyFetchFavicons !== false,
+          params.cfg.gateway?.controlUi?.automaticallyFetchFavicons !== false
+            ? currentText
+            : undefined,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,

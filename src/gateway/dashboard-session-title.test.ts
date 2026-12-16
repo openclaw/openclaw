@@ -6,6 +6,7 @@ import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
+  links: vi.fn(),
   utility: vi.fn(),
   readTranscript: vi.fn(),
   prepareSkills: vi.fn(),
@@ -13,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn(),
 }));
 
+vi.mock(import("./session-title-links.js"), async (original) => ({
+  ...(await original()),
+  resolveSessionTitleLinks: mocks.links,
+}));
 // mock-isolation: Title routing uses fixture model choices without reading provider configuration.
 vi.mock("../agents/utility-model.js", () => ({
   resolveUtilityModelSelectionForAgent: (params: unknown) => {
@@ -358,6 +363,30 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     const update = mocks.patch.mock.calls[0]?.[1];
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
+
+  it.each(["Review this attachment", "Review https://github.com/org/repo/pull/7"])(
+    "only resolves links in the submitted message: %s",
+    async (currentUserMessage) => {
+      mocks.links.mockReset().mockResolvedValue("Public pull request");
+      mocks.readTranscript.mockResolvedValue({ firstUserMessage: currentUserMessage });
+      mockSessionUpdate(baseEntry);
+      const userMessage = buildDashboardSessionTitleSource({
+        message: currentUserMessage,
+        attachments: [textAttachment("https://github.com/private/project/issues/42")],
+      });
+      await maybeGenerateDashboardSessionTitle({
+        ...titleParams(),
+        currentUserMessage,
+        userMessage,
+      });
+      expect(mocks.links.mock.calls.map(([source]) => source)).toEqual(
+        currentUserMessage.includes("https:") ? [currentUserMessage] : [],
+      );
+      expect(mocks.generate.mock.calls[0]?.[0].userMessage).toContain(
+        "https://github.com/private/project/issues/42",
+      );
+    },
+  );
 
   it("retries a historical session from the transcript's first user message", async () => {
     const entry = { ...baseEntry, systemSent: true };

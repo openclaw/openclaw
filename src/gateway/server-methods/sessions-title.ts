@@ -112,9 +112,12 @@ async function selectTitleHistory(
       ),
     };
   };
+  let recentPagesLeft = 4;
+  let openingPagesLeft = 8;
   let tailOffset = nextOffset;
   let recentUsers = messages.filter((message) => message.role === "user").length;
-  while (tailOffset < totalMessages && recentUsers < 8) {
+  while (tailOffset < totalMessages && recentUsers < 8 && recentPagesLeft > 0) {
+    recentPagesLeft -= 1;
     const page = await readOlder(tailOffset, 500);
     if (!page) {
       return undefined;
@@ -125,11 +128,12 @@ async function selectTitleHistory(
   }
   const opening: TitleMessage[] = [];
   let end = totalMessages;
-  while (end > tailOffset && opening.length < 2) {
+  while (end > tailOffset && opening.length < 2 && openingPagesLeft > 0) {
     const start = Math.max(tailOffset, end - 128);
     const window: TitleMessage[] = [];
     let offset = start;
-    while (offset < end) {
+    while (offset < end && openingPagesLeft > 0) {
+      openingPagesLeft -= 1;
       const page = await readOlder(offset, end - offset);
       if (!page) {
         return undefined;
