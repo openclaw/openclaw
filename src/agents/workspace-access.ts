@@ -203,15 +203,20 @@ function createMemoryBinding(
   memoryIdentityDeclared: boolean,
 ): Pick<WorkspaceBinding, "memoryResource" | "memoryIdentityDeclared"> {
   const retainedRoot = memoryResources.get(resource.id)?.hostRoot;
-  const hasActiveBinding = [...bindings].some(
+  const activeBindings = [...bindings].filter(
     ([workspace, binding]) =>
       workspace !== key && binding.active && binding.memoryResource.id === resource.id,
   );
+  const hasActiveBinding = activeBindings.length > 0;
   if (
     resource.hostRoot !== undefined &&
-    retainedRoot !== undefined &&
     hasActiveBinding &&
-    retainedRoot !== resource.hostRoot
+    ((retainedRoot !== undefined && retainedRoot !== resource.hostRoot) ||
+      activeBindings.some(
+        ([, binding]) =>
+          binding.memoryResource.hostRoot !== undefined &&
+          binding.memoryResource.hostRoot !== resource.hostRoot,
+      ))
   ) {
     throw new Error("Conflicting physical host mappings for workspace memory resource");
   }

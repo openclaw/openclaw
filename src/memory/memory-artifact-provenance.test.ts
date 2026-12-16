@@ -357,8 +357,59 @@ test("serializes canonical and local publications for one physical file", async 
       "first settled",
       "second published",
     ]);
+    await local(async () => {
+      await canonical(async () => {});
+      expect(() => other(async () => {})).toThrow("exceeds its admitted targets");
+    });
   } finally {
     release();
+  }
+});
+
+test("keeps implicit untrusted daily writes quarantined after later edits", async ({
+  tempRoot,
+}) => {
+  const address = { workspaceDir: tempRoot, resourceId: null, relativePath: "memory/daily.md" };
+  const target = path.join(tempRoot, address.relativePath);
+  await mkdir(path.dirname(target), { recursive: true });
+  await write(address, "", "certified owner bytes", 1, "agent");
+  await writeFile(target, "outside edit");
+  await createMemoryWriteProvenanceObserver({
+    mutationRoot: tempRoot,
+    workspaceDir: tempRoot,
+    resolveOriginClass: () => "agent",
+  }).write({
+    absolutePath: target,
+    contentBefore: "outside edit",
+    contentAfter: "agent continuation",
+    commit: () => writeFile(target, "agent continuation"),
+  });
+  await writeFile(target, "later outside edit");
+  expect((await read(address))?.originClass).toBe("untrusted");
+});
+
+test("rejects a concrete mapping while an explicit null binding is active", async ({
+  tempRoot,
+}) => {
+  const id = `test-node:null-conflict:${tempRoot}`;
+  const bridge = {
+    readFile: async () => Buffer.from("note"),
+    writeFile: async () => {},
+    stat: async () => null,
+  };
+  const first = registerAgentWorkspaceAccess(path.join(tempRoot, "first"), {
+    memoryResource: { version: 1, id, hostRoot: null },
+    bridge,
+  });
+  try {
+    expect(() =>
+      registerAgentWorkspaceAccess(path.join(tempRoot, "second"), {
+        memoryResource: { version: 1, id, hostRoot: tempRoot },
+        bridge,
+      }),
+    ).toThrow("Conflicting physical host mappings");
+  } finally {
+    first();
   }
 });
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -115,6 +116,10 @@ async function resolveAddress(
 }
 
 const memoryArtifactMutations = new Map<string, Promise<void>>();
+const admittedMemoryArtifactMutations = new AsyncLocalStorage<{
+  keys: ReadonlySet<string>;
+  active: boolean;
+}>();
 
 export async function prepareMemoryArtifactMutation(
   targets: ReadonlyArray<{ workspaceDir: string; relativePath: string } & MemoryArtifactResource>,
@@ -132,8 +137,29 @@ export async function prepareMemoryArtifactMutation(
       ),
     ),
   ];
-  return <T>(task: () => Promise<T>) =>
-    enqueueKeyedTask({ tails: memoryArtifactMutations, keys, task });
+  return <T>(task: () => Promise<T>) => {
+    const admitted = admittedMemoryArtifactMutations.getStore();
+    if (admitted?.active) {
+      if (!keys.every((key) => admitted.keys.has(key))) {
+        throw new Error("Nested memory publication exceeds its admitted targets");
+      }
+      return task();
+    }
+    return enqueueKeyedTask({
+      tails: memoryArtifactMutations,
+      keys,
+      task: () => {
+        const admission = { keys: new Set(keys), active: true };
+        return admittedMemoryArtifactMutations.run(admission, async () => {
+          try {
+            return await task();
+          } finally {
+            admission.active = false;
+          }
+        });
+      },
+    });
+  };
 }
 
 function recoverySequenceForAddress(address: Pick<MemoryArtifactAddress, "hostPath">) {
@@ -204,8 +230,7 @@ async function reserveMemoryArtifactWrite(
             quarantineMatchScope:
               params.quarantineMatchScope === "path" ||
               certified?.quarantineMatchScope === "path" ||
-              (params.originClass === "untrusted" &&
-                params.quarantineMatchScope === undefined &&
+              (params.quarantineMatchScope === undefined &&
                 !isCuratedMemoryArtifactPath(address.relativePath))
                 ? ("path" as const)
                 : (params.quarantineMatchScope ??

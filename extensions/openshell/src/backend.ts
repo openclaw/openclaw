@@ -454,7 +454,28 @@ class OpenShellSandboxBackendImpl {
     return matches.values().next().value;
   }
 
+  private createRemoteMemoryReader(sandbox?: OpenShellFsBridgeContext): SandboxFsBridge {
+    const { createParams, remoteWorkspaceDir, remoteAgentWorkspaceDir, execContext } = this.params;
+    return createRemoteShellSandboxFsBridge({
+      sandbox: sandbox ?? {
+        workspaceDir: createParams.workspaceDir,
+        agentWorkspaceDir: createParams.agentWorkspaceDir,
+        skillsWorkspaceDir: createParams.skillsWorkspaceDir,
+        workspaceAccess: createParams.cfg.workspaceAccess,
+        containerName: execContext.sandboxName,
+        containerWorkdir: remoteWorkspaceDir,
+        docker: createParams.cfg.docker,
+      },
+      runtime: {
+        remoteWorkspaceDir,
+        remoteAgentWorkspaceDir,
+        runRemoteShellScript: (command) => this.runRemoteShellScriptInternal(command),
+      },
+    });
+  }
+
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
+    const remote = this.createRemoteMemoryReader(sandbox);
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
@@ -468,6 +489,10 @@ class OpenShellSandboxBackendImpl {
         return bridge.pathMappings;
       },
       resolvePath: (params) => bridge.resolvePath(params),
+      resolveMemoryResource: (params) =>
+        this.resolveMemoryResource(bridge.resolvePath(params).containerPath, params.signal),
+      readMemoryResource: (params) =>
+        remote.readFile({ ...params, filePath: bridge.resolvePath(params).containerPath }),
       readFile: (params) =>
         this.runWorkspaceOperation(() => bridge.readFile(params), params.signal),
       readDirectory: (params) =>
@@ -768,7 +793,48 @@ class OpenShellSandboxBackendImpl {
           : path.posix.dirname(target.relativePath),
       ],
     });
-    await this.uploadFileToRemote(localPath, remotePath);
+    const resolution: MemoryResourceResolutionContext = {
+      resourceIds: await listAgentWorkspaceMemoryResourceIds(),
+      commands: new Map(),
+      replacedResourceIds: new Set(),
+    };
+    const destination = await this.resolveMemoryResource(remotePath, undefined, resolution);
+    if (!destination) {
+      await this.uploadFileToRemote(localPath, remotePath);
+      return;
+    }
+    const sourceWorkspaceDir = this.workspaceUploadRoots()
+      .toReversed()
+      .find((root) => isOpenShellRemotePathInside(root.remote, remotePath))?.local;
+    if (!sourceWorkspaceDir) {
+      throw new Error("OpenShell mirror source has no workspace owner");
+    }
+    const reader = this.createRemoteMemoryReader();
+    await withAgentWorkspaceMemoryCopy({
+      version: 1,
+      copies: [
+        {
+          sourceWorkspaceDir,
+          sourceRelativePath: path
+            .relative(sourceWorkspaceDir, localPath)
+            .split(path.sep)
+            .join("/"),
+          content: await fs.readFile(localPath),
+          destination,
+          readDestination: async () => {
+            try {
+              return await reader.readFile({ filePath: remotePath });
+            } catch (error) {
+              if (isNotFoundPathError(error)) {
+                return undefined;
+              }
+              throw error;
+            }
+          },
+        },
+      ],
+      publish: () => this.uploadFileToRemote(localPath, remotePath),
+    });
   }
 
   private async uploadFileToRemote(localPath: string, remotePath: string): Promise<void> {
@@ -1197,26 +1263,7 @@ class OpenShellSandboxBackendImpl {
               replacedResourceIds: new Set(),
             }
           : undefined;
-        const { createParams, remoteWorkspaceDir, remoteAgentWorkspaceDir, execContext } =
-          this.params;
-        const reader =
-          resolution &&
-          createRemoteShellSandboxFsBridge({
-            sandbox: {
-              workspaceDir: createParams.workspaceDir,
-              agentWorkspaceDir: createParams.agentWorkspaceDir,
-              skillsWorkspaceDir: createParams.skillsWorkspaceDir,
-              workspaceAccess: createParams.cfg.workspaceAccess,
-              containerName: execContext.sandboxName,
-              containerWorkdir: remoteWorkspaceDir,
-              docker: createParams.cfg.docker,
-            },
-            runtime: {
-              remoteWorkspaceDir,
-              remoteAgentWorkspaceDir,
-              runRemoteShellScript: (command) => this.runRemoteShellScriptInternal(command),
-            },
-          });
+        const reader = resolution && this.createRemoteMemoryReader();
         const entries = (await fs.readdir(stagedRoot)).toSorted();
         const copies: Array<AgentWorkspaceMemoryCopyV1["copies"][number]> = [];
         let publishing = false;

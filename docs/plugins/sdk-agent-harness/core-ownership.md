@@ -200,7 +200,9 @@ the canonical workspace-relative path. The remote-shell bridge delegates this to
 its runtime's `resolveMemoryResource(remotePath, signal)` callback after resolving
 the actual remote path. Use `normalizeMemoryArtifactRelativePath` from
 `agent-workspace-runtime` to reject unrelated paths before any identity probe.
-Disposable sandbox copies omit the callback. OpenShell
+A bridge that reads a local mirror implements `readMemoryResource` to read the
+identified canonical destination through its authorized transport. Other bridges
+use their ordinary `readFile`. Disposable sandbox copies omit the identity callback. OpenShell
 verifies the configured canonical workspace against the node identity inside the
 selected sandbox before returning the File Transfer resource ID. Equal paths on
 different transports do not establish that they are the same resource.
