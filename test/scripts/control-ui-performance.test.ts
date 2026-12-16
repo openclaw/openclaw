@@ -24,10 +24,14 @@ const performanceSources = [
   "scripts/check-control-ui-performance.mts",
   "ui/config/control-ui-startup-assets.ts",
   "ui/config/control-ui-asset-compression.ts",
+  "ui/config/control-ui-locales.ts",
+  "src/shared/control-ui-locale.ts",
   "src/gateway/control-ui-route-preloads.ts",
   "src/shared/non-packaged-plugin-dirs.ts",
   ...[
     "check-limits.mts",
+    "control-ui-i18n-catalog-values.ts",
+    "control-ui-i18n-sync-plan.ts",
     "control-ui-i18n-config.ts",
     "control-ui-i18n-config.json",
     "control-ui-module-attribution.mts",
@@ -52,7 +56,7 @@ function compileFixture(root: string, entry: string[], options: Parameters<typeo
     dts: false,
     clean: false,
     treeshake: false,
-    deps: { neverBundle: ["pako", "libdeflate", "@openclaw/fs-safe"] },
+    deps: { neverBundle: ["vite", "pako", "libdeflate", "@openclaw/fs-safe"] },
     outExtensions: () => ({ js: ".js" }),
     outputOptions: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },
     logLevel: "silent",
@@ -131,16 +135,13 @@ describe("Control UI performance budgets", () => {
   function createCliFixture(startupCssGzipBytes = 15, deferredCssGzipBytes = 15) {
     const rootDir = tempDirs.make("openclaw-control-ui-budget-cli-");
     fs.mkdirSync(path.join(rootDir, "node_modules"));
-    fs.symlinkSync(
-      fs.realpathSync(path.resolve("ui/node_modules/pako")),
-      path.join(rootDir, "node_modules/pako"),
-      "junction",
-    );
-    fs.symlinkSync(
-      fs.realpathSync(path.resolve("ui/node_modules/libdeflate")),
-      path.join(rootDir, "node_modules/libdeflate"),
-      "junction",
-    );
+    for (const name of ["vite", "pako", "libdeflate"]) {
+      fs.symlinkSync(
+        fs.realpathSync(path.resolve("ui/node_modules", name)),
+        path.join(rootDir, "node_modules", name),
+        "junction",
+      );
+    }
     const baselinePath = path.join(rootDir, baselineName);
     fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
     const { distDir, writeAsset, writeHtml } = createDistFixture(
@@ -1051,11 +1052,10 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     write("packages/workspace-value/index.js", 'export const message = "candidate workspace";');
 
     diagnostics.stage("compile");
-    const { bundles } = await compileFixture(
-      root,
-      [...cliNames.map((name) => `scripts/${name}.mts`), "ui/vite.config.ts"],
-      { deps: { neverBundle: ["pako", "libdeflate", "@openclaw/fs-safe"] } },
-    );
+    const { bundles } = await compileFixture(root, [
+      ...cliNames.map((name) => `scripts/${name}.mts`),
+      "ui/vite.config.ts",
+    ]);
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();
     }
