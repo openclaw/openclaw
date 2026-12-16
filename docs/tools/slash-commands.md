@@ -107,9 +107,8 @@ Topics**. DMs, channel-direct topics, and unthreaded groups are not supported.
 The original topic keeps its session; future replies in the new topic use the
 copied session. The new topic has the same supergroup audience.
 
-A fork created from a group or channel session records that room, so scheduled
-runs the fork owns use the room's tool policy; forks of that fork do too. Forks
-created before this change have no recorded room.
+A new fork of a group or channel session records that room; scheduled runs the
+fork owns use the room's tool policy.
 
 The new topic starts with a literal recap of the last three available visible
 text messages. This recap is not the context limit: the session fork inherits the
