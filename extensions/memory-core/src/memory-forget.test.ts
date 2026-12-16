@@ -357,9 +357,13 @@ describe("memory forget", () => {
     const corpusDir = h.path("memory", ".dreams", "session-corpus");
     const corpusPath = path.join(corpusDir, "2026-08-26.txt");
     const quotation = "User: Remove this selected private fact.";
-    const retainedMemory = "# Long-Term Memory\r\nKeep this.\nAnother retained line.\r\n";
+    const retainedMemory =
+      `# Long-Term Memory\r\nKeep this.\n- Session ID: survivor; ${quotation}\r\n` +
+      `- [main/sessions/main/survivor#L2] ${quotation}\r\n`;
     const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
-    const retainedCorpus = "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n";
+    const retainedCorpus =
+      "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n" +
+      "[main/sessions/main/survivor#L2] User: See [main/sessions/main/target#L1].\n";
     await fs.mkdir(corpusDir, { recursive: true });
     await fs.writeFile(memoryPath, content);
     await fs.writeFile(
@@ -439,6 +443,7 @@ describe("memory forget", () => {
       `~~~\n${example}\n~~~`,
       `Unrelated example: ${example}`,
       example.replace("/target#", "/other#"),
+      `${example} See [main/sessions/main/other#L2].`,
     ]) {
       expect(scrub(content)).toBe(content);
     }
@@ -514,17 +519,18 @@ describe("memory forget", () => {
     }
   });
 
-  it("forgets continuations after a first-line marker without consuming neighboring Markdown", () => {
+  it("forgets a continuation but preserves nested and sibling citations to another session", () => {
     const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const nested = "  - [main/sessions/main/other#L3] Nested detail.\n";
     const sibling = " - [main/sessions/main/other#L2] Keep this.\n";
     const result = scrubMemoryContent({
-      content: `- [main/sessions/main/target#L1] Original ${marker}\nLazy continuation.\n\n  - [main/sessions/main/other#L3] Nested detail.\n${sibling}`,
+      content: `- [main/sessions/main/target#L1] Original ${marker}\nLazy continuation.\n\n${nested}${sibling}`,
       sessionIds: new Set(["target"]),
       agentId: "main",
       entryKeys: new Set(),
       corpusSnippets: new Set(),
     });
-    expect(result.content).toBe(sibling);
+    expect(result.content).toBe(nested + sibling);
   });
 
   it("stops a wrapped import before another top-level paragraph or list item", () => {
@@ -759,15 +765,13 @@ describe("memory forget", () => {
     expect(remaining).toContain("Private launch note for project.jsonl.");
     expect(remaining).not.toContain("Private launch note for project. ");
     const adjacent = "- [main/sessions/main/other#L1] Keep the adjacent item.\n\n";
+    const nested = "   - [main/sessions/main/other#L3] nested citation\n";
     await fs.writeFile(
       file,
       adjacent +
         " " +
         remaining
-          .replace(
-            "launch note for",
-            "launch\n   note\n\n   1. for\n   - [main/sessions/main/other#L3] nested citation\n   continuation",
-          )
+          .replace("launch note for", `launch\n   note\n\n   1. for\n${nested}   continuation`)
           .replace("-->\n", "-->  \n"),
     );
     await forget("project.jsonl");
@@ -776,7 +780,7 @@ describe("memory forget", () => {
       files: { [archiveKey]: state.files[archiveKey] },
       seenMessages: {},
     });
-    expect(await readText(file)).toBe(adjacent + note);
+    expect(await readText(file)).toBe(adjacent + nested + note);
     expect((await runSessionBackfill(options)).candidateCount).toBe(0);
   });
 

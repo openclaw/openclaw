@@ -3,13 +3,14 @@ import MarkdownIt from "markdown-it";
 const IMPORT_PREFIX = "<!-- openclaw:session-import:";
 const IMPORT_IDENTITY = /<!-- openclaw:session-import:([^:\s]+):([^:\s]+):([\w-]{43}) -->/gu;
 const STANDALONE_MARKER = new RegExp(`^${IMPORT_IDENTITY.source}\\s*$`, "u");
-const IMPORT_CITATION = /\[([^/\s]+)\/sessions\/([^\]]+)#L\d+\]/u;
+export const IMPORT_CITATION = /\[([^/\s]+)\/sessions\/([^\]]+)#L\d+\]/gu;
 const markdown = new MarkdownIt("commonmark").disable("inline");
 
 type ImportItem = {
   hash: string;
   agentId: string;
   sessionId: string;
+  source?: string;
   edited: boolean;
   lineCount: number;
   boundary: boolean;
@@ -131,7 +132,7 @@ function importSourceSpans(content: string) {
       let limit = ranges.get(start)?.end ?? end;
       for (let offset = contentLines.length - 1; offset >= 0; offset--) {
         const line = contentLines[offset]!.trimStart();
-        const citation = IMPORT_CITATION.exec(line);
+        const citation = line.matchAll(IMPORT_CITATION).next().value;
         if (citation?.index === 0) {
           citations.set(start + offset, {
             end: offset === 0 ? limit : Math.min(limit, end),
@@ -208,6 +209,7 @@ function indexSessionImportItems(
         hash: marker[3]!,
         agentId: marker[1]!,
         sessionId: marker[2]!,
+        source: span?.citation[2],
         edited,
         boundary,
         separator,
@@ -226,6 +228,7 @@ export function removeSessionImports(
   lines: string[],
   remove: (item: ImportItem, line: string) => boolean,
   sources?: SessionImportSources,
+  preserve?: (line: string, matchedSource?: string) => boolean,
 ) {
   const items = indexSessionImportItems(content, lines, sources);
   const retained = new Map<number, ImportItem>();
@@ -245,7 +248,8 @@ export function removeSessionImports(
       output.push(line);
       continue;
     }
-    if (remove(item, lines[index]!)) {
+    const removed = remove(item, lines[index]!);
+    if (removed) {
       if (item.boundary && previous && !previous.boundary) {
         output.splice(previousEnd, 0, sessionImportBoundary(previous.hash));
         previous.lineCount++;
@@ -253,9 +257,14 @@ export function removeSessionImports(
       }
     } else {
       retained.set(output.length, item);
-      for (let offset = 0; offset < item.lineCount; offset++) {
-        output.push(lines[index + offset]!);
+    }
+    for (let offset = 0; offset < item.lineCount; offset++) {
+      const line = lines[index + offset]!;
+      if (!removed || preserve?.(line, item.source)) {
+        output.push(line);
       }
+    }
+    if (!removed) {
       previous = item;
       previousEnd = output.length - Number(item.separator);
     }

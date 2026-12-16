@@ -35,6 +35,7 @@ import {
 } from "./memory-entry-origins-task.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import {
+  citesUnselectedSession,
   PROMOTION_MARKER,
   referencesSession,
   scrubMemoryContent,
@@ -173,7 +174,10 @@ async function forgetWorkspaceMemory(
     const content = await readWorkspaceText(workspaceDir, absolutePath);
     const lines = content.split("\n");
     const retained = lines.filter((line) => {
-      if (!referencesSession(line, params.agentId, sessionIds)) {
+      if (
+        !referencesSession(line, params.agentId, sessionIds) ||
+        citesUnselectedSession(line, params.agentId, sessionIds)
+      ) {
         return true;
       }
       const snippet = /^\[[^\]]+#L\d+\]\s*(.+)$/u.exec(line.trimEnd())?.[1]?.trim();

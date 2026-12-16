@@ -4,9 +4,38 @@ import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   assertSeparateSessionImports,
   hasSelectedSessionImport,
+  IMPORT_CITATION,
   removeSessionImports,
   type SessionImportSources,
 } from "./session-import-item.js";
+
+const SESSION_ID_REFERENCE = /\bSession ID:\s*([^;\s]+)/giu;
+
+export function citesUnselectedSession(
+  line: string,
+  agentId: string,
+  sessionIds: ReadonlySet<string>,
+  matchedSource?: string,
+) {
+  for (const [, sessionId] of line.matchAll(SESSION_ID_REFERENCE)) {
+    if (!sessionIds.has(sessionId!)) {
+      return true;
+    }
+  }
+  if (!line.includes("/sessions/")) {
+    return false;
+  }
+  for (const [, owner, source] of line.matchAll(IMPORT_CITATION)) {
+    if (
+      owner !== agentId ||
+      (source !== matchedSource &&
+        (!source!.startsWith(`${agentId}/`) || !sessionIds.has(source!.slice(agentId.length + 1))))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function referencesSession(
   value: string,
@@ -22,9 +51,7 @@ export function referencesSession(
     [...value.matchAll(references)].some(([, reference]) =>
       sessionIds.has(parseUsageCountedSessionIdFromFileName(reference!) ?? reference!),
     ) ||
-    [...value.matchAll(/\bSession ID:\s*([^;\s]+)/giu)].some(([, sessionId]) =>
-      sessionIds.has(sessionId!),
-    )
+    [...value.matchAll(SESSION_ID_REFERENCE)].some(([, sessionId]) => sessionIds.has(sessionId!))
   );
 }
 
@@ -60,6 +87,8 @@ export function scrubMemoryContent(params: {
   agentId: string;
 }): { content: string; removedEntries: number; removedLines: number } {
   const sourceLines = params.content.split("\n");
+  const preserve = (line: string, matchedSource?: string) =>
+    citesUnselectedSession(line, params.agentId, params.sessionIds, matchedSource);
   if (params.source) {
     assertSeparateSessionImports(sourceLines, params.agentId, params.sessionIds, params.source);
   }
@@ -68,6 +97,7 @@ export function scrubMemoryContent(params: {
     sourceLines,
     (item) => item.agentId === params.agentId && params.sessionIds.has(item.sessionId),
     params.importSources,
+    preserve,
   );
   const originalLength = lines.length;
   const corpusSnippets = [...params.corpusSnippets];
@@ -78,9 +108,9 @@ export function scrubMemoryContent(params: {
     if (markerKey && params.entryKeys.has(markerKey)) {
       const start = index > 0 && LINEAGE_MARKER.test(lines[index - 1] ?? "") ? index - 1 : index;
       let end = index + 1;
-      if (end < lines.length && !PROMOTION_MARKER.test(lines[end] ?? "")) {
+      if (end < lines.length && !PROMOTION_MARKER.test(lines[end]!) && !preserve(lines[end]!)) {
         end += 1;
-        while (end < lines.length && /^\s+\S/u.test(lines[end] ?? "")) {
+        while (end < lines.length && /^\s+\S/u.test(lines[end]!) && !preserve(lines[end]!)) {
           end += 1;
         }
       }
@@ -94,8 +124,10 @@ export function scrubMemoryContent(params: {
       index += imported.lineCount - 1;
       continue;
     }
-    // A copied marker rejected by the Markdown parser is not a legacy quotation.
-    if (hasSelectedSessionImport(lines[index]!, params.agentId, params.sessionIds)) {
+    if (
+      preserve(lines[index]!) ||
+      hasSelectedSessionImport(lines[index]!, params.agentId, params.sessionIds)
+    ) {
       continue;
     }
     if (
@@ -119,6 +151,7 @@ export function scrubMemoryContent(params: {
     while (end < lines.length) {
       const nextHeading = /^(#{1,6})\s/u.exec(lines[end] ?? "");
       if (
+        preserve(lines[end]!) ||
         (rowIndent !== undefined && (lines[end] ?? "").search(/\S/u) <= rowIndent) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
         /\bSession ID:/iu.test(lines[end] ?? "")
