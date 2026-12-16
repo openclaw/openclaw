@@ -50,6 +50,28 @@ const loadPlanUsage = createLazyRuntimeSurface(
   (runtime) => runtime.fetchGooglePlanUsage,
 );
 
+type GoogleStreamRoute = { api?: string; provider: string; baseUrl?: string };
+const generativeAiStream = Object.assign(
+  async (...args: Parameters<StreamFn>) => (await loadGenerativeAiStream())(...args),
+  { dictationAudioApi: "google-generative-ai" as const },
+);
+function selectGoogleStream(model: GoogleStreamRoute): StreamFn | undefined {
+  if (
+    model.api === "google-vertex" ||
+    (model.api === "google-generative-ai" &&
+      (model.provider === "google-vertex" || isGoogleVertexBaseUrl(model.baseUrl)))
+  ) {
+    return async (...args) => (await loadVertexStream())(...args);
+  }
+  if (model.api === generativeAiStream.dictationAudioApi) {
+    return generativeAiStream;
+  }
+  if (model.api === "google-interactions") {
+    return async (...args) => (await loadInteractionsStream())(...args);
+  }
+  return undefined;
+}
+
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -180,25 +202,16 @@ export function buildGoogleProvider(): ProviderPlugin {
         : undefined;
     },
     supportsSystemPromptCacheBoundary: true,
-    createStreamFn: ({ model }) => {
-      if (
-        model.api === "google-vertex" ||
-        (model.api === "google-generative-ai" &&
-          (model.provider === "google-vertex" || isGoogleVertexBaseUrl(model.baseUrl)))
-      ) {
-        return async (...args) => (await loadVertexStream())(...args);
-      }
-      if (model.api === "google-generative-ai") {
-        return Object.assign(
-          async (...args: Parameters<StreamFn>) => (await loadGenerativeAiStream())(...args),
-          { dictationAudioApi: model.api },
-        );
-      }
-      if (model.api === "google-interactions") {
-        return async (...args) => (await loadInteractionsStream())(...args);
-      }
-      return undefined;
-    },
+    createStreamFn: Object.assign(
+      ({ model }: Parameters<NonNullable<ProviderPlugin["createStreamFn"]>>[0]) =>
+        selectGoogleStream(model),
+      {
+        dictationAudioApi: (model: GoogleStreamRoute) =>
+          selectGoogleStream(model) === generativeAiStream
+            ? generativeAiStream.dictationAudioApi
+            : undefined,
+      },
+    ),
     ...GOOGLE_GEMINI_PROVIDER_HOOKS,
     formatApiKey: formatGoogleOauthApiKey,
     refreshOAuth: refreshGooglePlanCredential,

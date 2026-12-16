@@ -1,6 +1,7 @@
 import { loadBundledEntryExportSync } from "openclaw/plugin-sdk/channel-entry-contract";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
+  ProviderPlugin,
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
   ProviderThinkingProfile,
@@ -508,13 +509,19 @@ export default defineSingleProviderPluginEntry({
         return baseUrl !== providerConfig.baseUrl ? { ...providerConfig, baseUrl } : undefined;
       },
       normalizeResolvedModel: ({ model }) => normalizeClawRouterResolvedModel(model),
-      createStreamFn: (ctx) =>
-        ctx.model.api === "bedrock-converse-stream"
-          ? loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {
-              specifier: "./converse-stream.js",
-              exportName: "createClawRouterConverseStream",
-            })(ctx)
-          : undefined,
+      createStreamFn: Object.assign(
+        (ctx: Parameters<NonNullable<ProviderPlugin["createStreamFn"]>>[0]) =>
+          ctx.model.api === "bedrock-converse-stream"
+            ? loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {
+                specifier: "./converse-stream.js",
+                exportName: "createClawRouterConverseStream",
+              })(ctx)
+            : undefined,
+        {
+          dictationAudioApi: ({ api }: { api?: string }) =>
+            api === "bedrock-converse-stream" ? undefined : api,
+        },
+      ),
       resolveFastModeSupport,
       resolveServiceTiers,
       resolveNativeWebSearch,

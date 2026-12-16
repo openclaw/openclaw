@@ -55,7 +55,9 @@ import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { createThinkingCatalogResolver } from "../../auto-reply/thinking.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
+import { resolveProviderDictationApi } from "../../plugins/provider-dictation.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
+import { findProviderRuntimeRegistrationInRegistry } from "../../plugins/provider-registry-selection.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withCurrentReadAuthority } from "../../shared/current-read-authority.js";
 import { readDeclaredProviderNames } from "../provider-presentation.js";
@@ -540,6 +542,15 @@ export async function prepareModelsListResult({
           // Embedded requests install a before-request guard, so the Responses client
           // uses managed HTTP even when the preferred transport is WebSocket.
           supportsDictationAudio(entry) &&
+          resolveProviderDictationApi(
+            preparedPluginRegistry &&
+              findProviderRuntimeRegistrationInRegistry({
+                registry: preparedPluginRegistry,
+                provider: entry.provider,
+                ownerRefs: [normalizeProvider(entry.provider)],
+              })?.provider.createStreamFn,
+            entry,
+          ) &&
           (!route || (route.api === entry.api && route.baseUrl === entry.baseUrl))
             ? { dictationAudio: true as const }
             : {}),

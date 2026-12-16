@@ -33,6 +33,7 @@ import {
   type ProviderAuthScopeLookup,
 } from "./provider-auth-scope.js";
 import { hasConfiguredModelProvider } from "./provider-config-owner.js";
+import { resolveProviderDictationApi } from "./provider-dictation.js";
 import { resolvePluginDiscoveryProvidersRuntime } from "./provider-discovery.runtime.js";
 import {
   resolveProviderAuthProfileId,
@@ -436,7 +437,7 @@ export function resolveProviderStreamFn(
   if (!streamFn) {
     return undefined;
   }
-  const encoderApi = "dictationAudioApi" in streamFn ? streamFn.dictationAudioApi : undefined;
+  const encoderApi = resolveProviderDictationApi(plugin?.createStreamFn, params.context.model);
   const stripCacheBoundary = plugin?.supportsSystemPromptCacheBoundary
     ? undefined
     : createSystemPromptCacheBoundaryStripper();

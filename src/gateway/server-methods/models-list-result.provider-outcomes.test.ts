@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
   createModelsListTestContext,
@@ -507,5 +508,54 @@ it.each(["auto", "websocket", "websocket-cached"] as const)(
       dictationAudio: true,
       thinkingDefault: "persistent",
     });
+  },
+);
+
+it.each([
+  { provider: "apple-fm", api: "openai-completions", supported: false },
+  { provider: "google", api: "google-generative-ai", supported: true },
+] as const)(
+  "projects the prepared $provider encoder without starting its stream",
+  async ({ provider, api, supported }) => {
+    const entry: ModelCatalogEntry = {
+      id: "system",
+      name: "System",
+      provider,
+      api,
+      input: ["text", "audio"],
+    };
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { models: { [`${provider}/system`]: { agentRuntime: { id: "openclaw" } } } },
+      },
+    };
+    const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
+    const pluginRegistry = createEmptyPluginRegistry();
+    const createStreamFn = vi.fn(() => undefined);
+    if (supported) {
+      Object.assign(createStreamFn, { dictationAudioApi: () => api });
+    }
+    pluginRegistry.providers = [
+      {
+        pluginId: provider,
+        source: "test",
+        provider: { id: provider, label: provider, auth: [], createStreamFn },
+      },
+    ];
+    const projector = createModelCatalogDecisions({
+      cfg,
+      agentId: "main",
+      snapshot,
+      metadataSnapshot,
+      preparedAuthStore: emptyAuthStore,
+      pluginRegistry,
+    });
+    const available = { availability: true, routeResolution: null } as const;
+    vi.spyOn(projector, "evaluateEntry").mockReturnValue(available);
+    vi.spyOn(projector, "evaluateNative").mockReturnValue(available);
+    const { models } = await buildModelsListResult(preloaded(cfg, snapshot, projector));
+    expect(models[0]).toMatchObject({ provider, available: true });
+    expect(models[0]?.dictationAudio).toBe(supported ? true : undefined);
+    expect(createStreamFn).not.toHaveBeenCalled();
   },
 );
