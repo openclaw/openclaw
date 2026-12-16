@@ -38,7 +38,9 @@ export function ProviderBrandIcon(props: {
   class?: JSX.ClassValue;
 }) {
   const defaultIcon = () => {
-    const icon = resolveProviderIconName(props.provider);
+    const family = props.presentation?.family;
+    const icon =
+      resolveProviderIconName(props.provider) ?? (family ? resolveProviderIconName(family) : null);
     return icon ? (
       <ProviderAsset
         icon={icon}
