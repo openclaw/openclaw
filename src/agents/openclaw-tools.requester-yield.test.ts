@@ -20,7 +20,10 @@ import type { ScheduledExecutionContext } from "../cron/scheduled-occurrence.js"
 import { createDeferredCore } from "../shared/deferred.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  prepareSystemAgentRunAdmission,
+} from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   addSession,
@@ -40,6 +43,8 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { settleRequesterRun } from "./requester-run-settlement.js";
+import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
+import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import * as persistence from "./subagents/registry/subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagents/registry/subagent-registry-persistence.js";
 import { readLiveSessionSubagentYieldWait } from "./subagents/registry/subagent-registry-read.js";
@@ -226,6 +231,69 @@ function watcherTool(options: NonNullable<Parameters<typeof createOpenClawCoding
 }
 
 describe("requester yield ownership", () => {
+  it.for(["self", "worker"] as const)(
+    "keeps a later chat wait scoped after child adoption (%s)",
+    async (kind, { signal }) => {
+      const key = "agent:main:dashboard:child-to-command";
+      const owner = SessionFollowupCompletion.bind({
+        runId: "initial",
+        requesterAgentId: "main",
+        requesterSessionKey: kind === "self" ? key : "agent:main:dashboard:coordinator",
+        requesterSessionId: "requester",
+        targetSessionKey: key,
+        targetAgentId: "main",
+        workerRequester:
+          kind === "worker" ? createOperationalRunInstanceRef("coordinator") : undefined,
+        custody: {
+          signal,
+          assertCurrent: () => signal.throwIfAborted(),
+          release() {},
+          run: (run) => run(),
+          runWithRequester: (run) => run(),
+        },
+      });
+      const command = Object.assign(backgroundProcess(key), {
+        agentId: "main",
+        startedByRunId: "initial",
+        notifyOnExit: true,
+        notifySessionTarget: { sessionKey: key, sessionId: "target", generation: "target" },
+      });
+      const wait = (requesterTurnRunId: string) =>
+        createRequesterYieldCallback({
+          requesterSessionKey: key,
+          requesterAgentId: "main",
+          requesterTurnRunId,
+        })?.();
+      const pause = { status: "ok", yielded: true } as const;
+      try {
+        owner.markAccepted("initial");
+        await markProcessAwaitedByYield(command, "initial");
+        const child = createSubagentRunRecord({
+          runId: "child",
+          requesterSessionKey: key,
+          endedAt: Date.now(),
+          requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+        });
+        owner.promoteYield("initial", [child], 1);
+        await owner.settle("initial", pause);
+        owner.finishExecution("initial");
+        const next = owner.successor([child], "resumed", () => {});
+        await owner.prepareSuccessor(next);
+        owner.adopt(next);
+        owner.markAccepted(next.runId);
+        expect(await wait(next.runId)).toEqual({ execWakeArmed: true });
+        await owner.settle(next.runId, pause);
+        owner.finishExecution(next.runId);
+        expect(await wait("later")).toEqual(kind === "self" ? { execWakeArmed: true } : false);
+        expect(command.yieldWaiterRunId).toBe("initial");
+      } finally {
+        owner.close();
+        settleNotifyOnExit(command);
+        deleteSession(command.id);
+      }
+    },
+  );
+
   it.each(["first", "all"] as const)(
     "keeps a second assignment active while another request owns the %s exit wait",
     async (mode) => {

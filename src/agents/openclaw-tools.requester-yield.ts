@@ -169,12 +169,8 @@ export function createRequesterYieldCallback(params: {
     }
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
-      const assignment = commandWaitScope(runId);
-      const awaitable = execs.filter(
-        (session) =>
-          canAwaitWorkerCommand(session, assignment) ||
-          (!assignment && commandWaitScope(session.yieldWaiterRunId)?.selfSend === true),
-      );
+      const scope = commandWaitScope(runId) ?? "observer";
+      const awaitable = execs.filter((session) => canAwaitWorkerCommand(session, scope));
       if (awaitable.length > 0) {
         await awaitExecsForYield(awaitable, runId);
         return { execWakeArmed: true };

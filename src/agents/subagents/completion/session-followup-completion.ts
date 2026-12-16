@@ -50,7 +50,6 @@ export function commandWaitScope(runId: string | undefined) {
   }
   return {
     signal: owner.signal,
-    selfSend: isSelfSend(owner.request),
     acceptsLaunch:
       "workerRequester" in owner.request && owner.request.workerRequester
         ? (launcher: string | undefined) => launcher === runId
@@ -417,15 +416,17 @@ export class SessionFollowupCompletion<
       this.workerVisible ||= Boolean(
         worker && (reply.sourceReplyDelivered || reply.workerReplyVisible),
       );
+      const selfSend = isSelfSend(this.request);
       const mode = worker ? "all" : this.cohorts.size ? "reserve" : "first";
       if (this.command) {
         this.command.resume(runId, mode);
-      } else if (worker || isSelfSend(this.request)) {
+      } else if (worker || selfSend) {
         const command = waitForExecYieldWake(
           runId,
           this.request.targetSessionKey,
           this.signal,
           mode,
+          selfSend,
         );
         this.command = command;
         void command?.settled.then((completed) => {

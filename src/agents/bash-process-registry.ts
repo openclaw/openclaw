@@ -169,7 +169,7 @@ const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
 const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
-const yieldOwners = new WeakMap<ProcessSession, AbortSignal>();
+const yieldOwners = new WeakMap<ProcessSession, { signal: AbortSignal; selfSend: boolean }>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
@@ -300,10 +300,17 @@ function queueProcessChange(session: ProcessSession) {
 
 export function canAwaitWorkerCommand(
   session: ProcessSession,
-  scope?: { signal: AbortSignal; acceptsLaunch?: (launcher: string | undefined) => boolean },
+  scope?:
+    | "observer"
+    | { signal: AbortSignal; acceptsLaunch?: (launcher: string | undefined) => boolean },
 ) {
   const owner = yieldOwners.get(session);
-  return owner ? owner === scope?.signal : (scope?.acceptsLaunch?.(session.startedByRunId) ?? true);
+  if (scope === "observer") {
+    return !owner || owner.selfSend;
+  }
+  return owner
+    ? owner.signal === scope?.signal
+    : (scope?.acceptsLaunch?.(session.startedByRunId) ?? true);
 }
 
 export function waitForExecYieldWake(
@@ -311,7 +318,9 @@ export function waitForExecYieldWake(
   sessionKey: string,
   signal: AbortSignal,
   initialMode: "first" | "all" | "reserve" = "first",
+  selfSend = false,
 ) {
+  const reservation = { signal, selfSend };
   let waitFor = initialMode;
   if (signal.aborted) {
     return undefined;
@@ -327,7 +336,7 @@ export function waitForExecYieldWake(
       session.yieldWakeListeners?.delete(listener);
       pending.delete(session);
     }
-    if (yieldOwners.get(session) === signal) {
+    if (yieldOwners.get(session) === reservation) {
       yieldOwners.delete(session);
     }
   };
@@ -365,7 +374,7 @@ export function waitForExecYieldWake(
         finish(allDelivered && terminal);
       }
     };
-    yieldOwners.set(session, signal);
+    yieldOwners.set(session, reservation);
     pending.set(session, listener);
     session.yieldWakeListeners ??= new Set();
     session.yieldWakeListeners.add(listener);
