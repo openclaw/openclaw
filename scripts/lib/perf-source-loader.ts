@@ -2,7 +2,11 @@ import { type registerHooks, stripTypeScriptTypes } from "node:module";
 
 export function createPerfSourceLoader(ownerUrl: URL, source: string) {
   let loaded = false;
-  const load: NonNullable<Parameters<typeof registerHooks>[0]["load"]> = (url, context, nextLoad) => {
+  const load: NonNullable<Parameters<typeof registerHooks>[0]["load"]> = (
+    url,
+    context,
+    nextLoad,
+  ) => {
     if (url !== ownerUrl.href) {
       return nextLoad(url, context);
     }

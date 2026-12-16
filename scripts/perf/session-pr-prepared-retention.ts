@@ -23,9 +23,7 @@ const ownerUrl = new URL(
   import.meta.url,
 );
 const source = readFileSync(values["owner-file"] ?? ownerUrl, "utf8");
-const sourceLoader = values["owner-file"]
-  ? createPerfSourceLoader(ownerUrl, source)
-  : undefined;
+const sourceLoader = values["owner-file"] ? createPerfSourceLoader(ownerUrl, source) : undefined;
 const hooks = sourceLoader
   ? registerHooks({
       load: sourceLoader.load,
