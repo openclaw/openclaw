@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -10,7 +9,7 @@ import {
 } from "../../src/agents/embedded-agent-utils.js";
 import { assistantVisibleTextFilters } from "../../src/shared/text/assistant-visible-text.js";
 import { createTextProjection } from "../../src/shared/text/text-projection.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -97,9 +96,7 @@ if (values.workload === "reasoning") {
         let sampledBytes: number | undefined;
         if (values.mode === "allocation") {
           const { profile } = await inspector.post("HeapProfiler.stopSampling");
-          const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-            node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-          sampledBytes = sum(profile.head);
+          sampledBytes = sumSampledHeapBytes(profile.head);
         }
         assert.equal(projection.text, oracle[(window + 1) * 50 - 1]);
         windows.push({
@@ -169,9 +166,7 @@ for (const size of [16_384, 65_536, 262_144]) {
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     await writeFile(`${output}.${size}.heapprofile`, JSON.stringify(profile));
   }
   results.push({

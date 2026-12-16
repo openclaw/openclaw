@@ -38,6 +38,7 @@ import {
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { resolveNodeWorkerLaunchToolNames } from "../../infra/node-runner-inventory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -235,6 +236,23 @@ describe("worker turn execution", () => {
       expect(launch.plan.assignment.systemPrompt).not.toContain("sessions_yield");
     } finally {
       authorize.mockRestore();
+      input.preparedRunAdmission.close();
+    }
+  });
+
+  it("withholds the worker prompt when the scheduled notice handoff fails", async () => {
+    await seedActivePlacement();
+    const input = turn("notice-handoff");
+    const launchTurn = vi.fn();
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    const refused = new Error("Notice inbox is busy");
+    const beforePrompt = vi.fn<() => Promise<void>>().mockRejectedValue(refused);
+    try {
+      await expect(
+        withScheduledNoticePrompt(input.runId, beforePrompt, () => execute(provider, input)),
+      ).rejects.toBe(refused);
+      expect(launchTurn).not.toHaveBeenCalled();
+    } finally {
       input.preparedRunAdmission.close();
     }
   });

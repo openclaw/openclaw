@@ -96,6 +96,7 @@ type ExtendedStableResolutionResult =
       status: "resolved";
       selector: "extended-stable";
       version: string;
+      nodeEngine: string | null;
       packageSpec: string;
     }
   | {
@@ -205,6 +206,7 @@ export async function resolveExtendedStablePackage(params: {
     status: "resolved",
     selector: "extended-stable",
     version: selector.version,
+    nodeEngine: exact.nodeEngine,
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }
@@ -561,7 +563,11 @@ export async function resolveNpmChannelTag(
       signal: params.signal,
     });
     return resolved.status === "resolved"
-      ? { tag: resolved.selector, version: resolved.version }
+      ? {
+          tag: resolved.selector,
+          version: resolved.version,
+          metadata: { version: resolved.version, nodeEngine: resolved.nodeEngine },
+        }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
   const fetchTag = (tag: string) =>
