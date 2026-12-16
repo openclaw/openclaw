@@ -62,7 +62,10 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
 import { stripMentions } from "./mentions.js";
-import { prepareInlineModelDirectiveMatcher } from "./model-selection-directive.js";
+import {
+  needsInlineModelDirectiveMatcher,
+  prepareInlineModelDirectiveMatcher,
+} from "./model-selection-directive.js";
 import { createModelSelectionState } from "./model-selection.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import { formatElevatedUnavailableMessage, resolveElevatedPermissions } from "./reply-elevated.js";
@@ -272,15 +275,9 @@ export async function resolveReplyDirectives(params: {
   const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
-  const rawModel = directives.rawModelDirective?.trim();
   if (
     canInterpretMessageDirectives &&
-    directives.hasModelDirective &&
-    directives.modelDirectiveSource === "model" &&
-    rawModel &&
-    !rawModel.includes("/") &&
-    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
-    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
+    needsInlineModelDirectiveMatcher({ directives, ctx, cfg, agentId, isGroup })
   ) {
     ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({
       cfg,

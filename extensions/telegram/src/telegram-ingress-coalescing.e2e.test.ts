@@ -23,6 +23,7 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
 import { telegramPlugin } from "./channel.js";
+import { telegramPromptContextHistory } from "./group-history-window.js";
 import type {
   TelegramIngressMonitorOptions,
   TelegramIngressResources,
@@ -877,15 +878,11 @@ describe("Telegram durable ingress coalescing", () => {
       }
       expect(turn.RawBody).toBe(testCase.expected);
       if (testCase.kind === "album directive") {
-        expect(turn.ChannelStructuredContext).toContainEqual(
-          expect.objectContaining({
-            payload: expect.objectContaining({
-              messages: expect.arrayContaining([
-                expect.objectContaining({ message_id: "2", body: "Please review" }),
-              ]),
-            }),
-          }),
-        );
+        expect(
+          telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
+            (message) => message.messageId === "2",
+          )?.body,
+        ).toBe("Please review");
       }
       expect(runtimeErrors).toEqual([]);
     } finally {

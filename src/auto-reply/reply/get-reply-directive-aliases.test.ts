@@ -81,6 +81,11 @@ vi.mock("../commands-text-routing.js", () => ({
 vi.mock("../../skills/discovery/chat-commands.runtime.js", () => ({
   prepareSkillCommandsForWorkspace: (...args: unknown[]) => mocks.listForWorkspace(...args),
 }));
+// mock-isolation: Both command consumers use the same prepared catalog without provider discovery.
+vi.mock("../../agents/model-catalog.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/model-catalog.runtime.js")>()),
+  loadPreparedModelCatalogSnapshot: async () => preparedDirectiveCatalog,
+}));
 
 type DirectiveApplyParams = Parameters<
   typeof import("./get-reply-directives-apply.js").applyInlineDirectiveOverrides
@@ -229,20 +234,48 @@ describe("reply directive resolution", () => {
       directives: { hasModelDirective: false },
       executable: false,
     },
+    {
+      name: "unknown inline model",
+      body: "/etc/openclaw /model aardvark",
+      cfg: configWithModelAlias("fable"),
+      isGroup: false,
+      skills: [],
+      directives: { hasModelDirective: false },
+      executable: false,
+    },
+    {
+      name: "known inline model",
+      body: "/etc/openclaw /model fable",
+      cfg: configWithModelAlias("fable"),
+      isGroup: false,
+      skills: [],
+      directives: { hasModelDirective: true, rawModelDirective: "fable" },
+      executable: true,
+    },
   ])("keeps $name detection aligned with the reply consumer", async (testCase) => {
-    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
-      const { body, cfg, isGroup, skills, directives, executable } = testCase;
-      mocks.listForWorkspace.mockReturnValue(skills);
-      const { result } = await resolveModelDirective({ body, cfg, surface: "telegram", isGroup });
-      expect(continued(result).directives).toMatchObject(directives);
-      expect(
-        await hasExecutableCommand(body, cfg, {
-          channel: "telegram",
-          agentId: "main",
-          groupContext: isGroup ? { Provider: "telegram" } : undefined,
+    const { body, cfg, isGroup, skills, directives, executable } = testCase;
+    await withPluginMetadataSnapshotScope(
+      directiveMetadata,
+      () =>
+        withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+          mocks.listForWorkspace.mockReturnValue(skills);
+          const { result } = await resolveModelDirective({
+            body,
+            cfg,
+            surface: "telegram",
+            isGroup,
+          });
+          expect(continued(result).directives).toMatchObject(directives);
+          expect(
+            await hasExecutableCommand(body, cfg, {
+              channel: "telegram",
+              agentId: "main",
+              groupContext: isGroup ? { Provider: "telegram" } : undefined,
+            }),
+          ).toBe(executable);
         }),
-      ).toBe(executable);
-    });
+      { config: cfg, trustConfigIdentity: true },
+    );
   });
 
   it.each([false, true])(

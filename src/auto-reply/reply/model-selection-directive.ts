@@ -13,6 +13,7 @@ import {
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { levenshteinDistance } from "../../shared/levenshtein-distance.js";
+import { isDirectiveOnly } from "./directive-handling.directive-only.js";
 import { resolveRuntimeNormalization } from "./model-runtime-normalization.js";
 export { modelKey };
 export type { ModelAliasIndex };
@@ -281,6 +282,21 @@ export function resolveModelDirectiveSelection(params: {
     lines.push("If the Codex runtime is missing, run: openclaw plugins enable codex");
   }
   return { error: lines.join("\n") };
+}
+
+export function needsInlineModelDirectiveMatcher(
+  params: Omit<Parameters<typeof isDirectiveOnly>[0], "cleanedBody">,
+): boolean {
+  const { directives } = params;
+  const rawModel = directives.rawModelDirective?.trim();
+  return Boolean(
+    directives.hasModelDirective &&
+    directives.modelDirectiveSource === "model" &&
+    rawModel &&
+    !rawModel.includes("/") &&
+    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
+    !isDirectiveOnly({ ...params, cleanedBody: directives.cleaned }),
+  );
 }
 
 export async function prepareInlineModelDirectiveMatcher(params: {

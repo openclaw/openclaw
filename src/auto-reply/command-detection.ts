@@ -48,6 +48,7 @@ export async function hasExecutableCommand(
   },
 ): Promise<boolean> {
   let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
+  let inlineModelMatcher: Promise<(raw: string) => boolean> | undefined;
   const getWorkspaceSkills = () => {
     workspaceSkills ??= (async () => {
       const [scope, skills, filters, agentFilters] = await Promise.all([
@@ -122,12 +123,42 @@ export async function hasExecutableCommand(
       return true;
     }
     const skillCommands = await getWorkspaceSkills();
-    const parsed = directives.parseInlineSessionDirectives(raw, {
-      modelAliases: aliases.filterCommandModelAliases(
-        aliases.listCommandModelAliases(cfg, options.agentId, raw),
-        skillCommands,
-      ),
-    });
+    const modelAliases = aliases.filterCommandModelAliases(
+      aliases.listCommandModelAliases(cfg, options.agentId, raw),
+      skillCommands,
+    );
+    let parsed = directives.parseInlineSessionDirectives(raw, { modelAliases });
+    if (parsed.hasModelDirective && parsed.modelDirectiveSource === "model") {
+      const model = await import("./reply/model-selection-directive.js");
+      if (
+        model.needsInlineModelDirectiveMatcher({
+          directives: parsed,
+          ctx: options.groupContext ?? {},
+          cfg,
+          agentId: options.agentId,
+          isGroup: Boolean(options.groupContext),
+        })
+      ) {
+        inlineModelMatcher ??= (async () => {
+          const [scope, defaults] = await Promise.all([
+            import("../agents/agent-scope-config.js"),
+            import("./reply/directive-handling.defaults.js"),
+          ]);
+          const agentId = options.agentId ?? scope.resolveDefaultAgentId(cfg);
+          return (
+            await model.prepareInlineModelDirectiveMatcher({
+              cfg,
+              agentId,
+              ...defaults.resolveDefaultModel({ cfg, agentId }),
+            })
+          ).isKnownInlineModel;
+        })();
+        parsed = directives.parseInlineSessionDirectives(raw, {
+          modelAliases,
+          isKnownInlineModel: await inlineModelMatcher,
+        });
+      }
+    }
     if (
       directives.hasSessionDirectives(parsed) ||
       parsed.hasStatusDirective ||
