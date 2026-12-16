@@ -8,7 +8,9 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { MediaFact } from "../media/media-facts.js";
 import {
   captureSessionTarget,
   runSessionMutation,
@@ -60,6 +62,7 @@ export class ProjectMoveDeclinedError extends Error {
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
+  inputs?: readonly MediaFact[];
   carrySource:
     | CarrySource
     | ((scope: {
@@ -231,8 +234,9 @@ export async function moveSessionIntoProject(params: {
         if (!prepared.ok) {
           throw new ProjectMoveDeclinedError(prepared.error.message, prepared.capacityRefusal);
         }
-        const worktree = prepared.value.worktree;
-        if (!worktree) {
+        const { worktree, sessionRoot, spawnedCwd } = prepared.value;
+        const stagingDir = spawnedCwd ?? sessionRoot;
+        if (!worktree || !stagingDir) {
           await prepared.value.rollback?.();
           throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
         }
@@ -259,11 +263,48 @@ export async function moveSessionIntoProject(params: {
           missingSessionMessage: "The conversation disappeared during the project move.",
         });
         emitSessionsChanged(context, { ...target, reason: "project" });
+        let attachments: { fileName?: string; path: string; previousPath?: string }[] | undefined;
+        let attachmentError: string | undefined;
+        if (params.inputs?.length) {
+          try {
+            const { stageSandboxMedia } =
+              await import("../auto-reply/reply/stage-sandbox-media.js");
+            const ctx = {
+              media: params.inputs.map((fact) => ({ ...fact, path: fact.url })),
+            };
+            const { staged } = await stageSandboxMedia({
+              ctx,
+              sessionCtx: ctx,
+              cfg,
+              agentId: target.agentId,
+              sessionKey: target.sessionKey,
+              workspaceDir: stagingDir,
+              abortSignal: signal,
+              assertCurrent,
+            });
+            const next = params.inputs.flatMap((fact, index) => {
+              const stagedPath = staged.get(index);
+              return stagedPath
+                ? [{ fileName: fact.fileName, path: stagedPath, previousPath: fact.path }]
+                : [];
+            });
+            if (next.length > 0) {
+              attachments = next;
+            }
+          } catch (error) {
+            if (signal?.aborted) {
+              throw error;
+            }
+            attachmentError = formatErrorMessage(error);
+          }
+        }
         return {
           status: "moved" as const,
           projectId: project.id,
           projectName: project.displayName,
           branch: worktree.branch,
+          ...(attachments ? { attachments } : {}),
+          ...(attachmentError ? { attachmentError } : {}),
           ...(carried
             ? { carried: { commit: carried.commit, unsavedFiles: carried.unsavedFiles } }
             : {}),

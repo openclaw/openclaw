@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { assert, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { buildEmbeddedAttemptToolRunContext } from "../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import type { SandboxBackendHandle } from "../agents/sandbox/backend-handle.types.js";
 import * as sandboxRuntime from "../agents/sandbox/context.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
@@ -12,8 +13,11 @@ import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-co
 import { createSessionProjectTool } from "../agents/tools/session-project-tool.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { stageSandboxMedia } from "../auto-reply/reply/stage-sandbox-media.js";
+import type { RuntimeMsgContext, TemplateContext } from "../auto-reply/templating.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -22,6 +26,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveInboundMediaReference } from "../media/media-reference.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { withSessionControllerOwner } from "../sessions/session-controller.context.js";
@@ -30,11 +35,35 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import {
+  attachmentParams,
+  prepareAttachmentFixture,
+} from "./server-methods/chat-send-attachments.test-support.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { moveSessionIntoProject } from "./session-project-move.js";
 import { listCarryCheckouts, type CarrySource } from "./session-workspace-carry.js";
 
 const commit = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit"];
+
+async function stageUploadFixture(
+  cfg: OpenClawConfig,
+  target: { agentId: string; sessionKey: string; workspaceDir: string },
+  idempotencyKey: string,
+  files: readonly [name: string, content: string][],
+) {
+  const owner = { agentId: target.agentId, sessionKey: target.sessionKey };
+  const attachments = files.flatMap(
+    ([name, content]) => attachmentParams(idempotencyKey, name, content, owner).attachments,
+  );
+  const { result } = await prepareAttachmentFixture({
+    params: { ...attachmentParams(idempotencyKey, "x", "", owner), attachments },
+    session: { cfg },
+  });
+  assert(result.ok);
+  const ctx: RuntimeMsgContext = { media: result.value.mediaPathOffloads };
+  await stageSandboxMedia({ ctx, sessionCtx: ctx as TemplateContext, cfg, ...target });
+  return buildInboundMediaNoteProjection(ctx).media;
+}
 
 it.each([
   [{ session: { mainKey: "home" } }, "agent:qa:home"],
@@ -108,6 +137,7 @@ it("refuses an SSH sandbox move before changing the stored conversation", async 
 });
 
 it.each([
+  ["sandbox-upload", "operator.admin", false],
   ["sandbox", "operator.admin", false],
   ["sandbox", "operator.admin", true],
   ["host", "operator.admin", false],
@@ -116,7 +146,16 @@ it.each([
   "handles an unbound %s conversation with %s (unavailable project: %s)",
   async (where, requesterScope, unavailableProject) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const cfg = { agents: { entries: { main: { workspace: state.workspaceDir } } } };
+      const withUpload = where === "sandbox-upload";
+      const cfg: OpenClawConfig = {
+        ...(withUpload ? { worktreeAcceleration: false } : {}),
+        agents: {
+          entries: { main: { workspace: state.workspaceDir } },
+          defaults: withUpload
+            ? { skipBootstrap: true, sandbox: { mode: "all", workspaceAccess: "rw" } }
+            : undefined,
+        },
+      };
       setRuntimeConfigSnapshot(cfg);
       const repoRoot = path.join(state.root, "project");
       await fs.mkdir(repoRoot);
@@ -124,11 +163,13 @@ it.each([
       await fs.writeFile(path.join(repoRoot, "kept.txt"), "kept\n");
       await fs.writeFile(path.join(repoRoot, "removed.txt"), "removed\n");
       await fs.mkdir(path.join(repoRoot, ".openclaw"));
-      await fs.writeFile(
-        path.join(repoRoot, ".openclaw", "worktree-setup.sh"),
-        '#!/bin/sh\nset -e\ntest "$(cat kept.txt)" = "edited, not saved"\ntest -f draft.txt\nprintf ready > setup-result\n',
-        { mode: 0o755 },
-      );
+      if (!withUpload) {
+        await fs.writeFile(
+          path.join(repoRoot, ".openclaw", "worktree-setup.sh"),
+          '#!/bin/sh\nset -e\ntest "$(cat kept.txt)" = "edited, not saved"\ntest -f draft.txt\nprintf ready > setup-result\n',
+          { mode: 0o755 },
+        );
+      }
       await requireGit(repoRoot, ["add", "."]);
       await requireGit(repoRoot, [...commit, "-m", "Project base"]);
       const origin = "https://github.com/example/carry.git";
@@ -252,7 +293,31 @@ it.each([
           { path: "work", originUrl: origin, commit: carriedCommit, unsavedFiles: 5 },
         ]);
         let branch: string | undefined;
-        if (where === "sandbox") {
+        if (where !== "host") {
+          let earlierPath: string | undefined;
+          let moveMedia: Awaited<ReturnType<typeof stageUploadFixture>> = [];
+          if (withUpload) {
+            const uploadTarget = { ...target, workspaceDir: state.workspaceDir };
+            earlierPath = (
+              await stageUploadFixture(cfg, uploadTarget, "move-earlier", [
+                ["earlier.txt", "earlier turn"],
+              ])
+            )[0]?.path;
+            const projected = await stageUploadFixture(cfg, uploadTarget, "move-input", [
+              ["report.txt", "DUP_ONE"],
+              ["report.txt", "DUP_TWO"],
+            ]);
+            moveMedia = [
+              ...projected,
+              {
+                staged: true,
+                workspaceDir: projected[0]?.workspaceDir,
+                path: `${path.posix.dirname(projected[0]?.path ?? "")}/outside.txt`,
+                url: pathToFileURL(victim).href,
+                fileName: "outside.txt",
+              },
+            ];
+          }
           const runId = "move-handoff";
           const operation = createTestReplyOperation({
             sessionKey: target.sessionKey,
@@ -305,6 +370,9 @@ it.each([
                       () =>
                         withSessionControllerOwner(operation, async () => {
                           const result = await createSessionProjectTool({
+                            ...buildEmbeddedAttemptToolRunContext({
+                              inputAttachmentMedia: withUpload ? moveMedia : undefined,
+                            }),
                             sandbox,
                             sessionId: "carry",
                             runId,
@@ -312,7 +380,7 @@ it.each([
                           }).execute("move-project", {
                             action: "move",
                             projectId: unavailableProject ? "unregistered" : project.id,
-                            checkout: "work",
+                            ...(withUpload ? {} : { checkout: "work" }),
                           });
                           expect(result.details).toMatchObject({ status: "started" });
                         }),
@@ -335,8 +403,49 @@ it.each([
               return;
             }
             expect(message).toContain('"status":"moved"');
-            expect(message).toContain(`"commit":"${carriedCommit}"`);
             expect(completed?.id).toBe("move-project");
+            if (withUpload) {
+              const parsed = JSON.parse(completed?.result ?? "null") as {
+                attachments?: Array<{ fileName?: string; path: string; previousPath?: string }>;
+                attachmentError?: string;
+              };
+              const [first, second] = moveMedia;
+              const [att0, att1] = parsed.attachments ?? [];
+              assert(first?.path && first.workspaceDir && second?.path && att0 && att1);
+              expect(parsed.attachmentError).toBeUndefined();
+              expect(parsed.attachments).toHaveLength(2);
+              expect([att0.previousPath, att1.previousPath]).toEqual([first.path, second.path]);
+              expect(att0.path).not.toBe(att1.path);
+              const checkout = loadSessionEntryReadOnly(target)?.spawnedCwd;
+              assert(checkout && earlierPath);
+              await expect(fs.stat(path.join(checkout, att0.path))).rejects.toMatchObject({
+                code: "ENOENT",
+              });
+              using next = await sandboxRuntime.prepareSandboxWorkspaceForSession({
+                config: cfg,
+                ...target,
+                workspaceDir: checkout,
+              });
+              assert(next);
+              expect(next.workspace.workspaceDir).not.toBe(first.workspaceDir);
+              expect(await fs.readFile(path.join(first.workspaceDir, first.path), "utf8")).toBe(
+                "DUP_ONE",
+              );
+              expect(
+                await fs.readFile(path.join(next.workspace.workspaceDir, att0.path), "utf8"),
+              ).toBe("DUP_ONE");
+              expect(
+                await fs.readFile(path.join(next.workspace.workspaceDir, att1.path), "utf8"),
+              ).toBe("DUP_TWO");
+              for (const blocked of [earlierPath, `${path.posix.dirname(att0.path)}/outside.txt`]) {
+                await expect(
+                  fs.stat(path.join(next.workspace.workspaceDir, blocked)),
+                ).rejects.toMatchObject({ code: "ENOENT" });
+              }
+              expect(await requireGit(checkout, ["check-ignore", "--", att0.path])).toBe(att0.path);
+              return;
+            }
+            expect(message).toContain(`"commit":"${carriedCommit}"`);
             expect(JSON.parse(completed?.result ?? "null")).toMatchObject({
               status: "moved",
               projectId: project.id,
@@ -413,3 +522,77 @@ it.each([
     });
   },
 );
+
+it("re-stages host attachments to the moved worktree and preserves status=moved when an attachment expires", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const repoRoot = path.join(state.root, "host-project");
+    await fs.mkdir(repoRoot);
+    await requireGit(repoRoot, ["init", "-b", "main"]);
+    await requireGit(repoRoot, [...commit, "--allow-empty", "-m", "Project base"]);
+    const project = await registerProjectRegistry({ path: repoRoot, name: "host-project" });
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+
+    const runHostMove = async (
+      name: string,
+      beforeMove?: (inputs: Awaited<ReturnType<typeof stageUploadFixture>>) => Promise<void>,
+    ) => {
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:chat:${name}`,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      };
+      await upsertSessionEntryCore(target, {
+        sessionId: name,
+        updatedAt: 1,
+        sessionRoot: state.workspaceDir,
+      });
+      const manager = await SessionManager.openAsync(
+        { ...target, sessionId: name },
+        state.workspaceDir,
+      );
+      await manager.appendMessageAsync(makeUserMessage("Move with attachment", 1));
+      const inputs = await stageUploadFixture(
+        cfg,
+        { ...target, workspaceDir: state.workspaceDir },
+        name,
+        [["note.txt", `HOST_${name}`]],
+      );
+      await beforeMove?.(inputs);
+      return {
+        target,
+        moved: await moveSessionIntoProject({
+          context,
+          session: target,
+          inputs,
+          carrySource: { kind: "host", workspaceDir: state.workspaceDir },
+          projectId: project.id,
+          requester: { kind: "operator", scopes: ["operator.admin"] },
+          assertCurrent() {},
+        }),
+      };
+    };
+
+    const { target, moved } = await runHostMove("host-ok");
+    const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
+    assert(worktree);
+    expect(moved.status).toBe("moved");
+    expect(moved.attachments?.[0]?.path.startsWith(worktree.path)).toBe(true);
+    expect(await fs.readFile(moved.attachments![0]!.path, "utf8")).toBe("HOST_host-ok");
+
+    const expired = await runHostMove("host-expired", async (inputs) => {
+      const ref = await resolveInboundMediaReference(inputs[0]?.url ?? "");
+      assert(ref);
+      await fs.unlink(ref.physicalPath);
+    });
+    expect(expired.moved).toMatchObject({
+      status: "moved",
+      projectId: project.id,
+      attachmentError: expect.any(String),
+    });
+    expect(expired.moved.attachments).toBeUndefined();
+  });
+});
