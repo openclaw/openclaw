@@ -1188,7 +1188,7 @@ it.each([
   },
 );
 
-it.each(["none", "source", "cleanup"] as const)(
+it.each(["none", "source", "cleanup", "cancel"] as const)(
   "finalizes capability completion after %s failure",
   (failure) => {
     const root = tempDirs.make("ios-capability-finalization-");
@@ -1218,6 +1218,11 @@ it.each(["none", "source", "cleanup"] as const)(
           },
           cleanup: async () => {
             if (${JSON.stringify(failure)} === "cleanup") throw new Error("cleanup failed");
+            if (${JSON.stringify(failure)} === "cancel") {
+              const cancelled = new Promise(resolve => process.once("SIGTERM", resolve));
+              process.kill(process.pid, "SIGTERM");
+              await cancelled;
+            }
           }
         };
       }
@@ -1262,6 +1267,7 @@ it.each(["none", "source", "cleanup"] as const)(
       ],
     });
     expect(proof.errors).toHaveLength(passed ? 0 : 1);
+    if (failure === "cancel") expect(proof.errors).toEqual(["native-test:cancelled"]);
   },
 );
 

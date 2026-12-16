@@ -81,6 +81,11 @@ async function main() {
       (proof.errors as string[]).push(operationError("cleanup", error).message);
     }
     if (deadline) clearTimeout(deadline);
+    if (abort.signal.aborted) {
+      proof.status = "failed";
+      const errors = proof.errors as string[];
+      if (!errors.includes("native-test:cancelled")) errors.push("native-test:cancelled");
+    }
     process.removeListener("SIGINT", cancel);
     process.removeListener("SIGTERM", cancel);
     proof.complete = proof.status === "passed";
