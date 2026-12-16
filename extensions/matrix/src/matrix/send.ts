@@ -34,7 +34,8 @@ import {
 } from "./send/formatting.js";
 import { prepareImageInfo, uploadMediaWithEncryption } from "./send/media.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
-import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
+import { resolveMatrixRoomId } from "./send/targets.js";
+import { normalizeThreadId } from "./target-ids.js";
 import {
   EventType,
   MSC4357_LIVE_KEY,

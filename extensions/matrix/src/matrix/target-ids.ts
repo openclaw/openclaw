@@ -17,6 +17,11 @@ export function requireMatrixThreadRoot(raw: unknown): string {
   return raw;
 }
 
+export function normalizeThreadId(raw?: string | number | null): string | null {
+  const id = typeof raw === "string" ? raw.trim() : raw;
+  return id == null || id === "" ? null : requireMatrixThreadRoot(id);
+}
+
 function stripKnownPrefixes(raw: string, prefixes: readonly string[]): string {
   let normalized = raw.trim();
   while (normalized) {

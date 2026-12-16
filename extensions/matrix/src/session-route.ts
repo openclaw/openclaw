@@ -10,8 +10,10 @@ import { resolveMatrixAccountConfig } from "./matrix/account-config.js";
 import { resolveDefaultMatrixAccountId } from "./matrix/accounts.js";
 import { resolveMatrixStoredSessionMeta } from "./matrix/session-store-metadata.js";
 import {
+  isMatrixEventId,
   isMatrixQualifiedUserId,
   isMatrixRoomId,
+  normalizeThreadId,
   resolveMatrixTargetIdentity,
 } from "./matrix/target-ids.js";
 
@@ -91,12 +93,12 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   });
   return buildThreadAwareOutboundSessionRoute({
     route: baseRoute,
-    replyToId: params.replyToId,
-    threadId: params.threadId,
+    threadId: normalizeThreadId(params.threadId),
     currentSessionKey: params.currentSessionKey,
-    precedence: ["threadId", "replyToId", "currentSession"],
+    precedence: ["threadId", "currentSession"],
     normalizeThreadId: (threadId) => threadId,
-    canRecoverCurrentThread: ({ route }) =>
-      route.peer.kind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
+    canRecoverCurrentThread: ({ route, currentThreadId }) =>
+      params.threadId !== null && isMatrixEventId(currentThreadId) &&
+      (route.peer.kind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main"),
   });
 }

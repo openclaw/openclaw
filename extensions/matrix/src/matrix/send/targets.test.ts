@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MatrixClient } from "../sdk.js";
+import { normalizeThreadId } from "../target-ids.js";
 import { EventType } from "./types.js";
 
-const { resolveMatrixRoomId, normalizeThreadId } = await import("./targets.js");
+const { resolveMatrixRoomId } = await import("./targets.js");
 
 const BOT_USER_ID = "@bot:example.org";
 const userId = "@fallback:example.org";

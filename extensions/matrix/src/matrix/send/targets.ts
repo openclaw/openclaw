@@ -4,7 +4,7 @@ import { isStrictDirectRoom } from "../direct-room.js";
 import { setBoundedMap } from "../monitor/bounded-cache.js";
 import type { MatrixClient } from "../sdk.js";
 import { captureMatrixSendCurrentness } from "../sdk/send-currentness.js";
-import { isMatrixQualifiedUserId, normalizeMatrixResolvableTarget, requireMatrixThreadRoot } from "../target-ids.js";
+import { isMatrixQualifiedUserId, normalizeMatrixResolvableTarget } from "../target-ids.js";
 
 function normalizeTarget(raw: string): string {
   const trimmed = raw.trim();
@@ -12,11 +12,6 @@ function normalizeTarget(raw: string): string {
     throw new Error("Matrix target is required (room:<id> or #alias)");
   }
   return trimmed;
-}
-
-export function normalizeThreadId(raw?: string | number | null): string | null {
-  const id = typeof raw === "string" ? raw.trim() : raw;
-  return id == null || id === "" ? null : requireMatrixThreadRoot(id);
 }
 
 const MAX_DIRECT_ROOM_CACHE_SIZE = 1024;
