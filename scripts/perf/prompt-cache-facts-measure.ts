@@ -4,7 +4,7 @@ import { loadavg } from "node:os";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -79,12 +79,7 @@ const cpu = process.cpuUsage(started);
 let sampledBytes = 0;
 if (inspector) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const pending = [profile.head];
-  while (pending.length) {
-    const node = pending.pop()!;
-    sampledBytes += node.selfSize;
-    pending.push(...node.children);
-  }
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 global.gc?.();

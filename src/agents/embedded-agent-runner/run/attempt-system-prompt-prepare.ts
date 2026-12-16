@@ -36,7 +36,10 @@ import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
 import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
-import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
+import {
+  callableAgentToolNames,
+  type buildConfiguredAgentSystemPrompt,
+} from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
@@ -298,7 +301,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     sandboxed: boolean,
   ) => {
     const toolContext = {
-      toolNames: tools.map((tool) => tool.name),
+      toolNames: callableAgentToolNames(tools),
       capabilityToolNames,
       sandboxed,
     };
