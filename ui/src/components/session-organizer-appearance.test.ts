@@ -23,7 +23,14 @@ it.each(["source", "parent", "archived parent"])(
     const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
     try {
       h.scope.sessions.describe = vi.fn(async () => ({
-        session: { ...parent, archived: other === "archived parent", kind: "direct" as const },
+        session: {
+          key: parent.key,
+          sessionId: parent.sessionId,
+          sharingRole: parent.sharingRole,
+          updatedAt: null,
+          archived: other === "archived parent",
+          kind: "direct" as const,
+        },
       }));
       await showSessionMoveUndo(h.host, source, h.scope, { sidebarRoot: true }, "Moved");
       const notice = show.mock.calls.at(-1)?.[0];

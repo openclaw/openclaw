@@ -929,7 +929,13 @@ describe("personal navigation rail", () => {
     const move = drop();
     await requested.promise;
     expect(patch).toHaveBeenCalledTimes(2);
-    expect(patch.mock.lastCall?.[1]).toEqual({ category: "Research" });
+    expect(patch.mock.lastCall?.[1]).toEqual({
+      category: "Research",
+      expectedArchived: false,
+      expectedCategory: null,
+      expectedSidebarParentKey: null,
+      expectedSidebarRoot: false,
+    });
     expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
     confirmation.resolve();
     await move;

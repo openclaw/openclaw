@@ -164,8 +164,19 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     ) {
       return null;
     }
-    return (!row && this.cachedSessionStatePending()) || key === cached?.key
-      ? (cached ?? null)
+    if (
+      !cached ||
+      row?.sidebarRoot ||
+      row?.sidebarParentHidden ||
+      row?.visibleSidebarParentKey === null
+    ) {
+      return null;
+    }
+    return key === cached.key ||
+      (!key &&
+        this.cachedSessionStatePending() &&
+        (!row?.sessionId || row.sessionId === this.state?.currentSessionId))
+      ? cached
       : null;
   }
 

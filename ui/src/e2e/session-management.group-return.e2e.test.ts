@@ -59,8 +59,26 @@ suite.define(() => {
       expect(
         (await gateway.getRequests("sessions.patch")).map((request) => request.params),
       ).toEqual([
-        { key, agentId: "main", expectedSessionId: rows[0]!.sessionId, category: "Ready" },
-        { key, agentId: "main", expectedSessionId: rows[0]!.sessionId, category: null },
+        {
+          key,
+          agentId: "main",
+          expectedSessionId: rows[0]!.sessionId,
+          expectedArchived: false,
+          expectedSidebarRoot: false,
+          expectedSidebarParentKey: null,
+          expectedCategory: "Planning",
+          category: "Ready",
+        },
+        {
+          key,
+          agentId: "main",
+          expectedSessionId: rows[0]!.sessionId,
+          expectedArchived: false,
+          expectedSidebarRoot: false,
+          expectedSidebarParentKey: null,
+          expectedCategory: "Ready",
+          category: null,
+        },
       ]);
       await chooseSidebarMenuOption(page, "Group by", "Person");
       await closeSidebarMenu(page);

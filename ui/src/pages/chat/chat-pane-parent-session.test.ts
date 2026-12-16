@@ -6,13 +6,18 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
-import { createPaneHeaderWorkspaceFixture, type TestChatPane } from "./chat-pane.test-support.ts";
+import {
+  createTestChatPane,
+  createPaneHeaderWorkspaceFixture,
+  type TestChatPane,
+} from "./chat-pane.test-support.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { renderPaneHeaderInto } from "./components/chat-pane-header.test-support.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
@@ -198,4 +203,43 @@ it("follows placement changes without losing the original conversation", async (
   changed(parent, "delete");
   expect(origin()).toBeNull();
   expect(draw()).toBeNull();
+});
+
+it("keeps a cached breadcrumb through an incomplete boot row but not an explicit detachment", () => {
+  const { pane, state } = createTestChatPane();
+  state.connected = false;
+  state.currentSessionId = "child";
+  const row: GatewaySessionRow = {
+    key: state.sessionKey,
+    sessionId: "child",
+    kind: "direct",
+    updatedAt: 1,
+  };
+  cacheChatSessionSnapshot(
+    state.chatMessagesBySession,
+    state,
+    { sessionKey: state.sessionKey },
+    {
+      messages: [],
+      pagination: { hasMore: false },
+      sessionId: "child",
+      sessionState: {
+        unarchiveAllowed: false,
+        parentSession: { key: "agent:main:parent", title: "Parent title" },
+      },
+    },
+  );
+  const draw = (fields: Partial<GatewaySessionRow>) => {
+    state.sessionsResult = sessionsResult([{ ...row, ...fields }]);
+    return parentBreadcrumb(pane)?.textContent;
+  };
+  expect(draw({ parentSessionKey: "agent:main:parent" })).toBe("Parent title");
+  expect(draw({})).toBe("Parent title");
+  expect(draw({ sessionId: "replacement" })).toBeUndefined();
+  expect(draw({ sidebarRoot: true })).toBeUndefined();
+  expect(draw({ visibleSidebarParentKey: null })).toBeUndefined();
+  expect(draw({ sidebarParentHidden: true })).toBeUndefined();
+  expect(draw({ sidebarParentKey: "agent:main:other" })).toBeUndefined();
+  state.connected = true;
+  expect(draw({})).toBeUndefined();
 });
