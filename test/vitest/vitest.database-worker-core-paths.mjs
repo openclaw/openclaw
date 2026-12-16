@@ -1,5 +1,4 @@
 export const databaseWorkerCoreTestFiles = [
-  "src/agents/cli-runner.before-agent-reply-cron.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",

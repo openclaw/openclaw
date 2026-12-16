@@ -206,6 +206,7 @@ async function createSweep(
   const run = async (
     trigger: "heartbeat" | "cron" = "heartbeat",
     reportProgress?: (detail?: string) => void,
+    signal?: AbortSignal,
   ) => {
     const sessionKey = "agent:main:main";
     return await beforeReply(
@@ -224,6 +225,9 @@ async function createSweep(
         workspaceDir,
         sessionKey,
         ...(reportProgress ? { reportProgress } : {}),
+        ...(signal
+          ? { hookInvocation: { signal, assertActive: () => signal.throwIfAborted() } }
+          : {}),
       },
     );
   };
@@ -359,6 +363,62 @@ describe("dreaming sweep diary publication", () => {
     expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
     expect(dreams).not.toContain(FRAGMENT);
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1");
+  });
+
+  it("reports a delayed managed diary failure safely after writing its fallback", async () => {
+    const completion = createDeferred<void>();
+    const sweep = await createSweep({
+      managedBackground: true,
+      narrativeGate: completion.promise,
+      narrativeError: new Error("private provider detail at /private/dreaming-account"),
+    });
+    const run = sweep.run("cron");
+    try {
+      await sweep.narrativeStarted;
+      completion.resolve();
+      const result = await run;
+      await sweep.service.stop?.(sweep.serviceContext);
+      expect(result).toEqual({
+        handled: true,
+        reason: "memory-core: short-term dreaming degraded",
+        reply: {
+          text: "Dream diary generation failed: The dream diary could not be completed. Check the logs for details.",
+          isError: true,
+        },
+      });
+      const dreams = await sweep.readDreams();
+      expect(diaryEntryCount(dreams)).toBe(1);
+      expect(dreams).toContain(
+        "A memory trace surfaced, but details were unavailable in this run.",
+      );
+      expect(dreams).not.toContain("private provider detail");
+    } finally {
+      completion.resolve();
+      await run;
+      await sweep.service.stop?.(sweep.serviceContext);
+    }
+  });
+
+  it("prevents late diary publication after Stop while completion is pending", async () => {
+    const completion = createDeferred<void>();
+    const controller = new AbortController();
+    const sweep = await createSweep({
+      managedBackground: true,
+      narrativeGate: completion.promise,
+    });
+    const run = sweep.run("cron", undefined, controller.signal);
+    try {
+      await sweep.narrativeStarted;
+      controller.abort(new Error("user Stop"));
+    } finally {
+      completion.resolve();
+      await run;
+      await sweep.service.stop?.(sweep.serviceContext);
+    }
+    const dreams = await sweep.readDreams();
+    expect(diaryEntryCount(dreams)).toBe(0);
+    expect(dreams).not.toContain("The archive glowed softly");
+    expect(dreams).not.toContain("A memory trace surfaced");
   });
 
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {
