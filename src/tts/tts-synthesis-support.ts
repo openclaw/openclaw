@@ -42,7 +42,7 @@ import {
   resolveTtsPrefsPathAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import type { VoiceProviderCandidate } from "./voice-models.js";
+import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
 
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -265,6 +265,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   const { cfg, config, persona, providers } = params;
   const errors: string[] = [];
   const attemptedProviders: string[] = [];
+  const attemptedVoiceModels = new Set<VoiceModelRef>();
   const attempts: TtsProviderAttempt[] = [];
   const primaryProvider = providers[0]?.provider;
   const recordSkipped = (
@@ -293,6 +294,9 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const { provider, voiceModel } of providers) {
+    if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
+      continue;
+    }
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
@@ -308,7 +312,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             message: `${provider}: no provider registered`,
           };
         }
-        const providerConfig = getResolvedSpeechProviderConfigForVoiceModel({
+        const { providerConfig, voiceModelApplied } = getResolvedSpeechProviderConfigForVoiceModel({
           config,
           provider: candidateProvider,
           cfg,
@@ -322,6 +326,16 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerId: candidateProvider.id,
           isModelFallback,
         });
+        const modelIsOverridden =
+          merged.modelOverridden ||
+          (!isModelFallback &&
+            readTrimmedStringAlias(params.providerOverrides?.[candidateProvider.id] ?? {}, [
+              "model",
+              "modelId",
+            ]) !== undefined);
+        if (voiceModel && voiceModelApplied && !modelIsOverridden) {
+          attemptedVoiceModels.add(voiceModel);
+        }
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {
             kind: "skip",

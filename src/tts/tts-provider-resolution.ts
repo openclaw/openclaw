@@ -115,9 +115,11 @@ function normalizeSpeechVoiceModelConfig(
   config: unknown,
   providers: readonly SpeechProviderPlugin[],
 ) {
-  const refs = resolveVoiceModelRefs(config);
+  const raw = asNonArrayRecord(config);
+  const primary = resolveVoiceModelRefs(typeof config === "string" ? config : raw.primary)[0];
+  const fallbacks = resolveVoiceModelRefs({ fallbacks: raw.fallbacks });
   const policy = resolveModelOverridePolicy(undefined);
-  const models = refs.map((ref) => {
+  const normalizeRef = (ref: VoiceModelRef) => {
     const original = `${ref.provider}/${ref.model}`;
     const provider = findInventoryProvider(providers, ref.provider);
     if (!provider?.parseDirectiveToken || voiceProviderSupportsModel(provider, ref.model)) {
@@ -138,8 +140,12 @@ function normalizeSpeechVoiceModelConfig(
     } catch {
       return original;
     }
-  });
-  return { primary: models[0], fallbacks: models.slice(1), timeoutMs: refs[0]?.timeoutMs };
+  };
+  return {
+    primary: primary ? normalizeRef(primary) : undefined,
+    fallbacks: fallbacks.map(normalizeRef),
+    timeoutMs: raw.timeoutMs,
+  };
 }
 
 function resolveConfiguredSpeechVoiceModelRefs(
@@ -181,13 +187,22 @@ export function mergeProviderConfigWithPersona(params: {
   providerConfig: SpeechProviderConfig;
   personaProviderConfig?: SpeechProviderConfig;
   personaBinding: "applied" | "missing" | "none";
+  modelOverridden: boolean;
 } {
   if (!params.persona) {
-    return { providerConfig: params.providerConfig, personaBinding: "none" };
+    return {
+      providerConfig: params.providerConfig,
+      personaBinding: "none",
+      modelOverridden: false,
+    };
   }
   const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.providerId);
   if (!personaProviderConfig) {
-    return { providerConfig: params.providerConfig, personaBinding: "missing" };
+    return {
+      providerConfig: params.providerConfig,
+      personaBinding: "missing",
+      modelOverridden: false,
+    };
   }
   return {
     providerConfig: {
@@ -199,6 +214,13 @@ export function mergeProviderConfigWithPersona(params: {
     },
     personaProviderConfig,
     personaBinding: "applied",
+    modelOverridden:
+      !params.isModelFallback &&
+      ["model", "modelId"].some(
+        (key) =>
+          normalizeOptionalString(params.providerConfig[key]) !== undefined &&
+          Object.hasOwn(personaProviderConfig, key),
+      ),
   };
 }
 
@@ -210,12 +232,12 @@ function resolveLazyProviderConfig(
   provider?: SpeechProviderPlugin,
   registry: TtsProviderRegistry = defaultProviderRegistry,
   isModelFallback = false,
-): SpeechProviderConfig {
+): { providerConfig: SpeechProviderConfig; voiceModelApplied: boolean } {
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
   const existing = voiceModel ? undefined : config.providerConfigs[canonical];
   if (existing && !effectiveCfg) {
-    return existing;
+    return { providerConfig: existing, voiceModelApplied: false };
   }
   const rawBaseConfig = config.rawConfig as Record<string, unknown> | undefined;
   const rawProviders = asNonArrayRecord(config.rawConfig?.providers);
@@ -243,9 +265,11 @@ function resolveLazyProviderConfig(
       }
     }
   }
+  let voiceModelApplied = false;
   const applyVoiceModelToProviderConfig = (
     providerConfig: SpeechProviderConfig,
   ): SpeechProviderConfig => {
+    voiceModelApplied = false;
     const selectedProvider =
       resolvedProvider ?? registry.getSpeechProvider(canonical, effectiveCfg);
     const selectedVoiceModel = voiceModel
@@ -269,6 +293,7 @@ function resolveLazyProviderConfig(
     if (hasExplicitModel && !isModelFallback) {
       return providerConfig;
     }
+    voiceModelApplied = true;
     return {
       ...providerConfig,
       model: selectedVoiceModel.model,
@@ -303,7 +328,7 @@ function resolveLazyProviderConfig(
   if (!voiceModel) {
     config.providerConfigs[canonical] = next;
   }
-  return next;
+  return { providerConfig: next, voiceModelApplied };
 }
 
 export function getResolvedSpeechProviderConfig(
@@ -318,7 +343,7 @@ export function getResolvedSpeechProviderConfig(
     defaultProviderRegistry.canonicalizeSpeechProviderId(providerId, effectiveCfg) ??
     normalizeConfiguredSpeechProviderId(providerId) ??
     normalizeLowercaseStringOrEmpty(providerId);
-  return resolveLazyProviderConfig(config, canonical, effectiveCfg);
+  return resolveLazyProviderConfig(config, canonical, effectiveCfg).providerConfig;
 }
 
 export function getResolvedSpeechProviderConfigForVoiceModel(params: {
@@ -328,7 +353,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   voiceModel?: VoiceModelRef;
   isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
-}): SpeechProviderConfig {
+}): ReturnType<typeof resolveLazyProviderConfig> {
   const registry = params.registry ?? defaultProviderRegistry;
   return resolveLazyProviderConfig(
     params.config,
@@ -518,7 +543,7 @@ function resolveSpeechProviderConfiguration(
         undefined,
         resolvedProvider,
         registry,
-      ),
+      ).providerConfig,
       timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
     },
   };
