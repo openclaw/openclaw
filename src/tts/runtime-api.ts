@@ -16,7 +16,6 @@ import {
 import { resolveModelOverridePolicy, type ResolvedTtsConfig } from "./tts-settings.js";
 import { formatTtsProviderError, sanitizeTtsErrorForLog } from "./tts-synthesis-support.js";
 
-export { setSpeechRuntimeAvailabilityGuard } from "./runtime-availability.js";
 export {
   buildTtsSystemPromptHint,
   buildTtsSystemPromptHintAsync,

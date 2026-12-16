@@ -337,37 +337,23 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       dispatch({ deliveryPayloads: [final], summary: final.text });
     });
 
-    it.each([
-      { unavailable: "credential", withMedia: false },
-      { unavailable: "credential", withMedia: true },
-      { unavailable: "guard", withMedia: false },
-      { unavailable: "guard", withMedia: true },
-    ])(
-      "hides audio-only text when tagged speech is unavailable ($unavailable, media: $withMedia)",
-      async ({ unavailable, withMedia }) => {
-        if (unavailable === "guard") {
-          const { setSpeechRuntimeAvailabilityGuard } =
-            await import("../../tts/runtime-availability.js");
-          setSpeechRuntimeAvailabilityGuard(() => {
-            throw new Error("Speech runtime offline");
-          });
-          onTestFinished(() => setSpeechRuntimeAvailabilityGuard(undefined));
-        } else {
-          const { listActiveDegradedSecretOwners, setActiveDegradedSecretOwners } =
-            await import("../../secrets/runtime-degraded-state.js");
-          const previous = listActiveDegradedSecretOwners();
-          onTestFinished(() => setActiveDegradedSecretOwners(previous));
-          setActiveDegradedSecretOwners([
-            {
-              ownerKind: "capability",
-              ownerId: "tts",
-              state: "unavailable",
-              paths: ["tts.providers.openai.apiKey"],
-              refKeys: ["env:default:MISSING_TTS_KEY"],
-              reason: "secret reference was not found",
-            },
-          ]);
-        }
+    it.each([false, true])(
+      "hides audio-only text when tagged speech is unavailable (media: %s)",
+      async (withMedia) => {
+        const { listActiveDegradedSecretOwners, setActiveDegradedSecretOwners } =
+          await import("../../secrets/runtime-degraded-state.js");
+        const previous = listActiveDegradedSecretOwners();
+        onTestFinished(() => setActiveDegradedSecretOwners(previous));
+        setActiveDegradedSecretOwners([
+          {
+            ownerKind: "capability",
+            ownerId: "tts",
+            state: "unavailable",
+            paths: ["tts.providers.openai.apiKey"],
+            refKeys: ["env:default:MISSING_TTS_KEY"],
+            reason: "secret reference was not found",
+          },
+        ]);
         const speech = "[[tts:text]]Three orders are due today.[[/tts:text]]";
         const image = "MEDIA:https://example.com/orders.png";
         const final = await runSpeechAnnouncement(
