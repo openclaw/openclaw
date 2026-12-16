@@ -36,6 +36,7 @@ import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.j
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
+import { PARTICLE_1_MODEL_PROFILE } from "./particle-1.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
@@ -70,6 +71,7 @@ const hostBindings: readonly HostBinding[] = [
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
   [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],
+  [PARTICLE_1_MODEL_PROFILE, { canonicalModelId: "particle-ai/particle-1" }],
   [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
   [MINIMAX_M3_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],

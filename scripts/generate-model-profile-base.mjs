@@ -216,6 +216,11 @@ const profileSources = /** @type {const} */ ([
     "extensions/deepseek/model-profiles/v4-pro.yml",
     { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
   ],
+  [
+    "PARTICLE_1",
+    "extensions/particle/model-profiles/particle-1.yml",
+    { provider: "particle", model: "particle-ai/particle-1", scope: "catalog" },
+  ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
