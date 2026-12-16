@@ -339,9 +339,9 @@ it.each(["before", "after"] as const)(
       expect(host.chatQueue, "Clear must preserve the failed edit").toMatchObject([
         { text: "Revised meeting notes", sendState: "failed", sendAttempts: 0 },
       ]);
-      expect(
-        listStoredChatOutboxes(host).flatMap(({ queue }) => queue.map((item) => item.text)),
-      ).toEqual(["Revised meeting notes"]);
+      expect(listStoredChatOutboxes(host).flatMap(({ queue }) => queue)).toMatchObject([
+        { text: "Revised meeting notes", sendSubmittedAtMs: expect.any(Number) },
+      ]);
       await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
       expectRpc(
         host.request,
