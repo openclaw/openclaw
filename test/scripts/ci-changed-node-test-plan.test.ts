@@ -216,6 +216,39 @@ function targetOwner(shards: ReturnType<typeof createChangedNodeTestShards>, tar
   return { job, group, owner: group ?? job, entry };
 }
 
+it.each(["scripts/pr", "test/scripts/pr-workflow-successor.test-support.ts"])(
+  "keeps workflow succession and proof publication on distinct GitHub jobs for %s",
+  (file) => {
+    withEnv(
+      {
+        CI: "true",
+        OPENCLAW_CI_TEST_TIMINGS: "1",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
+        OPENCLAW_CI_TEST_RUNTIME: undefined,
+      },
+      () => {
+        const targets = [
+          "test/scripts/pr-workflow-successor.test.ts",
+          "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+        ];
+        const rows = createChangedNodeTestShardsWithSmoke([file], {
+          runnerBackend: "github",
+          includeReleaseOnlyRuntimeTests: false,
+          includePrExemptRuntimeTests: false,
+        });
+        const owners = targets.map((target) => {
+          expect(selectedFiles(rows).filter((selected) => selected === target)).toHaveLength(1);
+          return targetOwner(rows, target);
+        });
+        expect(owners[0]!.job.shardName).not.toBe(owners[1]!.job.shardName);
+        for (const { owner } of owners) {
+          expect(owner.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
+        }
+      },
+    );
+  },
+);
+
 const gitToolingTargets = [
   "ci-git-owner",
   "ci-linux-git",
@@ -668,6 +701,7 @@ describe("CI changed Node test plan", () => {
           "test/scripts/pr-baseline-proof.test.ts",
           "test/scripts/pr-current-workflow-recovery.test.ts",
           "test/scripts/pr-workflow-successor.test.ts",
+          "test/scripts/pr-workflow-successor.proof-publication.test.ts",
         ],
       },
     ].flatMap((fixture) =>
