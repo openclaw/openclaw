@@ -965,6 +965,10 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+Plugin convergence also runs each updated plugin's settings migration. A plugin
+whose migration fails keeps its settings and gets a warning; run
+`openclaw doctor --fix` to retry.
+
 When plugin convergence newly installs a plugin that the config activates but
 whose required settings are missing, it records the plugin disabled, as
 `openclaw plugins install` does, so the restarted Gateway still accepts the
