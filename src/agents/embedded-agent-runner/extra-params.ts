@@ -287,7 +287,8 @@ function createStreamFnWithExtraParams(
   cachePreference?: AgentRuntimeCachePreference,
   model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
-  if ((!inputExtraParams || Object.keys(inputExtraParams).length === 0) && !cachePreference) {
+  const hasExtraParams = Boolean(inputExtraParams && Object.keys(inputExtraParams).length);
+  if (!hasExtraParams && !cachePreference) {
     return undefined;
   }
   const extraParams = inputExtraParams ?? {};
@@ -376,7 +377,7 @@ function createStreamFnWithExtraParams(
 
   const underlying = requireBaseStreamFn(baseStreamFn);
   return (callModel, context, options) => {
-    const cacheRetention = resolveModelCacheRetention(callModel);
+    const cacheRetention = hasExtraParams ? resolveModelCacheRetention(callModel) : undefined;
     const cacheRetentionDefault =
       cachePreference &&
       !(

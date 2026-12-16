@@ -761,10 +761,13 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     // Transient projection fields; deliberately absent from CodingKeys.
+    var presentationHasLiveReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
+    /// Saved text an older Gateway's stop repeated and this row leaves out.
+    var removedSavedText: [String]?
     public var id: UUID = .init()
     public var transcriptMessageID: String?
     public var activity: [OpenClawAgentActivityItem]?
@@ -994,8 +997,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
         self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
-        self.isOwnerAborted = (try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort))
-            .flatMap { try? $0.decode(Bool.self, forKey: .aborted) } == true
+        let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
+        self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
         let completions = (try? container.decodeIfPresent(
             [ChatLossySubagentCompletion].self,
@@ -1006,6 +1009,11 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.streamFallback = try? container.decodeIfPresent(OpenClawChatStreamFallback.self, forKey: .streamFallback)
         self.transcriptMessageID = decodedOpenClaw?.id
         self.transcriptRunID = decodedOpenClaw?.runId
+        #if os(iOS)
+        if self.transcriptRunID == nil, self.isOwnerAborted {
+            self.transcriptRunID = try? abort?.decode(String.self, forKey: .runId)
+        }
+        #endif
         self.historyMarker = decodedOpenClaw?.kind.map {
             OpenClawChatHistoryMarker(
                 kind: $0,
@@ -1214,7 +1222,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum AbortKeys: String, CodingKey {
-        case aborted
+        case aborted, runId
     }
 }
 
@@ -1553,6 +1561,7 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public let errorMessage: String?
     /// With `state == "status"`: what the run is doing before it produces anything.
     public var phase: String?
+    public var stopReason: String?
     public var retry: Retry?
     public var seq: Int?
     /// With `state == "error"`: the Gateway's kind for the failure, such as `state_contention`.
@@ -1703,6 +1712,7 @@ public struct OpenClawChatPendingToolCall: Identifiable, Hashable, Sendable {
     public internal(set) var isError: Bool?
     var diffStat: ChatToolDiffStat?
     var result: AnyCodable?
+    var approvalReviews: [ChatToolReview] = []
     var activity: OpenClawAgentActivityItem?
     var isComplete: Bool = false
     var runID: String?

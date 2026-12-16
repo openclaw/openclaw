@@ -42,6 +42,7 @@ struct ChatToolActivityItem: Identifiable, Equatable {
     /// A result shown at its own position in a split envelope, apart from its call's row.
     var isResultFragment = false
     var isCatalogTruncated = false
+    var liveReviews: [ChatToolReview] = []
 
     var isVisible: Bool {
         self.activity?.isVisible ?? !self.activityPrepared
@@ -107,7 +108,8 @@ extension ChatToolActivityItem {
             recordedExitCode: result?["exitCode"]?.intValue,
             outcomeDetails: result?["details"],
             outcomeText: output,
-            isLive: true)
+            isLive: true,
+            liveReviews: call.approvalReviews)
     }
 }
 
@@ -508,11 +510,24 @@ extension OpenClawChatMessage {
         guard self.presentationRecordedToolResults.contains(where: { carries($0.details) }) else { return false }
         return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
     }
+
+    /// An automatic approval review stays beside its command: the outcome belongs to that call, not to a log.
+    var recordsApprovalReview: Bool {
+        if self.presentationHasLiveReview { return true }
+        let carries = { (details: AnyCodable?) in !ChatToolReview.read(details).isEmpty }
+        if self.isToolResult { return carries(self.details) }
+        if self.content.contains(where: { $0.isToolResult && carries($0.details) }) { return true }
+        // A call split from its result by narration reads the review from the envelope's results.
+        let calls = Set(self.content.filter(\.isToolCall).compactMap(\.id))
+        return self.presentationRecordedToolResults.contains { result in
+            result.id.map(calls.contains) == true && carries(result.details)
+        }
+    }
     #endif
 
     var standsAlone: Bool {
         #if os(iOS)
-        self.recordsSessionLaunch || self.recordsPermissionRequest
+        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsApprovalReview
         #else
         self.recordsSessionLaunch
         #endif
@@ -695,7 +710,8 @@ enum ChatToolActivity {
                 // Receipts whose result sits in another part of a split message.
                 outcomeDetails: result == nil ? outcome?.details ?? live?.outcomeDetails : nil,
                 outcomeText: result == nil ? outcome?.text ?? live?.outcomeText : nil,
-                isLive: live != nil)
+                isLive: live != nil,
+                liveReviews: live?.liveReviews ?? [])
         }
 
         items.append(contentsOf: remainingResults.map { index, result in
@@ -901,13 +917,20 @@ struct ChatToolActivityRowContent: View {
         Button {
             self.openToolSheet?(self.isRepeated ? self.attempts : [self.item])
         } label: {
-            self.collapsedRow.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            Group {
+                if let status = self.item.reviewStatus {
+                    ChatToolReviewLabel(item: self.item, status: status, attempts: self.attempts.count)
+                } else {
+                    self.collapsedRow
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(self.title)
+                        .accessibilityValue(self.accessibilityValue)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(self.title)
-        .accessibilityValue(self.accessibilityValue)
         .accessibilityIdentifier("chat-tool-activity-\(self.item.id)")
         #else
         VStack(alignment: .leading, spacing: 4) {
