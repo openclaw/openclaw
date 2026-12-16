@@ -720,14 +720,13 @@ export async function runReleasePublishPreflight(
     "Environment approval, exact parent/child authority, bootstrap attestation, registry byte readback and final selector state are checked again at their mutation boundaries.",
     "Approve only the intended run after preflight; keep release/tooling refs frozen. Resolve any child gate using its exact run evidence. This read-only report grants no publication authority.",
   );
+  const tagReady =
+    releaseSha && !context.allowPlannedTag && (!evidenceRequired || !manifest || sealedInputs);
   return {
     rows,
-    command:
-      context.allowPlannedTag || !releaseSha
-        ? "# Verify the remote signed release tag and repeat pinned preflight before dispatch."
-        : rows.some((row) => row.id === "validation.publish-inputs" && row.status === "FAIL")
-          ? "# Resolve the sealed publication inputs and repeat pinned preflight before dispatch."
-          : buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
+    command: tagReady
+      ? buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume)
+      : "# Verify the remote signed release tag and sealed candidate, then repeat pinned preflight.",
     failed: rows.some((row) => row.status === "FAIL"),
   };
 }

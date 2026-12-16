@@ -117,25 +117,6 @@ it("hands unverified bootstrap credentials to their owner in the rendered prefli
   }
 });
 
-it("withholds direct dispatch for a planned tag until pinned preflight runs again", async () => {
-  const report = await runReleasePublishPreflight(
-    {
-      repo: "openclaw/openclaw",
-      tag: `v${version}`,
-      workflowRef,
-      npmDistTag: "beta",
-      pluginPublishScope: "selected",
-      plugins: "@openclaw/fixture",
-      publishOpenclawNpm: false,
-      fullReleaseValidationRunId: "",
-    },
-    { targetSha, allowPlannedTag: true },
-  );
-  expect(report.failed).toBe(false);
-  expect(report.command).not.toContain("gh workflow run");
-  expect(report.command).toContain("signed release tag");
-});
-
 describe("release publish preflight core npm resume", () => {
   it.each([true, false])("reads the live registry when published=%s", async (published) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -190,10 +171,9 @@ describe("extended-stable publication preflight", () => {
         publicationRoute: scenario === "mismatched seal" ? "normal" : "extended-stable",
       });
       if (scenario === "wrong candidate") {
-        Object.assign(evidenceFixture.manifest, {
-          targetSha: "d".repeat(40),
-          publishInputs: { version: 1, targetSha: "d".repeat(40) },
-        });
+        const wrongSha = "d".repeat(40);
+        const publishInputs = { version: 1, targetSha: wrongSha };
+        Object.assign(evidenceFixture.manifest, { targetSha: wrongSha, publishInputs });
       }
       vi.stubGlobal("fetch", async (url: string) =>
         url.endsWith("/2026.9.38")
@@ -217,9 +197,7 @@ describe("extended-stable publication preflight", () => {
         });
         expect(report.rows.find((row) => row.id === "dispatch.inputs")?.status).toBe("PASS");
         if (scenario === "wrong candidate") {
-          expect(report.rows.find((row) => row.id === "validation.publish-inputs")?.status).toBe(
-            "FAIL",
-          );
+          expect(report.failed).toBe(true);
           expect(report.command).not.toContain("gh workflow run");
           return;
         }
@@ -250,7 +228,7 @@ describe("extended-stable publication preflight", () => {
   );
 });
 
-it("reports pick follow-up references as advisory for stable publication", async () => {
+it("keeps stable pick advice nonblocking but withholds dispatch for a planned tag", async () => {
   vi.mocked(findPickFollowUps).mockReturnValueOnce({
     scanEndSha: "c".repeat(40),
     pickCount: 1,
@@ -263,7 +241,7 @@ it("reports pick follow-up references as advisory for stable publication", async
       },
     ],
   });
-  const report = await runReleasePublishPreflight({
+  const options: Parameters<typeof runReleasePublishPreflight>[0] = {
     repo: "openclaw/openclaw",
     tag: "v2026.11.5",
     workflowRef,
@@ -272,12 +250,16 @@ it("reports pick follow-up references as advisory for stable publication", async
     plugins: "@openclaw/fixture",
     publishOpenclawNpm: false,
     fullReleaseValidationRunId: "",
-  });
+  };
+  const report = await runReleasePublishPreflight(options);
   expect(report.rows.find((row) => row.id === "release.pick-follow-ups")).toMatchObject({
     status: "WARN",
     message: expect.stringContaining("repair"),
   });
   expect(report.failed).toBe(false);
+  const planned = await runReleasePublishPreflight(options, { targetSha, allowPlannedTag: true });
+  expect(planned.failed).toBe(false);
+  expect(planned.command).toMatch(/^# .*signed release tag/u);
 });
 
 it.each([
