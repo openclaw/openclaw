@@ -326,9 +326,10 @@ export function applyJobResult(
         triggerChecks: result.triggerEval?.checks,
         scheduled: !opts.manualRun && ownsSchedule,
         terminalOneShot:
-          previousScheduleState.enabled &&
-          !job.enabled &&
-          (isOneShotSchedule || job.state.oneShotEnded === true),
+          shouldDelete ||
+          (previousScheduleState.enabled &&
+            !job.enabled &&
+            (isOneShotSchedule || job.state.oneShotEnded === true)),
         runAtMs: result.startedAt,
         deferredNotifications: opts.deferredNotifications,
       });

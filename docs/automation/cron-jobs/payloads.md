@@ -434,7 +434,8 @@ successful read from another source leaves the incident open. Recurring jobs
 keep running if repair fails. A repeated report after repair alerts you
 instead of starting another repair turn. When a watcher fires once and
 stops, its repair request asks the creating conversation to handle the
-missing work without waiting for another run.
+missing work without waiting for another run. If a one-time job is deleted
+after delivery, OpenClaw sends the fallback alert for the broken check.
 
 With `payload.skipIfScratchEmpty: true` (`--skip-if-scratch-empty`), blank text,
 comments, headings, fence markers, and empty checklist stubs count as an empty

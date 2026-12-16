@@ -285,6 +285,27 @@ describe("CronService failure repair", () => {
     }),
   );
 
+  it(
+    "alerts on an incomplete check when a successful one-shot is removed before repair",
+    repairCase(async (f) => {
+      const job = await f.addJob("digest", {
+        ...owned,
+        schedule: oneShot(),
+        deleteAfterRun: true,
+        failureAlert: { after: 3 },
+      });
+      f.runIsolatedAgentJob.mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      });
+      await f.cron.run(job.id, "due");
+      expect(f.cron.getJob(job.id)).toBeUndefined();
+      expectNotifications(f, 0, 1);
+      expectAlertTextContaining(f.sendCronFailureAlert, "replies");
+    }),
+  );
+
   it("requests terminal repair when a watcher fires once with a broken check", () => {
     const { job, deferredNotifications } = applyError(
       { trigger: { script: "fire", once: true }, failureAlert: { after: 3 } },

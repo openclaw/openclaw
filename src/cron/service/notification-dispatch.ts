@@ -75,8 +75,11 @@ async function requestFailureRepair(
       if (result === "stale" || !unresolved?.length) {
         return;
       }
-    } else if (current()?.lastFailureNotificationId !== cycle.notificationId) {
-      return;
+    } else {
+      const job = current();
+      if (job && job.lastFailureNotificationId !== cycle.notificationId) {
+        return;
+      }
     }
     await dispatchCronNotification(state, {
       ...notification.fallback,
