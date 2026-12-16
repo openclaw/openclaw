@@ -220,7 +220,7 @@ it.each([
             status: "completed",
             run_attempt: 2,
           },
-          ...(["missing-sibling", "retained-sibling"].includes(scenario)
+          ...(scenario === "missing-sibling"
             ? []
             : [
                 {
@@ -231,7 +231,7 @@ it.each([
                   run_attempt: 1,
                 },
               ]),
-          ...(scenario === "missing-sibling"
+          ...(["missing-sibling", "retained-sibling"].includes(scenario)
             ? []
             : [
                 {
