@@ -21,7 +21,16 @@ export function describeBeamDocument(doc: BeamDocument) {
   };
 }
 
-function readFile(name: unknown, data: unknown, maxBytes: number) {
+export class BeamAttachmentInputError extends Error {
+  constructor(
+    message: string,
+    readonly tooLarge = false,
+  ) {
+    super(message);
+  }
+}
+
+function readFile(name: unknown, data: unknown, maxBytes: number, kind: "PNG" | "PDF") {
   if (
     typeof name !== "string" ||
     !name ||
@@ -30,14 +39,20 @@ function readFile(name: unknown, data: unknown, maxBytes: number) {
     Buffer.byteLength(name) > 255 ||
     name !== name.toWellFormed() ||
     /[/\\\p{Cc}\p{Cf}]/u.test(name) ||
-    typeof data !== "string" ||
-    data.length > Math.ceil(maxBytes / 3) * 4
+    typeof data !== "string"
   ) {
-    throw new Error("Invalid attachment");
+    throw new BeamAttachmentInputError(`Supply a valid filename and base64 data for the ${kind}.`);
+  }
+  const sizeHelp = `Reduce the ${kind} to ${maxBytes / 1024} KiB or less.`;
+  if (data.length > Math.ceil(maxBytes / 3) * 4) {
+    throw new BeamAttachmentInputError(sizeHelp, true);
   }
   const bytes = Buffer.from(data, "base64");
-  if (bytes.toString("base64") !== data || bytes.length > maxBytes) {
-    throw new Error("Invalid attachment encoding or size");
+  if (bytes.length > maxBytes) {
+    throw new BeamAttachmentInputError(sizeHelp, true);
+  }
+  if (bytes.toString("base64") !== data) {
+    throw new BeamAttachmentInputError(`Encode the ${kind} as canonical base64 and resubmit.`);
   }
   const digest =
     "sha256:" + createHash("sha256").update(name).update(Buffer.of(0)).update(bytes).digest("hex");
@@ -56,30 +71,35 @@ export function readScreenshotEnvelope(
   ) {
     throw new Error("Invalid screenshot envelope");
   }
-  const png = readFile(value.name, value.png, MAX_SCREENSHOT_BYTES);
+  const png = readFile(value.name, value.png, MAX_SCREENSHOT_BYTES, "PNG");
   const { bytes } = png;
   if (
     bytes.length < 45 ||
     bytes.subarray(0, 16).toString("hex") !== "89504e470d0a1a0a0000000d49484452" ||
     bytes.subarray(-12).toString("hex") !== "0000000049454e44ae426082"
   ) {
-    throw new Error("Expected a bounded PNG");
+    throw new BeamAttachmentInputError("Select a valid PNG screenshot.");
   }
   const pixels = bytes.readUInt32BE(16) * bytes.readUInt32BE(20);
   if (pixels < 1 || pixels > 16_777_216) {
-    throw new Error("Invalid screenshot dimensions");
+    throw new BeamAttachmentInputError("Select a PNG between 1 and 16,777,216 pixels.");
   }
   const image: BeamScreenshot = { name: png.name, png: png.data, digest: png.digest };
   if (withDocument) {
     if (!isRecord(value.document) || Object.keys(value.document).length !== 2) {
-      throw new Error("Expected one reviewed document");
+      throw new BeamAttachmentInputError(
+        "Supply one PDF with its reviewed filename and base64 data.",
+      );
     }
-    const doc = readFile(value.document.name, value.document.pdf, MAX_DOCUMENT_BYTES);
-    if (
-      !doc.bytes.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
-      bytes.length + doc.bytes.length > MAX_ATTACHMENT_BYTES
-    ) {
-      throw new Error("Expected a bounded PDF and screenshot");
+    const doc = readFile(value.document.name, value.document.pdf, MAX_DOCUMENT_BYTES, "PDF");
+    if (!doc.bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
+      throw new BeamAttachmentInputError("Select a PDF document with a valid PDF header.");
+    }
+    if (bytes.length + doc.bytes.length > MAX_ATTACHMENT_BYTES) {
+      throw new BeamAttachmentInputError(
+        `Reduce the PNG and PDF to ${MAX_ATTACHMENT_BYTES / 1024} KiB combined or less.`,
+        true,
+      );
     }
     image.document = {
       name: doc.name,

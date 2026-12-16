@@ -376,7 +376,13 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       if (!isCurrent()) {
         return false;
       }
-      if (!older) {
+      // Providers can return file metadata with an explicit preview read, then omit it on refresh.
+      if (
+        !older &&
+        (wantImage ||
+          page.attachments !== undefined ||
+          !this.history.catalogSession?.previewImageDigest)
+      ) {
         this.history.catalogAttachments = page.attachments;
       }
       if (wantImage) {

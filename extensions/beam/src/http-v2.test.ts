@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import http from "node:http";
+import { crc32 } from "node:zlib";
 import { expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { parseBeamPacket } from "../packet-contract/packet-v2.generated.js";
@@ -641,7 +642,7 @@ it("routes only the authenticated publication and matching instruction identity 
 it.each([false, true])(
   "preserves the reviewed packet and checks every file read (include PDF: %s)",
   async (withDocument) => {
-    const { store, close } = await persistentBeamTestStore();
+    const { store, imageStore, close } = await persistentBeamTestStore();
     let actor = beamTestAuthority({ personProfileId: "alice", scopes: ["operator.write"] });
     const handler = createBeamV2Handler({
       ...store,
@@ -686,6 +687,47 @@ it.each([false, true])(
             ...(withDocument ? { document: { name: documentName, pdf } } : {}),
           }),
         });
+      if (withDocument) {
+        const reject = async (
+          pngData: string,
+          pdfData: Buffer,
+          status: number,
+          message: string,
+        ) => {
+          const response = await fetch(target, {
+            method: "PUT",
+            headers: {
+              "content-type": "application/vnd.openclaw.beam.attachments+json",
+              "if-none-match": "*",
+              "idempotency-key": "12345678-1234-4123-abcd-000000000011",
+            },
+            body: JSON.stringify({
+              packet,
+              name: "review.png",
+              png: pngData,
+              document: { name: documentName, pdf: pdfData.toString("base64") },
+            }),
+          });
+          expect(response.status).toBe(status);
+          expect((await response.json()).error.message).toContain(message);
+        };
+        await reject(png, Buffer.from("different file format"), 400, "PDF header");
+        const paddedPdf = Buffer.alloc(512 * 1024 + 1, 32);
+        bytes.copy(paddedPdf);
+        await reject(png, paddedPdf, 413, "512 KiB");
+        // Add a valid ancillary text chunk before IEND to exceed only the combined limit.
+        const chunk = Buffer.alloc(193 * 1024, 65);
+        chunk.writeUInt32BE(chunk.length - 12, 0);
+        chunk.write("tEXtNote\0", 4, "latin1");
+        chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+        const image = Buffer.from(png, "base64");
+        await reject(
+          Buffer.concat([image.subarray(0, -12), chunk, image.subarray(-12)]).toString("base64"),
+          paddedPdf.subarray(0, -1),
+          413,
+          "704 KiB combined",
+        );
+      }
       const id = "12345678-1234-4123-abcd-000000000007";
       const response = await put("review.png", id);
       expect(response.status, await response.clone().text()).toBe(200);
@@ -698,10 +740,26 @@ it.each([false, true])(
       expect(renamed.presentationDigest).not.toBe(publication.presentationDigest);
       expect(renamed.digest).toBe(publication.digest);
       const resource = new URL(renamed.apiUrl, target).href;
-      const catalog = createBeamSessionCatalog(store);
+      if (!withDocument) {
+        // This is the row written by the shipped PNG-only receiver. It carries no document field.
+        const digest =
+          "sha256:" +
+          createHash("sha256")
+            .update("renamed.png")
+            .update(Buffer.of(0))
+            .update(Buffer.from(png, "base64"))
+            .digest("hex");
+        expect(digest).toBe(renamed.presentationDigest);
+        await imageStore.register(upload.beamId, { name: "renamed.png", png, digest });
+      }
+      const getScreenshot = vi.fn(store.getScreenshot!);
+      const catalog = createBeamSessionCatalog({ ...store, getScreenshot });
       const request = { hostId: "gateway", threadId: upload.beamId };
-      const firstPage = await catalog.read(request);
-      expect(firstPage).not.toHaveProperty("previewImage");
+      const transcript = await catalog.read(request);
+      expect(transcript.items.length).toBeGreaterThan(0);
+      expect(transcript).not.toHaveProperty("attachments");
+      expect(getScreenshot).not.toHaveBeenCalled();
+      const firstPage = await catalog.read({ ...request, includePreviewImage: true });
       expect(firstPage).not.toHaveProperty("downloadedAttachment");
       if (withDocument) {
         expect(firstPage.attachments).toEqual([

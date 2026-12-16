@@ -25,6 +25,7 @@ import { packetDigest, snapshotBytes } from "./packet-state.js";
 import { BEAM_V2_API, parsePublicationId, publicationHead } from "./publication.js";
 import {
   ATTACHMENTS_MEDIA_TYPE,
+  BeamAttachmentInputError,
   describeBeamDocument,
   MAX_ATTACHMENT_BYTES,
   MAX_DOCUMENT_BYTES,
@@ -327,14 +328,25 @@ export function createBeamV2Handler(options: {
             if (packet.beamId !== path[1]) {
               throw new Error("Beam ID mismatch");
             }
-          } catch {
+          } catch (error) {
+            if (withDocument && error instanceof BeamAttachmentInputError) {
+              fail(
+                res,
+                error.tooLarge ? 413 : 400,
+                error.tooLarge ? "too_large" : "invalid_packet",
+                error.message,
+              );
+              return true;
+            }
             fail(
               res,
               400,
               "invalid_packet",
-              rich
-                ? "Submit one bounded PNG with its display filename and a valid v2 packet for this Beam ID."
-                : "Preview a valid v2 packet with the same Beam ID as the URL.",
+              withDocument
+                ? "Submit a valid v2 packet for this Beam ID with one named PNG and one named PDF."
+                : rich
+                  ? "Submit one bounded PNG with its display filename and a valid v2 packet for this Beam ID."
+                  : "Preview a valid v2 packet with the same Beam ID as the URL.",
             );
             return true;
           }

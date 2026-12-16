@@ -198,7 +198,12 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
       if (params.downloadAttachmentDigest && (params.cursor || !session.presentationDigest)) {
         throw new Error("The attachment changed or expired. Reload the snapshot.");
       }
-      if (params.cursor || !session.presentationDigest) {
+      // A transcript read is independent of replacement or eviction of its optional files.
+      if (
+        (!params.includePreviewImage && !params.downloadAttachmentDigest) ||
+        params.cursor ||
+        !session.presentationDigest
+      ) {
         return page;
       }
       const image = await store.getScreenshot?.(session.beamId, session.presentationDigest);
@@ -215,16 +220,12 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
       return {
         ...page,
         ...(doc ? { attachments: [describeBeamDocument(doc)] } : {}),
-        ...(params.includePreviewImage
-          ? {
-              previewImage: {
-                name: image.name,
-                digest: image.digest,
-                mimeType: "image/png" as const,
-                data: image.png,
-              },
-            }
-          : {}),
+        previewImage: {
+          name: image.name,
+          digest: image.digest,
+          mimeType: "image/png",
+          data: image.png,
+        },
       };
     },
     async resolveGatewayConversation(params) {
