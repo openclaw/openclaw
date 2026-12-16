@@ -181,14 +181,14 @@ When the resource is physically shared with the Gateway, include an absolute
 `hostRoot` in that same descriptor. The provider owns this assertion: it must
 identify the physical host directory serving the resource, not a local copy or
 a path that merely has the same spelling. Gateway canonicalizes and retains the
-mapping while the binding is disconnected, so ordinary local writes update both
+mapping across Gateway restarts and while the binding is disconnected, so ordinary local writes update both
 ledgers. Omission preserves an existing mapping for that resource; explicit
 `hostRoot: null` retires it. A new physical root supersedes the old one, and
 simultaneously active bindings cannot claim conflicting roots for the same ID.
 The resource record retains its physical mapping and legacy-source identities
 even while no workspace selects it; a later rebind cannot miss intervening host writes.
-Providers must declare mappings again on startup. An omitted mapping never
-triggers filesystem-identity guesses.
+The retained mapping supplies provenance identity only; it does not restore a
+provider access grant. An omitted mapping never triggers filesystem-identity guesses.
 
 A sandbox that can mutate that canonical resource implements
 `SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus

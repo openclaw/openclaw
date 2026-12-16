@@ -4,6 +4,7 @@ import {
   extractErrorCode,
 } from "@openclaw/normalization-core/error-coercion";
 import type { MemoryWorkspaceFiles } from "../../packages/memory-host-sdk/src/host/workspace-files.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { readPersistedMediaFacts, type MediaFact } from "../media/media-facts.js";
@@ -80,6 +81,7 @@ type WorkspaceMemoryResource = {
   id: string;
   workspaceDir: string;
   hostRoot?: string;
+  hostRootDeclared: boolean;
   legacyWorkspaceKeys: Set<string>;
   revision: number;
   preparation?: { revision: number; promise: Promise<void> };
@@ -87,6 +89,41 @@ type WorkspaceMemoryResource = {
 const bindings = new Map<string, WorkspaceBinding>();
 const memoryResources = new Map<string, WorkspaceMemoryResource>();
 const memoryHostRoots = new Set<string>();
+let memoryResourceInventory: { stateDir: string; promise: Promise<void> } | undefined;
+
+function restoreMemoryResourceInventory(): Promise<void> {
+  const stateDir = resolveStateDir();
+  if (memoryResourceInventory?.stateDir === stateDir) {
+    return memoryResourceInventory.promise;
+  }
+  const promise = import("../memory/memory-artifact-provenance-store.js").then(async (owner) => {
+    for (const stored of await owner.listMemoryArtifactResourceDescriptors()) {
+      const current = memoryResources.get(stored.id);
+      if (current?.hostRootDeclared || !stored.hostRoot) {
+        continue;
+      }
+      const resource: WorkspaceMemoryResource = current ?? {
+        id: stored.id,
+        workspaceDir: stored.hostRoot,
+        hostRootDeclared: false,
+        legacyWorkspaceKeys: new Set<string>(),
+        revision: 0,
+      };
+      resource.hostRoot = stored.hostRoot;
+      resource.legacyWorkspaceKeys.add(resourceWorkspaceKey(stored.hostRoot, null));
+      resource.revision++;
+      memoryResources.set(stored.id, resource);
+      retainMemoryHostRoot(stored.hostRoot);
+    }
+  });
+  memoryResourceInventory = { stateDir, promise };
+  void promise.catch(() => {
+    if (memoryResourceInventory?.promise === promise) {
+      memoryResourceInventory = undefined;
+    }
+  });
+  return promise;
+}
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -175,6 +212,7 @@ function createMemoryBinding(
   const retained: WorkspaceMemoryResource = memoryResources.get(resource.id) ?? {
     id: resource.id,
     workspaceDir: key,
+    hostRootDeclared: false,
     legacyWorkspaceKeys: new Set<string>(),
     revision: 0,
   };
@@ -183,6 +221,7 @@ function createMemoryBinding(
     retained.legacyWorkspaceKeys.add(source);
   }
   if (resource.hostRoot !== undefined) {
+    retained.hostRootDeclared = true;
     retained.hostRoot = resource.hostRoot ?? undefined;
     if (retained.hostRoot) {
       memoryHostRoots.add(retained.hostRoot);
@@ -209,15 +248,20 @@ function createMemoryBinding(
   return { memoryResource: resource, memoryIdentityDeclared };
 }
 
-function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
+async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
+  await restoreMemoryResourceInventory();
   if (resource.preparation?.revision === resource.revision) {
     return resource.preparation.promise;
   }
   const revision = resource.revision;
   const sourceWorkspaceKeys = [...resource.legacyWorkspaceKeys];
   const hostRoot = resource.hostRoot;
-  const preparation = import("../memory/memory-artifact-provenance-store.js").then(
-    async (owner) => {
+  const declaredHostRoot = resource.hostRootDeclared ? (hostRoot ?? null) : undefined;
+  const previous = resource.preparation?.promise;
+  const preparation = Promise.resolve(previous)
+    .catch(() => {})
+    .then(() => import("../memory/memory-artifact-provenance-store.js"))
+    .then(async (owner) => {
       for (const sourceWorkspaceKey of sourceWorkspaceKeys) {
         await owner.initializeMemoryArtifactResource({
           sourceWorkspaceKey,
@@ -250,9 +294,8 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
           localRoots: [...memoryHostRoots],
         });
       }
-      await owner.retainMemoryArtifactResourceIdentity(resource.id);
-    },
-  );
+      await owner.retainMemoryArtifactResourceIdentity(resource.id, declaredHostRoot);
+    });
   resource.preparation = { revision, promise: preparation };
   void preparation.catch(() => {
     if (resource.preparation?.promise === preparation) {
@@ -299,6 +342,7 @@ async function prepareMemoryResources(resourceIds: ReadonlySet<string>): Promise
 export async function prepareAgentWorkspaceMemoryResourceIdentity(
   expectedResourceId: string,
 ): Promise<string | undefined> {
+  await restoreMemoryResourceInventory();
   const resource = memoryResources.get(expectedResourceId);
   if (resource) {
     await prepareMemoryResource(resource);
@@ -326,6 +370,7 @@ export async function prepareAgentWorkspaceMemoryResourceById(
   resourceId: string,
   fallbackWorkspaceDir: string,
 ) {
+  await restoreMemoryResourceInventory();
   const resource = memoryResources.get(resourceId);
   if (!resource) {
     return (await prepareAgentWorkspaceMemoryResourceIdentity(resourceId))
@@ -340,6 +385,7 @@ export async function prepareAgentWorkspaceMemoryResourceById(
 }
 
 export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
+  await restoreMemoryResourceInventory();
   const canonicalHostPath = resolveIdentityPathViaExistingAncestorSync(hostPath);
   const targets: Array<{
     workspaceDir: string;
@@ -406,6 +452,7 @@ export async function prepareAgentWorkspaceMemoryLocalHostTargets(hostPath: stri
 }
 
 export async function prepareAgentWorkspaceMemoryHostResources(hostRoot: string): Promise<void> {
+  await restoreMemoryResourceInventory();
   const canonicalHostRoot = resolveIdentityPathViaExistingAncestorSync(hostRoot);
   retainMemoryHostRoot(canonicalHostRoot);
   for (const resource of memoryResources.values()) {

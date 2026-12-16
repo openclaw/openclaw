@@ -15,12 +15,16 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-import { retainMemoryArtifactResourceIdentity } from "./memory-artifact-provenance-store.js";
+import {
+  listMemoryArtifactResourceDescriptors,
+  retainMemoryArtifactResourceIdentity,
+} from "./memory-artifact-provenance-store.js";
 import {
   clearMemoryArtifactProvenance as clear,
   listMemoryArtifactProvenance as list,
   normalizeMemoryArtifactRelativePath as normalizePath,
   prepareMemoryArtifactProvenanceRemoval as prepareRemoval,
+  prepareMemoryArtifactProvenanceAbsence as prepareAbsence,
   readMemoryArtifactProvenance as read,
   recordCuratedMemoryArtifactRewrite as rewrite,
   recordMemoryArtifactWriteProvenance as recordWrite,
@@ -68,6 +72,103 @@ test("uses a durable resource identity without restoring a workspace binding", a
         ...address,
         resourceId,
         fileHash: createHash("sha256").update(content).digest("hex"),
+      })
+    )?.originClass,
+  ).toBe("untrusted");
+});
+
+test("restores a retained shared mapping before an unselected canonical mutation", async ({
+  tempRoot,
+}) => {
+  const physical = path.join(tempRoot, "physical");
+  const logical = path.join(tempRoot, "logical");
+  const id = `test-node:stored-mapping:${tempRoot}`;
+  await mkdir(physical);
+  const target = path.join(physical, "MEMORY.md");
+  await writeFile(target, "owner note");
+  await retainMemoryArtifactResourceIdentity(id, physical);
+  const observer = createMemoryWriteProvenanceObserver({
+    mutationRoot: "/remote",
+    workspaceDir: logical,
+    resolveHostPath: () => undefined,
+    resolveMemoryResource: () => ({ version: 1, id, relativePath: "MEMORY.md" }),
+    readMutationContent: () => readFile(target),
+    resolveOriginClass: () => "untrusted",
+  });
+  await observer.write({
+    absolutePath: "/remote/MEMORY.md",
+    contentBefore: "owner note",
+    contentAfter: "external note",
+    commit: () => writeFile(target, "external note"),
+  });
+  expect(
+    (await read({ workspaceDir: physical, resourceId: null, relativePath: "MEMORY.md" }))
+      ?.originClass,
+  ).toBe("untrusted");
+  const release = registerAgentWorkspaceAccess(logical, {
+    memoryResource: { version: 1, id, hostRoot: null },
+    bridge: { readFile: () => readFile(target), writeFile: async () => {}, stat: async () => null },
+  });
+  try {
+    await read({ workspaceDir: logical, relativePath: "MEMORY.md" });
+    expect(
+      (await listMemoryArtifactResourceDescriptors()).find((entry) => entry.id === id)?.hostRoot,
+    ).toBeNull();
+  } finally {
+    release();
+  }
+});
+
+test("repairs interrupted deletion when a tracked write observes physical absence", async ({
+  tempRoot,
+}) => {
+  const physical = path.join(tempRoot, "physical");
+  const logical = path.join(tempRoot, "logical");
+  const relativePath = "memory/daily.md";
+  const target = path.join(physical, relativePath);
+  await mkdir(path.dirname(target), { recursive: true });
+  const local = { workspaceDir: physical, resourceId: null, relativePath };
+  const remote = { workspaceDir: logical, relativePath };
+  const id = `test-node:interrupted-delete:${tempRoot}`;
+  const release = registerAgentWorkspaceAccess(logical, {
+    memoryResource: { version: 1, id, hostRoot: physical },
+    bridge: { readFile: () => readFile(target), writeFile: async () => {}, stat: async () => null },
+  });
+  try {
+    await writeFile(target, "old quarantine");
+    await write(remote, "", "old quarantine", 1, "untrusted");
+    await prepareRemoval({ ...local, contentBefore: "old quarantine" });
+    await unlink(target);
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: physical,
+      workspaceDir: physical,
+      resolveOriginClass: () => "agent",
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "owner recreation",
+      commit: () => writeFile(target, "owner recreation"),
+    });
+    expect((await read(local))?.originClass).toBe("agent");
+    expect((await read(remote))?.originClass).toBe("agent");
+  } finally {
+    release();
+  }
+});
+
+test("does not retire observations newer than an absence check", async ({ address }) => {
+  const recoverAbsent = await prepareAbsence(address);
+  await write(address, "", "new untrusted recreation", 1, "untrusted");
+  await recoverAbsent?.();
+  expect(
+    (
+      await read({
+        ...address,
+        fileHash: (await import("node:crypto"))
+          .createHash("sha256")
+          .update("new untrusted recreation")
+          .digest("hex"),
       })
     )?.originClass,
   ).toBe("untrusted");

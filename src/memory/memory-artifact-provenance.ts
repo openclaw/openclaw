@@ -387,6 +387,14 @@ export function createMemoryArtifactRemovalContext() {
   };
 }
 
+export async function prepareMemoryArtifactProvenanceAbsence(
+  params: Omit<MemoryArtifactRemovalParams, "contentBefore">,
+  context = createMemoryArtifactRemovalContext(),
+) {
+  const address = await resolveAddress(params);
+  return address?.hostPath ? context.prepareHost(address.hostPath) : undefined;
+}
+
 export async function clearMemoryArtifactProvenance(
   params: MemoryArtifactRemovalParams,
 ): Promise<void> {

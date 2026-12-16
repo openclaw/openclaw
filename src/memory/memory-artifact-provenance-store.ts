@@ -62,8 +62,14 @@ export function resolveMemoryArtifactQuarantineScope(
   );
 }
 
+type StoredMemoryArtifactResourceIdentity = {
+  version: 1;
+  id: string;
+  hostRoot?: string | null;
+};
+
 function openMemoryArtifactResourceIdentities() {
-  return createCorePluginStateKeyedStore<{ version: 1; id: string }>({
+  return createCorePluginStateKeyedStore<StoredMemoryArtifactResourceIdentity>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
     namespace: "workspace-resource-identities",
     maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
@@ -71,29 +77,55 @@ function openMemoryArtifactResourceIdentities() {
   });
 }
 
-function validateResourceIdentity(key: string, value: { version: 1; id: string }) {
+function validateResourceIdentity(key: string, value: StoredMemoryArtifactResourceIdentity) {
   if (
     value?.version !== 1 ||
     typeof value.id !== "string" ||
     !value.id.trim() ||
     value.id.length > 4096 ||
     value.id.includes("\0") ||
-    resourceWorkspaceKey("", value.id) !== key
+    resourceWorkspaceKey("", value.id) !== key ||
+    (value.hostRoot !== undefined &&
+      value.hostRoot !== null &&
+      (typeof value.hostRoot !== "string" ||
+        !path.isAbsolute(value.hostRoot) ||
+        value.hostRoot.includes("\0")))
   ) {
     throw new Error("Invalid stored workspace memory resource identity");
   }
   return value.id;
 }
 
-export async function retainMemoryArtifactResourceIdentity(resourceId: string): Promise<void> {
+export async function retainMemoryArtifactResourceIdentity(
+  resourceId: string,
+  hostRoot?: string | null,
+): Promise<void> {
   const key = resourceWorkspaceKey("", resourceId);
-  const value = { version: 1 as const, id: resourceId };
+  const value = {
+    version: 1 as const,
+    id: resourceId,
+    ...(hostRoot !== undefined ? { hostRoot } : {}),
+  };
   validateResourceIdentity(key, value);
   const store = openMemoryArtifactResourceIdentities();
-  await store.registerIfAbsent(key, value);
-  const stored = await store.lookup(key);
-  if (!stored || validateResourceIdentity(key, stored) !== resourceId) {
-    throw new Error("Workspace memory resource identity changed");
+  let observation = await store.observe(key);
+  for (;;) {
+    const stored = observation.value;
+    if (stored) {
+      validateResourceIdentity(key, stored);
+      if (hostRoot === undefined || stored.hostRoot === hostRoot) {
+        return;
+      }
+    }
+    const result = await store.compareAndApply(key, observation.comparison, {
+      operation: "update",
+      action: "set",
+      value,
+    });
+    if (result.status !== "conflict") {
+      return;
+    }
+    observation = result.current;
   }
 }
 
@@ -103,9 +135,16 @@ export async function hasMemoryArtifactResourceIdentity(resourceId: string): Pro
   return value !== undefined && validateResourceIdentity(key, value) === resourceId;
 }
 
-export async function listMemoryArtifactResourceIdentities(): Promise<string[]> {
+export async function listMemoryArtifactResourceDescriptors() {
   const entries = await openMemoryArtifactResourceIdentities().entries();
-  return entries.map(({ key, value }) => validateResourceIdentity(key, value));
+  return entries.map(({ key, value }) => {
+    validateResourceIdentity(key, value);
+    return value;
+  });
+}
+
+export async function listMemoryArtifactResourceIdentities(): Promise<string[]> {
+  return (await listMemoryArtifactResourceDescriptors()).map(({ id }) => id);
 }
 
 export function openMemoryArtifactProvenanceStore(resourceId: string | null = null) {

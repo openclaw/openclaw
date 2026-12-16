@@ -7,6 +7,7 @@ import {
   createMemoryArtifactRemovalContext,
   normalizeMemoryArtifactRelativePath,
   prepareMemoryArtifactProvenanceRemoval,
+  prepareMemoryArtifactProvenanceAbsence,
   reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
@@ -313,9 +314,17 @@ export function createMemoryWriteProvenanceObserver(params: {
         before: Buffer | undefined;
         reservation: Awaited<ReturnType<typeof reserveMemoryArtifactWriteProvenance>>;
       }> = [];
+      const absenceContext = createMemoryArtifactRemovalContext();
       try {
         for (const target of targets) {
+          const recoverAbsent = await prepareMemoryArtifactProvenanceAbsence(
+            target,
+            absenceContext,
+          );
           const before = await target.readContent();
+          if (before === undefined) {
+            await recoverAbsent?.();
+          }
           const reservation = await reserveMemoryArtifactWriteProvenance({
             workspaceDir: target.workspaceDir,
             resourceId: target.resourceId,
