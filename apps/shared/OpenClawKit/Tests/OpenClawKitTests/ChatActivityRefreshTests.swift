@@ -176,7 +176,8 @@ struct ChatActivityRefreshTests {
         #expect(children.roster.first?.state == .working)
     }
 
-    @MainActor @Test func `a new queued run can reuse a finished session without a start time`() async throws {
+    @MainActor @Test(arguments: [false, true])
+    func `a new queued run can reuse a finished session without a start time`(knownID: Bool) async throws {
         let model = OpenClawChatViewModel(sessionKey: "parent", transport: TestChatTransport(
             historyResponses: [], listChildSessionsHook: { _ in .init(rows: [], isComplete: true) }))
         let key = "agent:main:subagent:route"
@@ -185,14 +186,20 @@ struct ChatActivityRefreshTests {
         var row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
         row.startedAt = 100
         row.endedAt = 150
-        model.activityChildren.receive(.init(rows: [row], isComplete: true))
+        var finished = row
+        if !knownID { finished.lastRunId = nil }
+        model.activityChildren.receive(.init(rows: [finished], isComplete: true))
         let priorRequest = model.activityChildrenRequest
-        for id in ["old", "new"] {
+        let partial = OpenClawChatSessionEntry(key: key, sessionId: "one", status: "queued")
+        model.activityChildren.observe(page: [partial], parentKey: "parent", advertised: [key])
+        #expect(model.activityChildren.roster.first?.state == .done)
+        for id in knownID ? ["old", "new"] : ["new"] {
             model.observeActivityChildChange(.init(
                 sessionKey: key, reason: "lifecycle", phase: "start", runId: id,
                 status: "queued", activeRunIds: [id]))
             #expect(model.activityChildren.roster.first?.state == (id == "old" ? .done : .queued))
         }
+        model.activityChildren.observe(page: [partial], parentKey: "parent", advertised: [key])
         model.activityChildren.receive(.init(rows: [row], isComplete: true))
         await model.loadActivityChildren(priorRequest)
         #expect(model.activityChildren.roster.first?.state == .queued)
