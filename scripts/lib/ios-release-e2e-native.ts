@@ -36,6 +36,32 @@ import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs"
 
 const DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+// Match only the start of a GatewayDiagnostics entry. URLs, hosts and errors stay local.
+const CONNECTION_MARKERS = [
+  ["connect attempt epochMs=", "node-attempt"],
+  ["gateway connected host=", "node-connected"],
+  ["gateway connect error:", "node-error"],
+  ["gateway disconnected reason:", "node-disconnected"],
+  ["operator gateway connected host=", "operator-connected"],
+  ["operator gateway connect error:", "operator-error"],
+  ["operator gateway disconnected reason=", "operator-disconnected"],
+  ["Gateway credential handoff missing roles:", "handoff-incomplete"],
+  ["Gateway credential handoff persistence failed", "handoff-persistence-failed"],
+] as const;
+
+function setupCompletion(value: unknown, setupId: string | undefined) {
+  if (!setupId || !isRecord(value)) {
+    return "unavailable";
+  }
+  if (isRecord(value.completion) && value.completion.setupId === setupId) {
+    return "confirmed";
+  }
+  if (isRecord(value.deliveryUncertain) && value.deliveryUncertain.setupId === setupId) {
+    return "delivery-uncertain";
+  }
+  return Object.keys(value).length === 0 ? "not-recorded" : "unavailable";
+}
+
 const CHAT_MARKERS = [
   ["first", "OPENCLAW_E2E_FIRST"],
   ["second", "OPENCLAW_E2E_SECOND"],
@@ -541,6 +567,7 @@ export async function createNativeDependencies(options: {
           let udid: string | undefined;
           let instance: OpenClawTestInstance | undefined;
           let setupCode = "";
+          let setupId: string | undefined;
           const mockAbort = new AbortController();
           let mockDone: Promise<void> | undefined;
           let mockFailed = false;
@@ -966,6 +993,7 @@ export async function createNativeDependencies(options: {
                 includeQr: false,
               });
               setupCode = setup.setupCode;
+              setupId = setup.setupId;
               if (!setupCode.trim()) {
                 throw new OperationError("setup-code", "failed");
               }
@@ -1026,21 +1054,32 @@ export async function createNativeDependencies(options: {
                                 facts.add(`model-any-request-stage:${stage}`);
                               }
                             }
-                            const [requests, history, appLog] = await Promise.allSettled([
+                            // The preflight probes a random ID, not this trial's setup completion.
+                            const readOnly = {
+                              config: {},
+                              configPath: fixture.configPath,
+                              url: fixture.url,
+                              token: fixture.gatewayToken,
+                              ignoreEnvUrlOverride: true,
+                              deviceIdentity: null,
+                              sharedStateMode: "read-only",
+                              timeoutMs: 5_000,
+                              signal: options.signal,
+                            } as const;
+                            const [requests, history, status, appLog] = await Promise.allSettled([
                               readFile(requestLog, "utf8"),
                               callGateway<unknown>({
-                                config: {},
-                                configPath: fixture.configPath,
-                                url: fixture.url,
-                                token: fixture.gatewayToken,
-                                ignoreEnvUrlOverride: true,
-                                deviceIdentity: null,
-                                sharedStateMode: "read-only",
+                                ...readOnly,
                                 method: "chat.history",
                                 params: { sessionKey: "main", limit: 20, maxBytes: 50_000 },
-                                timeoutMs: 5_000,
-                                signal: options.signal,
                               }),
+                              setupId
+                                ? callGateway<unknown>({
+                                    ...readOnly,
+                                    method: "device.pair.setupStatus",
+                                    params: { setupId },
+                                  })
+                                : undefined,
                               (async () => {
                                 const bundleID = await command(
                                   "app-diagnostics",
@@ -1070,7 +1109,21 @@ export async function createNativeDependencies(options: {
                                 );
                               })(),
                             ]);
+                            facts.add(
+                              `setup-completion:${setupCompletion(status.status === "fulfilled" ? status.value : undefined, setupId)}`,
+                            );
                             if (appLog.status === "fulfilled") {
+                              for (const line of appLog.value.split("\n")) {
+                                const entry = line.replace(/^\[[0-9T:.Z-]+\] /u, "");
+                                if (entry !== line) {
+                                  const marker = CONNECTION_MARKERS.find(([prefix]) =>
+                                    entry.startsWith(prefix),
+                                  );
+                                  if (marker) {
+                                    facts.add(`app-connection:${marker[1]}`);
+                                  }
+                                }
+                              }
                               if (
                                 appLog.value.includes(
                                   "] chat.send skipped before dispatch: route changed",
