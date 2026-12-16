@@ -1,0 +1,55 @@
+name: ACPX current-main stock proof
+on:
+  push:
+    branches: [openclaw/acpx-adoption-main-proof]
+permissions:
+  contents: read
+concurrency:
+  group: acpx-current-main-stock-proof
+  cancel-in-progress: false
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify stock source and harness syntax
+        run: |
+          bash -n .github/proof/acpx-current-main.sh
+          bash .github/proof/acpx-current-main.sh verify
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Prepare live authentication inside this job
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
+          OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
+        run: bash scripts/ci-hydrate-testbox-env.sh
+      - name: Run unchanged stock Gateway bind scenario
+        run: bash .github/proof/acpx-current-main.sh
+      - name: Remove job-private authentication
+        if: always()
+        run: |
+          rm -f "$HOME/.openclaw-testbox-live.profile" "$HOME/.local/bin/openclaw-testbox-env"
+          rm -f "$HOME/.claude.json" "$HOME/.claude/.credentials.json"
+          mkdir -p test-results/acpx-current-main
+          printf 'Job-private authentication removed; GitHub-hosted runner is disposable.\n' > test-results/acpx-current-main/credential-cleanup.txt
+      - name: Keep sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: acpx-current-main-stock-proof
+          path: test-results/acpx-current-main
+          if-no-files-found: warn
+          retention-days: 7
