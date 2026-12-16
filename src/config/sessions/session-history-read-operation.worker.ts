@@ -101,26 +101,6 @@ async function prepareHistoryRead(
         }).map((row) => row.event),
       });
     }
-    case "trajectory-retention": {
-      const [{ assertOpenClawAgentDatabaseIdentity }, { prepareTrajectoryRuntimeRetention }] =
-        await Promise.all([
-          import("../../state/openclaw-agent-db-identity.js"),
-          import("../../trajectory/runtime-retention.sqlite.js"),
-        ]);
-      const read = await prepareDatabaseRead(
-        { ...request.database, env: request.env },
-        (database) => {
-          assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
-          const plan = prepareTrajectoryRuntimeRetention(database.db, request.input, request.now);
-          assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
-          return plan;
-        },
-        (reason) => {
-          throw new Error(`Trajectory retention cannot read its database: ${reason}`);
-        },
-      );
-      return () => ({ kind: request.kind, plan: read() });
-    }
     case "session-memory-capture": {
       const { readSessionMemoryCapture } =
         await import("../../hooks/bundled/session-memory/capture.worker.js");

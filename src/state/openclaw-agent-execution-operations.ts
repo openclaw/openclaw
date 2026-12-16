@@ -9,11 +9,7 @@ import type {
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import {
-  deferSqliteWorkerCommitReceipt,
-  takeSqliteWorkerOperationAdmissionAttachment,
-} from "../infra/sqlite-worker-operation-admission.js";
-import { readTrajectoryRuntimeRetentionLease } from "../trajectory/runtime-retention.contract.js";
+import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
 import { loadAgentToolUsageOperations } from "./openclaw-agent-execution-tool-usage.worker.js";
 import {
@@ -251,7 +247,6 @@ export async function prepareAgentNativeBindingOperation(
 
 async function loadAgentTrajectoryOperations() {
   const kernel = await import("../trajectory/runtime-store.sqlite.js");
-  const retention = await import("../trajectory/runtime-retention.sqlite.js");
   const archive = await import("../trajectory/runtime-archive.sqlite.js");
   const { retireTrajectoryLogSource } = await import("../trajectory/runtime-log-source.worker.js");
   return {
@@ -324,31 +319,6 @@ async function loadAgentTrajectoryOperations() {
             receipt !== undefined,
           ),
       ).receipt.windowFacts;
-    },
-    "trajectory.retention.begin": (_input: undefined, { open }) => {
-      return retention.beginTrajectoryRuntimeRetention(
-        open().db,
-        readTrajectoryRuntimeRetentionLease(takeSqliteWorkerOperationAdmissionAttachment()),
-      );
-    },
-    "trajectory.retention.delete": (
-      input: Parameters<typeof retention.selectTrajectoryRuntimeRetentionBatch>[1],
-      { open, writeTransaction, admit },
-    ) => {
-      const database = open();
-      const batch = retention.selectTrajectoryRuntimeRetentionBatch(database.db, input);
-      if (batch.refresh) {
-        return retention.deleteTrajectoryRuntimeRetention(database, batch);
-      }
-      return writeTransaction(
-        "trajectory.runtime.retention.delete",
-        "Trajectory retention",
-        (current) => {
-          const result = retention.deleteTrajectoryRuntimeRetention(current, batch);
-          admit("commit");
-          return result;
-        },
-      );
     },
   } satisfies Handlers;
 }
@@ -627,8 +597,6 @@ export function createAgentWorkerOperationLoaders(
     "trajectory.events.append": loadAgentTrajectoryOperations,
     "trajectory.archive.advance": loadAgentTrajectoryOperations,
     "trajectory.archive.ack": loadAgentTrajectoryOperations,
-    "trajectory.retention.begin": loadAgentTrajectoryOperations,
-    "trajectory.retention.delete": loadAgentTrajectoryOperations,
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
     "session.cold.sweep": loadSessionColdOperations,

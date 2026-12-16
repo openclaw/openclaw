@@ -22,14 +22,8 @@ import {
   acknowledgeTrajectoryArchive,
   advanceTrajectoryArchive,
 } from "./runtime-archive.sqlite.js";
-import { appendTrajectoryLog } from "./runtime-log-store.js";
+import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
-import {
-  beginTrajectoryRuntimeRetention,
-  deleteTrajectoryRuntimeRetention,
-  prepareTrajectoryRuntimeRetention,
-  selectTrajectoryRuntimeRetentionBatch,
-} from "./runtime-retention.sqlite.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "./runtime-store.sqlite.js";
 import {
   appendSqliteTrajectoryRuntimeEvents,
@@ -79,78 +73,78 @@ function event(sessionId: string, runId: string, type: string, at = now, payload
   });
 }
 
-it("keeps rolling prefixes and globally expired runs until the archived cursor is acknowledged", async () => {
-  const { database, options, storePath, db, write } = await setup();
-  const older = [
-    event("a", "old", "session.started", now - 30 * 86_400_000),
-    event("a", "old", "session.ended", now - 30 * 86_400_000),
-  ];
-  const latest = [event("a", "new", "session.started"), event("a", "new", "session.ended")];
-  const maxRuntimeBytes = Math.max(trajectoryEventBytes(older), trajectoryEventBytes(latest));
-  const scope = {
-    storePath,
-    trajectoryArchiveGuard: true,
-    maxRuntimeBytes,
-    maxGlobalRuntimeBytes: maxRuntimeBytes,
-  };
-  const load = () =>
-    loadSqliteTrajectoryRuntimeEventRowsSync({ ...scope, sessionId: "a" }).map((row) => row.event);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  try {
-    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "a" }, older);
-    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "a" }, latest);
-    expect(load()).toEqual([...older, ...latest]);
-    clock.mockReturnValue(now + 60 * 60 * 1000);
-    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "b" }, [
-      event("b", "other", "session.started"),
-    ]);
-    expect(load()).toEqual([...older, ...latest]);
-    write(() => advanceTrajectoryArchive(db, now + delay - 1));
+it.each(["age", "bytes"])(
+  "protects completed runs in logs from rolling and %s eviction until acknowledgment",
+  async (pressure) => {
+    const { options, storePath, db } = await setup();
+    const { call } = archiveGateway(storePath);
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const policy = {
+      trajectoryArchiveGuard: true,
+      maxGlobalRuntimeBytes: pressure === "bytes" ? 1 : undefined,
+    };
+    const firstAt = now - (pressure === "age" ? 30 * 86_400_000 : 1000);
+    const first = [
+      event("a", "old", "session.started", firstAt, 4096),
+      event("a", "old", "session.ended", firstAt),
+    ];
+    const second = [event("a", "new", "session.started"), event("a", "new", "session.ended")];
+    const load = () =>
+      loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map(
+        (row) => row.event,
+      );
+    for (const batch of [first, second]) {
+      await appendTrajectoryLog(
+        options,
+        {
+          sessionId: "a",
+          maxRuntimeBytes: trajectoryEventBytes(first),
+          events: batch.map((item) => ({
+            ts: item.ts,
+            runId: item.runId,
+            type: item.type,
+            line: JSON.stringify(item),
+          })),
+        },
+        () => policy,
+        () => {},
+      );
+    }
+    expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(0);
+    expect(load()).toEqual([...first, ...second]);
+    const sweep = () =>
+      maintainTrajectoryLogs(
+        options,
+        async () => {
+          throw new Error("Unexpected database mutation during file cleanup");
+        },
+        () => {},
+        Date.now(),
+        policy,
+        { sessionId: "b", invalidate() {} },
+      );
+    clock.mockReturnValue(now + delay - 1);
+    expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
     expect((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
-    write(() => advanceTrajectoryArchive(db, now + delay));
-    const page = await listTrajectoryArchiveRuns({ ...options, limit: 1 });
-    expect(page.runs).toMatchObject([
-      {
-        runId: "old",
-        cursor: 1,
-        firstSeq: 0,
-        lastSeq: 1,
-        logicalBytes: trajectoryEventBytes(older),
-      },
-    ]);
-    await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toMatchObject({
-      lines: older.map((ev) => JSON.stringify(ev)),
-    });
-    expect(write(() => acknowledgeTrajectoryArchive(db, 1, now + delay)).acknowledgedThrough).toBe(
-      1,
-    );
     clock.mockReturnValue(now + delay);
-    const lease = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.store(lease, 0, 1);
-    const sweepId = beginTrajectoryRuntimeRetention(db, lease);
-    const snapshot = prepareTrajectoryRuntimeRetention(
-      db,
-      { ...scope, sessionId: "b" },
-      now + delay,
+    expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+    expect((await listTrajectoryArchiveRuns(options)).runs.map((row) => row.runId)).toEqual([
+      "old",
+      "new",
+    ]);
+    expect((await sweep()).deleted).toBe(0);
+    expect(load()).toEqual([...first, ...second]);
+    expect((await readTrajectoryArchiveRun({ ...options, cursor: 1 }))?.lines).toEqual(
+      first.map((item) => JSON.stringify(item)),
     );
-    expect(snapshot).toMatchObject({
-      archiveAcknowledgedThrough: 1,
-      runs: expect.arrayContaining([expect.objectContaining({ runId: "old", archiveCursor: 1 })]),
-    });
-    const batch = selectTrajectoryRuntimeRetentionBatch(db, { sweepId, snapshot });
-    expect(batch).not.toHaveProperty("refresh");
-    expect(batch.runs.map((run) => run.runId)).toEqual(["old"]);
-    expect(write(() => deleteTrajectoryRuntimeRetention(database, batch))).toMatchObject({
-      deleted: 1,
-    });
-    expect(load()).toEqual(latest);
-    expect(write(() => acknowledgeTrajectoryArchive(db, 1, now + delay)).acknowledgedThrough).toBe(
-      1,
-    );
-  } finally {
-    clock.mockRestore();
-  }
-});
+    expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(true);
+    expect((await sweep()).deleted).toBe(1);
+    expect(load()).toEqual(second);
+    expect((await listTrajectoryArchiveRuns(options)).runs.map((row) => row.runId)).toEqual([
+      "new",
+    ]);
+  },
+);
 
 it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-registers reopened runs ahead of the cursor", async () => {
   const { options, storePath, db, write } = await setup();
@@ -184,10 +178,10 @@ it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-regis
       [2, "b"],
     ]);
     clock.mockReturnValue(now + delay);
-    appendSqliteTrajectoryRuntimeEvents(
-      { ...scope, sessionId: "a", trajectoryArchiveGuard: false },
-      [event("a", "same", "session.started"), event("a", "same", "session.ended")],
-    );
+    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "a" }, [
+      event("a", "same", "session.started"),
+      event("a", "same", "session.ended"),
+    ]);
     await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toBeNull();
     expect(() => write(() => acknowledgeTrajectoryArchive(db, 1, now + delay))).toThrow(
       "cursor is not current",

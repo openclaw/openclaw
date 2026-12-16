@@ -1303,16 +1303,13 @@ source checks, and commit observers keep their worker path. Live host authority
 still gates no-op completion, and returned entries retain caller-owned copies.
 This adds no cache or deferred writes and changes no durability or stored format.
 
-Trajectory append and retention writers publish the session and trajectory
-sequence range they changed. Their trajectory-only SQL declares no session-row
-or transcript changes, so it does not invalidate unrelated actor facts. Durable
-runtime appends always use the existing agent execution worker. Transcript
-appends, content rewrites, rewind, compaction, archive/restore, deletion, and unknown
-writes retain their session-scoped invalidation or committed actor update.
-When an append has committed window facts, rolling-window overflow reads only
-the oldest events it must expire through the existing session/sequence index.
-A cold window still reconstructs its retained suffix; global retention keeps its
-separate summary and deletion lifecycle. Byte limits and persisted ordering are unchanged.
+Trajectory logs have a per-session write queue. A SQLite session deletion
+invalidates pending publication for that session. Ordinary log appends do not
+reserve the agent writer or invalidate unrelated session and transcript facts.
+Archive watermarks and retirement of imported SQL events use the agent worker.
+Transcript appends, content rewrites, rewind, compaction, archive and restore,
+deletion, and unknown writes retain their session-scoped invalidation or
+committed actor update.
 
 Activity-summary batches also reuse the actor's complete retained linear context
 at its committed write token, including canonical model snapshots and runtime-context
@@ -1660,15 +1657,11 @@ moved membership and superseded metadata still invalidate.
 Incognito membership uses the session actor's memory backend. Its committed
 membership facts remain current at effect boundaries without a native database
 or a second owner.
-Committed entry metadata preserves an active trajectory-retention sweep through
-its existing owner. Unknown local writes still invalidate
-the sweep; rollback publishes no acknowledgment.
-Durable trajectory retention is triggered by appends, with one aggregate per
-hourly pass. Appends share a pending pass; an invalidated or failed pass waits
-until the next hourly opportunity instead of restarting on every append. The
-existing bounded deletion batches consume the pass's summary and committed
-trajectory receipts. Snapshot invalidation and run-content checks still protect
-history from deletion when concurrent writes change the retention decision.
+SQLite-backed trajectory appends share one scheduled log retention pass. Metadata-only entry changes do not invalidate
+a pass. A changed run stays protected and counts toward the next cleanup.
+Migration retires matching SQL rows only after durable log
+publication. Incognito retains its in-memory policy and PostgreSQL keeps its
+SQL append window.
 The v2026.9.8 `plugin-sdk/session-store-runtime` entry and last-route contracts
 retain their opaque `assertCommitAllowed` callbacks inside the native transaction.
 Released model-selection validators and synchronous Stop currentness callbacks keep

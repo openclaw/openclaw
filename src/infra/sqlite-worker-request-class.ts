@@ -309,8 +309,6 @@ const coreCommands = new Set([
   "trajectory.events.append",
   "trajectory.archive.advance",
   "trajectory.archive.ack",
-  "trajectory.retention.begin",
-  "trajectory.retention.delete",
   "transcript.commit",
   "transcript.prepare",
   "usageCache.prune",

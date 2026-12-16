@@ -15,8 +15,6 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
-import * as databaseEngineContext from "../infra/database-engine/context.js";
-import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -28,6 +26,7 @@ import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { appendTrajectoryLog } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
 import {
@@ -198,7 +197,7 @@ it("keeps the native global budget when migrating a UTF-16 session", async () =>
   });
 });
 
-it("retries a budget sweep when a selected run receives another event", async () => {
+it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s", async (change) => {
   await withTrajectoryState("current", async ({ target }) => {
     const sessionId = "growing";
     await replaceSessionEntry(
@@ -223,7 +222,17 @@ it("retries a budget sweep when a selected run receives another event", async ()
       const log = await visit(path, onRecord);
       if (path === file && !changed) {
         changed = true;
-        await logs.appendLogBatch(file, [{ ...record, seq: 1 }], () => {});
+        const next = { ...event, runId: change === "grows" ? event.runId : "next" };
+        await appendTrajectoryLog(
+          { agentId: target.agentId, path: target.storePath },
+          {
+            sessionId,
+            maxRuntimeBytes: change === "grows" ? 2 * record.bytes : record.bytes,
+            events: [{ ...next, line: JSON.stringify(next) }],
+          },
+          () => ({}),
+          () => {},
+        );
       }
       return log;
     });
@@ -235,7 +244,9 @@ it("retries a budget sweep when a selected run receives another event", async ()
       await retention.accepted;
     };
     await append();
-    expect((await read(file))?.records).toHaveLength(2);
+    expect((await read(file))?.records.map((row) => row.seq)).toEqual(
+      change === "grows" ? [0, 1] : [1],
+    );
     clock.mockReturnValue(now + 60001);
     await append();
     expect(await read(file)).toBeUndefined();
@@ -542,51 +553,41 @@ it("rolls back the successful attempt's diagnostic prefix with its terminal even
   );
 });
 
-it.each(["sqlite", "postgres"] as const)(
-  "uses a reloaded trajectory byte budget for an existing recorder’s durable sweep (%s policy)",
-  async (engine) => {
-    await withTrajectoryState("trajectory-budget", async ({ target }) => {
-      const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
-      await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
-      appendSqliteTrajectoryRuntimeEvents(history, [
-        createTrajectoryEvent({
-          type: "historical",
-          sessionId: history.sessionId,
-          ts: new Date().toISOString(),
-          payloadSize: 2048,
-        }),
-      ]);
-      expect(await eventTypes(history)).toEqual(["historical"]);
+it("uses a reloaded trajectory byte budget for an existing recorder’s durable sweep", async () => {
+  await withTrajectoryState("trajectory-budget", async ({ target }) => {
+    const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
+    await replaceSessionEntry(history, { sessionId: history.sessionId, updatedAt: 1 });
+    appendSqliteTrajectoryRuntimeEvents(history, [
+      createTrajectoryEvent({
+        type: "historical",
+        sessionId: history.sessionId,
+        ts: new Date().toISOString(),
+        payloadSize: 2048,
+      }),
+    ]);
+    expect(await eventTypes(history)).toEqual(["historical"]);
 
-      const selection = vi
-        .spyOn(databaseEngineContext, "getDatabaseEngineSelection")
-        .mockReturnValue({
-          effectiveEngines: resolveDatabaseFamilyEngines({
-            database: { families: { agent: { engine } } },
-          }),
-        });
-      const recorder = await createRecorder(target).finally(() => selection.mockRestore());
-      recorder.recordEvent("before-reload");
-      await recorder.flush();
-      assert(retention.accepted);
-      await retention.accepted;
-      expect(await eventTypes(history)).toEqual(["historical"]);
+    const recorder = await createRecorder(target);
+    recorder.recordEvent("before-reload");
+    await recorder.flush();
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(await eventTypes(history)).toEqual(["historical"]);
 
-      const cfg = {
-        session: {
-          maintenance: { trajectoryMaxBytes: "1kb", trajectoryArchiveGuard: engine === "postgres" },
-        },
-      };
-      setRuntimeConfigSnapshot(cfg);
-      recorder.recordEvent("current");
-      await recorder.flush();
-      assert(retention.accepted);
-      await retention.accepted;
-      expect(await eventTypes(history)).toEqual([]);
-      expect(await eventTypes(target)).toEqual(["before-reload", "current"]);
-    });
-  },
-);
+    const cfg = {
+      session: {
+        maintenance: { trajectoryMaxBytes: "1kb" },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    recorder.recordEvent("current");
+    await recorder.flush();
+    assert(retention.accepted);
+    await retention.accepted;
+    expect(await eventTypes(history)).toEqual([]);
+    expect(await eventTypes(target)).toEqual(["before-reload", "current"]);
+  });
+});
 
 it("protects old runs from rolling and global trim after enabling the guard on an existing recorder", async () => {
   await withTrajectoryState("trajectory-reload-guard", async ({ target }) => {

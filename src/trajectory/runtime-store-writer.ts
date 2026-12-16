@@ -311,7 +311,6 @@ function buildSqliteTrajectoryRuntimeSink(
                 sessionId: input.sessionId,
                 readRetentionPolicy,
                 assertCurrent: params.assertCommitAllowed,
-                logs: true,
               });
             }
           } finally {
@@ -319,10 +318,9 @@ function buildSqliteTrajectoryRuntimeSink(
           }
           return;
         }
-        await appendSqliteTrajectoryRuntimeEventsInWorker(
+        await appendPostgresTrajectoryRuntimeEvents(
           databaseOptions,
           input,
-          readRetentionPolicy,
           params.assertCommitAllowed,
           (outcome) => {
             if (outcome === "committed") {
@@ -391,15 +389,13 @@ function buildSqliteTrajectoryRuntimeSink(
   };
 }
 
-async function appendSqliteTrajectoryRuntimeEventsInWorker(
+async function appendPostgresTrajectoryRuntimeEvents(
   options: OpenClawAgentDatabaseOptions,
   input: SqliteTrajectoryRuntimeAppend,
-  readRetentionPolicy: () => TrajectoryRuntimeRetentionPolicy,
   assertCommitAllowed: (() => void) | undefined,
   settle: (outcome: "committed" | "unknown") => void,
 ): Promise<void> {
   const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
-  let archiveGuard: boolean | undefined;
   const assertCurrent = () => {
     execution.assertCurrent();
     assertCommitAllowed?.();
@@ -417,14 +413,6 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
             transaction = { admission, retained };
           }
           assertCurrent();
-          if (
-            archiveGuard !== undefined &&
-            Boolean(readRetentionPolicy().trajectoryArchiveGuard) !== archiveGuard
-          ) {
-            throw new Error(
-              "Trajectory archive policy changed during append; retry with current policy",
-            );
-          }
           if (!grant()) {
             throw new Error("Trajectory append authority expired");
           }
@@ -443,10 +431,9 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
         let completed = false;
         let committedWindow: TrajectoryRuntimeWindowFacts;
         try {
-          archiveGuard = readRetentionPolicy().trajectoryArchiveGuard === true;
           committedWindow = await worker.execute({
             type: "trajectory.events.append",
-            input: { ...input, windowFacts, trajectoryArchiveGuard: archiveGuard },
+            input: { ...input, windowFacts },
           });
           completed = true;
         } finally {
@@ -469,16 +456,6 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
         throw new Error("Trajectory database disappeared before append");
       }
     });
-    const identity = execution.fileIdentity;
-    if (identity) {
-      void scheduleSqliteTrajectoryRuntimeRetention({
-        identity,
-        options,
-        sessionId: input.sessionId,
-        readRetentionPolicy,
-        assertCurrent: assertCommitAllowed,
-      });
-    }
   } finally {
     await execution.release();
   }

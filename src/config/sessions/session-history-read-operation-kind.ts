@@ -7,7 +7,6 @@ const historyReadKinds = [
   "agent-tool-usage-import",
   "trajectory-log-source",
   "trajectory-events",
-  "trajectory-retention",
   "board-snapshot",
   "board-widget-document",
   "transcript-match",

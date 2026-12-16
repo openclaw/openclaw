@@ -27,7 +27,6 @@ export type SqliteTrajectoryRuntimeAppend = Pick<
   events: readonly SerializedTrajectoryEvent[];
   windowFacts?: TrajectoryRuntimeWindowFacts;
   discardPrevious?: boolean;
-  trajectoryArchiveGuard?: boolean;
 };
 
 export type SqliteTrajectoryRuntimeReadScope = Omit<

@@ -60,17 +60,10 @@ const {
   closeOpenClawAgentDatabasesAsync,
 } = await import("../../src/state/openclaw-agent-db.js");
 const currentStore = await import("../../src/trajectory/runtime-store.sqlite.js");
-const currentRetention = await import("../../src/trajectory/runtime-retention.sqlite.js");
 const beforeStore: typeof currentStore = await import(
   pathToFileURL(path.resolve("src/trajectory/runtime-store.baseline-2045.ts")).href
 );
-const beforeRetention: typeof currentRetention = await import(
-  pathToFileURL(path.resolve("src/trajectory/runtime-retention.baseline-2045.ts")).href
-);
-const variants = {
-  before: { ...beforeStore, ...beforeRetention },
-  after: { ...currentStore, ...currentRetention },
-};
+const variants = { before: beforeStore, after: currentStore };
 const options = { agentId: "main", path: path.join(root, "agent.sqlite"), env: process.env };
 const database = openOpenClawAgentDatabase(options);
 const { db } = database;
@@ -138,7 +131,6 @@ if (!values.reuse) {
 const plans = [
   "SELECT seq,coalesce(event_utf8_bytes,octet_length(event_json)) FROM trajectory_runtime_events WHERE session_id=? ORDER BY seq DESC",
   "SELECT seq,coalesce(event_utf8_bytes,octet_length(event_json)) FROM trajectory_runtime_events WHERE session_id=? ORDER BY seq ASC",
-  "SELECT run_id,MAX(created_at),SUM(coalesce(event_utf8_bytes,octet_length(event_json))+1),COUNT(*) FROM trajectory_runtime_events WHERE session_id=? GROUP BY session_id,run_id",
   "DELETE FROM trajectory_runtime_events WHERE session_id=? AND seq<=0",
 ].map((sql) => ({ sql, plan: db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(id(0)) }));
 record({
@@ -169,12 +161,6 @@ db.exec = (sql) => {
 };
 const inspector = new Session();
 inspector.connect();
-const snapshot = currentRetention.prepareTrajectoryRuntimeRetention(
-  db,
-  { sessionId: id(0) },
-  Date.now(),
-);
-const baseBytes = snapshot.runs.reduce((sum, run) => sum + run.bytes, 0);
 async function measure(
   variant: keyof typeof variants,
   mode: "timing" | "allocation",
@@ -184,9 +170,6 @@ async function measure(
   discard = false,
 ) {
   const api = variants[variant];
-  const lease = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.store(lease, 0, cold ? 0 : 1);
-  const sweepId = api.beginTrajectoryRuntimeRetention(db, lease);
   let facts = { nextSeq: hotRows, retainedBytes: hotRows * bytes };
   global.gc?.();
   if (mode === "allocation") {
@@ -217,26 +200,12 @@ async function measure(
     appendMs.push(performance.now() - at);
   }
   measuring = false;
-  const selectionStarted = performance.now();
-  const selected = cold
-    ? undefined
-    : api.selectTrajectoryRuntimeRetentionBatch(db, { sweepId, snapshot });
-  const selectionMs = performance.now() - selectionStarted;
   const wallMs = performance.now() - start;
   const cpu = process.threadCpuUsage(cpuStart);
   const allocation =
     mode === "allocation" ? await inspector.post("HeapProfiler.stopSampling") : undefined;
   assert.equal(facts.nextSeq, hotRows + batch);
   assert.equal(facts.retainedBytes, ((discard ? 0 : hotRows) + batch) * bytes);
-  if (selected) {
-    const outcome = transaction(
-      () => api.deleteTrajectoryRuntimeRetention(database, { ...selected, runs: [] }),
-      options,
-    );
-    assert.equal(outcome.totalBytes, baseBytes + batch * bytes - (discard ? hotRows * bytes : 0));
-    assert.equal(outcome.refresh, false);
-  }
-  Atomics.store(lease, 0, 0);
   record({
     phase: mode,
     variant,
@@ -246,7 +215,6 @@ async function measure(
     discard,
     holds,
     appendMs,
-    selectionMs,
     wallMs,
     cpuMs: (cpu.user + cpu.system) / 1000,
     allocatedBytes: allocation ? sumSampledHeapBytes(allocation.profile.head) : undefined,

@@ -26,7 +26,6 @@ import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
 import {
   hasTrajectoryArchiveState,
-  readTrajectoryArchiveAcknowledgedThrough,
   recordTrajectoryArchiveActivity,
 } from "./runtime-archive.sqlite.js";
 import { readTrajectoryLogRows } from "./runtime-log.js";
@@ -50,7 +49,7 @@ export type {
 
 type SqliteTrajectoryRuntimeDatabase = Pick<
   OpenClawAgentKyselyDatabase,
-  "trajectory_runtime_events" | "trajectory_archive_runs" | "session_windows"
+  "trajectory_runtime_events" | "session_windows"
 >;
 
 const TRAJECTORY_RUNTIME_INSERT_BATCH_SIZE = 32;
@@ -96,10 +95,9 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
   let retainedBytes = 0;
   let expiredThroughIndex = -1;
   const postgres = isPostgresSqlConnection(sourceDatabase.db);
-  const guard = !postgres && input.trajectoryArchiveGuard === true;
   for (const [index, row] of rows.toReversed().entries()) {
     const rowBytes = (row.event_utf8_bytes ?? Buffer.byteLength(row.event_json, "utf8")) + 1;
-    if (!guard && !(retainedBytes + rowBytes <= maxRuntimeBytes)) {
+    if (retainedBytes + rowBytes > maxRuntimeBytes) {
       expiredThroughIndex = rows.length - index - 1;
       break;
     }
@@ -107,8 +105,8 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
   }
   const trackArchive =
     !postgres &&
-    (guard ||
-      (rows.some((row) => row.run_id !== null) && hasTrajectoryArchiveState(sourceDatabase.db)));
+    rows.some((row) => row.run_id !== null) &&
+    hasTrajectoryArchiveState(sourceDatabase.db);
   const known = input.windowFacts;
   if (
     !postgres &&
@@ -151,10 +149,10 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
     withSqliteDatabaseWriteScope(database.db, [], () => {
       const db = getTrajectoryKysely(database.db);
       const window = prepareSqliteTrajectoryRuntimeWindow(database, sessionId, {
-        maxRuntimeBytes: guard ? Number.MAX_SAFE_INTEGER : maxRuntimeBytes,
+        maxRuntimeBytes,
         retainedBytes,
         expiredThroughIndex,
-        discardPrevious: !guard && input.discardPrevious,
+        discardPrevious: input.discardPrevious,
         windowFacts: input.windowFacts,
       });
       let seq = window.nextSeq;
@@ -199,16 +197,8 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
             observedAt,
           );
         }
-        if (guard && (window.retainedBytes > maxRuntimeBytes || input.discardPrevious)) {
-          window.retainedBytes = trimGuardedTrajectoryWindow(database.db, {
-            sessionId,
-            maxRuntimeBytes,
-            retainedBytes: window.retainedBytes,
-            activeRunIds: activities.keys(),
-          });
-        }
       }
-      if (!guard && window.removeThroughSeq !== undefined) {
+      if (window.removeThroughSeq !== undefined) {
         executeSqliteQuerySync(
           database.db,
           db
@@ -392,117 +382,6 @@ export function loadSqliteTrajectoryRuntimeEventRowsSync(
 
 function getTrajectoryKysely(database: EngineConnection) {
   return getNodeSqliteKysely<SqliteTrajectoryRuntimeDatabase>(database);
-}
-
-function trimGuardedTrajectoryWindow(
-  database: EngineConnection,
-  input: {
-    sessionId: string;
-    maxRuntimeBytes: number;
-    retainedBytes: number;
-    activeRunIds: Iterable<string>;
-  },
-) {
-  const { sessionId, maxRuntimeBytes } = input;
-  const db = getTrajectoryKysely(database);
-  let { retainedBytes } = input;
-  const acknowledged = readTrajectoryArchiveAcknowledgedThrough(database);
-  const disposableRuns =
-    acknowledged === 0
-      ? []
-      : executeSqliteQuerySync(
-          database,
-          db
-            .selectFrom("trajectory_archive_runs")
-            .select("run_id")
-            .where("session_id", "=", sessionId)
-            .where("archive_cursor", "<=", acknowledged)
-            .orderBy("tail_seq"),
-        ).rows;
-  for (const runId of [null, ...disposableRuns.map((run) => run.run_id)]) {
-    if (retainedBytes <= maxRuntimeBytes) {
-      break;
-    }
-    const bytes = trajectoryWindowBytes(database, sessionId, runId);
-    if (bytes > 0) {
-      executeSqliteQuerySync(
-        database,
-        db
-          .deleteFrom("trajectory_runtime_events")
-          .where("session_id", "=", sessionId)
-          .where("run_id", runId === null ? "is" : "=", runId),
-      );
-      retainedBytes -= bytes;
-    }
-  }
-  for (const runId of input.activeRunIds) {
-    if (retainedBytes <= maxRuntimeBytes) {
-      break;
-    }
-    const size = trajectoryWindowBytes(database, sessionId, runId);
-    if (size <= maxRuntimeBytes) {
-      continue;
-    }
-    let retained = 0;
-    let trimThrough: number | undefined;
-    const rows = db
-      .selectFrom("trajectory_runtime_events")
-      .where("session_id", "=", sessionId)
-      .where("run_id", "=", runId)
-      .select("seq")
-      .select((eb) =>
-        eb.fn
-          .coalesce("event_utf8_bytes", eb.fn<number>("octet_length", ["event_json"]))
-          .as("bytes"),
-      )
-      .orderBy("seq", "desc");
-    for (const row of iterateSqliteQuerySync(database, rows)) {
-      const bytes = sqliteNumber(row.bytes) + 1;
-      if (retained + bytes > maxRuntimeBytes) {
-        trimThrough = row.seq;
-        break;
-      }
-      retained += bytes;
-    }
-    if (trimThrough !== undefined) {
-      executeSqliteQuerySync(
-        database,
-        db
-          .deleteFrom("trajectory_runtime_events")
-          .where("session_id", "=", sessionId)
-          .where("run_id", "=", runId)
-          .where("seq", "<=", trimThrough),
-      );
-      retainedBytes -= size - retained;
-    }
-  }
-  return retainedBytes;
-}
-
-function trajectoryWindowBytes(
-  database: EngineConnection,
-  sessionId: string,
-  runId: string | null,
-) {
-  const row = executeSqliteQueryTakeFirstSync(
-    database,
-    getTrajectoryKysely(database)
-      .selectFrom("trajectory_runtime_events")
-      .where("session_id", "=", sessionId)
-      .where("run_id", runId === null ? "is" : "=", runId)
-      .select((eb) =>
-        eb.fn
-          .sum<number>(
-            eb(
-              eb.fn.coalesce("event_utf8_bytes", eb.fn<number>("octet_length", ["event_json"])),
-              "+",
-              1,
-            ),
-          )
-          .as("bytes"),
-      ),
-  );
-  return sqliteNumber(row?.bytes ?? 0);
 }
 
 function prepareSqliteTrajectoryRuntimeWindow(

@@ -250,7 +250,3 @@ export function acknowledgeTrajectoryArchive(
   );
   return readTrajectoryArchiveStatusInDatabase(database, now);
 }
-
-export function readTrajectoryArchiveAcknowledgedThrough(database: EngineConnection) {
-  return archiveState(database)?.acknowledged_through ?? 0;
-}

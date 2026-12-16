@@ -25,8 +25,11 @@ import {
   type TrajectoryLog,
   type TrajectoryLogRange,
 } from "./runtime-log.js";
-import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
-import { GLOBAL_MAX_BYTES, RETENTION_MAX_AGE_MS } from "./runtime-retention.sqlite.js";
+import {
+  GLOBAL_MAX_BYTES,
+  RETENTION_MAX_AGE_MS,
+  type TrajectoryRuntimeRetentionPolicy,
+} from "./runtime-retention.contract.js";
 import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
 
 type Run = {
@@ -43,6 +46,14 @@ type Run = {
   readyAt: number;
   cursor?: number;
 };
+
+function retentionOrder(run: Run, encoding: string) {
+  const hex = (value: string) => {
+    const bytes = Buffer.from(value, encoding === "UTF-8" ? "utf8" : "utf16le");
+    return (encoding === "UTF-16be" ? bytes.swap16() : bytes).toString("hex");
+  };
+  return hex(run.sessionId) + "/" + (run.runId === null ? "0" : "1" + hex(run.runId));
+}
 
 function logicalBytes(record: LogRecord, encoding: string) {
   return encoding === "UTF-8" ? record.bytes : readLogRecord(record).length * 2 + 1;
@@ -435,12 +446,18 @@ async function maintainLogs(
   if (cleanup) {
     const protectedSessions = new Set([cleanup.sessionId]);
     const expired = new Map<string, Map<string | null, number>>();
-    for (const run of runs.toSorted(
-      (a, b) =>
+    for (const run of runs.toSorted((a, b) => {
+      const order =
         a.newest - b.newest ||
         a.sessionId.localeCompare(b.sessionId) ||
-        (a.runId ?? "").localeCompare(b.runId ?? ""),
-    )) {
+        (a.runId ?? "").localeCompare(b.runId ?? "");
+      if (order) {
+        return order;
+      }
+      const left = retentionOrder(a, encoding);
+      const right = retentionOrder(b, encoding);
+      return left < right ? -1 : left > right ? 1 : 0;
+    })) {
       if (run.newest >= now - RETENTION_MAX_AGE_MS && totalBytes <= maxBytes) {
         break;
       }
@@ -463,24 +480,21 @@ async function maintainLogs(
         using session = retainTrajectorySession(database, id, assertCurrent);
         const log = await readTrajectoryLog(file);
         if (!log) {
+          refresh = true;
           return;
         }
+        const matched = new Set<string | null>();
         for (const run of trajectoryLogRuns(log, encoding)) {
-          if (!selected.has(run.runId)) {
-            continue;
-          }
-          if (selected.get(run.runId) !== run.lastSeq) {
-            totalBytes += run.logicalBytes;
-            refresh = true;
-            selected.delete(run.runId);
-          } else {
+          if (selected.get(run.runId) === run.lastSeq) {
+            matched.add(run.runId);
             deletedBytes += run.logicalBytes;
           }
         }
-        if (!selected.size) {
+        refresh ||= matched.size !== selected.size;
+        if (!matched.size) {
           return;
         }
-        log.records = log.records.filter((row) => !selected.has(row.runId));
+        log.records = log.records.filter((row) => !matched.has(row.runId));
         cleanup.invalidate();
         if (log.records.length) {
           await publishTrajectoryLog(file, log, session.assertCurrent);
@@ -488,7 +502,7 @@ async function maintainLogs(
           session.assertCurrent();
           await unlink(file);
         }
-        deleted += selected.size;
+        deleted += matched.size;
       });
     }
   }
@@ -496,7 +510,7 @@ async function maintainLogs(
     deleted,
     deletedBytes,
     refresh,
-    headroom: maxBytes - totalBytes,
+    headroom: refresh ? undefined : maxBytes - totalBytes,
     status: {
       registeredThrough,
       acknowledgedThrough: acknowledged,
