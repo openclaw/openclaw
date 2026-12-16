@@ -28,8 +28,16 @@ API calls, not exported OpenClaw functions.
   details in core.
 </Tip>
 
-An auth method can supply `runGuided` for interactive Gateway setup when its
-manifest declares `appGuidedAuth`. Offline CLI login still calls `run`.
+When an auth method declares `appGuidedAuth` in its manifest, interactive
+Gateway setup can call its optional `runGuided` handler instead of `run`.
+Use this when **Settings → Models → Connect** needs to verify a native runtime
+without changing the agent’s default model. The handler receives the same
+`ProviderAuthContext` and returns a `ProviderAuthResult`. It can prompt the
+user before opening a browser or testing the account.
+
+This does not replace `run` for offline CLI login or credential-only login.
+Noninteractive setup does not call `runGuided`. Providers that omit the
+handler keep their existing setup behavior.
 
 Auth methods can return `agentRuntimeId` with `defaultModel` when sign-in belongs
 to a native harness. Models applies that runtime to the selected agent's

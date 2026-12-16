@@ -393,7 +393,9 @@ async function prepareCliRunContextWithinReadFence(
   const subscriptionOnly = params.subscriptionOnly || params.sessionEntry?.subscriptionOnly;
   if (subscriptionOnly) {
     if (backendResolved.id !== "claude-cli" || nodeClaudePlacement) {
-      throw new Error("This subscription requires Claude Code on the Gateway computer.");
+      throw new Error(
+        "To use your subscription, Claude Code needs to run on the same computer as OpenClaw. Ask whoever manages OpenClaw to check the setup, or choose another model.",
+      );
     }
     const env = resolvePreparedChildEnv(params, { backend: backendResolved.config });
     if (
@@ -401,7 +403,7 @@ async function prepareCliRunContextWithinReadFence(
       env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR
     ) {
       throw new Error(
-        "Could not verify a Claude subscription in a different Claude Code directory. Match the Gateway’s CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR settings and retry.",
+        "Could not verify a Claude subscription because this chat looks for your sign-in in a different folder. Ask whoever manages OpenClaw to use the same Claude Code settings for this chat, or choose another model.",
       );
     }
     const { loadBundledPluginPublicArtifactModuleSync } =
