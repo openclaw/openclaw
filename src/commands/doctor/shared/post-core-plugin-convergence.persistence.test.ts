@@ -380,7 +380,10 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
   },
 );
 
-it("applies the settings migrations of updated plugins and survives one that fails", async () => {
+it.for([
+  ["all succeed", false],
+  ["one fails", true],
+] as const)("applies the settings migrations of updated plugins when %s", async ([, fails]) => {
   await withOpenClawTestState(
     {
       label: "convergence-settings-migration",
@@ -414,7 +417,10 @@ it("applies the settings migrations of updated plugins and survives one that fai
         delete settings.oldToken;
         return { config, changes: ["Moved the token."] };`;
       const records = {
-        broken: installPlugin("broken", 'throw new Error("fixture migration refused");'),
+        broken: installPlugin(
+          "broken",
+          fails ? 'throw new Error("fixture migration refused");' : moveToken("broken"),
+        ),
         current: installPlugin("current", moveToken("current")),
         renamed: installPlugin("renamed", moveToken("renamed")),
         updated: installPlugin("updated", moveToken("updated")),
@@ -450,22 +456,30 @@ it("applies the settings migrations of updated plugins and survives one that fai
       });
 
       expect(result.config.plugins?.entries).toEqual({
-        broken: { enabled: true, config: { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
+        broken: {
+          enabled: true,
+          config: { [fails ? "oldToken" : "token"]: "${PROBE_TOKEN}", path: "${PROBE_PATH}" },
+        },
         current: { enabled: true, config: { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
         renamed: { enabled: true, config: { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
         updated: { enabled: true, config: { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" } },
       });
       expect(result.configChanges).toEqual([
-        'Updated the settings of plugin "renamed" for its new version.',
-        'Updated the settings of plugin "updated" for its new version.',
+        "Updated plugin settings for the new plugin versions.",
       ]);
-      expect(result.warnings).toEqual([
-        expect.objectContaining({
-          kind: "repair",
-          pluginId: "broken",
-          message: expect.stringMatching(/fixture migration refused.*openclaw config validate/),
-        }),
-      ]);
+      expect(result.warnings).toEqual(
+        fails
+          ? [
+              expect.objectContaining({
+                kind: "repair",
+                pluginId: "broken",
+                message: expect.stringMatching(
+                  /fixture migration refused.*openclaw plugins update broken.*openclaw config validate/,
+                ),
+              }),
+            ]
+          : [],
+      );
       expect(result.errored).toBe(false);
     },
   );

@@ -239,24 +239,42 @@ async function runPostCorePluginConvergenceWithLease(
     });
     return migration.config;
   };
-  const migratedPluginIds: string[] = [];
-  for (const pluginId of recordsBeforeRepair ? Object.keys(records) : []) {
-    if (isDeepStrictEqual(records[pluginId], recordsBeforeRepair?.[pluginId])) {
-      continue;
+  const warnMigrationFailure = (pluginId: string, error: unknown) => {
+    const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw plugins update ${pluginId}\` to retry. If it fails again, run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
+    warnings.push({ ...convergenceNotice(message, []), kind: "repair", pluginId });
+  };
+  const updatedPluginIds = recordsBeforeRepair
+    ? Object.keys(records).filter((id) => !isDeepStrictEqual(records[id], recordsBeforeRepair[id]))
+    : [];
+  try {
+    if (updatedPluginIds.length > 0) {
+      config = await migrateSettings(updatedPluginIds);
+    }
+  } catch {
+    beforePersistentEffect?.();
+    const migratablePluginIds: string[] = [];
+    for (const pluginId of updatedPluginIds) {
+      try {
+        await migrateSettings([pluginId]);
+        migratablePluginIds.push(pluginId);
+      } catch (error) {
+        beforePersistentEffect?.();
+        warnMigrationFailure(pluginId, error);
+      }
     }
     try {
-      if ((await migrateSettings([pluginId])) !== recovered.config) {
-        migratedPluginIds.push(pluginId);
-        configChanges.push(`Updated the settings of plugin "${pluginId}" for its new version.`);
+      if (migratablePluginIds.length > 0) {
+        config = await migrateSettings(migratablePluginIds);
       }
     } catch (error) {
       beforePersistentEffect?.();
-      const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
-      warnings.push({ ...convergenceNotice(message, []), kind: "repair", pluginId });
+      for (const pluginId of migratablePluginIds) {
+        warnMigrationFailure(pluginId, error);
+      }
     }
   }
-  if (migratedPluginIds.length > 0) {
-    config = await migrateSettings(migratedPluginIds);
+  if (config !== recovered.config) {
+    configChanges.push("Updated plugin settings for the new plugin versions.");
   }
   // A new install whose required settings are absent stays off, as with
   // `openclaw plugins install`; otherwise the next start refuses the saved config.
