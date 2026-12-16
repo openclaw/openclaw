@@ -27,7 +27,11 @@ import type { createSessionMutations } from "./session-mutations.ts";
 import { optimisticSessionRowFields, type SessionPatchRowFact } from "./session-pending-rows.ts";
 import type { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import type { createSessionRosterRefresh } from "./session-roster-refresh.ts";
-import { sessionChangedSnapshots, type SessionChangedEventInfo } from "./session-row-reconcile.ts";
+import {
+  hasUnconfirmedChildLinks,
+  sessionChangedSnapshots,
+  type SessionChangedEventInfo,
+} from "./session-row-reconcile.ts";
 import type { createSessionThinkingClaims } from "./session-thinking-claims.ts";
 import type {
   SessionConnectionOwner,
@@ -494,8 +498,21 @@ export function createSessionReconciliation(host: Host) {
         current,
         payload,
         { resultAgentId: ownerAgentId, archivedFilter },
-        (row, previousRow, fields, rowInfo) =>
-          projectEventFields(row, previousRow, fields, rowInfo.agentId ?? ownerAgentId, rowInfo),
+        (row, previousRow, fields, rowInfo) => {
+          const uncertain = hasUnconfirmedChildLinks(
+            previousRow,
+            row.childSessions,
+            archivedFilter,
+            eventInfo,
+          );
+          return projectEventFields(
+            uncertain ? { ...row, childSessions: previousRow.childSessions } : row,
+            previousRow,
+            uncertain ? fields.filter((field) => field !== "childSessions") : fields,
+            rowInfo.agentId ?? ownerAgentId,
+            rowInfo,
+          );
+        },
         (info) =>
           deletions.acceptsGeneration(info.key, info.sessionId, info.agentId ?? ownerAgentId),
       );

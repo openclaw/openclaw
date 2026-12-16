@@ -257,10 +257,53 @@ it("accepts live child additions and clears after a broader roster refresh", asy
       { ...background, snapshotAt: 300, childSessions: [...active, "agent:main:archived"] },
     ]);
     await sessions.refreshList(roster);
+    emitRuntime(harness, { ...page.sessions[0]!, snapshotAt: 350, label: "Live rename" });
+    expect(sessions.state.result?.sessions[0]).toMatchObject({
+      label: "Live rename",
+      childSessions: active,
+    });
     const added = [...active, "agent:main:second"];
-    emitRuntime(harness, { ...background, snapshotAt: 400, childSessions: added });
+    harness.emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        agentId: "main",
+        reason: "patch",
+        session: {
+          ...background,
+          key: "agent:main:second",
+          sessionId: "second",
+          snapshotAt: 400,
+          parentSessionKey: background.key,
+          archived: false,
+        },
+        ancestorSessions: [{ ...background, snapshotAt: 400, childSessions: added }],
+        ts: 400,
+      },
+    });
     expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(added);
     emitRuntime(harness, { ...background, snapshotAt: 500 });
+    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+  } finally {
+    stop();
+  }
+});
+
+it("does not resurrect a child after an empty parent snapshot confirms no links", async () => {
+  const roster = { archivedFilter: "all" as const, limit: 300 };
+  let page = sessionsResult([background]);
+  const harness = setup(async () => structuredClone(page));
+  const { sessions } = harness;
+  const stop = sessions.subscribeList(roster, () => {});
+  try {
+    await sessions.refresh({ agentId: "main", force: true });
+    page = sessionsResult([
+      { ...background, snapshotAt: 300, childSessions: ["agent:main:archived"] },
+    ]);
+    await sessions.refreshList(roster);
+    emitRuntime(harness, { ...background, snapshotAt: 400, label: "Still empty" });
+    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: ["agent:main:old"] }]);
+    await sessions.refresh({ agentId: "main", force: true });
     expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
   } finally {
     stop();
