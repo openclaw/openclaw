@@ -321,9 +321,9 @@ describe("openrouter video generation provider", () => {
       mockDownload();
       const url = "https://example.com/last.png";
       await generateWithImageRoles(provider, [{ url, role: "last_frame" }]);
-      expect(requirePostJsonParams().body.frame_images).toEqual([
-        { type: "image_url", image_url: { url }, frame_type: "last_frame" },
-      ]);
+      expect(
+        requireRecord(requirePostJsonParams().body, "OpenRouter request body").frame_images,
+      ).toEqual([{ type: "image_url", image_url: { url }, frame_type: "last_frame" }]);
     },
   );
 
