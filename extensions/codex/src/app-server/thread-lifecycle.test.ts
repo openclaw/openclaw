@@ -1280,7 +1280,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         (error: unknown) => ({ error }),
       );
       if (fault === "unsubscribe timeout") {
-        expect(JSON.parse(await harness.waitForWrite(4))).toMatchObject({
+        expect(JSON.parse(await harness.waitForWrite(5))).toMatchObject({
           method: "thread/unsubscribe",
           params: { threadId: probeThreadId },
         });
@@ -1296,10 +1296,11 @@ describe("Codex app-server supervised branch lifecycle", () => {
       expect(abandonClient).toHaveBeenCalledTimes(unsafe ? 1 : 0);
       expect(requests.map((request) => request.method)).toEqual(
         fault === "fork response lost"
-          ? ["config/read", "configRequirements/read", "thread/read", "thread/fork"]
+          ? ["config/read", "configRequirements/read", "thread/read", "thread/read", "thread/fork"]
           : [
               "config/read",
               "configRequirements/read",
+              "thread/read",
               "thread/read",
               "thread/fork",
               "thread/unsubscribe",
@@ -1326,6 +1327,71 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
       }
     }
+  });
+
+  it("replays only the frozen paginated turn before a supervised send", async () => {
+    const attempt = createThreadLifecycleParams();
+    const lastTurnId = "frozen";
+    await seedPendingSupervisionBinding(attempt, { sourceThreadId, lastTurnId });
+    const inject = vi.fn();
+    const request = createLifecycleRequest(async (method: string, params?: unknown) => {
+      const input = params as { threadId?: string; cursor?: string; turnId?: string };
+      if (method === "thread/read") {
+        return {
+          thread: { ...sourceThread({ threadId: sourceThreadId }), historyMode: "paginated" },
+        };
+      }
+      if (method === "thread/turns/list") {
+        return input.cursor
+          ? { data: [{ id: lastTurnId, items: [], status: "completed" }] }
+          : { data: [{ id: "after", items: [], status: "completed" }], nextCursor: "frozen-turn" };
+      }
+      if (method === "thread/items/list") {
+        if (input.turnId !== lastTurnId) {
+          throw new Error("read outside frozen history");
+        }
+        return {
+          data: [
+            {
+              turnId: lastTurnId,
+              item: input.cursor
+                ? {
+                    id: "prompt",
+                    type: "userMessage",
+                    content: [{ type: "text", text: "question" }],
+                  }
+                : { id: "output", type: "agentMessage", phase: "final_answer", text: "answer" },
+            },
+          ],
+          nextCursor: input.cursor ? null : "first-item",
+        };
+      }
+      if (method === "thread/inject_items") {
+        inject(params);
+      }
+      if (method === "thread/unsubscribe" || method === "thread/inject_items") {
+        return {};
+      }
+      return supervisedThreadResponse(method);
+    });
+    await startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never });
+    expect(request).toHaveBeenCalledWith(
+      "thread/read",
+      { threadId: sourceThreadId, includeTurns: false },
+      expect.any(Object),
+    );
+    expect(inject).toHaveBeenCalledWith({
+      threadId: finalThreadId,
+      items: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "question" }] },
+        {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "answer" }],
+          phase: "final_answer",
+        },
+      ],
+    });
   });
 
   it.each([undefined, true])("keeps model lock and questions (%s)", async (nativeQuestions) => {
@@ -1440,7 +1506,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
     ]);
     expect(request.mock.calls[2]?.[1]).toEqual({
       threadId: sourceThreadId,
-      includeTurns: true,
+      includeTurns: false,
     });
     const forkParams = request.mock.calls[3]?.[1] as Record<string, unknown>;
     expect(forkParams).toMatchObject({
@@ -1650,6 +1716,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "config/read",
       "configRequirements/read",
       "thread/read",
+      "thread/read",
       "thread/fork",
       "mcpServerStatus/list",
       "thread/unsubscribe",
@@ -1807,12 +1874,13 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "config/read",
       "configRequirements/read",
       "thread/read",
+      "thread/read",
       "thread/fork",
       "thread/unsubscribe",
       "thread/start",
       "app/installed",
     ]);
-    expect(request.mock.calls[4]?.[1]).toEqual({ threadId: probeThreadId });
+    expect(request.mock.calls[5]?.[1]).toEqual({ threadId: probeThreadId });
     expect(abandonClient).not.toHaveBeenCalled();
     expect(testCodexAppServerBindingStore.read(identity)).toMatchObject({
       threadId: finalThreadId,
@@ -1878,7 +1946,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       expect(request.mock.calls.map(([method]) => method)).toEqual([
         "config/read",
         "configRequirements/read",
-        ...(supervised ? ["thread/read", "thread/fork", "thread/unsubscribe"] : []),
+        ...(supervised ? ["thread/read", "thread/read", "thread/fork", "thread/unsubscribe"] : []),
         "thread/start",
         "app/installed",
         ...(supervised ? ["thread/delete"] : []),
@@ -1997,7 +2065,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
           undefined,
           { threadId: orphanProbeThreadId },
           { threadId: orphanFinalThreadId },
-          { threadId: sourceThreadId, includeTurns: true },
+          { threadId: sourceThreadId, includeTurns: false },
           expect.any(Object),
           { threadId: probeThreadId },
           expect.any(Object),
@@ -2098,6 +2166,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "config/read",
       "configRequirements/read",
       "thread/read",
+      "thread/read",
       "thread/fork",
     ]);
     expect(testCodexAppServerBindingStore.read(identity)).toMatchObject({
@@ -2113,6 +2182,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
       "configRequirements/read",
+      "thread/read",
       "thread/read",
       "thread/fork",
       "thread/unsubscribe",
@@ -2401,6 +2471,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         "config/read",
         "configRequirements/read",
         "thread/read",
+        "thread/read",
         "thread/fork",
         "thread/unsubscribe",
         "thread/start",
@@ -2551,13 +2622,14 @@ describe("Codex app-server supervised branch lifecycle", () => {
         "config/read",
         "configRequirements/read",
         "thread/read",
+        "thread/read",
         "thread/fork",
         "thread/unsubscribe",
         "thread/start",
       ]);
       expect(abandonClient).toHaveBeenCalledOnce();
-      expect(request.mock.calls[4]?.[1]).toEqual({ threadId: probeThreadId });
-      expect(request.mock.invocationCallOrder[4]).toBeLessThan(
+      expect(request.mock.calls[5]?.[1]).toEqual({ threadId: probeThreadId });
+      expect(request.mock.invocationCallOrder[5]).toBeLessThan(
         abandonClient.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
       );
       const persisted = testCodexAppServerBindingStore.read(identity);

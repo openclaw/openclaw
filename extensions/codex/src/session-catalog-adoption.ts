@@ -40,6 +40,9 @@ const CODEX_SUPERVISION_SESSION_KEY_PREFIX = "harness:codex:supervision:";
 const loadSessionHistoryImport = createLazyRuntimeModule(
   () => import("./app-server/session-history-import.js"),
 );
+const loadSupervisionHistory = createLazyRuntimeModule(
+  () => import("./app-server/thread-supervision-history.js"),
+);
 type ContinuedCodexSession = {
   sessionKey: string;
   disposition: CodexSessionDisposition;
@@ -226,12 +229,14 @@ async function continueLocalCodexSessionInner(
   }
   await params.control.requireEligibleThread(params.threadId);
   const existing = await findAdoptedSessionEntry(params.api.runtime);
+  const { readCodexSupervisionHistory } = await loadSupervisionHistory();
   if (existing) {
     const boundThreadId = requireBoundThread(existing);
-    const boundThread = await params.control.readThread(boundThreadId, true);
-    if (boundThread.id !== boundThreadId) {
-      throw new Error("Codex app-server returned a different thread than requested");
-    }
+    const boundThread = await readCodexSupervisionHistory(
+      params.control,
+      boundThreadId,
+      "baseline",
+    );
     const changedError = () =>
       new CatalogParamsError("Codex OpenClaw session changed before it could be opened. Retry.");
     const restored = await params.api.runtime.agent.session.prepareSessionEntryPatch({
@@ -268,10 +273,11 @@ async function continueLocalCodexSessionInner(
     };
   }
 
-  const sourceThread = await params.control.readThread(params.threadId, true);
-  if (sourceThread.id !== params.threadId) {
-    throw new Error("Codex app-server returned a different thread than requested");
-  }
+  const sourceThread = await readCodexSupervisionHistory(
+    params.control,
+    params.threadId,
+    "continue",
+  );
   if (sourceThread.status?.type !== "notLoaded") {
     requireIdleThread(sourceThread, "continue");
   }
@@ -412,10 +418,7 @@ async function continueLocalCodexSessionInner(
   const baselineThread =
     boundThreadId === sourceThread.id
       ? sourceThread
-      : await params.control.readThread(boundThreadId, true);
-  if (baselineThread.id !== boundThreadId) {
-    throw new Error("Codex app-server returned a different thread than requested");
-  }
+      : await readCodexSupervisionHistory(params.control, boundThreadId, "baseline");
   return {
     sessionKey: adopted.key,
     disposition: "forked",

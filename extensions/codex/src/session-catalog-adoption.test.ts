@@ -22,6 +22,7 @@ import {
   config,
   compatibilityOwnerConfig,
   idleThread,
+  catalogThreadItem,
   createControl,
   createEligibleControl,
   adoptedEntry,
@@ -339,6 +340,66 @@ it("imports an exact local source when broad native listing times out", async ()
   expect(importHistory).toHaveBeenCalledWith(expect.objectContaining({ thread: sourceThread }));
 });
 
+it("keeps the active steer count separate from the frozen paginated import", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  const active = { id: "running", status: "inProgress", items: [] };
+  const terminal = { id: "completed", status: "completed", items: [] };
+  const listTurnPage = vi.fn(async ({ cursor }: { cursor?: string | null }) =>
+    cursor ? { data: [terminal] } : { data: [active], nextCursor: "terminal" },
+  );
+  const question = catalogThreadItem("q", {
+    type: "userMessage",
+    content: [{ type: "text", text: "question" }],
+  });
+  const answer = catalogThreadItem("a", { text: "answer", phase: "final_answer" });
+  const listItemPage = vi.fn(async ({ turnId, cursor }: { turnId?: string; cursor?: string }) => {
+    if (turnId === "running") {
+      const item = catalogThreadItem(cursor ? "prompt" : "steer", { type: "userMessage" });
+      return { data: [{ turnId, item }], nextCursor: cursor ? null : "prompt" };
+    }
+    if (turnId !== terminal.id) {
+      throw new Error("unexpected turn");
+    }
+    return {
+      data: [{ turnId, item: cursor ? question : answer }],
+      nextCursor: cursor ? null : "first",
+    };
+  });
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  const onContinued = vi.fn();
+  const first = await f.continue({ onContinued });
+  expect(importHistory).toHaveBeenCalledWith(
+    expect.objectContaining({
+      throughTurnId: terminal.id,
+      thread: expect.objectContaining({
+        turns: expect.arrayContaining([{ ...terminal, items: [question, answer] }]),
+      }),
+    }),
+  );
+  expect(
+    f.bindingStore.read(f.identity(first.sessionKey))?.pendingSupervisionBranch?.lastTurnId,
+  ).toBe(terminal.id);
+  expect(listTurnPage).toHaveBeenCalledWith(
+    expect.objectContaining({ itemsView: "notLoaded", sortDirection: "desc", cursor: "terminal" }),
+  );
+  listItemPage.mockClear();
+  listTurnPage.mockClear();
+  expect(await f.continue({ onContinued })).toEqual({
+    sessionKey: first.sessionKey,
+    disposition: "existing",
+  });
+  expect(onContinued.mock.calls).toEqual(
+    Array.from({ length: 2 }, () => [{ ...baseline(active.id), userMessageCount: 2 }]),
+  );
+  expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+  ]);
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(listItemPage.mock.calls.map(([params]) => params.turnId)).toEqual(["running", "running"]);
+  expect(importHistory).toHaveBeenCalledOnce();
+});
+
 it("creates one pending locked branch and reuses its source mapping", async () => {
   const sourceThread = idleThread({
     modelProvider: "openai",
@@ -589,7 +650,7 @@ describe("adoption recovery", () => {
       );
       expect(control.readThread).toHaveBeenCalledWith(
         mapped ? "thread-1-branch" : sourceThreadId,
-        true,
+        false,
       );
       expect(f.createSessionEntry).not.toHaveBeenCalled();
       expect(f.patchSessionEntry).not.toHaveBeenCalled();

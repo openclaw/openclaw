@@ -30,6 +30,7 @@ import {
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
 import type { CodexThread, CodexThreadItem, CodexTurn } from "./protocol.js";
 import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
+import { readCodexSupervisionHistory } from "./thread-supervision-history.js";
 import {
   projectBoundedCodexThreadHistory,
   projectBoundedCodexVisibleSessionHistory,
@@ -1170,6 +1171,86 @@ function refusal(detailedExplanation: string, fields = {}) {
     misalignment: { detailedExplanation, ...fields },
   };
 }
+
+describe("paged supervised history", () => {
+  const threadId = "thread-prefix";
+  const header: CodexThread = { id: threadId, projectId: null, historyMode: "paginated" };
+  function fromTurns(turns: CodexTurn[]) {
+    const listItemPage = vi.fn(async ({ turnId }: { turnId?: string }) => {
+      const target = turns.find((t) => t.id === turnId);
+      if (!target) {
+        throw new Error("Unexpected history turn");
+      }
+      return { data: target.items.toReversed().map((item) => ({ turnId: target.id, item })) };
+    });
+    const listTurnPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      const offset = Number(cursor ?? 0);
+      const rows = turns.toReversed().slice(offset, offset + 100);
+      return {
+        data: rows.map((entry) => ({ ...entry, items: [] })),
+        nextCursor: offset + rows.length < turns.length ? String(offset + rows.length) : null,
+      };
+    });
+    return { readThread: async () => header, listTurnPage, listItemPage };
+  }
+
+  it("counts visible messages and failed turns through the frozen boundary", async () => {
+    const first = turn("old", [userItem("excluded", "old")]);
+    const visible = Array.from({ length: 99 }, (_, i) => exchange(String(i), String(i)));
+    const failed = turn("failed", [], { status: "failed", error: { message: "no reply" } });
+    const quiet = turn("commands", [
+      historyItem("command", "ignored", { type: "commandExecution" }),
+    ]);
+    const frozen = turn("frozen", [userItem("last", "final prompt")]);
+    const turns = [first, ...visible, failed, quiet, frozen, exchange("newer", "later")];
+    const source = fromTurns(turns);
+    const result = await readCodexSupervisionHistory(source, threadId, { throughTurnId: "frozen" });
+    const projection = project(result, "frozen");
+    expect(projection.transcriptMessages).toHaveLength(200);
+    expect(projection.responseItems).toEqual(project(turns, "frozen").responseItems);
+    expect(projection.transcriptMessages.at(-2)).toMatchObject({
+      stopReason: "error",
+      errorMessage: "no reply",
+    });
+    expect(source.listTurnPage).toHaveBeenCalledTimes(2);
+    expect(source.listItemPage.mock.calls.map(([input]) => input.turnId)).toEqual(
+      turns
+        .slice(1, -1)
+        .toReversed()
+        .map((t) => t.id),
+    );
+  });
+
+  it("stops at the projected byte budget and keeps the newest messages", async () => {
+    const turns = Array.from({ length: 10 }, (_, i) =>
+      turn(String(i), [userItem(String(i), "y".repeat(65536))]),
+    );
+    const source = fromTurns(turns);
+    const result = await readCodexSupervisionHistory(source, threadId, "continue");
+    expect(source.listItemPage).toHaveBeenCalledTimes(8);
+    expect(project(result, "9").responseItems).toEqual(project(turns).responseItems);
+    expect(result.turns?.map((t) => t.id)).toEqual(turns.slice(2).map((t) => t.id));
+  });
+
+  it("does not substitute later history for a missing frozen turn or an empty baseline", async () => {
+    const source = fromTurns([exchange("later", "never imported")]);
+    const missing = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: "missing",
+    });
+    expect(() => project(missing, "missing")).toThrow("boundary turn not found");
+    const changed = await readCodexSupervisionHistory(source, threadId, { throughTurnId: null });
+    expect(changed.turns?.[0]?.id).toBe("later");
+    expect(source.listItemPage).not.toHaveBeenCalled();
+  });
+
+  it("limits total requests even when no turn produces a visible message", async () => {
+    const source = fromTurns(Array.from({ length: 400 }, (_, i) => turn(String(i), [])));
+    await expect(readCodexSupervisionHistory(source, threadId, "continue")).rejects.toThrow(
+      "combined page limit",
+    );
+    expect(source.listItemPage.mock.calls.length + source.listTurnPage.mock.calls.length).toBe(300);
+  });
+});
 
 describe("projectBoundedCodexThreadHistory", () => {
   const thread: CodexThread = {

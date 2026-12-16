@@ -252,26 +252,46 @@ function projectCodexThreadHistory(params: {
   return projected;
 }
 
+function createHistoryTailBudget() {
+  let remainingMessages = CODEX_HISTORY_IMPORT_MAX_MESSAGES;
+  let remainingBytes = CODEX_HISTORY_IMPORT_MAX_BYTES;
+  return {
+    take: ({ messageBytes }: ProjectedCodexHistoryMessage) => {
+      if (remainingMessages === 0 || messageBytes > remainingBytes) {
+        return false;
+      }
+      remainingMessages--;
+      remainingBytes -= messageBytes;
+      return true;
+    },
+    get full() {
+      return remainingMessages === 0 || remainingBytes === 0;
+    },
+  };
+}
+
 function selectBoundedCodexHistoryTail(
   projected: ProjectedCodexHistoryMessage[],
 ): ProjectedCodexHistoryMessage[] {
-  const selected: ProjectedCodexHistoryMessage[] = [];
-  let selectedBytes = 0;
-  for (let index = projected.length - 1; index >= 0; index -= 1) {
-    const candidate = projected[index];
-    if (!candidate) {
-      continue;
-    }
-    if (
-      selected.length >= CODEX_HISTORY_IMPORT_MAX_MESSAGES ||
-      selectedBytes + candidate.messageBytes > CODEX_HISTORY_IMPORT_MAX_BYTES
-    ) {
+  const budget = createHistoryTailBudget();
+  let start = projected.length;
+  while (start) {
+    const candidate = projected[start - 1];
+    if (!candidate || !budget.take(candidate)) {
       break;
     }
-    selected.push(candidate);
-    selectedBytes += candidate.messageBytes;
+    start--;
   }
-  return selected.toReversed();
+  return projected.slice(start);
+}
+
+export function createCodexHistoryTailReader(thread: CodexThread) {
+  const budget = createHistoryTailBudget();
+  const importedAt = Date.now();
+  return (turn: CodexTurn) => {
+    const messages = projectCodexThreadHistory({ thread, turns: [turn], importedAt });
+    return messages.toReversed().every(budget.take) && !budget.full;
+  };
 }
 
 export function projectBoundedCodexThreadHistory(params: {
