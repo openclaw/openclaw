@@ -250,6 +250,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         options.push({
           catalogBacked: true,
           catalogName: pickerOption.catalogName,
+          ...(pickerOption.presentation ? { presentation: pickerOption.presentation } : {}),
           family: pickerOption.family,
           value: option.value,
           commitValue: option.value,

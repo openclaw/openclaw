@@ -408,6 +408,21 @@ it.each([false, true])(
   },
 );
 
+it("keeps configured provider artwork when an alternate runtime is selected", async () => {
+  const entry = withChoice({}, { providerIcon: { source: "builtin", name: "server" } });
+  const container = await renderRuntimeModel(entry, "codex");
+  await vi.dynamicImportSettled();
+  flush();
+  const trigger = container.querySelector<HTMLElement>(".chat-controls__trigger-provider-icon");
+  expect(trigger?.dataset.providerIcon).toBeUndefined();
+  expect(trigger?.querySelector("svg")).not.toBeNull();
+  expect(
+    container
+      .querySelector('.chat-controls__runtime-option[data-chat-model-runtime="codex"]')
+      ?.getAttribute("aria-pressed"),
+  ).toBe("true");
+});
+
 it("retains model controls when inference credentials belong to the worker", async () => {
   const result = sessionsFor(model);
   result.sessions[0]!.modelOverrideSource = null;
