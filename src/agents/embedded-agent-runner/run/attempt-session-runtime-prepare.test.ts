@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -1998,6 +1999,11 @@ describe("saved MCP aliases", () => {
           toolSearchRuntimeConfig,
         }));
       const runtime = await fixture.prepare();
+      const prepared = await expectDefined(preparedSystemPrompt, "prepared system prompt");
+      expect(prepared.systemPromptReport?.systemPrompt).toMatchObject({
+        chars: "runtime prompt".length,
+        hash: createHash("sha256").update("runtime prompt").digest("hex"),
+      });
       const { initialSystemPrompt, clientToolPreparation } =
         mocks.prepareAgentSession.mock.calls.at(-1)![0];
       if (rawNames.length > 1) {
@@ -2029,10 +2035,7 @@ describe("saved MCP aliases", () => {
       const direct = listed.find((t) => t.name === alias)!;
       expect(getPluginToolMeta(direct)?.mcp?.toolName).toBe("weather.probe");
       await direct.execute("probe", {});
-      const refresh = await expectDefined(
-        (await expectDefined(preparedSystemPrompt, "prepared system prompt")).prepareToolPrompt,
-        "tool prompt",
-      )(listed);
+      const refresh = await expectDefined(prepared.prepareToolPrompt, "tool prompt")(listed);
       const prompt = await runtime.prepareSystemPromptUpdate!(refresh(initialSystemPrompt), true);
       prompt.commit?.();
       await fixture.persist(runtime);

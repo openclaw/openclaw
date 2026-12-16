@@ -58,7 +58,7 @@ docs/cli/plugins/uninstall-and-update.md	42
 docs/cli/sessions.md	43
 docs/cli/skills.md	35
 docs/cli/status.md	33
-docs/cli/templates.md	60
+docs/cli/templates.md	61
 docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
