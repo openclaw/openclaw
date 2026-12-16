@@ -730,7 +730,16 @@ describe("DiscordPresenceListener", () => {
     expect(fetchMember).toHaveBeenCalledTimes("roles" in access ? 2 : 0);
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    channels: Record<string, { tools: { deny: string[] } }> | undefined;
+    facts: {
+      groupSpace: string;
+      groupParentId: string | undefined;
+      groupChannel: string | undefined;
+    };
+    policy: { deny: string[] };
+  }>([
     {
       name: "a guild without channel entries",
       channels: undefined,
