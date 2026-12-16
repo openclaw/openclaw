@@ -31,6 +31,8 @@ describe("config schema", () => {
       properties: {
         account: { $ref: "#/$defs/account" },
         fallback: { type: "string", default: "#/$defs/not-a-ref" },
+        default: { $ref: "#/$defs/token" },
+        enum: { $ref: "#/$defs/token" },
       },
       $defs: {
         account: { type: "object", properties: { token: { $ref: "#/$defs/token" } } },
@@ -66,7 +68,7 @@ describe("config schema", () => {
     };
     collect(res.schema);
     const local = refs.filter((ref) => ref.startsWith("#/"));
-    expect(local.length).toBeGreaterThanOrEqual(4);
+    expect(local.length).toBeGreaterThanOrEqual(8);
     for (const ref of local) {
       expect(resolve(ref), ref).toBeDefined();
     }
@@ -74,6 +76,47 @@ describe("config schema", () => {
       asSchemaObject(asSchemaObject(res.schema.properties)?.plugins)?.properties,
     );
     expect(JSON.stringify(plugin)).toContain('"default":"#/$defs/not-a-ref"');
+  });
+
+  it("leaves local $ref pointers alone inside schemas that define their own $id resource", () => {
+    const own = {
+      $id: "https://example.test/mail",
+      type: "object",
+      properties: { token: { $ref: "#/$defs/token" } },
+      $defs: { token: { type: "string" } },
+    };
+    const nested = {
+      type: "object",
+      properties: {
+        outer: { $ref: "#/$defs/shared" },
+        inner: {
+          $id: "https://example.test/inner",
+          type: "object",
+          properties: { token: { $ref: "#/$defs/token" } },
+          $defs: { token: { type: "string" } },
+        },
+      },
+      $defs: { shared: { type: "string" } },
+    };
+    const res = buildConfigSchemaCore({
+      plugins: [
+        { id: "own", configSchema: own },
+        { id: "nested", configSchema: nested },
+      ],
+    });
+    const entries = asSchemaObject(
+      asSchemaObject(asSchemaObject(res.schema.properties)?.plugins)?.properties,
+    );
+    const config = (id: string) =>
+      asSchemaObject(
+        asSchemaObject(asSchemaObject(asSchemaObject(entries?.entries)?.properties)?.[id])
+          ?.properties,
+      )?.config as Record<string, any>;
+    expect(config("own").properties.token.$ref).toBe("#/$defs/token");
+    expect(config("nested").properties.inner.properties.token.$ref).toBe("#/$defs/token");
+    expect(config("nested").properties.outer.$ref).toBe(
+      "#/properties/plugins/properties/entries/properties/nested/properties/config/$defs/shared",
+    );
   });
 
   it("requires concrete Gateway policy identities and accepts an explicitly empty ceiling", () => {
