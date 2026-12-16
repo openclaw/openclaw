@@ -644,6 +644,39 @@ describe("talk.config handler", () => {
     expect(providerMocks.listRealtimeVoiceProviders).not.toHaveBeenCalledWith(sourceConfig);
   });
 
+  it("strips replicated top-level voice aliases regardless of the active realtime provider", async () => {
+    providerMocks.listRealtimeVoiceProviders.mockReturnValue([
+      {
+        id: "openai",
+        label: "OpenAI Realtime",
+        models: ["gpt-realtime"],
+        isConfigured: () => true,
+      },
+    ] as never);
+    const runtimeConfig = realtimeConfig({
+      provider: "openai",
+      model: "gpt-realtime",
+      speakerVoice: "voicekey_dummyTopLevel+AbC/D==",
+      speakerVoiceId: "  voicekey_dummySecond+AbC/D==  ",
+      providers: { openai: { voice: "alloy" } },
+    });
+    setSourceConfig(runtimeConfig);
+
+    const respond = await invokeTalkHandler("talk.config", {
+      client: readClient(),
+      config: runtimeConfig,
+    });
+
+    const response = expectRespondOk(respond) as { config?: { talk?: Record<string, unknown> } };
+    const realtime = expectRecordFields(response.config?.talk?.realtime, { provider: "openai" });
+    expect(realtime).not.toHaveProperty("speakerVoice");
+    expect(realtime).not.toHaveProperty("speakerVoiceId");
+    expectRecordFields((realtime.providers as Record<string, unknown>).openai, {
+      voice: "alloy",
+    });
+    expect(JSON.stringify(response)).not.toContain("voicekey_");
+  });
+
   it("passes runtime-resolved tts provider secrets to strict provider resolvers", async () => {
     const configWithTts = (apiKey: SecretInput, timeoutMs: number): OpenClawConfig => ({
       talk: {

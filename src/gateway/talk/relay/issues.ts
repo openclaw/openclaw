@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveFailoverReasonFromError } from "../../../agents/failover-error.js";
 import { projectInternalRealtimeVoicePublicConfig } from "../../../talk/provider-internal.js";
+import { stripReplicatedVoiceAliases } from "../../../talk/replicated-voice.js";
 import type { CreateTalkRealtimeRelaySessionParams } from "./state.js";
 
 export function resolveTalkRealtimeRelayPresentation(
@@ -20,19 +21,27 @@ export function resolveTalkRealtimeRelayPresentation(
   const voice =
     normalizeOptionalString(params.voice) ?? normalizeOptionalString(params.providerConfig.voice);
   const voices = [...(params.voiceSelectionVoices ?? [])];
-  const publicModel = projectInternalRealtimeVoicePublicConfig({
+  const publicConfig = projectInternalRealtimeVoicePublicConfig({
     provider: params.provider,
     providerConfig: params.providerConfig,
-    config: { model },
-  }).model;
+    config: stripReplicatedVoiceAliases(
+      { model, voice },
+      {
+        providerId: params.provider.id,
+        providerVoices: [...voices, ...(params.provider.voices ?? [])],
+      },
+    ),
+  });
+  const publicModel = publicConfig.model;
+  const publicVoice = normalizeOptionalString(publicConfig.voice);
   const opaqueRoute = Boolean(model && publicModel !== model);
   return {
     publicModel,
-    voice,
+    voice: publicVoice,
     selection: {
       provider: params.provider.id,
       model: publicModel,
-      voice,
+      voice: publicVoice,
       voices,
       canChange:
         params.clientCapabilities?.includes("voice-selection") === true && voices.length > 0,

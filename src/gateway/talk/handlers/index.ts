@@ -37,6 +37,7 @@ import {
   canonicalizeRealtimeVoiceProviderId,
   getRealtimeVoiceProvider,
 } from "../../../talk/provider-registry.js";
+import { stripReplicatedVoiceAliases } from "../../../talk/replicated-voice.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "../../../tts/provider-registry.js";
 import { withSpeakerSelectionFallbackCompat } from "../../../tts/speaker.js";
 import { CODE_HEAVY_SPOKEN_FALLBACK, isCodeHeavySpeechText } from "../../../tts/speech-text.js";
@@ -150,11 +151,15 @@ async function resolveTalkResponseFromConfig(params: {
       : undefined;
     const providerConfig = realtime.providers?.[effectiveProvider ?? ""] ?? {};
     const realtimeProvider = getRealtimeVoiceProvider(effectiveProvider, params.runtimeConfig);
+    const publicRealtime = stripReplicatedVoiceAliases(realtime, {
+      providerId: effectiveProvider,
+      providerVoices: realtimeProvider?.voices,
+    });
     const projection = projectInternalRealtimeVoicePublicProjection({
       ...(realtimeProvider ? { provider: realtimeProvider } : {}),
       providerId: effectiveProvider,
       providerConfig,
-      config: { ...realtime, ...(providers ? { providers } : {}) },
+      config: { ...publicRealtime, ...(providers ? { providers } : {}) },
     });
     sourcePayload = { ...sourcePayload, realtime: projection.config };
     realtimeClientHints = projection.clientHints;

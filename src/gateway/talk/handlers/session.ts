@@ -55,6 +55,7 @@ import {
 import { createTalkRealtimeRelaySession } from "../relay/session-create.js";
 import { talkRequestError } from "../request-error.js";
 import {
+  bindRealtimeVoiceLaunchOptions,
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
   buildTalkRealtimeConfig,
@@ -308,7 +309,15 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         });
         const forceAgentConsultOnFinalTranscript =
           realtimeConfig.consultRouting === "force-agent-consult";
-        const { model: _model, ...overrides } = launchOptions;
+        const boundLaunchOptions = bindRealtimeVoiceLaunchOptions({
+          launchOptions,
+          provider: resolution.provider,
+          providerConfig: resolution.providerConfig,
+          capabilities: resolution.capabilities,
+          config: runtimeConfig,
+          requestedVoice: normalizeOptionalString(requested.voice),
+        });
+        const { model: _model, ...overrides } = boundLaunchOptions;
         const providerConfig =
           Object.keys(overrides).length > 0
             ? { ...resolution.providerConfig, ...overrides }
@@ -317,7 +326,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           provider: resolution.provider,
           cfg: runtimeConfig,
           providerConfig,
-          model: launchOptions.model,
+          model: boundLaunchOptions.model,
           autoRespondToAudio: !forceAgentConsultOnFinalTranscript,
         });
         if (launchError) {
@@ -441,9 +450,9 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
                 controlSource !== "transcript"
                   ? []
                   : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
-              model: launchOptions.model,
+              model: boundLaunchOptions.model,
               sessionTarget: target,
-              voice: launchOptions.voice,
+              voice: boundLaunchOptions.voice,
               language: params.language,
               forceAgentConsultOnFinalTranscript,
             });

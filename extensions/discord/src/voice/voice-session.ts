@@ -1,5 +1,6 @@
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { isReplicatedVoiceId } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -330,8 +331,16 @@ export class DiscordVoiceSessions {
         `Failed to resolve Discord voice agent session: ${formatErrorMessage(err)}`,
       );
     }
+    const configuredRealtimeVoice =
+      voiceConfig?.realtime?.speakerVoice ?? voiceConfig?.realtime?.speakerVoiceId;
+    const loggedRealtimeVoice =
+      configuredRealtimeVoice === undefined
+        ? "provider-default"
+        : isReplicatedVoiceId(configuredRealtimeVoice)
+          ? "redacted"
+          : configuredRealtimeVoice;
     logger.info(
-      `discord voice: joining guild=${guildId} channel=${channelId} mode=${voiceMode} agent=${route.agentId} voiceSession=${voiceRoute.sessionKey} supervisorSession=${route.sessionKey} agentSessionMode=${agentSessionMode}${agentSessionTarget ? ` agentSessionTarget=${agentSessionTarget}` : ""} voiceModel=${voiceConfig?.model ?? "route-default"} realtimeProvider=${voiceConfig?.realtime?.provider ?? "auto"} realtimeModel=${voiceConfig?.realtime?.model ?? "provider-default"} realtimeVoice=${voiceConfig?.realtime?.speakerVoice ?? voiceConfig?.realtime?.speakerVoiceId ?? "provider-default"}`,
+      `discord voice: joining guild=${guildId} channel=${channelId} mode=${voiceMode} agent=${route.agentId} voiceSession=${voiceRoute.sessionKey} supervisorSession=${route.sessionKey} agentSessionMode=${agentSessionMode}${agentSessionTarget ? ` agentSessionTarget=${agentSessionTarget}` : ""} voiceModel=${voiceConfig?.model ?? "route-default"} realtimeProvider=${voiceConfig?.realtime?.provider ?? "auto"} realtimeModel=${voiceConfig?.realtime?.model ?? "provider-default"} realtimeVoice=${loggedRealtimeVoice}`,
     );
 
     let stopCompletion: Promise<void> | undefined;

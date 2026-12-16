@@ -61,7 +61,9 @@ import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
   isGemini4LiveModel,
+  isGoogleReplicatedVoiceId,
   isGoogleLiveTranslateModel,
+  resolveGoogleReplicatedVoiceModelError,
   withGoogleLiveCapabilities,
 } from "./realtime-voice-metadata.js";
 import {
@@ -300,13 +302,33 @@ function buildGoogleLiveConnectConfig(
 ): LiveConnectConfig {
   const translating = isGoogleLiveTranslateModel(model);
   const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+  const replicatedVoiceId = voice && isGoogleReplicatedVoiceId(voice) ? voice : undefined;
+  const replicatedModelError = replicatedVoiceId
+    ? resolveGoogleReplicatedVoiceModelError({ voice: replicatedVoiceId }, model)
+    : undefined;
+  if (replicatedModelError) {
+    throw new Error(replicatedModelError);
+  }
+  const ignoredReplicatedVoice = translating ? replicatedVoiceId : undefined;
+  if (ignoredReplicatedVoice) {
+    warn(
+      "google realtime: Gemini Live Translate does not support replicated custom voice IDs; omitting speakerVoice",
+    );
+  }
+  const configuredVoice = ignoredReplicatedVoice ? undefined : voice;
   const audioConfig = {
     responseModalities: [Modality.AUDIO],
     inputAudioTranscription: {},
     outputAudioTranscription: {},
-    ...(voice
-      ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
-      : {}),
+    ...(configuredVoice && replicatedVoiceId
+      ? { speechConfig: { voiceConfig: { voice: replicatedVoiceId } } }
+      : configuredVoice
+        ? {
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: configuredVoice } },
+            },
+          }
+        : {}),
   };
   if (translating) {
     return {
@@ -1211,6 +1233,7 @@ async function createGoogleRealtimeBrowserSession(
   if (!clientSecret) {
     throw new Error("Google Live browser session did not return an ephemeral token");
   }
+  const publicVoice = voice && isGoogleReplicatedVoiceId(voice) ? undefined : voice;
 
   return {
     provider: "google",
@@ -1238,7 +1261,7 @@ async function createGoogleRealtimeBrowserSession(
       },
     },
     model,
-    ...(voice ? { voice } : {}),
+    ...(publicVoice ? { voice: publicVoice } : {}),
     expiresAt: newSessionExpiresAtMs,
   };
 }

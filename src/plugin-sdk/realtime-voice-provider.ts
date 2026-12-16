@@ -8,6 +8,7 @@ import type { RealtimeVoiceBridgeCreateRequest } from "../talk/provider-contexts
 import type { RealtimeVoiceBridge, RealtimeVoiceCloseOptions } from "../talk/provider-types.js";
 import { RealtimeVoiceSessionLifecycle } from "../talk/realtime-session-lifecycle.js";
 import type { RealtimeVoiceSessionConnection } from "../talk/realtime-session-lifecycle.js";
+import { stripReplicatedVoiceAliases as stripReplicatedVoiceAliasesInternal } from "../talk/replicated-voice.js";
 
 type LoadedBridge = {
   promise: Promise<RealtimeVoiceBridge>;
@@ -672,3 +673,9 @@ export {
 } from "../talk/audio-output-port.js";
 export { isRealtimeVoiceAudioAudible } from "../talk/audio-energy.js";
 export { createRealtimeVoiceOutputActivityTracker } from "../talk/output-activity-tracker.js";
+export { isReplicatedVoiceId } from "../talk/replicated-voice.js";
+export function stripReplicatedVoiceAliases(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  return stripReplicatedVoiceAliasesInternal(config);
+}

@@ -18,7 +18,11 @@ import {
   resolveRealtimeVoiceProviderBrain,
   type InternalRealtimeVoiceProviderCapabilities,
 } from "../../talk/provider-internal.js";
-import { listRealtimeVoiceProviders } from "../../talk/provider-registry.js";
+import {
+  canonicalizeRealtimeVoiceProviderId,
+  listRealtimeVoiceProviders,
+} from "../../talk/provider-registry.js";
+import { isReplicatedVoiceId, providerOwnsVoice } from "../../talk/replicated-voice.js";
 import {
   getVoiceProviderConfig,
   providerMatchesId,
@@ -167,13 +171,15 @@ export async function buildTalkRealtimeConfig(
   });
   const provider = selectedProvider ?? voiceModelDefault?.provider;
   const model = normalizeOptionalString(talkRealtime?.model) ?? voiceModelDefault?.model;
+  const configuredVoice =
+    normalizeOptionalString(talkRealtime?.speakerVoice) ??
+    normalizeOptionalString(talkRealtime?.speakerVoiceId);
+  const voice = configuredVoice;
   return {
     provider,
     providers: providerConfigs,
     model,
-    voice:
-      normalizeOptionalString(talkRealtime?.speakerVoice) ??
-      normalizeOptionalString(talkRealtime?.speakerVoiceId),
+    voice,
     instructions: normalizeOptionalString(talkRealtime?.instructions),
     mode: talkRealtime?.mode,
     transport: talkRealtime?.transport,
@@ -345,6 +351,44 @@ export function buildRealtimeVoiceLaunchOptions(params: {
     ...pickRealtimeVoiceLaunchOptions(params.defaults),
     ...pickRealtimeVoiceLaunchOptions(params.requested),
   };
+}
+
+export function bindRealtimeVoiceLaunchOptions(params: {
+  launchOptions: RealtimeVoiceLaunchOptions;
+  provider: { id: string; defaultModel?: string; voices?: readonly string[] };
+  providerConfig: Record<string, unknown>;
+  capabilities?: InternalRealtimeVoiceProviderCapabilities;
+  model?: string;
+  config?: OpenClawConfig;
+  requestedVoice?: string;
+}): RealtimeVoiceLaunchOptions {
+  const { voice: launchVoice, ...rest } = params.launchOptions;
+  if (!launchVoice || normalizeOptionalString(params.requestedVoice)) {
+    return params.launchOptions;
+  }
+  const model =
+    params.model ??
+    params.launchOptions.model ??
+    (typeof params.providerConfig.model === "string"
+      ? normalizeOptionalString(params.providerConfig.model)
+      : undefined) ??
+    params.provider.defaultModel;
+  const providerVoices = [
+    ...(params.capabilities?.voices ??
+      (model ? params.capabilities?.voicesByModel?.[model] : undefined) ??
+      params.provider.voices ??
+      []),
+  ];
+  const providerId =
+    canonicalizeRealtimeVoiceProviderId(params.provider.id, params.config) ?? params.provider.id;
+  if (
+    !isReplicatedVoiceId(launchVoice) ||
+    providerId === "google" ||
+    providerOwnsVoice(launchVoice, { providerVoices })
+  ) {
+    return params.launchOptions;
+  }
+  return rest;
 }
 
 function pickRealtimeVoiceLaunchOptions(

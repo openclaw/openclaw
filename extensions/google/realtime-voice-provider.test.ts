@@ -251,6 +251,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
         outputAudioTranscription: {},
         realtimeInputConfig: {
           activityHandling: "NO_INTERRUPTION",
+
           turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
           automaticActivityDetection: {
             disabled: false,
@@ -263,6 +264,131 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
     expect(connection().config).not.toHaveProperty("sessionResumption");
     expect(connection().config).not.toHaveProperty("contextWindowCompression");
+  });
+
+  it.each(["voice_replicated123", "voicekey_stateless123", "voicekey_AbCd+Ef/Gh=="])(
+    "sends %s custom voice IDs via voiceConfig.voice, not the preset slot",
+    async (voiceId) => {
+      const provider = buildGoogleRealtimeVoiceProvider();
+      const providerConfig = await provider.resolveConfigAsync?.({
+        cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+        rawConfig: {
+          providers: {
+            google: {
+              model: "gemini-4-live",
+              speakerVoice: voiceId,
+            },
+          },
+        },
+      });
+      await createBridge({ providerConfig, instructions: "Speak briefly." }).connect();
+      expect(connection().config.speechConfig).toEqual({
+        voiceConfig: { voice: voiceId },
+      });
+      expect(connection().config.speechConfig).not.toHaveProperty(
+        "voiceConfig.prebuiltVoiceConfig",
+      );
+    },
+  );
+
+  it.each(["voice_replicated123", "voicekey_AbCd+Ef/Gh=="])(
+    "omits replicated custom voice ID %s for Gemini Live Translate",
+    async (voiceId) => {
+      const provider = buildGoogleRealtimeVoiceProvider();
+      const providerConfig = await provider.resolveConfigAsync?.({
+        cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+        rawConfig: {
+          providers: {
+            google: {
+              model: "gemini-4-live-translate",
+              speakerVoice: voiceId,
+            },
+          },
+        },
+      });
+      await createBridge({ providerConfig, instructions: "Translate." }).connect();
+      expect(connection().config.speechConfig).toBeUndefined();
+      expect(connection().config.translationConfig).toEqual({
+        targetLanguageCode: "en",
+        echoTargetLanguage: false,
+      });
+    },
+  );
+
+  it.each(["voice_replicated123", "voicekey_AbCd+Ef/Gh=="])(
+    "rejects replicated custom voice ID %s on models without Gemini 4 Live voice replication",
+    async (voiceId) => {
+      const provider = buildGoogleRealtimeVoiceProvider();
+      const providerConfig = await provider.resolveConfigAsync?.({
+        cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+        rawConfig: {
+          providers: {
+            google: {
+              model: "gemini-3.1-flash-live-preview",
+              speakerVoice: voiceId,
+            },
+          },
+        },
+      });
+      const connecting = createBridge({ providerConfig, instructions: "Speak briefly." }).connect();
+      await expect(connecting).rejects.toThrow(/gemini-4-live/);
+      expect(connectMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns unsupported-model guidance through the gateway relay launch validator", () => {
+    const provider = buildGoogleRealtimeVoiceProvider();
+    const api = Reflect.get(
+      provider,
+      Symbol.for("openclaw.internal.realtime-voice-provider.v1"),
+    ) as {
+      validateGatewayRelayLaunch?: (ctx: {
+        providerConfig: Record<string, unknown>;
+        model?: string;
+      }) => string | undefined;
+    };
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: {
+          model: "gemini-3.1-flash-live-preview",
+          voice: "voicekey_AbCd+Ef/Gh==",
+        },
+      }),
+    ).toMatch(/gemini-4-live/);
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: { model: "gemini-4-live", voice: "voicekey_AbCd+Ef/Gh==" },
+      }),
+    ).toBeUndefined();
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: { model: "gemini-3.1-flash-live-preview", voice: "Sadachbia" },
+      }),
+    ).toBeUndefined();
+    expect(
+      api.validateGatewayRelayLaunch?.({
+        providerConfig: { model: "gemini-4-live-translate", voice: "voicekey_AbCd+Ef/Gh==" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps preset voice names on the prebuilt slot", async () => {
+    const provider = buildGoogleRealtimeVoiceProvider();
+    const providerConfig = await provider.resolveConfigAsync?.({
+      cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+      rawConfig: {
+        providers: {
+          google: {
+            model: "gemini-4-live",
+            speakerVoice: "Sadachbia",
+          },
+        },
+      },
+    });
+    await createBridge({ providerConfig, instructions: "Speak briefly." }).connect();
+    expect(connection().config.speechConfig).toEqual({
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: "Sadachbia" } },
+    });
   });
 
   it("keeps the session language when short audio is mistranscribed", async () => {
@@ -557,6 +683,44 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       expiresAt: now + 60_000,
       initialMessage: { setup: { model: "models/gemini-live-2.5-flash-preview" } },
     });
+  });
+
+  it.each(["voice_stored_example", "voicekey_stateless_example", "voicekey_AbCd+Ef/Gh=="])(
+    "keeps replicated voice ID %s in the constrained token but out of browser session metadata",
+    async (voice) => {
+      const result = await buildGoogleRealtimeVoiceProvider().createBrowserSession?.({
+        providerConfig: {
+          apiKey: "gemini-key",
+          model: "gemini-4-live",
+          voice,
+        },
+        instructions: "Speak briefly.",
+      });
+      expect(createTokenMock).toHaveBeenCalledWith({
+        config: expect.objectContaining({
+          liveConnectConstraints: {
+            model: "gemini-4-live",
+            config: expect.objectContaining({
+              speechConfig: { voiceConfig: { voice } },
+            }),
+          },
+        }),
+      });
+      expect(result).not.toHaveProperty("voice");
+    },
+  );
+
+  it("rejects replicated voice IDs for browser sessions on non-Gemini 4 Live models", async () => {
+    const creating = buildGoogleRealtimeVoiceProvider().createBrowserSession?.({
+      providerConfig: {
+        apiKey: "gemini-key",
+        model: "gemini-3.1-flash-live-preview",
+        voice: "voicekey_AbCd+Ef/Gh==",
+      },
+      instructions: "Speak briefly.",
+    });
+    await expect(creating).rejects.toThrow(/gemini-4-live/);
+    expect(createTokenMock).not.toHaveBeenCalled();
   });
 
   it("builds thinking config per model family", () => {
