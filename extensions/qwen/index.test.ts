@@ -191,7 +191,7 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen4-max", level: "high", requested: "high" },
     { owner: "qwen", modelId: " QWEN4-MAX ", level: "low", requested: "low" },
     { owner: "qwen", modelId: "qwen4-max", level: undefined, requested: undefined },
-    { owner: TOKEN_PLAN, modelId: "qwen4-max", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen4-max", level: "low", requested: "low" },
   ] as const)(
     "keeps $owner/$modelId Qwen4 default ownership",
     ({ owner, modelId, level, requested }) => {
@@ -204,6 +204,32 @@ describe("qwen provider plugin", () => {
         defaultLevel: "high",
         ...(requested === undefined ? {} : { requestedDefaultLevel: requested }),
       });
+    },
+  );
+
+  it.each([
+    [TOKEN_PLAN, "qwen4-max", undefined, true],
+    [TOKEN_PLAN, "qwen4-max", null, true],
+    [TOKEN_PLAN, "qwen4-max", "openai-completions", true],
+    [TOKEN_PLAN, "qwen4-max", "anthropic-messages", false],
+    [TOKEN_PLAN, "qwen4-max", "openai-responses", false],
+    [TOKEN_PLAN, "qwen4-max", "", false],
+    [TOKEN_PLAN, " QWEN4-MAX ", "openai-completions", false],
+    [TOKEN_PLAN, "qwen4-max-preview", "openai-completions", false],
+    [TOKEN_PLAN, "qwen3.8-max", "openai-completions", false],
+    ["qwen", "qwen4-max", "openai-completions", false],
+    [LEGACY, "qwen4-max", "openai-completions", false],
+  ] as const)(
+    "admits Token Plan Qwen4 intent only for %s/%s via %s",
+    (provider, modelId, api, accepted) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      const route = { provider, modelId, api };
+      const fallback = resolve(route);
+      const result = resolve({ ...route, modelProfileDefaultThinkingLevel: "low" });
+      expect(result).toStrictEqual(
+        accepted ? { ...fallback, requestedDefaultLevel: "low" } : fallback,
+      );
     },
   );
 

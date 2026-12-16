@@ -143,6 +143,51 @@ describe("manifest profile default source", () => {
     expect(captureProfileDefaultSources([sibling?.compat])).toEqual([]);
   });
 
+  it("keeps installed discovery catalogs unmarked even with a matching scalar", () => {
+    const models = [{ id: "model", compat: { defaultThinkingLevel: "high" } }];
+    const modelCatalog = { providers: { fixture: { models } } };
+    const prepared = prepare({ origin: "global", officialProviders: ["fixture"], modelCatalog });
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(prepared.defaults).toBeUndefined();
+  });
+
+  it("selects the prepared profile for an official manifest-only install", () => {
+    const models = [
+      {
+        id: "model",
+        reasoning: true,
+        compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high"] },
+      },
+    ];
+    const prepared = prepare({
+      ...manifestOnly,
+      origin: "global",
+      officialProviders: ["fixture"],
+      modelCatalog: { providers: { fixture: { models } } },
+    });
+    const model = expectDefined(prepared.modelCatalog?.providers?.fixture?.models[0], "model");
+    expect(model.compat?.defaultThinkingLevel).toBe("low");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "fixture",
+        model: "model",
+        agentRuntime: "openclaw",
+        catalog: [{ ...model, provider: "fixture" }],
+        preparedModelProfile: prepareThinkingProfileFixture({
+          provider: "fixture",
+          modelId: "model",
+          wireModelId: "model",
+          level: "high",
+        }),
+      }),
+    ).toEqual({
+      requestedLevel: "high",
+      level: "high",
+      supported: true,
+      requestedProfileDefault: true,
+    });
+  });
+
   it.each([
     { values: ["high"], expected: "high" },
     { values: [undefined], expected: "medium" },
@@ -156,6 +201,14 @@ describe("manifest profile default source", () => {
     }));
     const modelCatalog = { providers: { fixture: { models } } };
     const before = structuredClone(modelCatalog);
+    const installed = prepare({
+      ...manifestOnly,
+      origin: "config",
+      officialProviders: ["fixture"],
+      modelCatalog,
+    });
+    expect(installed.modelCatalog).toBe(modelCatalog);
+    expect(installed.defaults).toBeUndefined();
     const prepared = prepare({ ...manifestOnly, modelCatalog });
     expect(prepared.modelCatalog).toBe(modelCatalog);
     expect(modelCatalog).toStrictEqual(before);
@@ -180,6 +233,8 @@ describe("manifest profile default source", () => {
     { origin: "global" },
     { origin: "config" },
     { origin: "workspace" },
+    { origin: "workspace", officialProviders: ["fixture"] },
+    { origin: "global", officialProviders: ["other"] },
     { pluginId: "other" },
     { pluginId: "fixture" },
     { providerCatalogEntry: "" },

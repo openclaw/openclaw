@@ -13,6 +13,7 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-types";
 import { CLAUDE_CLI_OFF_THINKING_PROFILE, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
 import { normalizeAnthropicProviderConfigForProvider } from "./config-defaults.js";
+import { matchesClaudeOpusSonnet5Profile } from "./model-profile-policy.js";
 export { applyAnthropicConfigDefaults as applyConfigDefaults } from "./config-defaults.js";
 export { resolveAnthropicProactiveCadenceMs as resolveProactiveCadenceMs } from "./config-defaults.js";
 
@@ -49,7 +50,9 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
         defaultLevel !== undefined &&
         (resolveClaudeOpus55ModelIdentity(modelRef) !== undefined ||
           resolveClaudeSonnet55ModelIdentity(modelRef) !== undefined ||
-          resolveClaudeHaiku55ModelIdentity(modelRef) !== undefined)
+          resolveClaudeHaiku55ModelIdentity(modelRef) !== undefined ||
+          (params.modelProfileId === "openclaw/anthropic-opus-sonnet-5" &&
+            matchesClaudeOpusSonnet5Profile(modelRef)))
         ? { ...profile, requestedDefaultLevel: defaultLevel }
         : profile;
     }
