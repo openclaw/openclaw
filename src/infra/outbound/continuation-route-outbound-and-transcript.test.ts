@@ -515,6 +515,151 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
       )
       .get() as { has_ended_unknown: number };
     expect(inv2.has_ended_unknown).toBe(1);
+
+    // 3. Leaf's 2-part normal-return witness: part 1 succeeds, part 2 dispatches then reports a failed outcome
+    //    and deliver() returns [part1] normally -> part 1 confirmed_succeeded, part 2 registered_unknown + barrier!
+    const stateDir3 = makeTempDir("oc-c13-leaf-qrec-besteffort-");
+    const env3 = { ...process.env, OPENCLAW_STATE_DIR: stateDir3 };
+    const db3 = openOpenClawAgentDatabase({ env: env3, agentId: "main" }).db as DatabaseSync;
+    seedAdoption(db3, "entry-q3", "root-q3", "T_Q3", now);
+    await enqueueDelivery(
+      {
+        channel: "testchan",
+        to: "chat-q3",
+        payloads: [{ text: "part 1" }, { text: "part 2" }],
+      },
+      stateDir3,
+    );
+    await runWithContinuationTurnContext(
+      { db: db3, turnRunId: "T_Q3", entryIds: ["entry-q3"], rootEntryIds: ["root-q3"] },
+      () =>
+        recoverPendingDeliveries({
+          cfg: {} as never,
+          stateDir: stateDir3,
+          deliver: (async (deliverParams: {
+            onPlatformSendDispatch?: () => Promise<void>;
+            onDeliveryResult?: (res: unknown) => Promise<void>;
+            onPayloadDeliveryOutcome?: (outcome: unknown) => void;
+          }) => {
+            const p1 = { channel: "telegram", messageId: "msg-be-1" };
+            await deliverParams.onPlatformSendDispatch?.();
+            await deliverParams.onDeliveryResult?.(p1);
+            deliverParams.onPayloadDeliveryOutcome?.({
+              index: 0,
+              status: "sent",
+              results: [p1],
+            });
+            // Part 2 dispatches, fails after dispatch, and deliver() returns [p1] normally (best-effort)!
+            await deliverParams.onPlatformSendDispatch?.();
+            deliverParams.onPayloadDeliveryOutcome?.({
+              index: 1,
+              status: "failed",
+              stage: "platform_send",
+              error: new Error("part 2 best-effort failure"),
+            });
+            return [p1];
+          }) as never,
+          log: { info: () => {}, warn: () => {}, error: () => {} },
+        }),
+    );
+    const ops3 = db3
+      .prepare(
+        `SELECT effect_outcome, in_flight_active FROM agent_effect_operations WHERE turn_run_id = 'T_Q3' ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all() as Array<{ effect_outcome: string; in_flight_active: number }>;
+    expect(ops3).toEqual([
+      { effect_outcome: "confirmed_succeeded", in_flight_active: 0 },
+      { effect_outcome: "registered_unknown", in_flight_active: 0 },
+    ]);
+    const inv3 = db3
+      .prepare(
+        `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_Q3'`,
+      )
+      .get() as { has_ended_unknown: number };
+    expect(inv3.has_ended_unknown).toBe(1);
+
+    // 4. Dispatched with NO delivery result (deliver() returns []) -> unproven -> registered_unknown + barrier!
+    const stateDir4 = makeTempDir("oc-c13-leaf-qrec-noresult-");
+    const env4 = { ...process.env, OPENCLAW_STATE_DIR: stateDir4 };
+    const db4 = openOpenClawAgentDatabase({ env: env4, agentId: "main" }).db as DatabaseSync;
+    seedAdoption(db4, "entry-q4", "root-q4", "T_Q4", now);
+    await enqueueDelivery(
+      {
+        channel: "testchan",
+        to: "chat-q4",
+        payloads: [{ text: "unproven no-result part" }],
+      },
+      stateDir4,
+    );
+    await runWithContinuationTurnContext(
+      { db: db4, turnRunId: "T_Q4", entryIds: ["entry-q4"], rootEntryIds: ["root-q4"] },
+      () =>
+        recoverPendingDeliveries({
+          cfg: {} as never,
+          stateDir: stateDir4,
+          deliver: (async (deliverParams: {
+            onPlatformSendStart?: () => Promise<void>;
+            onPlatformSendDispatch?: () => Promise<void>;
+          }) => {
+            await deliverParams.onPlatformSendStart?.();
+            await deliverParams.onPlatformSendDispatch?.();
+            return [];
+          }) as never,
+          log: { info: () => {}, warn: () => {}, error: () => {} },
+        }),
+    );
+    const ops4 = db4
+      .prepare(
+        `SELECT effect_outcome, in_flight_active FROM agent_effect_operations WHERE turn_run_id = 'T_Q4'`,
+      )
+      .all() as Array<{ effect_outcome: string; in_flight_active: number }>;
+    expect(ops4).toEqual([{ effect_outcome: "registered_unknown", in_flight_active: 0 }]);
+
+    // 5. Definite pre-send failure (PlatformMessageNotDispatchedError) -> confirmed_failed (never confirmed_succeeded)!
+    const { PlatformMessageNotDispatchedError } = await import("./deliver-types.js");
+    const stateDir5 = makeTempDir("oc-c13-leaf-qrec-presend-");
+    const env5 = { ...process.env, OPENCLAW_STATE_DIR: stateDir5 };
+    const db5 = openOpenClawAgentDatabase({ env: env5, agentId: "main" }).db as DatabaseSync;
+    seedAdoption(db5, "entry-q5", "root-q5", "T_Q5", now);
+    await enqueueDelivery(
+      {
+        channel: "testchan",
+        to: "chat-q5",
+        payloads: [{ text: "definite pre-send failure" }],
+      },
+      stateDir5,
+    );
+    await runWithContinuationTurnContext(
+      { db: db5, turnRunId: "T_Q5", entryIds: ["entry-q5"], rootEntryIds: ["root-q5"] },
+      () =>
+        recoverPendingDeliveries({
+          cfg: {} as never,
+          stateDir: stateDir5,
+          deliver: (async (deliverParams: {
+            onPlatformSendDispatch?: () => Promise<void>;
+            onPayloadDeliveryOutcome?: (outcome: unknown) => void;
+          }) => {
+            await deliverParams.onPlatformSendDispatch?.();
+            deliverParams.onPayloadDeliveryOutcome?.({
+              index: 0,
+              status: "failed",
+              stage: "platform_send",
+              error: new PlatformMessageNotDispatchedError("rejected before send", {
+                cause: new Error("invalid target"),
+                retryable: false,
+              }),
+            });
+            return [];
+          }) as never,
+          log: { info: () => {}, warn: () => {}, error: () => {} },
+        }),
+    );
+    const ops5 = db5
+      .prepare(
+        `SELECT effect_outcome, in_flight_active FROM agent_effect_operations WHERE turn_run_id = 'T_Q5'`,
+      )
+      .all() as Array<{ effect_outcome: string; in_flight_active: number }>;
+    expect(ops5).toEqual([{ effect_outcome: "confirmed_failed", in_flight_active: 0 }]);
   });
 
   it("C13_item6_part3_real_drainer_delivers_carried_not_sent_and_reelected_replacement_once", async () => {

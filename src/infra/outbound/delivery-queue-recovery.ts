@@ -790,6 +790,7 @@ async function drainQueuedEntry(
     let dispatchAdmitted = false;
     type ActiveContinuationClaim = NonNullable<ReturnType<typeof claimActiveContinuationEffect>>;
     const pendingContinuationClaims: ActiveContinuationClaim[] = [];
+    let settledViaResultCallback = 0;
     let result: unknown;
     try {
       result = await deliver({
@@ -808,6 +809,7 @@ async function drainQueuedEntry(
           const completedClaim = pendingContinuationClaims.shift();
           if (completedClaim) {
             completeActiveContinuationEffect(completedClaim, "confirmed_succeeded");
+            settledViaResultCallback += 1;
           }
           if (!deliveredResults.includes(deliveryResult)) {
             deliveredResults.push(deliveryResult);
@@ -845,14 +847,15 @@ async function drainQueuedEntry(
           dispatchAdmitted = true;
         },
       });
-      while (pendingContinuationClaims.length > 0) {
-        const completedClaim = pendingContinuationClaims.shift();
-        completeActiveContinuationEffect(completedClaim, "confirmed_succeeded");
-      }
     } catch (err) {
+      const definitePreSendFailure = isProvenDeliveryNotSentError(err);
       while (pendingContinuationClaims.length > 0) {
         const failedClaim = pendingContinuationClaims.shift();
-        recordActiveContinuationTimeoutBarrier(failedClaim);
+        if (definitePreSendFailure) {
+          completeActiveContinuationEffect(failedClaim, "confirmed_failed");
+        } else {
+          recordActiveContinuationTimeoutBarrier(failedClaim);
+        }
       }
       throw err;
     }
@@ -866,8 +869,35 @@ async function drainQueuedEntry(
         { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
         entry,
       );
+    const missingDeliveryIdentity = payloadOutcomes.some(hasMissingDeliveryIdentity);
+    const unprovenBatch =
+      missingDeliveryIdentity ||
+      Boolean(
+        entry.cronRunReceipt &&
+        results.length > 0 &&
+        failedOutcomes.length === 0 &&
+        !confirmedBatch,
+      );
+    let remainingProvenSucceeded =
+      !unprovenBatch && failedOutcomes.length === 0
+        ? Math.max(0, results.length - settledViaResultCallback)
+        : 0;
+    const allFailedOutcomesPreSend =
+      failedOutcomes.length > 0 &&
+      failedOutcomes.every((outcome) => isProvenDeliveryNotSentError(outcome.error));
+    while (pendingContinuationClaims.length > 0) {
+      const claim = pendingContinuationClaims.shift();
+      if (remainingProvenSucceeded > 0) {
+        completeActiveContinuationEffect(claim, "confirmed_succeeded");
+        remainingProvenSucceeded -= 1;
+      } else if (allFailedOutcomesPreSend) {
+        completeActiveContinuationEffect(claim, "confirmed_failed");
+      } else {
+        recordActiveContinuationTimeoutBarrier(claim);
+      }
+    }
     if (
-      payloadOutcomes.some(hasMissingDeliveryIdentity) ||
+      missingDeliveryIdentity ||
       (entry.cronRunReceipt &&
         results.length > 0 &&
         failedOutcomes.length === 0 &&
