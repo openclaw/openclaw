@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.mts";
 import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups-codec.mts";
@@ -14,7 +14,9 @@ import {
   type NodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
+import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
 import { parseCompactSplitTimingKey } from "../../scripts/lib/vitest-shard-metadata.mts";
+import { withEnv } from "../../src/test-utils/env.js";
 import { startupCorpusTestFiles } from "../vitest/vitest.startup-corpus-paths.mjs";
 import { createChangedNodeTestShards as changedOwnerTests } from "./ci-changed-node-test-plan.test-support.js";
 
@@ -120,6 +122,43 @@ const planFiles = (
   ...(job.includePatterns ?? job.targets ?? []),
   ...(job.groups ?? []).flatMap((group) => group.includePatterns ?? []),
 ];
+
+it("projects selected owners when unrelated work exceeds full-plan capacity", () => {
+  withEnv({ OPENCLAW_CI_TEST_RUNTIME_POLICY: "node" }, () => {
+    const timings = vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue({
+      "core-runtime-infra-storage-state": 120_000,
+    });
+    const target = "src/config/config-startup-corpus.test.ts";
+    const options = {
+      runnerBackend: "blacksmith",
+      includeReleaseOnlyRuntimeTests: true,
+      includePrExemptRuntimeTests: true,
+    };
+    try {
+      expect(() =>
+        createNodeTestShardBundles({
+          ...options,
+          compactMode: "pull-request",
+          changedPaths: [target],
+          includeReleaseOnlyPluginShards: false,
+          includeProofTests: false,
+        }),
+      ).toThrow(/exceeds .* jobs/u);
+      const selected = expectDefined(
+        createSelectedNodeTestShardBundles([target], options),
+        "selected startup owner",
+      );
+      expect(selected).toHaveLength(1);
+      expect(selected.flatMap(planFiles)).toEqual([target]);
+      expect(selected[0]?.pretestBuildMode).toBe("runtime");
+      expect(selected[0]?.groups[0]?.configs).toEqual([
+        "test/vitest/vitest.runtime-config.config.ts",
+      ]);
+    } finally {
+      timings.mockRestore();
+    }
+  });
+});
 
 it.each(["blacksmith", "hybrid", "boat"] as const)(
   "retains measured storage work when selecting one file on %s",

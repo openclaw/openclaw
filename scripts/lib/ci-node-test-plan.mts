@@ -4238,7 +4238,11 @@ export function createSelectedNodeTestShardBundles(
   const groupSeconds = new Map<NodeTestShardGroup, number>();
   const full =
     selected.size > tooling.size
-      ? createCompactNodeTestShardBundles(shards, { ...options, groupSeconds }, "pull-request")
+      ? createCompactNodeTestShardBundles(
+          shards,
+          { ...options, groupSeconds, projectSelectedOwners: true },
+          "pull-request",
+        )
       : [];
   const canonicalGroups = full.flatMap((shard) => shard.groups);
   const describeVolume = options.volumeContext
@@ -4562,6 +4566,7 @@ export function packCompactNodeTestJobsToCapacity(
     mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
     canShare?: (groups: NodeTestShardGroup[], timeoutMinutes: number) => boolean;
+    projectSelectedOwners?: boolean;
   },
 ): CompactNodeTestShard[] {
   if (jobs.length <= options.compactJobCap) {
@@ -4644,6 +4649,9 @@ export function packCompactNodeTestJobsToCapacity(
       }
     }
     if (!best) {
+      if (options.projectSelectedOwners) {
+        break;
+      }
       throw new Error(
         `compact ${options.runnerBackend} node test plan exceeds ${options.compactJobCap} jobs (${packed.length} planned): no compatible bundles fit the existing limits`,
       );
@@ -4728,6 +4736,7 @@ function createCompactNodeTestShardBundles(
   options: NodeTestPlanOptions & {
     groupSeconds?: Map<NodeTestShardGroup, number>;
     hostedTimeScale?: number;
+    projectSelectedOwners?: boolean;
   },
   compactMode: CompactNodeTestPlanMode,
   selectedToolingFiles?: ReadonlySet<string>,
@@ -5652,8 +5661,9 @@ function createCompactNodeTestShardBundles(
         mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
         canShare: fitsRetryDeadline,
+        projectSelectedOwners: options.projectSelectedOwners,
       });
-    } else {
+    } else if (!options.projectSelectedOwners) {
       throw new Error(
         `compact ${options.runnerBackend ?? "blacksmith"} node test plan exceeds ${compactJobCap} jobs (${measuredJobs.length} planned)`,
       );
