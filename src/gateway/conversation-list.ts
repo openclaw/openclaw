@@ -38,17 +38,36 @@ function projectThreadPage(
   limit: number,
   pageToken?: string,
 ): ConversationListResult {
-  const byTarget = new Map<string, ConversationListResult["conversations"][number]>();
+  type ThreadAddress = NonNullable<ReturnType<ThreadListing["resolve"]>>;
+  const byTarget = new Map<string, { row: ConversationRecord; entry: ThreadAddress }>();
   for (const row of rows) {
     const entry = listing.resolve(row);
     if (!entry) {
       continue;
     }
-    const previous = byTarget.get(entry.target);
-    if (previous && previous.lastSeenAt >= row.lastSeenAt) {
+    const previous = byTarget.get(entry.target)?.row;
+    if (
+      previous &&
+      (previous.observedFromSession === row.observedFromSession
+        ? previous.lastSeenAt >= row.lastSeenAt
+        : previous.observedFromSession)
+    ) {
       continue;
     }
-    byTarget.set(entry.target, {
+    byTarget.set(entry.target, { row, entry });
+  }
+  const sorted = [...byTarget.values()].toSorted(({ entry: a }, { entry: b }) =>
+    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+  );
+  const start = pageToken
+    ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1
+    : 0;
+  if (pageToken && start === 0) {
+    throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
+  }
+  const conversations = sorted
+    .slice(start, start + limit)
+    .map<ConversationListResult["conversations"][number]>(({ row, entry }) => ({
       conversationRef: row.conversationRef,
       channel: row.channel,
       accountId: row.accountId,
@@ -66,16 +85,7 @@ function projectThreadPage(
         closed: entry.closed,
         hidden: entry.hidden,
       },
-    });
-  }
-  const sorted = [...byTarget.values()].toSorted((a, b) =>
-    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
-  );
-  const start = pageToken ? sorted.findIndex((row) => row.conversationRef === pageToken) + 1 : 0;
-  if (pageToken && start === 0) {
-    throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
-  }
-  const conversations = sorted.slice(start, start + limit);
+    }));
   const hasMore = start + limit < sorted.length;
   return {
     conversations,
@@ -128,7 +138,7 @@ export async function runGatewayConversationList(params: {
   };
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
-  const discoveredConversationRefs = new Set<string>();
+  const discovery = { refs: new Set<string>(), routesComplete: true };
   if (params.channel) {
     const plugin = resolveOutboundChannelPlugin({
       channel: params.channel,
@@ -237,7 +247,8 @@ export async function runGatewayConversationList(params: {
         }
         for (const entry of entries.values()) {
           const target = entry.id.trim();
-          if (!target || (listing && !listing.resolve({ target }))) {
+          const expected = target ? listing?.resolve({ target }) : undefined;
+          if (!target || (listing && !expected)) {
             continue;
           }
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
@@ -257,6 +268,7 @@ export async function runGatewayConversationList(params: {
             },
           });
           if (!route) {
+            discovery.routesComplete = false;
             continue;
           }
           const identity = buildConversationIdentity({
@@ -269,16 +281,24 @@ export async function runGatewayConversationList(params: {
             ...(route.peer.kind === "direct"
               ? { nativeDirectUserId: route.peer.id }
               : { nativeChannelId: route.peer.id }),
-            ...(display ? { label: display } : {}),
+            ...(display && (!listing || batch) ? { label: display } : {}),
             ...(batch ? { metadata: { threadSource: "imported" } } : {}),
           });
-          if (
-            identity &&
-            (!listing ||
-              listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId }))
-          ) {
-            identities.set(identity.conversationRef, identity);
+          if (!identity) {
+            discovery.routesComplete = false;
+            continue;
           }
+          if (listing && expected) {
+            const resolved = listing.resolve({
+              target: identity.deliveryTarget,
+              threadId: identity.threadId,
+            });
+            if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {
+              discovery.routesComplete = false;
+              continue;
+            }
+          }
+          identities.set(identity.conversationRef, identity);
         }
         if (batch && identities.size !== entries.size) {
           throw new Error("Some threads could not be routed. Check the parent and each thread ID.");
@@ -376,7 +396,7 @@ export async function runGatewayConversationList(params: {
         prepared.dispose();
       }
       for (const identity of discoveredIdentities) {
-        discoveredConversationRefs.add(identity.conversationRef);
+        discovery.refs.add(identity.conversationRef);
       }
     }
   }
@@ -405,7 +425,7 @@ export async function runGatewayConversationList(params: {
     }
     return (
       !query ||
-      discoveredConversationRefs.has(entry.conversationRef) ||
+      discovery.refs.has(entry.conversationRef) ||
       [entry.conversationRef, entry.target, entry.label].some((value) =>
         value?.toLowerCase().normalize("NFC").includes(searchQuery),
       )
@@ -424,7 +444,7 @@ export async function runGatewayConversationList(params: {
     assertScopeCurrent();
     const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
     const visible = new Set(eligible.map((row) => row.conversationRef));
-    if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
+    if (discovery.routesComplete && [...discovery.refs].every((ref) => visible.has(ref))) {
       await listing.onRegistered?.();
     }
     if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {

@@ -12,7 +12,7 @@ import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/t
 import { isAcpSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
 
 export function resolveReplySessionRolloverState(
-  entry: SessionEntry,
+  entry: InternalSessionEntry,
   sessionKey: string,
 ): Partial<InternalSessionEntry> {
   const preservedSelection = resolveResetPreservedSelection({ entry });
@@ -39,6 +39,7 @@ export function resolveReplySessionRolloverState(
     topicName: entry.topicName,
     topicNameSource: entry.topicNameSource,
     topicNameRoute: entry.topicNameRoute,
+    otherThreadTitles: entry.otherThreadTitles,
     icon: entry.icon,
     color: entry.color,
     category: entry.category,

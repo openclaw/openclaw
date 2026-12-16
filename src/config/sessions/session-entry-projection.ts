@@ -39,6 +39,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "pendingFirstRunWelcome",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
+  "otherThreadTitles",
   "localWorkspaceHandoff",
   "inheritedGitContributorProfileIds",
   "profileInvolvement",

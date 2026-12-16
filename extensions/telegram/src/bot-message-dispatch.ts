@@ -329,7 +329,6 @@ export const dispatchTelegramMessage = async (
 
   let shouldLabelTopic = false;
   let topicNameScope: string | undefined;
-  let topicNameBeforeLabel: string | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
@@ -358,11 +357,13 @@ export const dispatchTelegramMessage = async (
           cfg,
           accountId: dispatchContext.accountId,
         });
-        topicNameBeforeLabel =
+        const topicNameBeforeLabel =
           (isDmTopic
             ? dispatchContext.ctxPayload.ThreadLabel
             : dispatchContext.ctxPayload.TopicName) ?? entry?.topicName;
-        const incoming = dispatchContext.topicNameSource;
+        const incoming = isDmTopic
+          ? dispatchContext.ctxPayload.ThreadLabelSource
+          : dispatchContext.topicNameSource;
         const intent =
           isDmTopic &&
           (!incoming || incoming === "quoted") &&
@@ -372,6 +373,7 @@ export const dispatchTelegramMessage = async (
             : incoming;
         shouldLabelTopic =
           !entry?.label?.trim() &&
+          dispatchContext.topicNameSource !== "created" &&
           entry?.topicNameSource !== "explicit" &&
           (intent === "automatic" ||
             (!intent &&
@@ -571,6 +573,7 @@ export const dispatchTelegramMessage = async (
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
         const sessionKey = dispatchContext.ctxPayload.SessionKey;
+        loadFreshSessionEntry.clear();
         const current = sessionKey
           ? (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry
           : undefined;
@@ -587,7 +590,7 @@ export const dispatchTelegramMessage = async (
           observed?.nameSource === "created" ||
           (observed?.nameSource !== "quoted" &&
             observed?.name !== undefined &&
-            observed.name !== topicNameBeforeLabel)
+            observed.name !== dispatchContext.topicName)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
