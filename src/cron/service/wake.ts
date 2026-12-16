@@ -199,6 +199,43 @@ function resolveActivePickup(
   return pickup === undefined || hookAction === "wake" ? pickup : runAt;
 }
 
+export async function refreshDeferredNoticesForUserTimezone(
+  state: CronServiceState,
+  job: CronJob,
+) {
+  if (!state.deps.rescheduleDeferredSessionEvents) {
+    return;
+  }
+  const nowMs = state.deps.nowMs();
+  const zone = state.deps.resolveUserTimezone?.();
+  const pickup = resolveDeferredReceiver(state, job, nowMs, zone, "wake", true)?.notBeforeRunAtMs;
+  if (pickup === undefined) {
+    return;
+  }
+  return state.deps.rescheduleDeferredSessionEvents(job.id, undefined, {
+    refresh: {
+      job,
+      pickup: (notBeforeRunAtMs) => {
+        if (notBeforeRunAtMs <= nowMs) {
+          const first = resolveActivePickup(
+            job,
+            job.schedule,
+            notBeforeRunAtMs,
+            notBeforeRunAtMs,
+            zone,
+            "wake",
+            true,
+          );
+          if (first === undefined || first <= nowMs) {
+            return undefined;
+          }
+        }
+        return pickup;
+      },
+    },
+  });
+}
+
 export async function rescheduleDeferredNotices(
   state: CronServiceState,
   job: CronJob,

@@ -1155,13 +1155,19 @@ export function createGatewayCronTargetResolver(
       return turns.enqueue(key, async () => {
         const store = inbox(key);
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
-        const { toMs, edit, hookTo } =
-          typeof to === "number" ? { toMs: to, edit: undefined, hookTo: to } : to;
+        const refresh = typeof to !== "number" && "refresh" in to ? to.refresh : undefined;
+        const destination =
+          typeof to === "number"
+            ? { toMs: to, edit: undefined, hookTo: to }
+            : "refresh" in to
+              ? undefined
+              : to;
+        const edit = destination?.edit;
+        const previousJob = refresh?.job ?? edit?.previousJob;
         const saved = await store.entries();
-        const entries = edit
-          ? saved.filter(({ value }) => !isParkedOverflow(edit.previousJob, value))
+        const entries = previousJob
+          ? saved.filter(({ value }) => !isParkedOverflow(previousJob, value))
           : saved;
-        const previousJob = edit?.previousJob;
         let moveFrom = edit ? edit.nowMs + 1 : -1;
         if (edit && (edit.previousJob.state.nextRunAtMs ?? Infinity) <= edit.nowMs) {
           let latestPickup = -1;
@@ -1177,7 +1183,13 @@ export function createGatewayCronTargetResolver(
           (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
         for (const { key: id, value } of entries) {
           const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
-          const pickup = hook ? hookTo : toMs;
+          const pickup = refresh
+            ? hook
+              ? refresh.pickup(value.notBeforeRunAtMs)
+              : undefined
+            : hook
+              ? destination?.hookTo
+              : destination?.toMs;
           const matches =
             hook && previousJob
               ? waitingForRun(previousJob, key, id, value) &&

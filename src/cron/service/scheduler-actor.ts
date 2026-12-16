@@ -37,7 +37,7 @@ import { runCronSchedulerMaintenance } from "./scheduler-maintenance.js";
 import { emit, type CronServiceState } from "./state.js";
 import { noteLoadedCronStoreCommit, runPostPersistCronNotifications } from "./store.js";
 import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
-import { rescheduleDeferredNotices } from "./wake.js";
+import { refreshDeferredNoticesForUserTimezone } from "./wake.js";
 
 type ActorConnection = {
   assertCurrent: () => void;
@@ -78,7 +78,7 @@ async function executeScheduler(
         (job.activeHours.timezone ?? "user") === "user"
       ) {
         try {
-          await rescheduleDeferredNotices(state, job, job);
+          await refreshDeferredNoticesForUserTimezone(state, job);
         } catch (error) {
           failed = true;
           state.deps.log.warn(

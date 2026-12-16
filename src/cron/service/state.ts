@@ -105,6 +105,12 @@ export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () =
 export type DeferredNoticePickup =
   | number
   | {
+      refresh: {
+        job: CronStoredJob;
+        pickup: (notBeforeRunAtMs: number) => number | undefined;
+      };
+    }
+  | {
       toMs: number;
       edit?: { previousJob: CronStoredJob; nowMs: number };
       hookTo: number | undefined;

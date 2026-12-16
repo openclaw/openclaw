@@ -1174,6 +1174,90 @@ it.each([
   },
 );
 
+it.each([
+  "skipped slot timezone change",
+  "unchanged timezone restart",
+  "unchanged restart nominal backlog",
+] as const)(
+  "preserves deferred webhook pickup after %s",
+  async (scenario) => {
+    const backlog = scenario !== "skipped slot timezone change";
+    const nominal = scenario === "unchanged restart nominal backlog";
+    const at = (day: string, time: string) => Date.parse(`2027-01-${day}T${time}:00Z`);
+    let now = at("04", backlog && !nominal ? "09:14" : "07:14");
+    const startedAt = now;
+    using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
+    const turns: string[][] = [];
+    const config = getRuntimeConfig();
+    const setTimezone = (userTimezone: string) =>
+      setRuntimeConfigSnapshot({
+        ...config,
+        agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
+      });
+    const open = () => {
+      const service = openNoticeService(
+        () => now,
+        (notices) => {
+          turns.push(notices);
+        },
+      );
+      service.state.deps.resolveUserTimezone = () =>
+        getRuntimeConfig().agents?.defaults?.userTimezone;
+      return service;
+    };
+    let { cron, state } = open();
+    try {
+      setTimezone("UTC");
+      const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
+      const job = await cron.add(
+        cronTestInput({
+          ...receiver,
+          schedule: {
+            kind: "cron",
+            expr: backlog && !nominal ? "15 9 * * 1" : "15 7-9 * * 1",
+            tz: "UTC",
+            staggerMs: 0,
+          },
+          activeHours: { start: "09:00", end: "10:00", timezone: "user" },
+        }),
+      );
+      expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+      if (backlog) {
+        cron.stop();
+        await cron.waitForIdle();
+        resetSystemEventsForTest();
+        now = at("04", "12:00");
+        ({ cron, state } = open());
+        state.deps.cronConfig = { skipMissedJobs: true };
+        await captureCronSchedulerWakeForTest(() => cron.start());
+        now = at("05", "09:20");
+        await cron.run(job.id, "force");
+        expect(turns).toEqual([["Parcel arrived"]]);
+      } else {
+        now = at("04", "07:15");
+        await wake(state);
+        await waitForCronRunQueue(state);
+        expect(turns).toEqual([]);
+        now = at("04", "08:10");
+        setTimezone("Europe/Berlin");
+        await wake(state);
+        await waitForCronRunQueue(state);
+        now = at("04", "08:11");
+        await cron.run(job.id, "force");
+        expect(turns).toEqual([[]]);
+        now = at("04", "08:15");
+        await wake(state);
+        await waitForCronRunQueue(state);
+        expect(turns).toEqual([[], ["Parcel arrived"]]);
+      }
+    } finally {
+      cron.stop();
+      await cron.waitForIdle();
+      setRuntimeConfigSnapshot(config);
+    }
+  },
+);
+
 it("delivers a webhook at the first active slot after manual recovery shortens backoff", async () => {
   const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
   const turns: string[][] = [];
