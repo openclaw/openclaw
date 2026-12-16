@@ -9,6 +9,10 @@ export type ProfileSource = readonly [
         task: "speech-synthesis";
         classId?: string;
         speed?: readonly [number, number];
+        language?: true;
+        outputFormats?: readonly NonNullable<
+          import("agentprofiles").AgentProfileV2Synthesis["outputFormat"]
+        >[];
       }
     | {
         provider: string;
@@ -24,7 +28,14 @@ export type ProfileSource = readonly [
         mode: "batch";
         segmentation?: never;
       }
-    | { provider: string; task: "realtime"; classId: string; mode: "conversation" },
+    | {
+        provider: string;
+        task: "realtime";
+        classId: string;
+        mode: "conversation";
+        inputTranscriptionModel?: true;
+        interruptResponse?: true;
+      },
 ];
 
 export function generateModelProfileModules(
