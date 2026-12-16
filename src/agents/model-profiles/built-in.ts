@@ -110,9 +110,9 @@ const profilesWithReasoningDefault = profiles.filter(
 
 export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
   return profilesWithReasoningDefault.some(
-    ({ appliesTo }) =>
-      (appliesTo?.providers?.includes(provider) ?? true) &&
-      (appliesTo?.runtimes?.includes(runtime) ?? true),
+    (profile) =>
+      (profile.appliesTo?.providers?.includes(provider) ?? true) &&
+      (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
   );
 }
 
