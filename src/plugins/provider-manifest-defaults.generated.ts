@@ -25,4 +25,22 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     scope: "catalog",
     defaultThinkingLevel: "high",
   },
+  {
+    profileId: "openclaw/tencent-tokenplan-hy4",
+    pluginId: "tencent",
+    providerCatalogEntry: "./provider-discovery.ts",
+    provider: "tencent-tokenplan",
+    model: "hy4",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
+  {
+    profileId: "openclaw/tencent-tokenplan-hy4",
+    pluginId: "tencent",
+    providerCatalogEntry: "./provider-discovery.ts",
+    provider: "tencent-tokenplan",
+    model: "hy4-flash",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
 ] as const;
