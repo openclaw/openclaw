@@ -73,6 +73,7 @@ function createFilteredSessionController(
       hasMore,
     };
   });
+  const chipRows = vi.fn(() => sessionsResult([]));
   const client = {
     request: <T>(method: string, params?: unknown): Promise<T> => {
       if (method === "sessions.groups.list") {
@@ -82,7 +83,7 @@ function createFilteredSessionController(
         return Promise.resolve({ subscribed: true } as T);
       }
       if ((params as { source?: string } | undefined)?.source === "agent-roster") {
-        return Promise.resolve(sessionsResult([]) as T);
+        return Promise.resolve(chipRows() as T);
       }
       const { archived, ...options } = (params ?? {}) as NonNullable<
         Parameters<SessionCapability["list"]>[0]
@@ -159,6 +160,7 @@ function createFilteredSessionController(
   return {
     rows,
     notify,
+    chipRows,
     client,
     context,
     host,
@@ -237,6 +239,27 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("only wakes unread chips when their inputs change", async () => {
+    const { controller, context, chipRows, notify } = createFilteredSessionController("active");
+    let unread = false;
+    chipRows.mockImplementation(() =>
+      sessionsResult([{ key: "agent:research:item", kind: "direct", sessionId: "item", unread }]),
+    );
+    const listen = vi.spyOn(context.sessions, "subscribeList");
+    controller.connect();
+    await controller.refreshSidebarSessions();
+    const query = listen.mock.calls.find(([scope]) => scope.source === "agent-roster")![0];
+    const refresh = () => context.sessions.refreshList({ ...query, force: true });
+    await refresh();
+    notify.mockClear();
+    await refresh();
+    expect(notify).not.toHaveBeenCalled();
+    unread = true;
+    await refresh();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(controller.chipUnreadRows?.[0]?.unread).toBe(true);
+  });
+
   it("skips page reads for certified changes to held chats and hidden keys", async () => {
     const { controller, list, publishSessionChanged, rows } = await readyController(
       "active",

@@ -234,28 +234,28 @@ openclaw-chat-question-panel {
   font: inherit;
   text-align: left;
   cursor: var(--cursor-action);
-}
 
-.chat-question-panel__option:hover:not(:disabled) {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--text-strong) 7%, var(--panel));
-  outline: none;
-}
+  &:hover:not(:disabled) {
+    border-color: var(--border);
+    background: color-mix(in srgb, var(--text-strong) 7%, var(--panel));
+    outline: none;
+  }
 
-.chat-question-panel__option:focus-visible {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--text-strong) 7%, var(--panel));
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
+  &:focus-visible {
+    border-color: var(--border);
+    background: color-mix(in srgb, var(--text-strong) 7%, var(--panel));
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
 
-.chat-question-panel__option:hover:not(:disabled) .chat-question-panel__option-label {
-  color: var(--text-strong);
-}
+  &:hover:not(:disabled) .chat-question-panel__option-label {
+    color: var(--text-strong);
+  }
 
-.chat-question-panel__option:hover:not(:disabled) .chat-question-panel__option-marker {
-  background: color-mix(in srgb, var(--text-strong) 5%, transparent);
-  outline: none;
+  &:hover:not(:disabled) .chat-question-panel__option-marker {
+    background: color-mix(in srgb, var(--text-strong) 5%, transparent);
+    outline: none;
+  }
 }
 
 .chat-question-panel__option--selected {

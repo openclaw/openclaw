@@ -1,8 +1,18 @@
+type Reasoning = NonNullable<
+  NonNullable<import("agentprofiles").AgentProfileV2Chat["defaults"]>["reasoning"]
+>;
+
 export type ProfileSource = readonly [
   exportStem: string,
   source: string,
   defaults?:
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
+    | {
+        provider: string;
+        classId?: string;
+        runtime?: "muse";
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+      }
     | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
     | {
         provider: string;
