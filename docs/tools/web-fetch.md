@@ -252,8 +252,8 @@ If Readability extraction fails, `web_fetch` can fall back to
 <Warning>
   The old `tools.web.fetch.firecrawl.enabled: false` switch disabled only the fetch
   fallback. Doctor removes the switch. Migrating Firecrawl search settings or
-  other fetch options can enable the plugin unless you explicitly set
-  `plugins.entries.firecrawl.enabled`. Removing the switch alone does not enable it.
+  other fetch options can enable the plugin. If `plugins.entries.firecrawl.enabled`
+  is unset, doctor can also enable Firecrawl from existing `webFetch` settings.
 
 Review `tools.web.fetch.provider` before applying the repair. Omitting the provider
 allows automatic selection. To disable Firecrawl entirely, set

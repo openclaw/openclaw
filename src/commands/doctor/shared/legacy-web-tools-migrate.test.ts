@@ -91,7 +91,7 @@ it.each([undefined, true, false])(
 
     expect(disabled.changes[0]).toContain(
       enabled === undefined
-        ? "Firecrawl has no explicit enablement flag"
+        ? "The fetch migration left plugins.entries.firecrawl.enabled unset"
         : `plugins.entries.firecrawl.enabled=${enabled}`,
     );
 

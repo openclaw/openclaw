@@ -188,7 +188,7 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
     const setting =
       typeof enabled === "boolean"
         ? `plugins.entries.firecrawl.enabled=${enabled}.`
-        : "Firecrawl has no explicit enablement flag.";
+        : "The fetch migration left plugins.entries.firecrawl.enabled unset.";
     changes.push(
       `Removed tools.web.fetch.firecrawl.enabled=false. ${setting} Review tools.web.fetch.provider because the old fetch opt-out no longer applies.`,
     );
