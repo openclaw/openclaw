@@ -36,6 +36,10 @@ vi.mock("openai/resources/responses/ws.js", () => ({
       this.events = websocketState.responseBatches.shift() ?? [];
     }
 
+    sendRaw() {
+      this.send();
+    }
+
     close() {
       this.closed = true;
       this.socket.readyState = 3;

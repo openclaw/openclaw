@@ -64,6 +64,9 @@ vi.mock("openai/resources/responses/ws.js", () => ({
       sseState.requests.push(request);
       this.outcome = sseState.outcomes.shift();
     }
+    sendRaw(request: string) {
+      this.send(JSON.parse(request));
+    }
     close() {
       this.socket.readyState = 3;
     }
