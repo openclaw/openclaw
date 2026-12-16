@@ -48,9 +48,15 @@ if [[ "$mode" == failed ]]; then
 fi
 last_start="$(field ExecMainStartTimestampMonotonic)"
 installer_status=0
+started_at="$(date +%s.%6N)"
 setsid --wait bash "$installer" --version "$candidate" --no-onboard --no-prompt </dev/null || installer_status=$?
+finished_at="$(date +%s.%6N)"
+activations="$(journalctl --no-pager -o json --since="@$started_at" --until="@$finished_at" \
+  _UID="$(id -u)" USER_UNIT="$unit" + _UID="$(id -u)" _SYSTEMD_USER_UNIT="$unit" | \
+  jq -s '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length')"
 if [[ "$mode" == pending ]]; then
   test "$installer_status" = 1
+  test "$activations" = 0
   test "$(sha256sum "$trial")" = "$pending_before"
   test "$(field ExecMainStartTimestampMonotonic)" = "$last_start"
   rpc | jq -e --arg version "$resident" '.rpc.ok and .rpc.server.version == $version'
@@ -59,10 +65,13 @@ if [[ "$mode" == pending ]]; then
 fi
 test "$installer_status" = 0
 if [[ "$mode" == stopped ]]; then
+  test "$activations" = 0
   test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
   test "$(field ExecMainStartTimestampMonotonic)" = "$last_start"
   jq -e --arg build "$expected" '.phase == "pending" and .buildId == $build and .attempts == 0' "$trial"
   systemctl --user start "$unit"
+else
+  test "$activations" = 1
 fi
 ready
 rpc | jq -e --arg build "$expected" '.rpc.ok and .rpc.server.buildId == $build'
