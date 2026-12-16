@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { API } from "typescript/sync";
@@ -13,8 +13,17 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+});
 
 function git(cwd: string, args: string[]) {
   const gitArgs = ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args];
@@ -39,6 +48,38 @@ it("counts references and imported aliases without counting import specifiers or
     expect(count(source), source).toBe(expected);
   }
   expect(() => count("withTestTimeout(", "broken.ts")).toThrow(/^broken.ts:1: /u);
+});
+
+it("limits Git content searches to source extensions at every directory depth", () => {
+  const root = tempDirs.make("openclaw-timeout-scope-");
+  const { write } = fixtureFiles(root);
+  const files = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"]
+    .flatMap((extension) => [
+      `root.${extension}`,
+      `.root.${extension}`,
+      `nested/file.${extension}`,
+      `.hidden/file.${extension}`,
+    ])
+    .toSorted();
+  for (const file of files) {
+    write(file, "withTestTimeout(work);\n");
+  }
+  write("notes.md", "withTestTimeout(work); raceWithTimeoutResult(work);\n");
+  write("config/test-timeout-race-baseline.txt", files.map((file) => `${file}\t1\n`).join(""));
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "base"]]) {
+    git(root, args);
+  }
+  write("untracked.json", '{"example":"withTestTimeout"}\n');
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  for (const literal of ["0", "1"]) {
+    vi.stubEnv("GIT_LITERAL_PATHSPECS", literal);
+    for (const args of [["--base", "HEAD"], ["--staged"]]) {
+      vi.mocked(spawnSync).mockClear();
+      expect(main(root, args)).toBe(0);
+      const result = vi.mocked(spawnSync).mock.results[0]!.value;
+      expect(String(result.stdout).split("\0").filter(Boolean).toSorted()).toEqual(files);
+    }
+  }
 });
 
 it("bounds native snapshot preparation across a full batch and overflow", () => {

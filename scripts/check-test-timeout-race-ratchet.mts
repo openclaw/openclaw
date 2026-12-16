@@ -18,7 +18,9 @@ const BASELINE_HEADER = [
   "",
 ].join("\n");
 const TIMEOUT_NAMES = new Set(["withTestTimeout", "raceWithTimeoutResult"]);
-const CODE_EXTENSION_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
+const CODE_EXTENSIONS = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
+const CODE_EXTENSION_RE = new RegExp(`\\.(?:${CODE_EXTENSIONS.join("|")})$`, "u");
+const CODE_PATHS = CODE_EXTENSIONS.map((extension) => `:(top,glob)**/*.${extension}`);
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
 function isGovernedSourcePath(filePath: string) {
@@ -68,6 +70,7 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
     const result = spawnSync(
       "git",
       [
+        "--no-literal-pathspecs",
         "grep",
         "-l",
         "-z",
@@ -78,7 +81,7 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
         "-e",
         "raceWithTimeoutResult",
         "--",
-        ".",
+        ...CODE_PATHS,
       ],
       { cwd: root, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER },
     );
