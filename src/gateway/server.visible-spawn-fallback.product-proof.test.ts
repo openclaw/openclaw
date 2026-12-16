@@ -23,6 +23,7 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
+import { createSessionStatusTool } from "../agents/tools/session-status-tool.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as backoff from "../infra/backoff.js";
@@ -85,6 +86,8 @@ type Scenario = {
   backup?: string;
   directAgent?: boolean;
   directModel?: string;
+  switchModel?: string;
+  expectedOrder?: string[];
   stopControl?: "typed" | "session";
 };
 
@@ -129,7 +132,7 @@ async function startProvider(scenario: Scenario) {
         if (
           child &&
           !title &&
-          (model === "strict" ||
+          ((model === "strict" && primaryRateLimited) ||
             (scenario.exhaustDefaults
               ? model === "backup"
               : model === "primary" && primaryRateLimited))
@@ -406,6 +409,47 @@ const scenarios: Scenario[] = [
     directAgent: true,
     directModel: STRICT,
   },
+  {
+    name: "hidden follow-up primary",
+    visible: false,
+    model: PRIMARY,
+    directAgent: true,
+    backup: "child-backup",
+    expectedOrder: ["primary", "child-backup"],
+  },
+  {
+    name: "hidden follow-up alternative",
+    visible: false,
+    model: STRICT,
+    directAgent: true,
+    backup: "child-backup",
+    expectedOrder: ["strict", "child-backup"],
+  },
+  {
+    name: "hidden direct configured primary after explicit spawn",
+    visible: false,
+    model: STRICT,
+    directAgent: true,
+    directModel: PRIMARY,
+    backup: "backup",
+    expectedOrder: ["primary", "backup"],
+  },
+  {
+    name: "hidden follow-up direct pin over explicit spawn",
+    visible: false,
+    model: PRIMARY,
+    directAgent: true,
+    directModel: STRICT,
+    expectedOrder: ["strict"],
+  },
+  {
+    name: "hidden follow-up after manual pin",
+    visible: false,
+    model: PRIMARY,
+    directAgent: true,
+    switchModel: STRICT,
+    expectedOrder: ["strict"],
+  },
   { name: "hidden automatic child chain", visible: false, inherited: true, backup: "child-backup" },
   { name: "direct agent distinct child ladder", directAgent: true, backup: "child-backup" },
   { name: "direct agent empty child ladder", directAgent: true, emptyFallbacks: true },
@@ -437,7 +481,7 @@ describe("sessions_spawn model fallback through the Gateway", () => {
   it.each(scenarios)(
     "$name",
     (scenario) =>
-      withProofGateway(scenario, async ({ provider, client, onSessionChanged }) => {
+      withProofGateway(scenario, async ({ cfg, provider, client, onSessionChanged }) => {
         const start = (method: string, params: Record<string, unknown>) =>
           client.request<{ runId: string; status: string }>(
             method,
@@ -519,13 +563,40 @@ describe("sessions_spawn model fallback through the Gateway", () => {
         let terminal = await wait(settledRunId);
         let requestOffset = 0;
         let historyOffset = 0;
+        if (scenario.exhaustDefaults) {
+          const status = await createSessionStatusTool({
+            config: cfg,
+            agentSessionKey: childKey,
+          }).execute("worker-status", { sessionKey: "current" });
+          assert(isRecord(status.details));
+          expect
+            .soft(status.details.statusText)
+            .toContain("Fallbacks: proof-backup/backup, proof-primary/primary");
+        }
         if (scenario.directAgent) {
           expect(terminal.status).toBe("ok");
           const initialHistory = await readHistory(client, childKey);
           expect(assistantTexts(initialHistory.messages)).toEqual([INITIAL_SUCCESS]);
           expect(
             new Set(provider.requests.filter((request) => request.child).map(({ model }) => model)),
-          ).toEqual(new Set(["primary"]));
+          ).toEqual(new Set([scenario.model === STRICT ? "strict" : "primary"]));
+          if (scenario.switchModel) {
+            await client.request("sessions.patch", { key: childKey, model: scenario.switchModel });
+          }
+          if (scenario.expectedOrder) {
+            const status = await createSessionStatusTool({
+              config: cfg,
+              agentSessionKey: childKey,
+            }).execute("worker-status", { sessionKey: "current" });
+            assert(isRecord(status.details));
+            const statusText = status.details.statusText;
+            if (scenario.switchModel) {
+              expect(statusText).not.toContain("Fallbacks:");
+            } else {
+              expect.soft(statusText).toContain("Fallbacks: proof-backup/child-backup");
+              expect.soft(statusText).not.toContain("pinned session");
+            }
+          }
           historyOffset = initialHistory.messages.length;
           requestOffset = provider.requests.length;
           provider.rateLimitPrimary();
@@ -578,12 +649,17 @@ describe("sessions_spawn model fallback through the Gateway", () => {
           .slice(requestOffset)
           .filter((request) => request.child);
         const childModels = childRequests.map((request) => request.model);
+        if (scenario.expectedOrder) {
+          expect(childModels).toEqual(scenario.expectedOrder);
+        }
         expect(terminal).toMatchObject({ status: scenario.backup ? "ok" : "error" });
         if (scenario.exhaustDefaults) {
           expect(childModels).toEqual(["strict", "backup", "primary"]);
         }
         const failedModel =
-          (scenario.directModel ?? scenario.model) === STRICT ? "strict" : "primary";
+          (scenario.directModel ?? scenario.switchModel ?? scenario.model) === STRICT
+            ? "strict"
+            : "primary";
         if (scenario.model === STRICT) {
           expect(entry).toMatchObject({
             providerOverride: "proof-primary",

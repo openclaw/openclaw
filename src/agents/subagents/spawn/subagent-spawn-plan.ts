@@ -6,10 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
 import type { ResolvedAgentConfig } from "../../agent-scope-config.js";
 import { splitTrailingAuthProfile } from "../../model-ref-profile.js";
-import {
-  modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
-} from "../../model-selection-config.js";
+import { resolveEffectiveModelFallbacks } from "../../model-selection-config.js";
 import {
   type ModelRef,
   resolveSubagentConfiguredModelSelection,
@@ -96,19 +93,16 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       raw: rawResolvedModel,
       source: modelOverrideSource === "user" ? "override" : "automatic",
       ...(inheritedModel ? { resolvedRef: inheritedModel } : {}),
-      ...(modelOverrideSource === "auto"
-        ? {
-            fallbacks: modelFallbackOverrideFromAvailability(
-              resolveModelFallbackAvailability({
-                cfg: params.cfg,
-                agentId: params.targetAgentId,
-                hasSessionModelOverride: true,
-                modelOverrideSource: "auto",
-                subagentSpawnLineage: true,
-              }),
-            ),
-          }
-        : {}),
+      fallbacks:
+        modelOverrideSource === "auto"
+          ? resolveEffectiveModelFallbacks({
+              cfg: params.cfg,
+              agentId: params.targetAgentId,
+              hasSessionModelOverride: true,
+              modelOverrideSource,
+              subagentSpawnLineage: true,
+            })
+          : undefined,
     });
   } catch (error) {
     return {
@@ -132,16 +126,12 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       error: `sessions_spawn outputSchema requires a tool-capable target model; "${resolvedModel}" declares compat.supportsTools=false.`,
     };
   }
-  const hasSelectedAutoModel =
-    modelOverrideSource === "auto" &&
-    Boolean(
-      params.inheritedModel ??
-      resolveSubagentConfiguredModelSelection({
-        cfg: params.cfg,
-        agentId: params.targetAgentId,
-      }),
-    );
-  const modelOrigin = hasSelectedAutoModel ? choice.ref : undefined;
+  const modelOrigin =
+    modelOverrideSource === "user" ||
+    params.inheritedModel ||
+    resolveSubagentConfiguredModelSelection({ cfg: params.cfg, agentId: params.targetAgentId })
+      ? choice.ref
+      : undefined;
 
   return {
     status: "ok" as const,

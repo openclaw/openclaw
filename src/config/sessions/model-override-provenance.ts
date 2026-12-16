@@ -6,30 +6,25 @@ type ModelOverrideProvenanceEntry = Pick<
   | "providerOverride"
   | "modelOverride"
   | "modelOverrideSource"
+  | "modelOverrideRouteResolution"
   | "modelOverrideFallbackOriginProvider"
   | "modelOverrideFallbackOriginModel"
 >;
 
 export function hasSessionAutoModelFallbackProvenance(
-  entry:
-    | Pick<
-        SessionEntry,
-        | "providerOverride"
-        | "modelOverride"
-        | "modelOverrideFallbackOriginProvider"
-        | "modelOverrideFallbackOriginModel"
-      >
-    | undefined,
+  entry: ModelOverrideProvenanceEntry | undefined,
 ): boolean {
-  const hasActiveOverride = Boolean(
-    normalizeOptionalString(entry?.providerOverride) ||
-    normalizeOptionalString(entry?.modelOverride),
-  );
-  return Boolean(
-    hasActiveOverride &&
-    normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider) &&
-    normalizeOptionalString(entry?.modelOverrideFallbackOriginModel),
-  );
+  const provider = normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider);
+  const model = normalizeOptionalString(entry?.modelOverrideFallbackOriginModel);
+  if (!entry || !provider || !model) {
+    return false;
+  }
+  return entry.modelOverrideSource === "user"
+    ? entry.providerOverride === provider && entry.modelOverride === model
+    : Boolean(
+        normalizeOptionalString(entry.providerOverride) ||
+        normalizeOptionalString(entry.modelOverride),
+      );
 }
 
 export function hasUserPinnedModelSelection(
@@ -50,16 +45,12 @@ export function hasUserPinnedModelSelection(
 export function resolveSessionModelOverrideSource(
   entry: ModelOverrideProvenanceEntry | undefined,
 ): "auto" | "user" | null {
-  if (entry?.modelOverrideSource === "default") {
+  if (entry?.modelOverrideSource === "default" || !normalizeOptionalString(entry?.modelOverride)) {
     return null;
   }
-  if (!normalizeOptionalString(entry?.modelOverride)) {
-    return null;
-  }
-  if (entry?.modelOverrideSource === "user" || entry?.modelOverrideSource === "auto") {
-    return entry.modelOverrideSource;
-  }
-  return hasUserPinnedModelSelection(entry) ? "user" : "auto";
+  return (
+    entry?.modelOverrideSource ?? (hasSessionAutoModelFallbackProvenance(entry) ? "auto" : "user")
+  );
 }
 
 export function hasSessionAutoModelSelection(
@@ -72,16 +63,7 @@ export function hasSessionAutoModelSelection(
 }
 
 export function resolveSessionModelOverrideRouteResolution(
-  entry:
-    | Pick<
-        SessionEntry,
-        | "providerOverride"
-        | "modelOverride"
-        | "modelOverrideRouteResolution"
-        | "modelOverrideFallbackOriginProvider"
-        | "modelOverrideFallbackOriginModel"
-      >
-    | undefined,
+  entry: ModelOverrideProvenanceEntry | undefined,
 ): "raw" | "resolved" {
   return (
     entry?.modelOverrideRouteResolution ??
@@ -92,10 +74,8 @@ export function resolveSessionModelOverrideRouteResolution(
 export function hasSessionActiveAutoModelFallback(
   entry: ModelOverrideProvenanceEntry | undefined,
 ): boolean {
-  if (!entry) {
-    return false;
-  }
   if (
+    !entry ||
     !hasSessionAutoModelFallbackProvenance(entry) ||
     (entry.modelOverrideSource !== undefined && entry.modelOverrideSource !== "auto")
   ) {

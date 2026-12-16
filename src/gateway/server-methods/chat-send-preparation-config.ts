@@ -1,7 +1,7 @@
 import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
 import {
   modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
+  resolveSessionModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
 import {
   findNormalizedProviderValue,
@@ -27,16 +27,7 @@ export function chatSendPreparationConfig(
   const { refs, repairConfigPath } = resolveConfiguredModelPolicyAllow({ cfg, agentId });
   const fallbacks =
     modelFallbackOverrideFromAvailability(
-      resolveModelFallbackAvailability({
-        cfg,
-        agentId,
-        sessionKey,
-        selectedModel: selected,
-        hasSessionModelOverride: Boolean(entry?.modelOverride),
-        modelOverrideSource:
-          entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-        modelSelectionLocked: entry?.modelSelectionLocked,
-      }),
+      resolveSessionModelFallbackAvailability(cfg, agentId, sessionKey, entry, selected),
     ) ?? [];
   const modelRefs = [
     ...(selected ? [selected] : []),
