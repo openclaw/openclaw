@@ -84,8 +84,12 @@ setup verifies that through the real branches API before opening a browser.
 The scenario never installs the paging probe, so it does not retain a previous
 pane or message through a global probe, animation callback, or observer.
 
-Run at least five serial baseline/candidate pairs in ABAB order, using the same
-committed workload, Node/browser versions, machine, seed size and build flags.
+Run at least ten serial baseline/candidate pairs with an identical-baseline
+control for each pair. Rotate the three roles' positions between triplets
+(baseline/control/candidate, control/candidate/baseline, candidate/baseline/control),
+using the same committed workload, Node/browser versions, machine, seed size and
+build flags. Controls use `--variant baseline` and separate output directories;
+keep their role in the run manifest instead of relabelling them as candidates.
 Build both variant checkouts with the same runtime profile before measurement:
 
 ```sh
@@ -127,17 +131,24 @@ observed final. Every counted request must finish successfully. Baseline runs
 record their eager calls without enforcing candidate-only expectations. Failed
 assertions or browser samples exit nonzero after writing their available results.
 
-Aggregate the four independent observations from each of at least five pairs:
-at least twenty observations per phase and variant. Report branch RPC count and
-decoded response bytes, plus cold and warm latency separately (p50 and p95).
-Report browser heap observations with their phase and host load. Any worsened user-facing
-p50 or p95 needs explicit owner assessment and acceptance in the PR; a regression
-over twenty percent is a hard stop until explained and accepted; an aggregate average must not hide a slower cold or warm cohort.
+Aggregate the four independent observations from each of at least ten pairs:
+at least forty observations per phase and variant. Compare the matched baseline
+and control runs separately. Report branch RPC count, total decoded response
+bytes, and cold and warm latency separately (p50, p95 and observed min–max).
+Report browser heap, CPU, script and layout observations with their phase and
+host load. The Solid timing band permits at most five percent median regression
+and no worse p95, or ten more pairs confirming that band. If A/A noise exceeds
+the effect, disclose that limit instead of claiming a timing improvement.
+Any worsened user-facing metric still needs explicit owner assessment and
+acceptance in the PR; a regression over twenty percent is a hard stop. Keep all
+eight phase results, including first Versions demand, rather than hiding a
+slower cold or warm cohort in an aggregate average.
 This workload proves the Chromium request boundary. It does not establish
 Firefox RSS, bounded explicit enumeration, or retained-memory cleanup; those
 remain separate campaign proof.
 
-Aggregate the exact report files after the ten matching-stack invocations:
+Aggregate the exact baseline/candidate report files after the twenty primary
+matching-stack invocations; keep the ten control reports separate:
 
 ```sh
 node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
@@ -146,15 +157,17 @@ node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
 ```
 
 Supply actual comma-separated report paths, not the illustrative ellipsis. The
-aggregator rejects failed samples and cohorts below twenty, emits p50/p95 and
-RPC/byte totals for each variant/phase, and exits nonzero for a latency regression
-over twenty percent. Preserve per-run reports so machine/build and pair order can
-be checked independently. The final observed message must become the refreshed
+aggregator's generic admission floor remains twenty observations; this workload's
+timing policy requires forty. It emits p50/p95 and RPC/byte totals for each
+variant/phase, and exits nonzero for a latency regression over twenty percent.
+Use retained observations for the min–max and matched A/A comparisons. Preserve
+per-run reports so machine/build and triplet order can be checked independently.
+The final observed message must become the refreshed
 active leaf with matching headline, not merely appear in the transcript.
 
 Run separate profiled baseline/candidate invocations with
 `--profile-branch-phase warm-return` (or `versions-open` / `observed-final`). They
 retain the existing engine CPU/script/layout metrics and source-mapped CPU
 profile tables. Profiled reports are rejected by timing aggregation. Keep the
-profile run on the same qualified host/runtime, outside the five timing pairs;
+profile run on the same qualified host/runtime, outside the ten timing pairs;
 use it to identify the hot owner rather than infer CPU cost from RPC counts.
