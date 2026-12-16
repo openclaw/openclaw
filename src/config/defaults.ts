@@ -321,7 +321,17 @@ export function applyModelDefaults(
             : undefined;
         let compat = raw.compat === undefined ? matchingCatalog?.compat : undefined;
         if (configured && compat && authoredMap) {
-          const merged = mergeConfiguredRequestThinking({ ...matchingCatalog, id }, raw, compat);
+          const merged = mergeConfiguredRequestThinking(
+            {
+              ...matchingCatalog,
+              id,
+              provider: providerId,
+              api: api ?? matchingCatalog?.api,
+              baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl ?? matchingCatalog?.baseUrl,
+            },
+            raw,
+            compat,
+          );
           compat = merged.compat;
           thinkingLevelMap = Object.fromEntries(
             Object.entries(merged.thinkingLevelMap ?? {}).filter(([level]) =>

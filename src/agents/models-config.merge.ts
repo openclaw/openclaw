@@ -201,7 +201,8 @@ export function mergeProviderModels(
         ? mergeConfiguredRequestThinking(
             {
               id,
-              api: configuredRoute.api,
+              provider: options?.providerId,
+              ...configuredRoute,
               compat: implicitModel.compat,
               thinkingLevelMap: inheritedMap,
             },

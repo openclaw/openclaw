@@ -4,6 +4,7 @@ import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { describe, expect, it } from "vitest";
+import { applyCommonResponsesParams } from "../../../packages/ai/src/providers/openai-responses-shared.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../../config/materialize.js";
@@ -54,6 +55,7 @@ function configVariants(source: OpenClawConfig, fixture: ReturnType<typeof creat
 function createCatalogFixture(
   route: { api: NonNullable<ModelProviderConfig["api"]>; baseUrl: string } = catalogRoute,
   id = configuredModel.id,
+  thinking?: Pick<ModelDefinitionConfig, "reasoning" | "compat">,
 ) {
   const catalogModel = {
     ...makeProviderModelFixture({
@@ -61,6 +63,7 @@ function createCatalogFixture(
       id,
       ...route,
       compat: catalogCompat,
+      ...thinking,
     }),
     contextWindow: 16_000,
   };
@@ -290,6 +293,59 @@ describe("model route compatibility", () => {
       expect(payload).toMatchObject({ model: catalogModel.id, reasoning: { effort } });
     },
   );
+
+  it.each([
+    {
+      baseUrl: customRoute.baseUrl,
+      effort: "disabled",
+      alias: undefined,
+      managedDefault: undefined,
+    },
+    { baseUrl: "https://api.openai.com/v1", effort: "none", alias: "none", managedDefault: "none" },
+  ])("resolves off separately from omitted reasoning on $baseUrl", async (testCase) => {
+    const id = "gpt-5.1";
+    const { baseUrl, effort, alias, managedDefault } = testCase;
+    const route = { ...catalogRoute, baseUrl };
+    const fixture = createCatalogFixture(route, id, {
+      reasoning: true,
+      compat: { reasoningEffortMap: { off: "none" } },
+    });
+    const source = providerConfig(route, [
+      { ...configuredModel, id, reasoning: true, thinkingLevelMap: { off: "disabled" } },
+    ]);
+    function expectEffort(request: unknown, expected: string | undefined) {
+      const { body } = serializeModelRequestBody(request);
+      const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+      expect(payload).toMatchObject({ model: id });
+      if (expected === undefined) {
+        expect(payload).not.toHaveProperty("reasoning");
+      } else {
+        expect(payload).toHaveProperty("reasoning.effort", expected);
+      }
+    }
+    for (const config of configVariants(source, fixture)) {
+      const resolved = await resolveModelAsync(provider, id, undefined, config, {
+        ...createResolutionOptions(config, fixture),
+        ...createEmptyAgentDiscoveryStores(),
+        authProfileMode: "api_key",
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.modelRegistry.find(provider, id)).toBeUndefined();
+      const model = resolved.model!;
+      expect(model).toMatchObject({ id, ...route, thinkingLevelMap: { off: "disabled" } });
+      expect(extractModelCompat(model)?.reasoningEffortMap?.off).toBe(alias);
+      const context = { messages: [] };
+      expectEffort(buildOpenAIResponsesParams(model, context, { reasoning: "off" }), effort);
+      expectEffort(buildOpenAIResponsesParams(model, context, undefined), managedDefault);
+      const direct = { model: id, input: [], stream: true as const };
+      const omitted = { ...direct };
+      applyCommonResponsesParams(direct, model, context, { reasoningEffort: "off" });
+      applyCommonResponsesParams(omitted, model, context);
+      expectEffort(direct, effort);
+      expectEffort(omitted, effort);
+    }
+  });
 
   it.each([
     {

@@ -172,6 +172,38 @@ describe("models-config merge", () => {
     expect(merged.models[0]?.compat?.reasoningEffortMap).toEqual({ high: "medium" });
   });
 
+  const completions = { api: "openai-completions" } as const;
+  it.each<[string, ProviderOverrides, ReturnType<typeof model>["compat"], boolean]>([
+    ["custom Responses", {}, {}, true],
+    ["custom Completions", completions, {}, true],
+    ["native Responses", { baseUrl: "https://api.openai.com/v1" }, {}, false],
+    ["Azure endpoint", { baseUrl: "https://example.openai.azure.com" }, {}, false],
+    ["ChatGPT", { api: "openai-chatgpt-responses" }, {}, false],
+    ["listed efforts", {}, { supportedReasoningEfforts: ["none", "medium", "high"] }, false],
+    ["scalar OpenRouter", completions, { thinkingFormat: "openrouter" }, true],
+    [
+      "binary OpenRouter",
+      completions,
+      { thinkingFormat: "openrouter", supportedReasoningEfforts: [] },
+      false,
+    ],
+    ["binary Qwen", completions, { thinkingFormat: "qwen" }, false],
+    ["Qwen chat template", completions, { thinkingFormat: "qwen-chat-template" }, false],
+  ])("publishes the accepted GPT-5.1 translations for %s", (_name, route, compat, acceptsOff) => {
+    const id = "gpt-5.1";
+    const reasoningEffortMap = { off: "none", high: "medium" };
+    const listed = model({ id, compat: { ...compat, reasoningEffortMap } });
+    const authored = model({ id, thinkingLevelMap: { off: "disabled", high: "max" } });
+    const merged = merge.mergeProviderModels(
+      provider({ ...route, models: [listed] }),
+      provider({ ...route, models: [authored] }),
+      { providerId: "custom" },
+    ).models[0];
+    expect(merged?.thinkingLevelMap?.off).toBe("disabled");
+    expect(merged?.compat?.reasoningEffortMap?.off).toBe(acceptsOff ? undefined : "none");
+    expect(merged?.compat?.reasoningEffortMap?.high).toBe("medium");
+  });
+
   it.each([undefined, { high: "high" }, { xhigh: null }])(
     "publishes only allowed inherited translations with a configured ladder and map %j",
     (thinkingLevelMap) => {

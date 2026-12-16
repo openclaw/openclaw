@@ -597,7 +597,9 @@ export function applyConfiguredProviderOverrides(params: {
       ({ thinkingLevelMap, compat: resolvedCompat } = mergeConfiguredRequestThinking(
         {
           id: discoveredModel?.id ?? modelId,
+          provider: params.provider,
           api: resolvedTransport.api,
+          baseUrl: resolvedTransport.baseUrl,
           thinkingLevelMap,
           compat: matchingCatalog ? catalogCompat : base?.compat,
         },
