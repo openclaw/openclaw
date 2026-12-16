@@ -675,12 +675,21 @@ export async function generateModelProfileModules(sources = profileSources) {
       throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
     }
     for (const { exportStem, association, profile } of entries) {
+      if (
+        profile.spec["openclaw.ai"]?.embedded?.chat?.defaults?.tools?.compactToolSearch !==
+        undefined
+      ) {
+        throw new Error("Only openclaw/base can declare compact Tool Search defaults");
+      }
       if (!association || "model" in association) {
         checkHostChatSource(profile, exportStem);
       }
     }
   }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
+  if (sources === profileSources && !tools.compactToolSearch) {
+    throw new Error("Missing compact Tool Search defaults in openclaw/base");
+  }
   outputs.set(
     baseTarget,
     await formatDefaultTable(
@@ -692,6 +701,8 @@ export async function generateModelProfileModules(sources = profileSources) {
         "",
         "// Workers and headless tools read these tables without loading the profile registry.",
         `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
+        "",
+        `export const BASE_COMPACT_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.compactToolSearch)});`,
         "",
         `export const BASE_CODE_MODE_DEFAULTS = Object.freeze(${JSON.stringify(tools.codeMode)});`,
         "",
