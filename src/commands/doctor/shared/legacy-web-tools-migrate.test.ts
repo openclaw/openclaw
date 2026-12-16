@@ -121,6 +121,20 @@ it("keeps X Search preferences without forcing plugin activation or promoting un
   expect(migrateLegacyXSearchConfig(result.config).changes).toEqual([]);
 });
 
+it.each([
+  ["plugins", false],
+  ["plugins.entries", { entries: [] }],
+  ["plugins.entries.xai", { entries: { xai: 1 } }],
+  ["plugins.entries.xai.config", { entries: { xai: { config: null } } }],
+  ["plugins.entries.xai.config.xSearch", { entries: { xai: { config: { xSearch: [] } } } }],
+  ["plugins.entries.xai.config.webSearch", { entries: { xai: { config: { webSearch: false } } } }],
+] as const)("refuses to replace malformed %s when migrating X Search", (path, plugins) => {
+  const input = { tools: { web: { x_search: { apiKey: "fixture", enabled: false } } }, plugins };
+  const before = structuredClone(input);
+  expect(() => migrateLegacyXSearchConfig(input)).toThrow(path);
+  expect(input).toEqual(before);
+});
+
 it("removes an empty X Search block without adding a plugin", () => {
   const result = migrateLegacyXSearchConfig({ tools: { web: { x_search: {} } } });
   expect(result.config).toEqual({ tools: { web: {} } });

@@ -101,6 +101,17 @@ it("preserves legacy X Search preferences and explicit plugin policy on repair",
     });
   }));
 
+it("refuses to overwrite a malformed X Search destination on repair", () =>
+  withDoctorConfigPreflightHome(async (home) => {
+    const configPath = await writeOpenClawConfig(home, {
+      tools: { web: { x_search: { enabled: false } } },
+      plugins: { entries: { xai: { config: { xSearch: false } } } },
+    });
+    const original = await read(configPath);
+    await expect(repairConfig(configPath)).rejects.toThrow("plugins.entries.xai.config.xSearch");
+    expect(await read(configPath)).toBe(original);
+  }));
+
 it("preserves the July TTS preference locator before retiring its config keys", () =>
   withCoreHome(async (home) => {
     const prefsPath = path.join(home, "speech-preferences.json");

@@ -184,6 +184,25 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
   return { config: next, changes };
 }
 
+// The shared move creates missing parents. Never replace a malformed plugin
+// destination with legacy values and then let Doctor persist it as valid.
+function assertXSearchDestination(root: JsonRecord, target: "webSearch" | "xSearch") {
+  let parent = root;
+  const path = ["plugins", "entries", "xai", "config", target];
+  for (const [index, key] of path.entries()) {
+    const value = parent[key];
+    if (value === undefined) {
+      return;
+    }
+    if (!isRecord(value)) {
+      throw new Error(
+        `Cannot migrate tools.web.x_search. Fix ${path.slice(0, index + 1).join(".")} to be an object, then rerun "openclaw doctor --fix".`,
+      );
+    }
+    parent = value;
+  }
+}
+
 export function migrateLegacyXSearchConfig<T>(raw: T): { config: T; changes: string[] } {
   const source = resolveWebSlot(raw, "x_search");
   if (!source) {
@@ -223,6 +242,7 @@ export function migrateLegacyXSearchConfig<T>(raw: T): { config: T; changes: str
   }
   const changes: string[] = [];
   if (hasAuth) {
+    assertXSearchDestination(next, "webSearch");
     applyPluginMove(
       next,
       {
@@ -237,6 +257,7 @@ export function migrateLegacyXSearchConfig<T>(raw: T): { config: T; changes: str
     );
   }
   if (hasSettings) {
+    assertXSearchDestination(next, "xSearch");
     applyPluginMove(
       next,
       {
