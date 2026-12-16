@@ -21,7 +21,7 @@ import {
   type NodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
 import { CI_PROOF_TEST_FILES, isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { refitTestTimings } from "../../scripts/lib/ci-test-timings-refit.mts";
@@ -215,6 +215,39 @@ function targetOwner(shards: ReturnType<typeof createChangedNodeTestShards>, tar
     : { kind: "target" as const, name: target, target };
   return { job, group, owner: group ?? job, entry };
 }
+
+it.each(["scripts/pr", "test/scripts/pr-workflow-successor.test-support.ts"])(
+  "keeps workflow succession and proof publication on distinct GitHub jobs for %s",
+  (file) => {
+    withEnv(
+      {
+        CI: "true",
+        OPENCLAW_CI_TEST_TIMINGS: "1",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
+        OPENCLAW_CI_TEST_RUNTIME: undefined,
+      },
+      () => {
+        const targets = [
+          "test/scripts/pr-workflow-successor.test.ts",
+          "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+        ];
+        const rows = createChangedNodeTestShardsWithSmoke([file], {
+          runnerBackend: "github",
+          includeReleaseOnlyRuntimeTests: false,
+          includePrExemptRuntimeTests: false,
+        });
+        const owners = targets.map((target) => {
+          expect(selectedFiles(rows).filter((selected) => selected === target)).toHaveLength(1);
+          return targetOwner(rows, target);
+        });
+        expect(owners[0]!.job.shardName).not.toBe(owners[1]!.job.shardName);
+        for (const { owner } of owners) {
+          expect(owner.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
+        }
+      },
+    );
+  },
+);
 
 const gitToolingTargets = [
   "ci-git-owner",
@@ -448,10 +481,11 @@ describe("CI changed Node test plan", () => {
         expect(selectedFiles(bounded)).toContain(
           "src/commands/doctor-config-flow.session-store-owner.test.ts",
         );
+        const protectedFiles = getPrProtectedRuntimeTestFiles();
         expect(
           configOwners
             .flatMap((group) => group.includePatterns ?? [])
-            .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
+            .every((file) => protectedFiles.includes(file)),
         ).toBe(true);
       } else {
         expect(configOwners).toHaveLength(0);
@@ -667,6 +701,7 @@ describe("CI changed Node test plan", () => {
           "test/scripts/pr-baseline-proof.test.ts",
           "test/scripts/pr-current-workflow-recovery.test.ts",
           "test/scripts/pr-workflow-successor.test.ts",
+          "test/scripts/pr-workflow-successor.proof-publication.test.ts",
         ],
       },
     ].flatMap((fixture) =>

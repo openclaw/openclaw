@@ -69,6 +69,16 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+
+// mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
+vi.mock("./prepare-git.js", () => {
+  throw new Error("Gateway readiness loaded Git release preparation");
+});
+// mock-isolation: Package preparation is independent and must stay out of boot maintenance too.
+vi.mock("./prepare-package.js", () => {
+  throw new Error("Gateway readiness loaded package release preparation");
+});
+
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -231,9 +241,10 @@ it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
     vi.stubEnv("PATH", servicePath);
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     const prefix = resolvePrefix();
-    await fs.mkdir(prefix, { recursive: true });
+    // Committed readiness writes the real launcher, which runs the selected release's entry.
+    await fs.mkdir(path.join(prefix, "openclaw", "dist"), { recursive: true });
     await fs.writeFile(
-      path.join(prefix, "openclaw-launcher.mjs"),
+      path.join(prefix, "openclaw", "dist", "entry.js"),
       'console.log("selected release", ...process.argv.slice(2));\n',
     );
     await writeTrial({

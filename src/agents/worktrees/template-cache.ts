@@ -36,6 +36,7 @@ import {
 } from "./preparation-timing.js";
 import {
   deleteTemplateAsync,
+  hasTemplatesAsync,
   listTemplatesAsync,
   hasTemplateReadersAsync,
   retainTemplateReaderAsync,
@@ -178,11 +179,142 @@ async function retireWorktreeTemplate(
   }
 }
 
+const isRetiredTemplate = (record: WorktreeTemplateRecord) =>
+  record.cacheKey.startsWith("retired:");
+
+async function collectTemplate(
+  env: NodeJS.ProcessEnv,
+  record: WorktreeTemplateRecord,
+  options: WorktreeFilesystemOptions,
+  eligible: (current: WorktreeTemplateRecord) => boolean,
+): Promise<boolean> {
+  let removed = false;
+  await withWorktreeMutationLease(
+    { env, ...options, id: `template:${worktreeTemplateMutationKey(record.cacheKey)}` },
+    async (guard) => {
+      const current = await readTemplateAsync(
+        env,
+        record.cacheKey,
+        guard.commitGuard,
+        undefined,
+        guard.workerAuthority,
+      );
+      if (current?.id === record.id && eligible(current)) {
+        removed = await retireWorktreeTemplate(env, current, guard);
+      }
+    },
+  );
+  return removed;
+}
+
+type TemplateSortKey = Pick<WorktreeTemplateRecord, "lastUsedAt" | "createdAt" | "id">;
+export type RetiredWorktreeTemplateCursor = {
+  missing?: TemplateSortKey;
+  present?: TemplateSortKey;
+};
+
+const sortsAfter = (record: TemplateSortKey, cursor: TemplateSortKey) =>
+  record.lastUsedAt !== cursor.lastUsedAt
+    ? record.lastUsedAt > cursor.lastUsedAt
+    : record.createdAt !== cursor.createdAt
+      ? record.createdAt > cursor.createdAt
+      : record.id > cursor.id;
+
+export async function collectRetiredWorktreeTemplates(
+  env: NodeJS.ProcessEnv,
+  {
+    admitRemoval,
+    beforeRemoval,
+    cursor = {},
+    presentFirst,
+    ...options
+  }: WorktreeFilesystemOptions & {
+    admitRemoval?: (alreadyRemoved: boolean) => boolean | Promise<boolean>;
+    beforeRemoval?: (alreadyRemoved: boolean) => Promise<void>;
+    cursor?: RetiredWorktreeTemplateCursor;
+    presentFirst?: boolean;
+  },
+  onError?: (error: unknown, id: string) => void,
+): Promise<void> {
+  if (
+    !(await hasTemplatesAsync(env, options.commitGuard, options.workerAuthority)) ||
+    (admitRemoval && !(await admitRemoval(true)))
+  ) {
+    return;
+  }
+  const records = (
+    await listTemplatesAsync(env, options.commitGuard, options.workerAuthority)
+  ).filter(isRetiredTemplate);
+  const passes = [
+    ["missing", true],
+    ["present", false],
+  ] as const;
+  const attempted = new Set<string>();
+  for (const [kind, alreadyRemoved] of presentFirst ? passes.toReversed() : passes) {
+    const after = cursor[kind];
+    const start = after
+      ? Math.max(
+          0,
+          records.findIndex((record) => sortsAfter(record, after)),
+        )
+      : 0;
+    for (const record of [...records.slice(start), ...records.slice(0, start)]) {
+      if (attempted.has(record.id)) {
+        continue;
+      }
+      const inspected = () => {
+        cursor[kind] = {
+          lastUsedAt: record.lastUsedAt,
+          createdAt: record.createdAt,
+          id: record.id,
+        };
+      };
+      try {
+        options.signal?.throwIfAborted();
+        options.commitGuard();
+        if (admitRemoval && !(await admitRemoval(true))) {
+          return;
+        }
+        if ((await worktreePathExists(record.path).catch(() => true)) === alreadyRemoved) {
+          inspected();
+          continue;
+        }
+        if (!alreadyRemoved) {
+          if (
+            await hasTemplateReadersAsync(
+              env,
+              record.id,
+              options.commitGuard,
+              options.workerAuthority,
+            )
+          ) {
+            inspected();
+            continue;
+          }
+          if (admitRemoval && !(await admitRemoval(false))) {
+            break;
+          }
+        }
+        inspected();
+        attempted.add(record.id);
+        await beforeRemoval?.(alreadyRemoved);
+        await collectTemplate(env, record, options, isRetiredTemplate);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        options.commitGuard();
+        onError?.(error, record.id);
+        log.warn(`retired worktree template cleanup failed: ${String(error)}`);
+      }
+    }
+  }
+}
+
 export async function collectWorktreeTemplates(
   env: NodeJS.ProcessEnv,
   before: number,
   options: WorktreeFilesystemOptions & {
     beforeRemoval?: () => Promise<void>;
+    excludeRetired?: true;
     maxRemovals?: number;
     readyOnly?: boolean;
     scope?: Pick<WorktreeTemplateRecord, "commonDir" | "worktreeRoot">;
@@ -219,7 +351,10 @@ export async function collectWorktreeTemplates(
   }
   let removed = 0;
   for (const record of records) {
-    if (options.readyOnly && record.status !== "ready") {
+    if (
+      (options.readyOnly && record.status !== "ready") ||
+      (options.excludeRetired && isRetiredTemplate(record))
+    ) {
       continue;
     }
     const sandbox = record.backend.startsWith("sandbox-");
@@ -238,30 +373,19 @@ export async function collectWorktreeTemplates(
     }
     try {
       await options.beforeRemoval?.();
-      await withWorktreeMutationLease(
-        { env, ...options, id: `template:${worktreeTemplateMutationKey(record.cacheKey)}` },
-        async (guard) => {
-          const current = await readTemplateAsync(
-            env,
-            record.cacheKey,
-            guard.commitGuard,
-            undefined,
-            guard.workerAuthority,
-          );
-          if (
-            !current ||
-            current.id !== record.id ||
-            (current.status === "ready" &&
-              current.lastUsedAt >= expiresBefore &&
-              (!overCapacity || current.lastUsedAt !== record.lastUsedAt))
-          ) {
-            return;
-          }
-          if (await retireWorktreeTemplate(env, current, guard)) {
-            removed++;
-          }
-        },
-      );
+      if (
+        await collectTemplate(
+          env,
+          record,
+          options,
+          (current) =>
+            current.status !== "ready" ||
+            current.lastUsedAt < expiresBefore ||
+            (overCapacity && current.lastUsedAt === record.lastUsedAt),
+        )
+      ) {
+        removed++;
+      }
     } catch (error) {
       options.signal?.throwIfAborted();
       options.commitGuard();

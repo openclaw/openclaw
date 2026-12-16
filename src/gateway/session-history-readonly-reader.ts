@@ -7,15 +7,13 @@ import { resolveConversationInDatabase } from "../config/sessions/session-access
 import { readSessionEntryRow } from "../config/sessions/session-accessor.sqlite-entry-read.js";
 import { readSessionTranscriptRunInputVisibilityFromProjection } from "../config/sessions/session-accessor.sqlite-history-input-visibility.js";
 import { resolveWorkerVisibleHistoryProjection } from "../config/sessions/session-accessor.sqlite-history-projection.worker.js";
-import {
-  readSessionTranscriptHistoryEventPageFromProjection,
-  readTranscriptDisplayDeltaFromProjection,
-} from "../config/sessions/session-accessor.sqlite-history-query.js";
+import { readSessionTranscriptHistoryEventPageFromProjection } from "../config/sessions/session-accessor.sqlite-history-query.js";
 import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
   type SessionTranscriptBoundedMessageTailOptions,
 } from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import { readTranscriptDisplayDeltaFromProjection } from "../config/sessions/session-accessor.sqlite-raw-delta-read.js";
 import { readSessionTranscriptBindingFromProjection } from "../config/sessions/session-accessor.sqlite-transcript-binding.js";
 import type { SessionTranscriptRawDeltaLimits } from "../config/sessions/session-accessor.types.js";
 import { readWithCanonicalSessionAdmission } from "../config/sessions/session-canonical-key.js";

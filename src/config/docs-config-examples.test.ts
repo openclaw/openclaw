@@ -31,6 +31,16 @@ describe("docs config examples", () => {
   it.each<[string, SkipStat?, string?]>([
     [fence("{ agents: { defaults: { promptOverlays: {} } } }"), undefined, "agents.defaults"],
     [
+      fence('{ models: { providers: { custom: { baseUrl: "https://example.com/v1" } } } }'),
+      undefined,
+      "models.providers.custom.models",
+    ],
+    [
+      fence("{ models: { providers: { custom: { models: [] } } } }"),
+      undefined,
+      "models.providers.custom.baseUrl",
+    ],
+    [
       '<Accordion title="Agent roster">\n    ```json5\n    { agents: { entries: { main: {} } } }\n    ````\n</Accordion>',
     ],
     [fence("{ agents: {}, payloads: [] }"), "skippedFragment"],

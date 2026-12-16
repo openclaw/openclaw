@@ -45,9 +45,8 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
-import { resolveModelProfileSelection } from "../model-profile-selection.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
-import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
@@ -55,9 +54,9 @@ import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
 import {
-  parseCacheRetention,
   resolveCacheRetention,
   resolveExplicitCachedContent,
+  resolvePromptCacheInputs,
 } from "./prompt-cache-retention.js";
 import type { ProviderThinkLevel } from "./utils.js";
 
@@ -166,17 +165,17 @@ export function resolvePreparedExtraParams(params: {
       });
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile(
-        {
-          providerId: params.provider,
-          canonicalModelId: params.modelId,
-          wireModelId: params.model?.id,
-          runtime: "embedded",
-          task: "chat",
-        },
-        resolveModelProfileSelection(params.cfg, params.agentId),
-        profilePolicy,
-      );
+    : prepareCandidateModelProfile({
+        config: params.cfg,
+        agentId: params.agentId,
+        provider: params.provider,
+        modelId: params.modelId,
+        wireModelId: params.model?.id,
+        selectedModel: params.model,
+        modelParams: params.model?.params,
+        runtime: "embedded",
+        policy: profilePolicy,
+      }).modelProfile;
   const resolvedExtraParams = resolveExtraParams({ ...params, modelProfile, profilePolicy });
   const override = stripRequestScopedExtraParams(
     sanitizeExtraParamsOverride(params.extraParamsOverride),
@@ -288,25 +287,24 @@ function createStreamFnWithExtraParams(
   cachePreference?: AgentRuntimeCachePreference,
   model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
-  if ((!inputExtraParams || Object.keys(inputExtraParams).length === 0) && !cachePreference) {
+  const hasExtraParams = Boolean(inputExtraParams && Object.keys(inputExtraParams).length);
+  if (!hasExtraParams && !cachePreference) {
     return undefined;
   }
   const extraParams = inputExtraParams ?? {};
+  const cacheInputs = resolvePromptCacheInputs(extraParams);
   const selectedRoute = model
     ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
     : undefined;
 
-  if (
-    Object.hasOwn(extraParams, "cacheRetention") &&
-    parseCacheRetention(extraParams.cacheRetention) === undefined
-  ) {
+  if (Object.hasOwn(extraParams, "cacheRetention") && cacheInputs.retention === undefined) {
     log.warn('ignoring invalid cacheRetention param; expected "none", "short", or "long"');
   }
 
   const streamParams: CacheRetentionStreamOptions = {};
-  if (extraParams.promptCacheTtl === "30m" || extraParams.promptCacheTtl === "12h") {
-    streamParams.promptCacheTtl = extraParams.promptCacheTtl;
-  } else if (extraParams.promptCacheTtl !== undefined) {
+  if (cacheInputs.streamPromptCacheTtl !== undefined) {
+    streamParams.promptCacheTtl = cacheInputs.streamPromptCacheTtl;
+  } else if (cacheInputs.promptCacheTtl !== undefined) {
     log.warn('ignoring invalid promptCacheTtl param; expected "30m" or "12h"');
   }
   if (typeof extraParams.temperature === "number") {
@@ -377,18 +375,10 @@ function createStreamFnWithExtraParams(
 
   const underlying = requireBaseStreamFn(baseStreamFn);
   return (callModel, context, options) => {
-    const cacheRetention = resolveModelCacheRetention(callModel);
+    const cacheRetention = hasExtraParams ? resolveModelCacheRetention(callModel) : undefined;
     const cacheRetentionDefault =
       cachePreference &&
-      !(
-        extraParams.cacheRetention !== undefined &&
-        parseCacheRetention(extraParams.cacheRetention) === undefined
-      ) &&
-      !(
-        extraParams.promptCacheTtl !== undefined &&
-        extraParams.promptCacheTtl !== "30m" &&
-        extraParams.promptCacheTtl !== "12h"
-      ) &&
+      resolvePromptCacheInputs(extraParams).allowsProfileDefault &&
       selectedRoute &&
       callModel.provider === selectedRoute.provider &&
       callModel.id === selectedRoute.id &&
@@ -663,7 +653,6 @@ export function applyExtraParamsToAgent(
   agent.streamFn = createOpenRouterSystemCacheWrapper(agent.streamFn, cacheStreamParams);
   agent.streamFn = createOpenAIStringContentWrapper(agent.streamFn);
   agent.streamFn = createOpenAICompletionsStrictMessageKeysWrapper(agent.streamFn);
-  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
 
   if (!providerWrapperHandled) {
     agent.streamFn = createDeepSeekV4OpenAICompatibleThinkingWrapper({
@@ -712,5 +701,8 @@ export function applyExtraParamsToAgent(
     log.warn(`ignoring invalid parallel_tool_calls param: ${summary}`);
   }
 
+  // Payload patches run inside out. Apply the model's opt-out after extra_body
+  // and parallel calls so the next observer sees only admitted controls.
+  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
   return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy };
 }

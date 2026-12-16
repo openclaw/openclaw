@@ -4,6 +4,7 @@ import type {
 } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { TEMPLATE_SCRIPTS } from "../../../../src/templates/manifest-contract.ts";
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
 import { createSessionAutomationSchedule } from "../../lib/cron/session-automation-schedule-loader.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -22,10 +23,11 @@ export type TemplateReviewData = Pick<
   files: Array<{ path: string; content?: string; workspacePaths?: string[] }>;
   iconUrl?: string;
 };
-type Kind = TemplateDraftReviewItem["kind"];
+type Kind = TemplateDraftReviewItem["kind"] | "script";
 type ReviewEntry = TemplateDraftReviewItem & { fileIcon?: IconName; contentUnavailable?: boolean };
 const sections: Array<{ kind: Kind; key: string; icon: IconName }> = [
   { kind: "file", key: "workspaceFiles", icon: "fileText" },
+  { kind: "script", key: "scripts", icon: "terminal" },
   { kind: "skill", key: "skills", icon: "sparkles" },
   { kind: "plugin", key: "plugins", icon: "plug" },
   { kind: "mcp", key: "mcpServers", icon: "server" },
@@ -45,9 +47,17 @@ export function TemplateReviewCard(props: {
   const [allFiles, setAllFiles] = createSignal(false);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const schedule = createSessionAutomationSchedule();
-  const fileEntries = (archive: boolean): ReviewEntry[] =>
-    review().files.flatMap((file) =>
-      (archive ? [file.path] : (file.workspacePaths ?? [])).map((label) => ({
+  const fileEntries = (kind: "file" | "script" | "workspace"): ReviewEntry[] =>
+    review().files.flatMap((file) => {
+      const archive = kind !== "workspace";
+      const prefix = TEMPLATE_SCRIPTS + "/";
+      const script =
+        "publisher" in review() && !file.workspacePaths?.length && file.path.startsWith(prefix);
+      if (archive && script !== (kind === "script")) {
+        return [];
+      }
+      const archiveName = kind === "script" ? file.path.slice(prefix.length) : file.path;
+      return (archive ? [archiveName] : (file.workspacePaths ?? [])).map((label) => ({
         id: label,
         kind: "file",
         included: true,
@@ -57,11 +67,11 @@ export function TemplateReviewCard(props: {
         fileIcon: fileRole(
           archive ? (file.workspacePaths?.find((name) => agentDocuments.has(name)) ?? "") : label,
         )[0],
-      })),
-    );
+      }));
+    });
   const entries = (kind: Kind): ReviewEntry[] =>
-    kind === "file"
-      ? fileEntries(true)
+    kind === "file" || kind === "script"
+      ? fileEntries(kind)
       : review().items.filter((item) => item.kind === kind && item.included);
   const label = () =>
     t("templatesDraft." + sections.find((section) => section.kind === category())?.key);
@@ -90,7 +100,8 @@ export function TemplateReviewCard(props: {
       ?.replace(/^#+\s*/, "");
   };
   const categoryEntries = createMemo(() => {
-    const items = category() === "file" && !allFiles() ? fileEntries(false) : entries(category()!);
+    const items =
+      category() === "file" && !allFiles() ? fileEntries("workspace") : entries(category()!);
     return category() === "file" && !allFiles()
       ? [
           "SOUL.md",

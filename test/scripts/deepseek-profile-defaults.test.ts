@@ -27,8 +27,14 @@ import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-pub
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const pluginRoot = path.join(repoRoot, "extensions/deepseek");
-const modelId = "deepseek-v4-flash";
-const ids = [modelId, "deepseek-v4-pro", "deepseek-v4-flash-vision-exp", "deepseek-flash"];
+const flashId = "deepseek-v4-flash";
+const ids = [flashId, "deepseek-v4-pro", "deepseek-v4-flash-vision-exp", "deepseek-flash"];
+const expectedProfiles = new Map([
+  [flashId, "openclaw/deepseek-v4-flash"],
+  ["deepseek-v4-pro", "openclaw/deepseek-v4-pro"],
+  ["deepseek-v4-flash-vision-exp", "openclaw/deepseek-v4-flash-vision-exp"],
+  ["deepseek-flash", "openclaw/deepseek-flash"],
+]);
 
 it("publishes the actual YAML default as unmarked catalog values", async () => {
   await using cache = createPluginCache();
@@ -50,11 +56,17 @@ it("publishes the actual YAML default as unmarked catalog values", async () => {
       profileId: "openclaw/deepseek-v4-flash",
       pluginId: "deepseek",
       providerCatalogEntry: "./provider-discovery.ts",
+      packagedProviderCatalogEntry: "./dist/provider-discovery.js",
       provider: "deepseek",
-      model: modelId,
+      model: flashId,
       defaultThinkingLevel: "high",
     });
-    expect(catalog.models[0]?.compat).not.toHaveProperty("defaultThinkingLevel");
+    const packaged = expectDefined(
+      catalog.models.find((row) => row.id === flashId),
+      "Flash",
+    );
+    expect(packaged.compat?.defaultThinkingLevel).toBe("high");
+    expect(hasProfileDefaultOrigin(packaged.compat)).toBe(false);
     const before = structuredClone(manifest);
     const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));
     const published = await assembleModelCatalogBundle({
@@ -149,101 +161,121 @@ it("carries the admitted source through the registered catalog to generic thinki
     if (!result || !("provider" in result)) {
       throw new Error("DeepSeek static catalog missing");
     }
-    const row = result.provider.models.find((entry) => entry.id === modelId)!;
-    // The colon ties Flash and Vision on prefix length. A hyphen instead
-    // selects the Vision template. Neither preview is an admitted model.
-    const previews = [`${modelId}:preview`, `${modelId}-preview`];
-    const listed = [modelId, ...previews].map((id) => ({ id }));
-    const live = buildOpenAICompatibleLiveModels(listed, result.provider);
-    expect(live).toHaveLength(3);
-    for (const id of previews) {
-      const preview = expectDefined(
-        live.find((entry) => entry.id === id),
-        id,
-      );
-      expect(preview.compat).toMatchObject({
-        defaultThinkingLevel: "high",
-        supportsReasoningEffort: true,
-        maxTokensField: "max_tokens",
-      });
-      expect(preview.thinkingLevelMap).toEqual(row.thinkingLevelMap);
-      expect(hasProfileDefaultOrigin(preview.compat)).toBe(false);
-      const selected = resolveThinkingSelectionForModel({
-        provider: "deepseek",
-        model: id,
-        catalog: [{ ...preview, provider: "deepseek" }],
-        agentRuntime: "openclaw",
-        preparedModelProfile: prepareThinkingProfileFixture({
+    expect(result.provider.models.map((row) => row.id).toSorted()).toEqual(ids.toSorted());
+    expect(defaults.models.map((row) => row.id).toSorted()).toEqual(
+      [...expectedProfiles.keys()].toSorted(),
+    );
+    for (const row of result.provider.models) {
+      const modelId = row.id;
+      // The colon ties Flash and Vision on prefix length. A hyphen instead
+      // selects the Vision template. Neither preview is an admitted model.
+      const previews = [`${modelId}:preview`, `${modelId}-preview`];
+      const listed = [modelId, ...previews].map((id) => ({ id }));
+      const live = buildOpenAICompatibleLiveModels(listed, result.provider);
+      expect(live).toHaveLength(3);
+      for (const id of previews) {
+        const preview = expectDefined(
+          live.find((entry) => entry.id === id),
+          id,
+        );
+        expect(preview.compat).toMatchObject({
+          defaultThinkingLevel: "high",
+          supportsReasoningEffort: true,
+          maxTokensField: "max_tokens",
+        });
+        expect(preview.thinkingLevelMap).toEqual(row.thinkingLevelMap);
+        expect(hasProfileDefaultOrigin(preview.compat)).toBe(false);
+        const selected = resolveThinkingSelectionForModel({
           provider: "deepseek",
-          modelId: id,
-          wireModelId: id,
-          level: "low",
-        }),
-      });
-      expect(selected.level).toBe("high");
-      expect(selected).not.toHaveProperty("requestedProfileDefault");
-    }
-    const account = buildOpenAICompatibleLiveModels(
-      listed,
-      result.provider,
-      undefined,
-      undefined,
-      "account",
-    );
-    for (const rows of [live, account]) {
-      const exact = expectDefined(
-        rows.find((entry) => entry.id === modelId),
-        "exact Flash",
+          model: id,
+          catalog: [{ ...preview, provider: "deepseek" }],
+          agentRuntime: "openclaw",
+          preparedModelProfile: prepareThinkingProfileFixture({
+            provider: "deepseek",
+            modelId: id,
+            wireModelId: id,
+            level: "low",
+          }),
+        });
+        expect(selected.level).toBe("high");
+        expect(selected).not.toHaveProperty("requestedProfileDefault");
+      }
+      const account = buildOpenAICompatibleLiveModels(
+        listed,
+        result.provider,
+        undefined,
+        undefined,
+        "account",
       );
-      expect(captureProfileDefaultSources([exact.compat])[0]).toBe(
-        captureProfileDefaultSources([row.compat])[0],
-      );
-    }
-    expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
-    expect(captureProfileDefaultSources([row.compat])[0]).toBe(
-      captureProfileDefaultSources([defaults.models[0]!.compat])[0],
-    );
-    expect(
-      result.provider.models
-        .filter((entry) => entry.id !== modelId)
-        .every((entry) => !hasProfileDefaultOrigin(entry.compat)),
-    ).toBe(true);
-    const selection = resolveThinkingSelectionForModel({
-      provider: "deepseek",
-      model: modelId,
-      catalog: [{ ...row, provider: "deepseek" }],
-      agentRuntime: "openclaw",
-      preparedModelProfile: prepareCandidateModelProfile({
+      expect(account).toHaveLength(3);
+      const profileId = expectDefined(expectedProfiles.get(modelId), modelId);
+      const admitted = defaults.models.find((entry) => entry.id === modelId);
+      const [source] = captureProfileDefaultSources([admitted?.compat]);
+      expect(row.compat?.defaultThinkingLevel).toBe("high");
+      expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
+      expect(captureProfileDefaultSources([row.compat])[0]).toBe(source);
+      for (const id of previews) {
+        const preview = expectDefined(
+          account.find((entry) => entry.id === id),
+          id,
+        );
+        expect(hasProfileDefaultOrigin(preview.compat)).toBe(false);
+      }
+      for (const rows of [live, account]) {
+        const exact = expectDefined(
+          rows.find((entry) => entry.id === modelId),
+          modelId,
+        );
+        expect(exact.compat?.defaultThinkingLevel).toBe("high");
+        expect(captureProfileDefaultSources([exact.compat])[0]).toBe(source);
+      }
+      expect(source).toStrictEqual({
+        profileId,
+        pluginId: "deepseek",
+        providerCatalogEntry: "./provider-discovery.ts",
+        packagedProviderCatalogEntry: "./dist/provider-discovery.js",
         provider: "deepseek",
-        modelId,
-        wireModelId: row.id,
-        runtime: "openclaw",
-      }),
-    });
-    expect(selection).toMatchObject({
-      requestedLevel: "high",
-      level: "high",
-      requestedProfileDefault: true,
-    });
-    const alternate = prepareThinkingProfileFixture({
-      provider: "deepseek",
-      modelId,
-      wireModelId: row.id,
-      level: "low",
-    });
-    expect(alternate.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(
-      "low",
-    );
-    expect(
-      resolveThinkingSelectionForModel({
+        model: modelId,
+        ...(modelId === flashId ? {} : { scope: "catalog" }),
+        defaultThinkingLevel: "high",
+      });
+      const selection = resolveThinkingSelectionForModel({
         provider: "deepseek",
         model: modelId,
         catalog: [{ ...row, provider: "deepseek" }],
         agentRuntime: "openclaw",
-        preparedModelProfile: alternate,
-      }),
-    ).toMatchObject({ requestedLevel: "low", level: "low", requestedProfileDefault: true });
-    expect(row.compat?.defaultThinkingLevel).toBe("high");
-    expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
+        preparedModelProfile: prepareCandidateModelProfile({
+          provider: "deepseek",
+          modelId,
+          wireModelId: row.id,
+          runtime: "openclaw",
+        }),
+      });
+      expect(selection).toMatchObject({
+        requestedLevel: "high",
+        level: "high",
+        requestedProfileDefault: true,
+      });
+      const alternate = prepareThinkingProfileFixture({
+        provider: "deepseek",
+        modelId,
+        wireModelId: row.id,
+        level: "low",
+      });
+      expect(
+        alternate.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level,
+      ).toBe("low");
+      expect(
+        resolveThinkingSelectionForModel({
+          provider: "deepseek",
+          model: modelId,
+          catalog: [{ ...row, provider: "deepseek" }],
+          agentRuntime: "openclaw",
+          preparedModelProfile: alternate,
+        }),
+      ).toMatchObject({ requestedLevel: "low", level: "low", requestedProfileDefault: true });
+      expect(row.compat?.defaultThinkingLevel).toBe("high");
+      expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
+    }
   });
 });

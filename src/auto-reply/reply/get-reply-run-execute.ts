@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeArrayBackedTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { decideSessionExecutionGrant } from "../../agents/admitted-run-context.js";
 import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope-config.js";
 import {
   hasLegacyAutoFallbackWithoutOrigin,
@@ -75,7 +76,8 @@ import {
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
-import { bindQueuedGroupHistory } from "./queue/types.js";
+import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
+import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
@@ -629,10 +631,11 @@ export async function executePreparedReplyRun(
       cwd:
         normalizeOptionalString(preparedSessionState.sessionEntry?.spawnedCwd) ??
         resolveAgentRunCwd(cfg, agentId),
-      permissionMode: admittedSessionSettings?.permissionMode,
-      sessionRoot:
-        opts?.operatorAuthority?.participationCeiling?.source?.root ??
-        normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
+      ...decideSessionExecutionGrant({
+        permissionMode: admittedSessionSettings?.permissionMode,
+        sessionRoot: normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
+        operatorAuthority: opts?.operatorAuthority,
+      }),
       blindPrompt: preparedSessionState.sessionEntry?.blindPrompt,
       config: cfg,
       toolOverrides: admittedSessionSettings?.toolOverrides,
@@ -730,6 +733,28 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
+  if (opts?.turnAdoptionLifecycle?.queuedMessage) {
+    bindQueuedMessageRefresh(followupRun, ctx);
+  }
+  const { readEditedBodies } = state.promptBodies;
+  if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {
+    const recorder = userTurnTranscriptRecorder;
+    const queued: InternalFollowupRun = followupRun;
+    queued.refreshQueuedMessage = async (prompt) => {
+      if (prompt !== queuedBody || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+        return undefined;
+      }
+      const edit = await readEditedBodies();
+      if (!edit) {
+        return undefined;
+      }
+      recorder.replaceTextBeforePersistence?.(edit.text);
+      const message = await recorder.resolveMessage();
+      return message?.content === edit.text
+        ? { prompt: edit.prompt, transcriptPrompt: edit.transcriptPrompt, message }
+        : undefined;
+    };
+  }
   if (!groupTurn || groupTurn.round === 1) {
     bindQueuedGroupHistory(followupRun, state.promptBodies.pendingGroupHistory);
   }

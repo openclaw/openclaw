@@ -298,6 +298,13 @@ export type PluginManifestTranscriptSource = {
   >;
 };
 
+export type PluginManifestRecipe = {
+  kind: string;
+  version: number;
+  id: string;
+  spec: Record<string, unknown>;
+};
+
 export type PluginManifestBackupResource = {
   disposition: "include" | "regenerable";
   scope: "state" | "agent";
@@ -388,6 +395,7 @@ export type PluginManifest = {
   contracts?: PluginManifestContracts;
   decisionModels?: PluginManifestDecisionModel[];
   transcriptSources?: Record<string, PluginManifestTranscriptSource>;
+  recipes?: PluginManifestRecipe[];
   mediaUnderstandingProviderMetadata?: Record<string, MediaUnderstandingProviderMetadata>;
   imageGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;
   videoGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;

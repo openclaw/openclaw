@@ -5,6 +5,7 @@ import { resolveStateDir } from "../../src/config/state-dir.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../src/state/agent-database-admission.js";
 import { resolveOpenClawAgentSqlitePath } from "../../src/state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -98,13 +99,7 @@ try {
         checksum += resolve(index).length;
       }
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      let allocatedBytes = 0;
-      const pending = [profile.head];
-      while (pending.length) {
-        const node = pending.pop()!;
-        allocatedBytes += node.selfSize;
-        pending.push(...node.children);
-      }
+      const allocatedBytes = sumSampledHeapBytes(profile.head);
       console.log(
         JSON.stringify({
           workload,

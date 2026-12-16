@@ -26,7 +26,7 @@ import { BrowserToolbar } from "./browser-panel-toolbar.tsx";
 import "../../styles/session-panel-rail.css";
 
 registerEnglishCatalog(registerBrowserEnglish);
-export type BrowserPanelDock = "bottom" | "right";
+type BrowserPanelDock = "bottom" | "right";
 type ControllerProps = { controller: BrowserPanel };
 
 function AnnotateBar(props: ControllerProps) {

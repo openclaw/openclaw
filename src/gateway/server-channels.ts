@@ -539,6 +539,11 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           }
           const account = await resolveChannelAccount({ plugin, cfg, accountId: id });
           capabilityLease.assertActive("startup");
+          if (explicitlyDisabled) {
+            assertStartCurrent();
+            skipAccount("disabled", { enabled: false });
+            return;
+          }
           const accountContext = createAccountContext(
             channelId,
             id,

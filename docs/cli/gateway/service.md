@@ -24,7 +24,9 @@ On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
 `XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
 Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
 Uninstall uses the unit file reported by that manager, even when the current shell
-does not export the same configuration directory.
+does not export the same configuration directory. For a named profile, the current
+`openclaw-gateway-<profile>.service` takes precedence over an old
+`openclaw-<profile>.service` file in the shell’s directory.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.
@@ -258,6 +260,12 @@ existing script or custom launcher is kept. OpenClaw recognizes its own resident
 launcher (`openclaw-launcher.mjs`) by the digest line the launcher carries, so a
 launcher from any release is reused. A hand-edited launcher no longer matches its
 digest and is kept as a custom launcher.
+After an update commits, the new Gateway writes its own release's launcher. The
+running launcher on macOS and Linux loads that file the next time it starts the
+Gateway, without a service restart. A launcher process from a release without
+this reload cannot reload itself, so it needs one `openclaw gateway restart` to
+pick up launcher fixes. On Windows, the new launcher takes effect when the scheduled
+task restarts.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.

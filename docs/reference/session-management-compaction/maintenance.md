@@ -39,10 +39,10 @@ store's reset custody; ordinary archive expiry and disk-budget pruning do not
 remove them.
 
 If an archive file export fails after deletion commits, its stored archive
-remains in SQLite for retry. Creating an unrelated new session does not retry
-that export or fail because of it. Retry the deletion after resolving the file
-error to publish the retained archive, even if the deleted session is already
-absent.
+remains in SQLite for retry. Starting a new session or continuing an existing
+conversation does not retry another session's failed export. After resolving
+the file error, retry the deletion to publish the retained archive, even if
+the deleted session is already absent.
 
 Archive admission allows at most 128 outstanding claims. Archive and transcript
 reconciliation tasks request retirement after three minutes. Their FIFO slots,

@@ -629,6 +629,31 @@ describe("terminal gateway policy", () => {
     },
   );
 
+  it.each([undefined, "disabled by deployment policy"])(
+    "preserves the disabled response before allocation with deployment refusal %s",
+    async (reason) => {
+      const fixture = makeOpts(undefined, { enabled: false });
+      fixture.opts.context.terminalSessions = undefined;
+      fixture.opts.context.gatewayLocalTerminalBlockReason = reason;
+      await expectOpenFailure(fixture, {
+        code: ErrorCodes.UNAVAILABLE,
+        message: reason ?? "terminal is disabled",
+      });
+    },
+  );
+
+  it("reports a mismatched session owner when the terminal starts disabled", async () => {
+    const fixture = makeOpts(
+      { agentId: "main", sessionKey: "agent:ops:main", cols: 80, rows: 24 },
+      { enabled: false, agents: { entries: { main: {}, ops: {} } } },
+    );
+    fixture.opts.context.terminalSessions = undefined;
+    await expectOpenFailure(fixture, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message: 'agent "main" does not match session key agent "ops"',
+    });
+  });
+
   it("closes a live session and rejects input after disablement", async () => {
     const { opts, sessions, respond } = makeOpts(
       { sessionId: "s1", data: "ls\n" },
