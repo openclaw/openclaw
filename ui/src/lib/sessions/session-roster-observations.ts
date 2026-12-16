@@ -439,9 +439,10 @@ export function createSessionRosterObservations(
       rows: readonly GatewaySessionRow[],
       revision: number,
       agentId?: string | null,
+      archived?: boolean | "all",
     ) => {
       for (const row of rows) {
-        observeReadRow(row, revision, agentId);
+        observeReadRow(row, revision, agentId, archived);
       }
     },
     stageRunTerminal(
@@ -497,7 +498,12 @@ export function createSessionRosterObservations(
         scope,
         revision,
         observe: (row: GatewaySessionRow, agentId?: string | null) =>
-          observeReadRow(row, revision, agentId),
+          observeReadRow(
+            row,
+            revision,
+            agentId,
+            provenance.hasObservation(row) ? undefined : "all",
+          ),
         isCurrent: () => scope !== null && host.connection.isCurrent(scope),
         stage: (row: GatewaySessionRow, agentId?: string | null) =>
           stageObservedRows([row], scope, agentId, revision),
