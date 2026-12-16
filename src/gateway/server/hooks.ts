@@ -10,6 +10,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -146,11 +147,11 @@ async function validateHookAgentDeliveryAccount(params: {
   cfg: OpenClawConfig;
   value: HookAgentDispatchPayload;
 }): Promise<HookAgentDispatchPayload> {
-  if (
-    params.value.delivery.mode !== "announce" ||
-    params.value.delivery.channel === "last" ||
-    !params.value.delivery.to
-  ) {
+  if (params.value.delivery.mode !== "announce" || params.value.delivery.channel === "last") {
+    return params.value;
+  }
+  assertChannelEnabled(params.cfg, params.value.delivery.channel);
+  if (!params.value.delivery.to) {
     return params.value;
   }
   const accountId = params.value.delivery.accountId

@@ -364,7 +364,7 @@ class ChatControllerStreamReplayTest {
             .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, null)
             .items
             .filterIsInstance<ChatTimelineItem.ToolActivity>()
-            .associate { it.disclosureKey to it.tools.map { tool -> tool.toolCallId } }
+            .associate { it.disclosureKey to it.tools.map { it.activity }.map { tool -> tool.toolCallId } }
         val expected = mapOf("z-original:user" to listOf("original-tool"), "a-followup:user" to listOf("followup-tool"))
         val followup = async { send("a-followup") }
         try {

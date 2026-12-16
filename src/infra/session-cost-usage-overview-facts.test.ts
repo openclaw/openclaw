@@ -97,7 +97,7 @@ it("reads the overview's session facts from the index as the entry parser does",
     db,
     kysely
       .selectFrom(
-        sql`(${sessionNodeUsageFactsQuery([...Object.keys(entries), "not-json", "moved"])})`.as(
+        sql`(${sessionNodeUsageFactsQuery(db, [...Object.keys(entries), "not-json", "moved"])})`.as(
           "q",
         ),
       )
@@ -137,11 +137,11 @@ it("reads the facts through an index, which older readers accept", () => {
   const kysely = getNodeSqliteKysely(db);
   for (const [query, expected] of [
     [
-      sessionNodeUsageFactsQuery("history"),
+      sessionNodeUsageFactsQuery(db, ["a", "b"], true),
       "SCAN session_nodes USING COVERING INDEX session_nodes_usage_creator",
     ],
     [
-      sessionNodeUsageFactsQuery(["a", "b"]),
+      sessionNodeUsageFactsQuery(db, ["a", "b"]),
       "SEARCH session_nodes USING INDEX idx_agent_session_nodes_current_session_id (current_session_id=?)",
     ],
   ] as const) {

@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.11",
+  "version": "2026.12.12",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -2131,6 +2131,7 @@
     "prepare": "node scripts/prepare-git-hooks.mjs",
     "prepush:ci": "bash scripts/prepush-ci.sh",
     "probe:anthropic:prompt": "node --import ./scripts/tsx.mjs scripts/anthropic-prompt-probe.ts",
+    "proof": "node --import ./scripts/tsx.mjs scripts/proof.mts",
     "prompt:snapshots:check": "node --import ./scripts/tsx.mjs scripts/generate-prompt-snapshots.ts --check",
     "prompt:snapshots:gen": "node --import ./scripts/tsx.mjs scripts/generate-prompt-snapshots.ts --write",
     "protocol:check": "pnpm protocol-registry:check && pnpm protocol:gen && node scripts/prepare-native-protocol.mjs --check && node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
@@ -2521,7 +2522,7 @@
     "express": "5.3.0",
     "fast-uri": "4.2.4",
     "file-type": "22.3.0",
-    "grammy": "1.46.0",
+    "grammy": "1.48.0",
     "hosted-git-info": "10.1.1",
     "htmlparser2": "12.0.0",
     "iconv-lite": "0.7.3",
@@ -2535,7 +2536,7 @@
     "minimatch": "10.2.6",
     "node-edge-tts": "1.2.12",
     "npm": "12.2.1",
-    "openai": "7.65.0",
+    "openai": "7.68.0",
     "p-limit": "7.3.3",
     "p-map": "7.1.1",
     "parse5": "8.0.1",

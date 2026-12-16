@@ -14,6 +14,11 @@ export const agentProcessTestEntrypoints = {
     sourceWorkerName: "bash-durable-process-store.test-support",
     distWorkerPath: "agents/bash-durable-process-store.test-support.js",
   },
+  execRetention: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "bash-tools.exec-retention.test-support",
+    distWorkerPath: "agents/bash-tools.exec-retention.test-support.js",
+  },
   blockChunker: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "embedded-agent-block-chunker",

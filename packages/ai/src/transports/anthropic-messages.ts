@@ -61,8 +61,8 @@ import {
   applyAnthropicRequestCacheControl,
   buildAnthropicSystemBlocks,
   isDirectAnthropicModel,
-  resolveAnthropicCacheOptions,
   resolveAnthropicRequestBetaHeader,
+  resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
@@ -185,9 +185,10 @@ export async function buildAnthropicRequest(
       `Anthropic Messages transport requires a positive maxTokens value for ${model.provider}/${model.id}`,
     );
   }
-  const { cacheControl, supportsCacheControlOnTools } = resolveAnthropicCacheOptions(
+  const { cacheControl, supportsCacheControlOnTools } = resolveAnthropicRequestCache(
     model,
-    options?.cacheRetention,
+    options,
+    profile,
   );
   const system = buildAnthropicSystemBlocks(
     context.systemPrompt,

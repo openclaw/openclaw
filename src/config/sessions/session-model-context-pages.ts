@@ -5,6 +5,7 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../../infra/sql-connection.js";
 import {
   readSqliteDatabaseScopedWriteToken,
@@ -69,10 +70,12 @@ type NavigationSnapshot = {
   pairing: ReturnType<typeof createModelContextPairing>;
 };
 
+const MAX_NAVIGATION_SNAPSHOT_CACHE = 16;
+
 const navigationCache = createSqliteQueryCache((database) => {
-  const cache: { snapshot?: NavigationSnapshot } = {};
+  const cache = new LruCache<NavigationSnapshot>(MAX_NAVIGATION_SNAPSHOT_CACHE);
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
-    cache.snapshot = undefined;
+    cache.clear();
   });
   return cache;
 });
@@ -214,14 +217,13 @@ export function readModelContextNavigationPages(params: {
 }) {
   const { database, sessionId, version, through, anchorId, maxEvents, readRows } = params;
   const cache = navigationCache(database);
+  const existing = cache.peek(sessionId);
   const cacheable =
     version.generation !== null &&
     maxEvents !== undefined &&
     !hasUncommittedSqliteWrites(database) &&
-    (anchorId === undefined ||
-      cache.snapshot?.sessionId !== sessionId ||
-      cache.snapshot.anchorId !== undefined);
-  let snapshot = cacheable ? cache.snapshot : undefined;
+    (anchorId === undefined || existing === undefined || existing.anchorId !== undefined);
+  let snapshot = cacheable ? existing : undefined;
   if (
     snapshot?.sessionId !== sessionId ||
     snapshot.version.generation !== version.generation ||
@@ -299,6 +301,7 @@ export function readModelContextNavigationPages(params: {
     if (appendRows(snapshot, appended)) {
       snapshot.version = { ...version };
       snapshot.through = through;
+      cache.set(sessionId, snapshot);
       return {
         rows: snapshot.rows,
         entries: snapshot.entries,
@@ -379,7 +382,7 @@ export function readModelContextNavigationPages(params: {
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
     trimRequests(snapshot);
-    cache.snapshot = snapshot;
+    cache.set(sessionId, snapshot);
   }
   return { rows, entries, anchorFound, prepared: undefined };
 }

@@ -45,19 +45,18 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
-import { resolveModelProfileSelection } from "../model-profile-selection.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
-import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
-import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
+import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
 import {
-  parseCacheRetention,
   resolveCacheRetention,
   resolveExplicitCachedContent,
+  resolvePromptCacheInputs,
 } from "./prompt-cache-retention.js";
 import type { ProviderThinkLevel } from "./utils.js";
 
@@ -166,17 +165,17 @@ export function resolvePreparedExtraParams(params: {
       });
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile(
-        {
-          providerId: params.provider,
-          canonicalModelId: params.modelId,
-          wireModelId: params.model?.id,
-          runtime: "embedded",
-          task: "chat",
-        },
-        resolveModelProfileSelection(params.cfg, params.agentId),
-        profilePolicy,
-      );
+    : prepareCandidateModelProfile({
+        config: params.cfg,
+        agentId: params.agentId,
+        provider: params.provider,
+        modelId: params.modelId,
+        wireModelId: params.model?.id,
+        selectedModel: params.model,
+        modelParams: params.model?.params,
+        runtime: "embedded",
+        policy: profilePolicy,
+      }).modelProfile;
   const resolvedExtraParams = resolveExtraParams({ ...params, modelProfile, profilePolicy });
   const override = stripRequestScopedExtraParams(
     sanitizeExtraParamsOverride(params.extraParamsOverride),
@@ -283,24 +282,29 @@ function normalizeStopSequences(value: unknown): string[] | undefined {
 
 function createStreamFnWithExtraParams(
   baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
+  inputExtraParams: Record<string, unknown> | undefined,
   provider: string,
+  cachePreference?: AgentRuntimeCachePreference,
+  model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
-  if (!extraParams || Object.keys(extraParams).length === 0) {
+  const hasExtraParams = Boolean(inputExtraParams && Object.keys(inputExtraParams).length);
+  if (!hasExtraParams && !cachePreference) {
     return undefined;
   }
+  const extraParams = inputExtraParams ?? {};
+  const cacheInputs = resolvePromptCacheInputs(extraParams);
+  const selectedRoute = model
+    ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
+    : undefined;
 
-  if (
-    Object.hasOwn(extraParams, "cacheRetention") &&
-    parseCacheRetention(extraParams.cacheRetention) === undefined
-  ) {
+  if (Object.hasOwn(extraParams, "cacheRetention") && cacheInputs.retention === undefined) {
     log.warn('ignoring invalid cacheRetention param; expected "none", "short", or "long"');
   }
 
   const streamParams: CacheRetentionStreamOptions = {};
-  if (extraParams.promptCacheTtl === "30m" || extraParams.promptCacheTtl === "12h") {
-    streamParams.promptCacheTtl = extraParams.promptCacheTtl;
-  } else if (extraParams.promptCacheTtl !== undefined) {
+  if (cacheInputs.streamPromptCacheTtl !== undefined) {
+    streamParams.promptCacheTtl = cacheInputs.streamPromptCacheTtl;
+  } else if (cacheInputs.promptCacheTtl !== undefined) {
     log.warn('ignoring invalid promptCacheTtl param; expected "30m" or "12h"');
   }
   if (typeof extraParams.temperature === "number") {
@@ -371,15 +375,32 @@ function createStreamFnWithExtraParams(
 
   const underlying = requireBaseStreamFn(baseStreamFn);
   return (callModel, context, options) => {
-    const cacheRetention = resolveModelCacheRetention(callModel);
-    if (Object.keys(streamParams).length === 0 && !cacheRetention) {
+    const cacheRetention = hasExtraParams ? resolveModelCacheRetention(callModel) : undefined;
+    const cacheRetentionDefault =
+      cachePreference &&
+      resolvePromptCacheInputs(extraParams).allowsProfileDefault &&
+      selectedRoute &&
+      callModel.provider === selectedRoute.provider &&
+      callModel.id === selectedRoute.id &&
+      callModel.api === selectedRoute.api &&
+      callModel.baseUrl === selectedRoute.baseUrl
+        ? cachePreference.retention
+        : undefined;
+    if (Object.keys(streamParams).length === 0 && !cacheRetention && !cacheRetentionDefault) {
       return underlying(callModel, context, options);
     }
+    const effectiveCacheRetentionDefault =
+      options?.cacheRetentionDefault === undefined
+        ? cacheRetentionDefault
+        : options.cacheRetentionDefault;
     const effectiveCacheRetention = options?.cacheRetention ?? cacheRetention;
     const promptCacheTtl = options?.promptCacheTtl ?? streamParams.promptCacheTtl;
     return underlying(callModel, context, {
       ...streamParams,
       ...options,
+      ...(effectiveCacheRetentionDefault !== undefined
+        ? { cacheRetentionDefault: effectiveCacheRetentionDefault }
+        : {}),
       ...(effectiveCacheRetention ? { cacheRetention: effectiveCacheRetention } : {}),
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
     });
@@ -522,6 +543,7 @@ export function applyExtraParamsToAgent(
   resolvedTransport?: AgentRuntimeTransport,
   options?: {
     preparedExtraParams?: Record<string, unknown>;
+    cachePreference?: AgentRuntimeCachePreference;
     transportConfig?: OpenClawConfig;
     modelCallUrgency?: ModelCallUrgency;
     fallbackActive?: boolean;
@@ -601,7 +623,13 @@ export function applyExtraParamsToAgent(
   ) {
     log.warn('ignoring invalid repetitionGuard param; expected "standard" or "aggressive"');
   }
-  const wrappedStreamFn = createStreamFnWithExtraParams(agent.streamFn, streamParams, provider);
+  const wrappedStreamFn = createStreamFnWithExtraParams(
+    agent.streamFn,
+    streamParams,
+    provider,
+    options?.cachePreference,
+    model,
+  );
 
   if (wrappedStreamFn) {
     agent.streamFn = wrappedStreamFn;

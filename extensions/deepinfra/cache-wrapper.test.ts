@@ -6,8 +6,20 @@ import {
   type Model,
 } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import deepinfraPlugin from "./index.js";
+
+const generatedRetention = vi.hoisted(() => vi.fn<() => "none" | undefined>());
+
+vi.mock("./model-profiles/anthropic.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/anthropic.generated.js")>();
+  return {
+    ...actual,
+    get DEEPINFRA_ANTHROPIC_CACHE_RETENTION() {
+      return generatedRetention() ?? actual.DEEPINFRA_ANTHROPIC_CACHE_RETENTION;
+    },
+  };
+});
 
 const NEMOTRON = "nvidia/NVIDIA-Nemotron-3.5-Super-VL";
 const ANTHROPIC = "anthropic/claude-sonnet-4-6";
@@ -44,7 +56,7 @@ const cachedText = (text: string) => ({
 async function registeredWrapper(
   base: StreamFn,
   modelId: string,
-  cacheRetention?: string,
+  cacheRetention?: string | null,
   thinkingLevel?: "off" | "high",
 ) {
   const provider = await registerSingleProviderPlugin(deepinfraPlugin);
@@ -104,6 +116,115 @@ describe("registered DeepInfra request wrapper", () => {
       expect(captured).toEqual(expected);
       expect(JSON.stringify(captured)).not.toContain('"ttl"');
       expect(base.mock.calls[0]?.[2]?.cacheRetention).toBe(option);
+    },
+  );
+
+  it("uses the generated standalone fallback only when retention is omitted", async () => {
+    const payloads: unknown[] = [];
+    const base = vi.fn<StreamFn>((model, _context, options) => {
+      const payload = structuredClone(system);
+      options?.onPayload?.(payload, model);
+      payloads.push(payload);
+      return createAssistantMessageEventStream();
+    });
+    const model = makeModel(ANTHROPIC);
+    generatedRetention.mockReturnValue("none");
+    try {
+      const wrapped = await registeredWrapper(base, ANTHROPIC);
+      await wrapped(model, { messages: [] });
+      await wrapped(model, { messages: [] }, { cacheRetention: "short" });
+    } finally {
+      generatedRetention.mockReset();
+    }
+    const restored = await registeredWrapper(base, ANTHROPIC);
+    await restored(model, { messages: [] });
+    expect(base.mock.calls.map((call) => call[2]?.cacheRetention)).toEqual([
+      "none",
+      "short",
+      "short",
+    ]);
+    expect(payloads).toEqual([system, tagged, tagged]);
+  });
+
+  it.each([
+    [ANTHROPIC, "openai-completions", undefined, undefined, "none", "none"],
+    [ANTHROPIC, "openai-completions", undefined, undefined, "long", "long"],
+    [ANTHROPIC, "openai-completions", "short", undefined, "none", "short"],
+    [ANTHROPIC, "openai-completions", "invalid", undefined, "none", "short"],
+    [ANTHROPIC, "openai-completions", null, undefined, "none", "short"],
+    [ANTHROPIC, "openai-completions", "none", "short", "long", "short"],
+    [ANTHROPIC, "openai-completions", "long", "none", "short", "none"],
+    [ANTHROPIC, "anthropic-messages", undefined, undefined, "none", undefined],
+    [DEEPSEEK, "openai-completions", undefined, undefined, "none", undefined],
+  ] as const)(
+    "resolves %s/%s configured=%s call=%s default=%s to %s",
+    async (id, api, configured, call, fallback, expected) => {
+      const base = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
+      const wrapped = await registeredWrapper(base, id, configured);
+      await wrapped(
+        { ...makeModel(id), api },
+        { messages: [] },
+        { cacheRetention: call, cacheRetentionDefault: fallback },
+      );
+      expect(base).toHaveBeenCalledOnce();
+      expect(base.mock.calls[0]?.[2]?.cacheRetention).toBe(expected);
+    },
+  );
+
+  it.each([undefined, "short"] as const)(
+    "keeps DeepInfra cache keys and markers together with profile=none and call=%s",
+    async (cacheRetention) => {
+      const provider = await registerSingleProviderPlugin(deepinfraPlugin);
+      const normalized = provider.normalizeResolvedModel?.({
+        provider: "deepinfra",
+        modelId: ANTHROPIC,
+        model: makeModel(ANTHROPIC),
+      });
+      assert(normalized, "Expected normalized native DeepInfra model");
+      const requests: Request[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          requests.push(new Request(input, init));
+          return new Response(
+            'data: {"id":"capture","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }),
+      );
+      for (const base of [createOpenAICompletionsTransportStreamFn(), streamSimple]) {
+        const wrapped =
+          provider.wrapStreamFn?.({ provider: "deepinfra", modelId: ANTHROPIC, streamFn: base }) ??
+          expect.fail("DeepInfra stream wrapper missing");
+        const stream = await wrapped(
+          normalized,
+          {
+            systemPrompt: "system",
+            messages: [{ role: "user", content: "Hi", timestamp: 1 }],
+          },
+          {
+            apiKey: "synthetic-local-only",
+            sessionId: "synthetic-session",
+            cacheRetentionDefault: "none",
+            cacheRetention,
+          },
+        );
+        expect((await stream.result()).stopReason).toBe("stop");
+        expect(requests).toHaveLength(1);
+        const request = requests.pop() ?? expect.fail("Missing Completions request");
+        expect(request.url).toBe("https://api.deepinfra.com/v1/openai/chat/completions");
+        const payload: unknown = await request.json();
+        expect(payload).toHaveProperty(
+          "messages",
+          cacheRetention ? tagged.messages : system.messages,
+        );
+        if (cacheRetention) {
+          expect(payload).toHaveProperty("prompt_cache_key", "synthetic-session");
+        } else {
+          expect(payload).not.toHaveProperty("prompt_cache_key");
+        }
+        expect(payload).not.toHaveProperty("cacheRetentionDefault");
+      }
     },
   );
 

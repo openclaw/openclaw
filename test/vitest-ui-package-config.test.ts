@@ -12,7 +12,10 @@ import { runVitestShutdownCommand } from "./helpers/vitest-shutdown-command.js";
 import { sharedVitestConfig } from "./vitest/vitest.shared.config.ts";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest/vitest.timeouts.ts";
 import { createUiIsolatedVitestConfig } from "./vitest/vitest.ui-isolated.config.ts";
-import { uiNodeDrivenBrowserTestFiles, uiTimingTestFiles } from "./vitest/vitest.ui-paths.mjs";
+import {
+  getUiNodeDrivenBrowserTestFiles,
+  getUiTimingTestFiles,
+} from "./vitest/vitest.ui-paths.mjs";
 import { createUiTimingVitestConfig } from "./vitest/vitest.ui-timing.config.ts";
 import { createUiVitestConfig } from "./vitest/vitest.ui.config.ts";
 
@@ -132,7 +135,9 @@ describe("ui package vitest config", () => {
       expect(report.rootNodeFiles).toContain(
         "ui/src/pages/chat/talk/shared.browser-import.test.ts",
       );
-      expect(report.rootNodeFiles).toEqual(expect.arrayContaining(uiNodeDrivenBrowserTestFiles));
+      expect(report.rootNodeFiles).toEqual(
+        expect.arrayContaining(getUiNodeDrivenBrowserTestFiles()),
+      );
       expect(report.rows).toHaveLength(3);
       expect(report.empty).toEqual({ modules: 0, errors: 0 });
       expect(report.emptyDiscoveryAllowed).toBe(false);
@@ -370,8 +375,8 @@ export default {
     for (const project of [rootShared, requireTestConfig(createUiIsolatedVitestConfig({}))]) {
       expect(rootTiming.sequence?.groupOrder).toBeGreaterThan(project.sequence?.groupOrder ?? 0);
     }
-    expect(discover(rootTiming)).toEqual(uiTimingTestFiles);
-    for (const file of uiTimingTestFiles) {
+    expect(discover(rootTiming)).toEqual(getUiTimingTestFiles());
+    for (const file of getUiTimingTestFiles()) {
       expect(selected.filter((candidate) => candidate === file)).toHaveLength(1);
       expect(rootFiles).not.toContain(file);
       for (const target of [file, "ui/src/components"]) {

@@ -76,6 +76,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     visibility: entry.visibility,
     incognito: entry.incognito,
     privateSession: entry.privateSession,
+    participantToolGrants: entry.participantToolGrants,
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,

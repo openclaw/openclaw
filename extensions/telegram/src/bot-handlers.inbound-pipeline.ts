@@ -479,7 +479,12 @@ export function createTelegramInboundPipeline({
       dmAccess: "silent",
     });
     if (gate.allowed) {
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await recordMessageForReplyChain(
+        normalizedMsg,
+        gate.context.threadSpec,
+        botUserId,
+        normalizedMsg.chat.type === "private" ? updateId : undefined,
+      );
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,

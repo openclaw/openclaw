@@ -11,7 +11,7 @@ import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-po
 import type { ImageContent } from "../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendExecutionMode,
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
@@ -46,7 +46,7 @@ export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
   | { kind: "node"; placement: NodeClaudePlacement }
-  | { kind: "plugin"; execute: CliBackendExecute }
+  | { kind: "plugin"; execute: CliBackendExecuteV2 }
   | { kind: "process" };
 
 type CliSessionRetryParams = {
@@ -194,6 +194,12 @@ export type PreparedCliRunContext = {
   cwd?: string;
   backendResolved: ResolvedCliBackend;
   hostOwnedTools?: readonly string[];
+  hasNativeWorktreeCreationAuthority?: () => boolean;
+  prepareNativeWorktreeWorkspaceBinding?: () => (workspace: {
+    workspaceDir: string;
+    cwd: string;
+    isCurrent: () => boolean;
+  }) => import("../../gateway/mcp-grant-store.js").McpWorkspaceBindingOwner;
   mcpSkillReadContext?: Pick<
     import("../agent-tools.before-tool-call.types.js").HookContext,
     "skillsSnapshot" | "skillUsagePaths"

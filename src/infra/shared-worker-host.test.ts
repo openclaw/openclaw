@@ -239,6 +239,16 @@ it("lets a synchronous caller observe physical host termination", async () => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+function stateReadRequest(root: string, databasePath: string) {
+  return {
+    databasePath,
+    location: databasePath,
+    context: { environment: { OPENCLAW_STATE_DIR: root } },
+    command: { type: "nodeHost.config" },
+    checkFreshAdmission: false,
+  };
+}
+
 it.runIf(process.platform === "linux")(
   "releases a hosted reader's native handles on a logical stop while the host stays up",
   async () => {
@@ -266,16 +276,7 @@ it.runIf(process.platform === "linux")(
       { databaseAccess: "read-only" },
     );
     try {
-      await pool.run(
-        {
-          databasePath: file,
-          location: file,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, file), {});
       const opened = handles().length;
       expect(opened).toBeGreaterThanOrEqual(2);
       await pool.rotate();
@@ -307,17 +308,7 @@ it("starts a new host for a reader that was still starting when a sibling replac
       databaseAccess: "read-only",
     },
   );
-  const read = () =>
-    pool.run(
-      {
-        databasePath: file,
-        location: file,
-        context: { environment: { OPENCLAW_STATE_DIR: root } },
-        command: { type: "nodeHost.config" },
-        checkFreshAdmission: false,
-      },
-      {},
-    );
+  const read = () => pool.run(stateReadRequest(root, file), {});
   try {
     const interrupted = read();
     const queued = read();
@@ -358,17 +349,7 @@ it("latches the bootstrap failure when the shared host itself dies under a start
       databaseAccess: "read-only",
     },
   );
-  const read = () =>
-    pool.run(
-      {
-        databasePath: file,
-        location: file,
-        context: { environment: { OPENCLAW_STATE_DIR: root } },
-        command: { type: "nodeHost.config" },
-        checkFreshAdmission: false,
-      },
-      {},
-    );
+  const read = () => pool.run(stateReadRequest(root, file), {});
   try {
     const interrupted = read();
     const queued = read();
@@ -534,16 +515,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
     );
     const lockDb = new DatabaseSync(busyFile);
     try {
-      await pool.run(
-        {
-          databasePath: warmFile,
-          location: warmFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, warmFile), {});
       const hostThreadId = sibling.endpoint.threadId;
 
       lockDb.exec("BEGIN EXCLUSIVE");
@@ -554,13 +526,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
               releaseReadStart = resolve;
             })
           : undefined;
-      const readInput = {
-        databasePath: busyFile,
-        location: busyFile,
-        context: { environment: { OPENCLAW_STATE_DIR: root } },
-        command: { type: "nodeHost.config" },
-        checkFreshAdmission: false,
-      };
+      const readInput = stateReadRequest(root, busyFile);
       const activeRead = pool.run(
         mode === "late-start"
           ? async () => {
@@ -720,28 +686,10 @@ it.runIf(process.platform === "linux")(
     );
     const lockDb = new DatabaseSync(busyFile);
     try {
-      await pool.run(
-        {
-          databasePath: warmFile,
-          location: warmFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, warmFile), {});
       lockDb.exec("BEGIN EXCLUSIVE");
       const activeRead = pool
-        .run(
-          {
-            databasePath: busyFile,
-            location: busyFile,
-            context: { environment: { OPENCLAW_STATE_DIR: root } },
-            command: { type: "nodeHost.config" },
-            checkFreshAdmission: false,
-          },
-          {},
-        )
+        .run(stateReadRequest(root, busyFile), {})
         .catch((error: unknown) => ({ rejected: error }));
       await waitForActiveHostWork(sibling.endpoint);
 

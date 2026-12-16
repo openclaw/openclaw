@@ -6,13 +6,15 @@ public enum OpenClawIDDeviceRouteError: Error, Sendable, Equatable {
 }
 
 public enum OpenClawIDDeviceRoute {
+    /// Verifies the claw for this device. A node signs the descriptor read itself; otherwise
+    /// `session` is asked for the person's Discovery session, which it may renew first.
     public static func refresh(
         hostname: String,
         discoveryOrigin: URL,
         peer: OpenClawIDNodeIdentity,
         admission: OpenClawIDAdmission,
         node: OpenClawIDNodeIdentity?,
-        session: OpenClawIDDiscoverySession?,
+        session: () async -> OpenClawIDDiscoverySession?,
         store: any OpenClawIDNodeTrustStore,
         http: any OpenClawIDNodeEnrollmentHTTP = OpenClawIDNodeEnrollmentURLSession(),
         now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }) async throws
@@ -36,7 +38,8 @@ public enum OpenClawIDDeviceRoute {
             }
         }
         if response == nil {
-            guard let session, session.expiresAt > now() + 60 else { throw OpenClawIDDeviceRouteError.signInRequired }
+            guard let session = await session(),
+                  session.expiresAt > now() + 60 else { throw OpenClawIDDeviceRouteError.signInRequired }
             do {
                 response = try await OpenClawIDDiscoveryAccount(origin: discoveryOrigin, http: http, now: now)
                     .descriptorAndSnapshot(session, clawID: previous.clawID)
