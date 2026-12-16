@@ -2636,7 +2636,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-state-label--default {
   margin-inline-start: 6px;
-  color: var(--muted);
 }
 
 .chat-controls__model-option-meta {
