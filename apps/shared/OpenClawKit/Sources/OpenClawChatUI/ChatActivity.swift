@@ -200,15 +200,21 @@ struct ChatActivityChildren {
         if previous.isFinished {
             return Self.afterCompletion(row, state: incoming, previous: held, source: source)
         }
-        if incoming.isFinished, held.status == "queued", held.startedAt == nil, row.lastRunId == nil,
-           let previousEnd = held.endedAt, let end = row.endedAt, end <= previousEnd { return nil }
+        if held.status == "queued", held.startedAt == nil, let previousEnd = held.endedAt {
+            if incoming.isFinished, let end = row.endedAt, end <= previousEnd { return nil }
+            if row.status == "queued", (row.startedAt ?? 0) <= previousEnd {
+                row.startedAt = nil
+                row.endedAt = previousEnd
+                row.runtimeMs = nil
+                row.lastRunId = nil
+            }
+        }
         if incoming.isFinished, let last = row.lastRunId, let ids = held.activeRunIds,
            !ids.isEmpty, !ids.contains(last),
            held.startedAt == nil || row.startedAt == nil || row.startedAt == held.startedAt { return nil }
         row.startedAt = row.startedAt ?? held.startedAt
-        if row.status == "queued", held.status == "queued", row.startedAt == held.startedAt {
-            if row.startedAt == nil { row.endedAt = row.endedAt ?? held.endedAt }
-            if source == .partial { row.activeRunIds = row.activeRunIds ?? held.activeRunIds }
+        if source == .partial, row.status == "queued", held.status == "queued", row.startedAt == held.startedAt {
+            row.activeRunIds = row.activeRunIds ?? held.activeRunIds
         }
         if source != .complete, row.subagentRunState == nil {
             if held.subagentRunState == "paused" || row.hasActiveSubagentRun == nil {
@@ -246,8 +252,9 @@ struct ChatActivityChildren {
         if let last = previous.lastRunId, activeIDs.contains(last) { return nil }
         let boundary = previous.endedAt ?? previous.startedAt ?? previous.updatedAt
         if (row.startedAt ?? 0) <= (boundary ?? .greatestFiniteMagnitude) {
-            guard !activeIDs.isEmpty else { return nil }
-            if previous.lastRunId == nil {
+            if activeIDs.isEmpty {
+                guard source == .complete, row.status == "queued", row.hasActiveRun == true else { return nil }
+            } else if previous.lastRunId == nil {
                 guard case let .event(starting: id?) = source, activeIDs.contains(id) else { return nil }
             }
             row.startedAt = nil

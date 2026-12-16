@@ -213,6 +213,29 @@ struct ChatActivityRefreshTests {
         #expect(model.activityChildren.roster.first?.state == .stopped)
     }
 
+    @Test func `only a complete active queue can reopen a child without a run ID`() {
+        var children = ChatActivityChildren()
+        var finished = OpenClawChatSessionEntry(
+            key: "subagent:route", sessionId: "one", status: "done", startedAt: 100, endedAt: 150)
+        finished.lastRunId = "old"
+        children.receive(.init(rows: [finished], isComplete: true))
+        var queued = finished
+        queued.status = "queued"
+        queued.hasActiveRun = true
+        children.receive(.init(rows: [queued], isComplete: false))
+        #expect(children.roster.first?.state == .done)
+        children.receive(.init(rows: [queued], isComplete: true))
+        #expect(children.roster.first?.isWorking == true)
+        #expect(children.roster.first?.startedAt == nil)
+        children.receive(.init(rows: [queued], isComplete: true))
+        children.receive(.init(rows: [finished], isComplete: true))
+        #expect(children.roster.first?.isWorking == true)
+        finished.status = "killed"
+        finished.endedAt = 180
+        children.receive(.init(rows: [finished], isComplete: true))
+        #expect(children.roster.first?.state == .stopped)
+    }
+
     @Test func `a yielded turn stays in Running until its descendants finish`() throws {
         let data = Data(#"{"key":"subagent:route","status":"done","yieldWaitReasons":["children"]}"#.utf8)
         var row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
