@@ -1,0 +1,139 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDueIsolatedJob } from "../../test/helpers/cron/service-regression-fixtures.js";
+import type { CronStoredJob } from "../cron/types.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
+
+const fork = vi.hoisted(() => vi.fn());
+const candidates = vi.hoisted(() => vi.fn());
+vi.mock("../agents/session-fork-run.js", () => ({ forkSessionLatestTurn: fork }));
+vi.mock("../cron/store/read-only.js", () => ({
+  readCronRunHistoryCandidates: candidates,
+  readCronRunHistoryRecords: async (_storeKey: string, ids: string[]) =>
+    ids.map((id, index) => ({
+      id,
+      jobId: "disk",
+      createdAt: index + 1,
+      status: "succeeded",
+      detail: { kind: "cron", status: "ok", summary: `run ${id}`, usage: { total_tokens: 1_000 } },
+    })),
+}));
+vi.mock("./session-utils-store-worker.js", () => ({
+  loadGatewaySessionEntryReadOnlyInWorker: async () => ({
+    canonicalKey: "agent:main:cron:disk:run:1",
+    storePath: "/tmp/sessions",
+    entry: { sessionId: "run-session" },
+  }),
+}));
+
+const { startCronRunReview } = await import("./server-cron-review.js");
+
+function setup(params: { runs?: number; otherJobs?: CronStoredJob[] } = {}) {
+  const job: CronStoredJob = {
+    ...createDueIsolatedJob({ id: "disk", nowMs: 0, nextRunAtMs: 0 }),
+    agentId: "main",
+    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: 0 },
+    payload: { kind: "agentTurn", message: "Check disk usage." },
+  };
+  candidates.mockResolvedValue({
+    records: Array.from({ length: params.runs ?? 5 }, (_, index) => ({
+      id: `r${index}`,
+      createdAt: index + 1,
+    })),
+  });
+  const recordReview = vi.fn(async () => {});
+  const context = {
+    cronStorePath: "/tmp/cron.json",
+    getRuntimeConfig: () => ({}),
+    cron: {
+      getJob: () => job,
+      list: async () => [job, ...(params.otherJobs ?? [])],
+      getDefaultAgentId: () => "main",
+      getStoreKey: () => "store",
+      acceptsScriptPayload: () => true,
+      recordReview,
+    },
+  } as unknown as GatewayRequestContext;
+  const release = vi.fn();
+  const settled = new Promise<void>((resolve) => release.mockImplementation(() => resolve()));
+  startCronRunReview(
+    {
+      job,
+      cfg: {},
+      agentId: "main",
+      sessionKey: "agent:main:cron:disk:run:1",
+      operatorAuthority: undefined,
+      release,
+    },
+    () => context,
+  );
+  return { recordReview, release, settled };
+}
+
+afterEach(() => {
+  fork.mockReset();
+  candidates.mockReset();
+});
+
+describe("startCronRunReview", () => {
+  it("forks the finished run and records the offer it returns", async () => {
+    fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
+      status: "settled",
+      value: await input.onSettled({
+        ok: true,
+        text: '{"kind":"script","script":"return {};","reason":"Same steps every run."}',
+      }),
+    }));
+    const { recordReview, settled } = setup();
+    await settled;
+    expect(fork).toHaveBeenCalledTimes(1);
+    expect(fork.mock.calls[0]?.[0]).toMatchObject({
+      owner: "cron:automation-review",
+      tools: ["exec"],
+      session: { key: "agent:main:cron:disk:run:1", sessionId: "run-session" },
+    });
+    expect(fork.mock.calls[0]?.[0].prompt).toContain("run r4");
+    expect(recordReview).toHaveBeenCalledWith("disk", {
+      reviewedAtMs: expect.any(Number),
+      configRevision: expect.any(String),
+      offer: {
+        kind: "script",
+        script: "return {};",
+        reason: "Same steps every run.",
+        tokensPerRun: 1_000,
+      },
+    });
+  });
+
+  it("retries without exec when the fork refuses it", async () => {
+    fork
+      .mockResolvedValueOnce({ status: "refused", reason: "tool_policy" })
+      .mockImplementationOnce(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
+        status: "settled",
+        value: await input.onSettled({ ok: true, text: '{"kind":"none","reason":"Fine."}' }),
+      }));
+    const { recordReview, settled } = setup();
+    await settled;
+    expect(fork.mock.calls.map(([input]) => input.tools)).toEqual([["exec"], []]);
+    expect(recordReview).toHaveBeenCalledWith("disk", {
+      reviewedAtMs: expect.any(Number),
+      configRevision: expect.any(String),
+    });
+  });
+
+  it("waits for five runs and for the agent's daily window", async () => {
+    const early = setup({ runs: 4 });
+    await early.settled;
+    const recent = {
+      ...createDueIsolatedJob({ id: "other", nowMs: 0, nextRunAtMs: 0 }),
+      agentId: "main",
+      state: { review: { reviewedAtMs: Date.now() - 60_000, configRevision: "r" } },
+    };
+    const capped = setup({ otherJobs: [recent] });
+    await capped.settled;
+    expect(fork).not.toHaveBeenCalled();
+    expect(early.recordReview).not.toHaveBeenCalled();
+    expect(capped.recordReview).not.toHaveBeenCalled();
+    expect(early.release).toHaveBeenCalledTimes(1);
+    expect(capped.release).toHaveBeenCalledTimes(1);
+  });
+});

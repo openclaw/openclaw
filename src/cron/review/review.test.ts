@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { acceptsCronScriptPayload } from "../service/jobs.js";
 import type { CronStoredJob } from "../types.js";
 import {
   buildCronReviewPrompt,
@@ -141,5 +142,17 @@ describe("buildCronReviewPrompt", () => {
       payload: { kind: "agentTurn", message: "Summarize my inbox.", toolsAllow: ["read"] },
     });
     expect(buildCronReviewPrompt(readOnly, runs)).not.toContain('"script"');
+  });
+});
+
+describe("acceptsCronScriptPayload", () => {
+  it("never offers a script that would widen the automation's tools to exec", () => {
+    expect(acceptsCronScriptPayload(job(), "return {};", { defaultAgentId: "main" })).toBe(true);
+    const readOnly = job({
+      payload: { kind: "agentTurn", message: "Summarize my inbox.", toolsAllow: ["read"] },
+    });
+    expect(acceptsCronScriptPayload(readOnly, "return {};", { defaultAgentId: "main" })).toBe(
+      false,
+    );
   });
 });
