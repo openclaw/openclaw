@@ -61,8 +61,8 @@ openclaw config set models.providers.tencent-tokenhub.baseUrl "https://your-endp
   and tool-use loops. It takes the same image formats as `hy4`, with a
   983,040-token input ceiling.
 - For `hy4-preview`, `hy4`, and `hy4-flash`, OpenClaw sends `reasoning_effort`
-  as `none` or `high`; other thinking levels map to `high`, which is also the
-  default.
+  as `none` or `high`; other thinking levels map to `high`. `high` is also the
+  default thinking level for `hy4` and `hy4-flash`.
 
 Tencent's model list includes speech models and does not mark which models
 chat. A listed model that OpenClaw's catalog does not describe yet stays out of

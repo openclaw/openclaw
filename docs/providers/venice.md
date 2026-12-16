@@ -129,7 +129,8 @@ are the offline fallback:
   (uncached input, cache reads, and cache writes) **exceeds**
   `context_token_threshold`. Output tokens do not select the tier, and a request
   exactly at the threshold uses base rates. Base and extended rates always come
-  from one schedule.
+  from one schedule; an invalid extended schedule is not combined with seed
+  catalog or other-source prices.
 - Explicit `models.providers.venice.models[].cost` entries override catalog
   estimates, including zero. Omitted `cost` or `{}` inherits the catalog
   schedule. Partial flat overrides inherit missing base rates and remove
@@ -146,9 +147,12 @@ merge mode, back up your config and remove only unwanted `cost` fields.
 
 Make sizing-only edits in your source config without copying generated model
 rows back into it; replacing a whole model array from a runtime snapshot can
-persist inherited costs as explicit overrides. Price changes take effect with
-the next [hosted catalog update](/concepts/models#hosted-catalog-updates),
-without a restart. Historical recorded costs are preserved; current pricing
+persist inherited costs as explicit overrides. Discovery reuses its existing
+fetched rows and cache, and usage display makes no price requests, so a running
+Gateway does not immediately adopt every upstream price change. Hosted catalog
+rows and prices activate together with the next
+[hosted catalog update](/concepts/models#hosted-catalog-updates), without a
+restart. Historical recorded costs are preserved; current pricing
 fills only missing costs or unknown-price zero placeholders. See
 [Token use and costs](/reference/token-use).
 

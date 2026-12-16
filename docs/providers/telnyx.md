@@ -44,13 +44,15 @@ rates.
 
 The default `telnyx/moonshotai/Kimi-K3` supports text and image input, tool
 calling, reasoning, a 1M-token context window, and up to 64k output tokens.
+Use `/model telnyx/moonshotai/Kimi-K3` to switch an existing chat.
 
 With usable auth, the plugin fetches the authenticated `/models` endpoint,
 caches the result for five minutes, and merges those rows over the bundled
-catalog. New Telnyx models appear without a plugin release, including proxied
+catalog, so the list follows every model enabled for your Telnyx account. New Telnyx models appear without a plugin release, including proxied
 frontier routes such as `telnyx/openai/gpt-5.x`,
 `telnyx/anthropic/claude-haiku-4-5`, and `telnyx/google/gemini-2.5-flash`.
-Without auth, it stays offline and uses the bundled fallback below. Refresh
+Without auth, it stays offline and uses the bundled fallback below, which
+holds the models available when that plugin release was built. Refresh
 with `openclaw models list --refresh --provider telnyx`.
 
 | Model ref                           | Input       | Context | Max output |
