@@ -6,8 +6,9 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { readPresenceEntries, type PresencePayload } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import type { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
@@ -117,6 +118,42 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private stopRoster: (() => void) | undefined;
   private stopChipUnread: (() => void) | undefined;
   private roster: ReturnType<typeof rosterActivityStore> | undefined;
+  private readRoster?: typeof rosterActivityStore;
+  private loadingRoster?: Promise<void> | "failed";
+  get rosterLoadFailed() {
+    return this.loadingRoster === "failed";
+  }
+
+  get rosterSnapshot() {
+    return this.roster?.snapshot;
+  }
+
+  private loadRoster(): Promise<void> {
+    if (this.loadingRoster && this.loadingRoster !== "failed") {
+      return this.loadingRoster;
+    }
+    const loading = retryControlUiImport(
+      () => import("../lib/agents/roster-activity-store.ts"),
+    ).then(
+      ({ rosterActivityStore }) => {
+        if (this.loadingRoster !== loading) {
+          return undefined;
+        }
+        this.readRoster = rosterActivityStore;
+        this.synchronize();
+        return this.roster?.refresh();
+      },
+      () => {
+        if (this.loadingRoster === loading) {
+          this.loadingRoster = "failed";
+          this.requestSessionDataUpdate();
+        }
+      },
+    );
+    this.loadingRoster = loading;
+    return loading;
+  }
+
   private renderFrame: number | undefined;
   private active = false;
   private presentationScope: readonly unknown[];
@@ -280,10 +317,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return;
     }
     this.synchronizeOwnerSessionCounts();
-    const roster =
-      this.inputs.sidebarAgentsMode === "roster" && this.sessionLineageVisible
-        ? rosterActivityStore(this.context)
-        : undefined;
+    const showRoster = this.inputs.sidebarAgentsMode === "roster" && this.sessionLineageVisible;
+    if (!showRoster) {
+      this.loadingRoster = undefined;
+    } else if (!this.readRoster && !this.loadingRoster) {
+      void this.loadRoster();
+    }
+    const roster = showRoster ? this.readRoster?.(this.context) : undefined;
     roster?.setInvolvingMe(this.inputs.sidebarSessionOwnerFilter().involvingMe);
     if (roster !== this.roster) {
       this.stopRoster?.();
@@ -374,6 +414,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.stopChipUnread = undefined;
     this.roster?.setInvolvingMe(false);
     this.roster = undefined;
+    this.loadingRoster = undefined;
     if (retainOwner) {
       return;
     }
@@ -668,7 +709,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   refreshSidebarSessions(affectedAgentId?: string): Promise<void> {
     if (this.inputs.sidebarAgentsMode === "roster") {
-      return rosterActivityStore(this.context).refresh();
+      if (this.roster) {
+        return this.roster.refresh();
+      }
+      if (!this.active || !this.sessionLineageVisible) {
+        return Promise.resolve();
+      }
+      return this.loadRoster();
     }
     this.bindFilteredSessions();
     return refreshSidebarSessionList(this, { affectedAgentId });
@@ -676,7 +723,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   wakeSidebarSessions = (): void =>
     this.inputs.sidebarAgentsMode === "roster"
-      ? rosterActivityStore(this.context).wake()
+      ? this.roster?.wake()
       : this.context.sessions.wakeList(this.sessionListQuery(this.inputs.expandedAgentId()));
 
   scheduleSidebarSessions(): Promise<void> {
