@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { VERSION } from "../version.js";
+import { AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-agent-continuation-lineage-schema.js";
 import { publishAgentSchemaMetadata } from "./openclaw-agent-db-metadata.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "./openclaw-agent-db.generated.js";
 import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "./openclaw-agent-recipient-authority-schema.js";
@@ -21,10 +22,14 @@ export function hasCurrentAgentSchemaMetadata(
   targetVersion: number,
   minReader = targetVersion,
 ): boolean {
-  const strictFloor = targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;
-  const effectiveMinReader = strictFloor
-    ? Math.max(minReader, AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION)
-    : minReader;
+  const strictFloorVersion =
+    targetVersion >= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      ? AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      : targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        ? AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        : 0;
+  const strictFloor = strictFloorVersion > 0;
+  const effectiveMinReader = strictFloor ? Math.max(minReader, strictFloorVersion) : minReader;
   const lowerFloor = effectiveMinReader < targetVersion;
   const hasFloorColumn = tableHasColumn(db, "schema_meta", "min_reader");
   if ((lowerFloor || strictFloor) && !hasFloorColumn) {
@@ -55,10 +60,14 @@ export function persistAgentSchemaMetadata(
   minReader = targetVersion,
 ): void {
   // Creation and migration callers already hold the schema writer transaction.
-  const strictFloor = targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;
-  const effectiveMinReader = strictFloor
-    ? Math.max(minReader, AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION)
-    : minReader;
+  const strictFloorVersion =
+    targetVersion >= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      ? AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      : targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        ? AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+        : 0;
+  const strictFloor = strictFloorVersion > 0;
+  const effectiveMinReader = strictFloor ? Math.max(minReader, strictFloorVersion) : minReader;
   const lowerFloor = effectiveMinReader < targetVersion;
   if (lowerFloor || strictFloor) {
     ensureColumn(db, "schema_meta", "min_reader INTEGER");

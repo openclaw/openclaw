@@ -20,6 +20,8 @@ CREATE TABLE "continuation_records" (
   "rollback_of" text COLLATE "C",
   "attachment_id" text COLLATE "C",
   "terminal_notice_pending" text COLLATE "C",
+  "owner_lineage_id" text COLLATE "C",
+  "obligation_state" text COLLATE "C",
   PRIMARY KEY ("record_id"),
   CHECK ((char_length("record_id") > 0)),
   CHECK (("kind" IN ('work', 'delegate', 'post_compaction'))),

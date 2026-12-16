@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS session_nodes (
   last_read_at INTEGER,
   last_interaction_at INTEGER,
   last_activity_at INTEGER,
-  archive_undo_marker TEXT
+  archive_undo_marker TEXT,
+  owner_lineage_id TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS session_entry_snapshots (
@@ -479,6 +480,7 @@ CREATE TABLE IF NOT EXISTS transcript_events (
   navigation_last_type TEXT,
   navigation_last_custom_type TEXT,
   navigation_valid INTEGER NOT NULL DEFAULT 1,
+  owner_lineage_id TEXT,
   PRIMARY KEY (session_id, seq),
   FOREIGN KEY (session_id) REFERENCES "session_windows"(session_id) ON DELETE CASCADE,
   CHECK (
@@ -986,3 +988,215 @@ CREATE TABLE IF NOT EXISTS session_input_completions (
 
 CREATE INDEX IF NOT EXISTS idx_agent_session_input_completions_session_key
   ON session_input_completions(session_key);
+
+-- BEGIN CONTINUATION LINEAGE AGENT
+CREATE TABLE IF NOT EXISTS session_transition_journal (
+  intent_id TEXT NOT NULL PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (
+    kind IN ('compaction', 'runtime_swap', 'handover', 'reset', 'delete')
+  ),
+  predecessor_session_id TEXT NOT NULL,
+  predecessor_lifecycle_revision TEXT NOT NULL,
+  predecessor_recipient_epoch TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'committed', 'aborted')),
+  committed_session_id TEXT,
+  committed_lifecycle_revision TEXT,
+  committed_recipient_epoch TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_transition_journal_pending
+  ON session_transition_journal(agent_id, session_key)
+  WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS agent_delivery_leases (
+  entry_id TEXT NOT NULL PRIMARY KEY,
+  turn_run_id TEXT NOT NULL,
+  fencing_generation INTEGER NOT NULL DEFAULT 1,
+  lease_expires_at INTEGER NOT NULL,
+  acquired_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_staged_delivery_inputs (
+  entry_id TEXT NOT NULL PRIMARY KEY,
+  turn_run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  staged_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_agent_staged_delivery_inputs_turn
+  ON agent_staged_delivery_inputs(turn_run_id);
+
+CREATE TABLE IF NOT EXISTS agent_fenced_turns (
+  turn_run_id TEXT NOT NULL PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  fenced_reason TEXT NOT NULL,
+  fenced_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_delivery_adoptions (
+  entry_id TEXT NOT NULL PRIMARY KEY,
+  root_entry_id TEXT NOT NULL,
+  source_record_id TEXT,
+  origin_summary_json TEXT NOT NULL,
+  adopted_turn_run_id TEXT NOT NULL,
+  execution_turn_run_id TEXT NOT NULL,
+  execution_turn_generation INTEGER NOT NULL DEFAULT 1,
+  execution_boot_epoch INTEGER NOT NULL DEFAULT 0,
+  adoption_fencing_generation INTEGER NOT NULL DEFAULT 1,
+  dispatch_attempt_seq INTEGER NOT NULL DEFAULT 0,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  recovery_principal_id TEXT,
+  authority_epoch INTEGER NOT NULL,
+  adopted_session_id TEXT NOT NULL,
+  adopted_lifecycle_revision TEXT NOT NULL,
+  adopted_recipient_epoch TEXT,
+  dispatch_target_session_id TEXT NOT NULL,
+  dispatch_target_lifecycle_revision TEXT NOT NULL,
+  dispatch_target_recipient_epoch TEXT,
+  transcript_event_seq INTEGER,
+  dispatch_state TEXT NOT NULL CHECK (
+    dispatch_state IN (
+      'not_sent',
+      'uncertain',
+      'sent_completed',
+      'sent_failed',
+      'interrupted_open',
+      'held_handover_unsent',
+      'released_to_owner',
+      'resolved_by_owner',
+      'cancelled_by_owner',
+      'fenced_reset_rule_a',
+      'fenced_session_deleted'
+    )
+  ),
+  adopted_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_agent_delivery_adoptions_state
+  ON agent_delivery_adoptions(agent_id, session_key, dispatch_state);
+
+CREATE INDEX IF NOT EXISTS idx_agent_delivery_adoptions_root
+  ON agent_delivery_adoptions(root_entry_id, entry_id);
+
+CREATE TABLE IF NOT EXISTS agent_turn_effect_inventory (
+  turn_run_id TEXT NOT NULL PRIMARY KEY,
+  next_invocation_seq INTEGER NOT NULL DEFAULT 1 CHECK (next_invocation_seq >= 1),
+  has_ended_unknown INTEGER NOT NULL DEFAULT 0 CHECK (has_ended_unknown IN (0, 1)),
+  sealed INTEGER NOT NULL DEFAULT 0 CHECK (sealed IN (0, 1)),
+  expected_op_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_pending_blocked_actions (
+  pending_action_id TEXT NOT NULL PRIMARY KEY,
+  turn_run_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  effect_kind TEXT NOT NULL CHECK (effect_kind IN ('tool', 'child_spawn', 'channel_egress')),
+  conflict_scope_key TEXT NOT NULL,
+  payload_digest_sha256 TEXT NOT NULL,
+  affected_entries_json TEXT NOT NULL,
+  private_payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_effect_operations (
+  op_id TEXT NOT NULL PRIMARY KEY,
+  invocation_key TEXT NOT NULL UNIQUE,
+  pending_action_id TEXT UNIQUE,
+  turn_run_id TEXT NOT NULL,
+  effect_kind TEXT NOT NULL CHECK (effect_kind IN ('tool', 'child_spawn', 'channel_egress')),
+  conflict_scope_key TEXT NOT NULL,
+  payload_digest_sha256 TEXT NOT NULL,
+  egress_idempotency_key TEXT,
+  in_flight_active INTEGER NOT NULL DEFAULT 1 CHECK (in_flight_active IN (0, 1)),
+  effect_outcome TEXT NOT NULL CHECK (
+    effect_outcome IN (
+      'not_required',
+      'registered_unknown',
+      'confirmed_succeeded',
+      'confirmed_failed'
+    )
+  ),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (turn_run_id) REFERENCES agent_turn_effect_inventory(turn_run_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_effect_risk_decisions (
+  decision_id TEXT NOT NULL PRIMARY KEY,
+  op_id TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('accepted_risk', 'abandoned')),
+  decided_by_principal_id TEXT NOT NULL,
+  for_pending_action_id TEXT,
+  for_payload_digest_sha256 TEXT,
+  consumed_by_op_id TEXT,
+  revoked_by_decision_id TEXT,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY (op_id) REFERENCES agent_effect_operations(op_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_agent_effect_risk_decisions_op
+  ON agent_effect_risk_decisions(op_id, decision, for_pending_action_id, for_payload_digest_sha256);
+
+CREATE INDEX IF NOT EXISTS idx_agent_effect_risk_decisions_consumed_by
+  ON agent_effect_risk_decisions(consumed_by_op_id);
+
+CREATE TABLE IF NOT EXISTS agent_effect_operation_entries (
+  op_id TEXT NOT NULL,
+  root_entry_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  PRIMARY KEY (op_id, entry_id),
+  FOREIGN KEY (op_id) REFERENCES agent_effect_operations(op_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_agent_effect_op_entries_root
+  ON agent_effect_operation_entries(root_entry_id, op_id);
+
+CREATE TABLE IF NOT EXISTS agent_interrupted_obligations (
+  entry_id TEXT NOT NULL PRIMARY KEY,
+  source_record_id TEXT,
+  origin_summary_json TEXT NOT NULL,
+  turn_run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  session_key TEXT NOT NULL,
+  owner_lineage_id TEXT NOT NULL,
+  recovery_principal_id TEXT,
+  authority_epoch INTEGER NOT NULL,
+  last_proven_stage TEXT NOT NULL CHECK (
+    last_proven_stage IN (
+      'adopted_staged',
+      'promoted_to_transcript',
+      'dispatch_initiated',
+      'tool_call_persisted_result_missing',
+      'run_terminal_recorded',
+      'egress_pending'
+    )
+  ),
+  known_effects_json TEXT NOT NULL DEFAULT '{}',
+  disposition TEXT NOT NULL DEFAULT 'open_interrupted' CHECK (
+    disposition IN ('open_interrupted', 're_elected_new_entry', 'resolved_by_owner', 'cancelled_by_owner')
+  ),
+  replacement_entry_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_interrupted_obligation_dimensions (
+  entry_id TEXT NOT NULL,
+  dimension TEXT NOT NULL CHECK (
+    dimension IN ('model_dispatch', 'tool', 'child', 'egress', 'transcript', 'terminal_notice')
+  ),
+  PRIMARY KEY (entry_id, dimension),
+  FOREIGN KEY (entry_id) REFERENCES agent_interrupted_obligations(entry_id) ON DELETE CASCADE
+) STRICT;
+-- END CONTINUATION LINEAGE AGENT

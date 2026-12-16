@@ -6,6 +6,10 @@ import {
 import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  withoutAgentContinuationLineageSchema,
+} from "./openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentCreationOperations,
 } from "./openclaw-agent-creation-operations-schema.js";
@@ -381,12 +385,16 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                 : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
                   : OPENCLAW_AGENT_SCHEMA_SQL;
+  const lineageSchemaSql =
+    targetVersion < AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+      ? withoutAgentContinuationLineageSchema(schemaSql)
+      : schemaSql;
   // Continuation's recipient authority (AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION) sits above every
   // upstream step.
   const authoritySchemaSql =
     targetVersion < AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
-      ? withoutSessionRecipientAuthoritySchema(schemaSql)
-      : schemaSql;
+      ? withoutSessionRecipientAuthoritySchema(lineageSchemaSql)
+      : lineageSchemaSql;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(authoritySchemaSql)

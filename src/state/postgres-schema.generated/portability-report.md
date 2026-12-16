@@ -13,19 +13,19 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   143 |        143 |        0 |
-| state    | column        |  1486 |       1484 |        2 |
-| state    | index         |   304 |        304 |        0 |
+| state    | table         |   149 |        149 |        0 |
+| state    | column        |  1540 |       1538 |        2 |
+| state    | index         |   313 |        313 |        0 |
 | state    | foreignKey    |    36 |         36 |        0 |
-| state    | check         |   319 |        319 |        0 |
+| state    | check         |   321 |        321 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
-| agent    | table         |    52 |         52 |        0 |
-| agent    | column        |   465 |        429 |       36 |
-| agent    | index         |   114 |        110 |        4 |
-| agent    | foreignKey    |    31 |         31 |        0 |
-| agent    | check         |    78 |         78 |        0 |
+| agent    | table         |    64 |         64 |        0 |
+| agent    | column        |   577 |        541 |       36 |
+| agent    | index         |   135 |        131 |        4 |
+| agent    | foreignKey    |    35 |         35 |        0 |
+| agent    | check         |    92 |         92 |        0 |
 | agent    | trigger       |     8 |          4 |        4 |
 | agent    | virtualTable  |     2 |          0 |        2 |
 | agent    | internalTable |    10 |          0 |       10 |
@@ -54,6 +54,9 @@
 
 ## agent: omissions and semantic notes
 
+- agent_effect_operations.in_flight_active: 0/1 boolean candidate retained as bigint.
+- agent_turn_effect_inventory.has_ended_unknown: 0/1 boolean candidate retained as bigint.
+- agent_turn_effect_inventory.sealed: 0/1 boolean candidate retained as bigint.
 - context_engine_turn_outbox.enqueue_sequence: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - memory_index_chunks.chunk_rowid: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - memory_index_sources.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.

@@ -22,6 +22,11 @@ import {
   withoutAgentPostgresColdNavigation,
 } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+  agentContinuationLineagePostgresSql,
+  withoutAgentContinuationLineagePostgresSchema,
+} from "./openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentPostgresCreationOperations,
   agentCreationOperationsPostgresMigration,
@@ -100,7 +105,8 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV48Sql = withoutSessionRecipientAuthorityPostgresSchema(agentPostgresSql);
+  const agentPostgresV49Sql = withoutAgentContinuationLineagePostgresSchema(agentPostgresSql);
+  const agentPostgresV48Sql = withoutSessionRecipientAuthorityPostgresSchema(agentPostgresV49Sql);
   const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresV48Sql);
   const transcriptTriggerSchema = {
     postgres: agentPostgresV47Sql,
@@ -484,11 +490,32 @@ export function createAgentPostgresMigrations(
       },
       schema: {
         ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresV49Sql)}
+        UPDATE schema_meta SET schema_version = ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+      minReader: AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
         postgres: agentPostgresSql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresSql)}
-        UPDATE schema_meta SET schema_version = ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION},
+      sql: `ALTER TABLE session_nodes ADD COLUMN owner_lineage_id text COLLATE "C";
+        ALTER TABLE transcript_events ADD COLUMN owner_lineage_id text COLLATE "C";
+        ${agentContinuationLineagePostgresSql(agentPostgresSql)}
+        UPDATE schema_meta SET schema_version = ${AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

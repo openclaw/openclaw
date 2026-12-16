@@ -9,7 +9,10 @@ export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
 export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
 export const AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION = 48;
 export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 49;
+export const AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION = 50;
 
+// v50 (continuation) adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
+// operation-level write-ahead effect ledger, and interrupted obligation tables.
 // v47 indexes PostgreSQL keywords independently of the database case locale.
 // v46 keeps transcripts when PostgreSQL cannot represent their search vector.
 // v49 (continuation) records durable session-key recipient-authority generations for delayed
@@ -28,7 +31,7 @@ export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 49;
 // v34 aligns non-null PostgreSQL index keys with default query ordering.
 // v33 adds a stored PostgreSQL binary vector candidate projection.
 // v32 replaces the PostgreSQL vector decoder without rewriting canonical rows.
-export const OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;
+export const OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
 
 // Agent reader floor (`schema_meta.min_reader`): the oldest agent schema whose builds may open a
 // store. Every agent floor publisher calls `agentReaderFloor`; `check:schema-reader-floor` fails
@@ -57,9 +60,11 @@ export function agentReaderFloor(
     Math.max(
       existing,
       AGENT_STRICT_READER_FLOOR,
-      targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
-        ? AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
-        : 0,
+      targetVersion >= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+        ? AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
+        : targetVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+          ? AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION
+          : 0,
     ),
   );
 }
@@ -102,7 +107,10 @@ export function agentReaderFloor(
 // v7 retires the inert shared commitments table.
 // v6 makes every committed shared-state table part of the canonical runtime schema.
 // v5 records durable cloud-worker result refs on pending workspace fences.
-export const OPENCLAW_STATE_SCHEMA_VERSION = 42;
+// v43 (continuation) adds same-owner lineage heads/members/intents/edges, adoption receipt
+// projection, convergent payload transfers, and obligation_state/owner_lineage_id columns.
+export const STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION = 43;
+export const OPENCLAW_STATE_SCHEMA_VERSION = STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION;
 
 export type OpenClawSchemaVersions = {
   state: number;

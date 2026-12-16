@@ -39,6 +39,10 @@ import {
 import { AGENT_COLD_ARCHIVE_CHUNKS_SQL } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { migrateAgentColdNavigationInTransaction } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  migrateAgentContinuationLineageInTransaction,
+  planContinuationLineageStep,
+} from "./openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   AGENT_CREATION_OPERATIONS_SQL,
 } from "./openclaw-agent-creation-operations-schema.js";
@@ -240,8 +244,9 @@ function ensureAgentSchema(
       const requiresStorageMigration = crossesVersion(AGENT_STORAGE_SCHEMA_VERSION);
       const requiresSnapshotMigration = crossesVersion(SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION);
       const requiresTrajectoryMigration = crossesVersion(AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION);
-      // Continuation: historical step DDL leaves recipient authority (49) to its own step.
-      const authorityStep = planRecipientAuthorityStep(crossesVersion, schemaSql);
+      // Continuation: historical step DDL leaves continuation lineage (50) and recipient authority (49) to their own steps.
+      const lineageStep = planContinuationLineageStep(crossesVersion, schemaSql);
+      const authorityStep = planRecipientAuthorityStep(crossesVersion, lineageStep.stepSchemaSql);
       const trajectorySchemaSql = requiresTrajectoryMigration
         ? withoutTrajectoryPayloadColumns(authorityStep.stepSchemaSql)
         : authorityStep.stepSchemaSql;
@@ -311,6 +316,9 @@ function ensureAgentSchema(
         // Continuation's recipient authority (49) follows every upstream step.
         if (authorityStep.required) {
           migrateSessionRecipientAuthorityInTransaction(db);
+        }
+        if (lineageStep.required) {
+          migrateAgentContinuationLineageInTransaction(db);
         }
         // Historical rebuilds also converge indexes. Later version steps own
         // only their declared tables; additive index repair stays at admission.

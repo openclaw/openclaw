@@ -53,6 +53,10 @@ import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import {
+  stateContinuationLineagePostgresSql,
+  withLegacyContinuationLineage,
+} from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
   parseStateSchemaContentVersion,
@@ -179,9 +183,13 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV41 = {
+  const statePostgresSchemaV42 = {
     ...statePostgresSchema,
-    postgres: withLegacyWorkerLossRecovery(statePostgresSchema.postgres),
+    postgres: withLegacyContinuationLineage(statePostgresSchema.postgres),
+  };
+  const statePostgresSchemaV41 = {
+    ...statePostgresSchemaV42,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
   };
   const statePostgresSchemaV40 = {
     ...statePostgresSchemaV41,
@@ -439,9 +447,20 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 42,
       fromSchema: statePostgresSchemaV41,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV42,
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
+      sql: `ALTER TABLE delivery_queue_entries ADD COLUMN owner_lineage_id text COLLATE "C";
+        ALTER TABLE subagent_runs ADD COLUMN owner_lineage_id text COLLATE "C";
+        ALTER TABLE continuation_records ADD COLUMN owner_lineage_id text COLLATE "C";
+        ALTER TABLE continuation_records ADD COLUMN obligation_state text COLLATE "C";
+        ${stateContinuationLineagePostgresSql(statePostgresSchema.postgres)}
+        ${statePostgresVersionSql(43)}`,
     },
   ];
 }
