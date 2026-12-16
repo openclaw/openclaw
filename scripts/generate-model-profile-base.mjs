@@ -86,6 +86,7 @@ const profileSources = /** @type {const} */ ([
       classId: "openclaw:openai-realtime-conversation",
       mode: "conversation",
       inputTranscriptionModel: true,
+      createResponse: true,
       interruptResponse: true,
     },
   ],
@@ -364,13 +365,14 @@ function audioContract(association) {
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
-function serverVadDefaults(vad, includeInterruptResponse = false) {
+function serverVadDefaults(vad, { createResponse = false, interruptResponse = false } = {}) {
   return {
     mode: "server-vad",
     threshold: vad?.threshold,
     prefixPaddingMs: vad?.prefixPaddingMs,
     silenceDurationMs: vad?.silenceDurationMs,
-    ...(includeInterruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
+    ...(createResponse ? { createResponse: vad?.createResponse } : {}),
+    ...(interruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
   };
 }
 
@@ -421,6 +423,7 @@ function projectAudioDefaults(association, behavior) {
       if (
         association.audio !== "pcm16-mono" ||
         association.inputTranscriptionModel !== undefined ||
+        association.createResponse !== undefined ||
         association.interruptResponse !== undefined
       ) {
         throw new Error(`Unsupported realtime audio association for ${association.provider}`);
@@ -447,6 +450,9 @@ function projectAudioDefaults(association, behavior) {
     ) {
       throw new Error(`Missing or invalid input transcription model for ${association.provider}`);
     }
+    if (association.createResponse && turnDetection?.createResponse === undefined) {
+      throw new Error(`Missing realtime response creation policy for ${association.provider}`);
+    }
     if (association.interruptResponse && turnDetection?.interruptResponse === undefined) {
       throw new Error(`Missing realtime interruption policy for ${association.provider}`);
     }
@@ -456,9 +462,7 @@ function projectAudioDefaults(association, behavior) {
       defaults: {
         ...(voice === undefined ? {} : { voice }),
         ...(association.inputTranscriptionModel ? { inputTranscriptionModel } : {}),
-        ...(turnDetection
-          ? { turnDetection: serverVadDefaults(turnDetection, association.interruptResponse) }
-          : {}),
+        ...(turnDetection ? { turnDetection: serverVadDefaults(turnDetection, association) } : {}),
       },
     };
   }
