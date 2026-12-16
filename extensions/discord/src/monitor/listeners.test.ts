@@ -779,7 +779,14 @@ describe("DiscordPresenceListener", () => {
           presenceEvents: { channelId: "presence-thread" },
         },
       };
-      const listener = createPresenceListener({ guildEntries: guilds });
+      const listener = createPresenceListener({
+        guildEntries: {
+          "guild-1": {
+            channels: channels && Object.fromEntries(Object.keys(channels).map((key) => [key, {}])),
+            presenceEvents: guilds["guild-1"].presenceEvents,
+          },
+        },
+      });
       await listener.transition("user-1", client);
       expectWake("user-1");
       const options = mocks.enqueueSessionEvent.mock.lastCall?.[1];
