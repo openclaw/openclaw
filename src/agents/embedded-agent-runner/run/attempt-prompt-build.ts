@@ -9,6 +9,7 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
@@ -156,6 +157,17 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
+  const refreshContinuation = attempt.pluginRuntimeRefreshUserPrompt !== undefined;
+  const beforePrompt = scheduledNoticePrompt(attempt.runId);
+  const beforePromptHooks =
+    !preserveExactPrompt &&
+    (input.hookRunner?.hasBeforePromptBuildHooks(hookCtx) ||
+      (!refreshContinuation && input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
+      ? beforePrompt
+      : undefined;
+  if (refreshContinuation) {
+    await beforePromptHooks?.();
+  }
   const hookResult = preserveExactPrompt
     ? undefined
     : await resolvePromptBuildHookResult({
@@ -165,7 +177,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         hookCtx,
         hookRunner: input.hookRunner,
         projectMemoryBudget,
-        refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
+        refreshContinuation,
+        beforePromptHooks,
       });
 
   const assertHostActive = resolveAdmittedRunActiveAssertion(
@@ -232,6 +245,14 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     }
   }
   const hookRunner = input.hookRunner;
+  if (
+    !preserveExactPrompt &&
+    hasAuthorizedHooks &&
+    attempt.toolAuthorityFingerprint &&
+    assertHostActive
+  ) {
+    await beforePrompt?.();
+  }
   const authorizedHookResult =
     preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
       ? undefined
@@ -458,10 +479,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
 
   const escapedProjection = !input.isRawModelRun && usesEscapedRuntimeContext(input.sessionVersion);
   const omitCarried = omitCarriedSnapshots(sessionMessages);
-  const eventFragments: RuntimeContextFragment[] = [
-    ...buildAgentInternalEventContext(attempt.internalEvents),
-    ...(attempt.runtimeContextFragments ?? []),
-    ...omitCarried(input.systemPromptRuntimeContextFragments ?? []),
+  const beforeSystem = buildAgentInternalEventContext(
+    attempt.internalEvents,
+    attempt.runtimeContextFragments,
+  );
+  const systemFragments = input.systemPromptRuntimeContextFragments ?? [];
+  const afterSystem: RuntimeContextFragment[] = [
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
     ...(input.prompt.originContext
       ? escapedProjection
@@ -469,6 +492,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
         : [{ kind: "conversation-data" as const, text: input.prompt.originContext.text }]
       : []),
   ];
+  const eventFragmentsFor = (omit: typeof omitCarried) => [
+    ...beforeSystem,
+    ...omit(systemFragments),
+    ...afterSystem,
+  ];
+  const eventFragments = eventFragmentsFor(omitCarried);
   const promptSubmission = resolveRuntimeContextPromptParts({
     effectivePrompt: input.prompt.effectivePrompt,
     transcriptPrompt: input.prompt.effectiveTranscriptPrompt,
@@ -479,13 +508,11 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const promptForModel = isDispatchedCanonicalFallback
     ? promptForSession
     : (promptSubmission.modelPrompt ?? promptSubmission.prompt);
-  const fragments: RuntimeContextFragment[] = [
-    ...((escapedProjection ? attempt.currentInboundContext?.fragments : undefined) ??
-      (attempt.currentInboundContext?.text
-        ? [{ kind: "conversation-data" as const, text: attempt.currentInboundContext.text }]
-        : [])),
-    ...eventFragments,
-  ];
+  const inboundFragments: readonly RuntimeContextFragment[] =
+    (escapedProjection ? attempt.currentInboundContext?.fragments : undefined) ??
+    (attempt.currentInboundContext?.text
+      ? [{ kind: "conversation-data" as const, text: attempt.currentInboundContext.text }]
+      : []);
   const currentUserTimestampOverride =
     !input.isRawModelRun && typeof preparedUserTurnTimestamp === "number"
       ? {
@@ -498,27 +525,31 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const runtimeFacts =
     input.isRawModelRun || attempt.operation === "settled-tool-finalization"
       ? []
-      : omitCarried(
-          await buildRuntimeFactsContext({
-            capabilityToolNames: input.capabilityToolNames,
-            executionHost: input.executionHost,
-            cfg: attempt.config ?? {},
-            userMessage: attempt.skipPreparedUserTurnMessage
-              ? undefined
-              : attempt.userTurnTranscriptRecorder?.message,
-            sessionKey: attempt.sessionKey,
-            sessionId: attempt.sessionId,
-            sessionTarget: attempt.sessionTarget,
-            runId: attempt.runId,
-            agentId: input.sessionAgentId,
-          }),
-        );
+      : await buildRuntimeFactsContext({
+          capabilityToolNames: input.capabilityToolNames,
+          executionHost: input.executionHost,
+          cfg: attempt.config ?? {},
+          userMessage: attempt.skipPreparedUserTurnMessage
+            ? undefined
+            : attempt.userTurnTranscriptRecorder?.message,
+          sessionKey: attempt.sessionKey,
+          sessionId: attempt.sessionId,
+          sessionTarget: attempt.sessionTarget,
+          runId: attempt.runId,
+          agentId: input.sessionAgentId,
+        });
   const fallbackHookFragments: RuntimeContextFragment[] = isDispatchedCanonicalFallback
     ? [input.prompt.promptBuildPrependContext, input.prompt.promptBuildAppendContext]
         .filter((text): text is string => Boolean(text?.trim()))
         .map((text) => ({ kind: "runtime-instruction", text }))
     : [];
-  const contextFragments = [...fragments, ...runtimeFacts, ...fallbackHookFragments];
+  const contextFragmentsFor = (omit: typeof omitCarried, events = eventFragmentsFor(omit)) => [
+    ...inboundFragments,
+    ...events,
+    ...omit(runtimeFacts),
+    ...fallbackHookFragments,
+  ];
+  const contextFragments = contextFragmentsFor(omitCarried, eventFragments);
   const runtimeContextForHook = joinPresentTextSegments(
     contextFragments.map((fragment) => fragment.text),
   );
@@ -583,6 +614,8 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
+    runtimeContextForHistory: (history: readonly unknown[]) =>
+      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }
