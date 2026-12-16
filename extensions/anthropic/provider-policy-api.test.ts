@@ -108,7 +108,8 @@ describe("anthropic provider policy public artifact", () => {
 
   it("seeds only omitted API-key cache params from the generated config default", async () => {
     vi.resetModules();
-    vi.doMock("./model-profiles/api-key-cache.generated.js", () => ({
+    vi.doMock("./model-profiles/api-key-cache.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/api-key-cache.generated.js")>()),
       ANTHROPIC_API_KEY_CACHE_RETENTION: "none",
     }));
     try {
