@@ -24,6 +24,7 @@ import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
 } from "../../agents/harness/context-engine-lifecycle.js";
+import type { PreparedModelProfile } from "../../agents/model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../../agents/prompt-projects.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -68,6 +69,7 @@ export async function prepareWorkerTurnPrompt(params: {
   workspaceDir: string;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   model: Model;
+  modelProfile: PreparedModelProfile;
   surface: WorkerToolSurface;
   toolRuntime: WorkerGatewayToolRuntime;
   identity: WorkerConnectionIdentity;
@@ -135,6 +137,7 @@ export async function prepareWorkerTurnPrompt(params: {
   let projection = await params.toolRuntime.getPromptProjection(params.identity);
   const prompt = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
+    modelProfile: params.modelProfile,
     setup,
     bootstrap,
     remoteWorkspace: true,

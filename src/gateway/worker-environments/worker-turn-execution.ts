@@ -252,6 +252,7 @@ export async function executeWorkerTurn(
     });
     const { browser, computer, preparedComputer } = desktop;
     const {
+      modelProfile,
       capabilityProfile,
       policy: toolPolicy,
       exec,
@@ -556,6 +557,7 @@ export async function executeWorkerTurn(
         workspaceDir: placement.remoteWorkspaceDir,
         preparedModelRuntime: preparedRuntime.snapshot,
         model,
+        modelProfile,
         surface,
         toolRuntime,
         identity: connectionIdentity,
