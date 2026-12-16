@@ -61,6 +61,7 @@ export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "
 export type GatewayServiceUninstallResult = "legacy-running" | void;
 
 export type GatewayServiceControlArgs = {
+  installedEnv?: GatewayServiceEnv;
   deadline?: { remainingMs: () => number; signal: AbortSignal };
   onRestartAttempted?: () => void;
   updateHandoff?: { root: string; runId: string };

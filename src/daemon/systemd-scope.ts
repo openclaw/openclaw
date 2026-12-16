@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
@@ -47,8 +48,10 @@ import {
   withServiceInspectionBudget,
 } from "./service-inspection-budget.js";
 import {
+  assertServiceInspectionFallbackAllowed,
   findServiceOwnershipRefusal,
   findSystemdServiceAccountMismatch,
+  ServiceInspectionError,
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
@@ -61,6 +64,7 @@ import {
   type SystemdGatewayInstallation,
   type SystemdServiceReadTarget,
 } from "./service-types.js";
+import { createSystemdCommandQuery } from "./systemd-command-query.js";
 import {
   execSystemctl,
   execSystemctlUser,
@@ -669,20 +673,22 @@ export async function resolveLegacySystemdUninstallTarget(
   return target;
 }
 
-export async function resolveLegacySystemdInstallUnit(
+export async function resolveSystemdInstallUnit(
   env: GatewayServiceEnv,
 ): Promise<SystemdServiceReadTarget | undefined> {
-  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
-  if (!legacy || isNodeSystemdEnvironment(env)) {
-    return undefined;
-  }
+  const legacy = isNodeSystemdEnvironment(env)
+    ? undefined
+    : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  const selected = `${resolveSystemdServiceName(env)}.service`;
   const target = await findSystemdGatewayScope(env, "user");
-  if (!target && `${resolveSystemdServiceName(env)}.service` === legacy) {
+  if (!target && legacy && selected === legacy) {
     throw new Error(
       "The selected service is missing. Try again without specifying a service name.",
     );
   }
-  return target?.unitName === legacy ? target : undefined;
+  return target && (target.unitName === selected || target.unitName === legacy)
+    ? target
+    : undefined;
 }
 
 export async function resolveLegacySystemdInstallEnvironment(
@@ -879,6 +885,62 @@ async function findMarkerOwnedSystemSystemdUnit(
   return found;
 }
 
+async function readSystemdUserUnitDirectories(
+  env: GatewayServiceEnv,
+  options?: SystemdDiscoveryOptions,
+): Promise<string[] | undefined> {
+  if (await areSystemdServicePathsAbsent(env, options?.checkDeadline)) {
+    return undefined;
+  }
+  const loadForInspection = options?.loadForInspection;
+  const checkDeadline = () => {
+    runServiceInspectionGuard(
+      loadForInspection?.assertReadCurrent ?? loadForInspection?.assertCurrent,
+    );
+    return options?.checkDeadline?.() ?? Infinity;
+  };
+  const unavailable = () => new Error("Systemd user unit search paths could not be inspected.");
+  try {
+    const { query, destination, close } = await createSystemdCommandQuery(
+      env,
+      `${resolveSystemdServiceName(env)}.service`,
+      { timeoutMs: options?.timeoutMs, checkDeadline, noAutoStart: true },
+      unavailable,
+    );
+    try {
+      const properties = await query(
+        [
+          "get-property",
+          destination,
+          "/org/freedesktop/systemd1",
+          "org.freedesktop.systemd1.Manager",
+          "UnitPath",
+        ],
+        ["as"],
+      );
+      checkDeadline();
+      const directories = properties?.[0];
+      if (!isStringArray(directories) || directories.some((dir) => !path.posix.isAbsolute(dir))) {
+        throw unavailable();
+      }
+      return directories;
+    } finally {
+      await close();
+    }
+  } catch (error) {
+    assertServiceInspectionFallbackAllowed(error);
+    if (
+      error instanceof ServiceInspectionError &&
+      (error.reason === "systemd-user-bus-unavailable" ||
+        error.reason === "systemd-busctl-unavailable" ||
+        error.reason === "service-manager-unavailable")
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
@@ -887,7 +949,10 @@ export async function findSystemdGatewayScope(
 ): Promise<SystemdServiceReadTarget | null> {
   const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
-  const directories = scope === "system" ? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS : [undefined];
+  const directories: (string | undefined)[] =
+    scope === "system"
+      ? [...DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS]
+      : ((await readSystemdUserUnitDirectories(env, options)) ?? [undefined]);
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
@@ -938,8 +1003,18 @@ export async function findSystemdGatewayInstallation(
         options?.timeoutMs && options.timeoutMs > 0
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
-      const user = await findSystemdGatewayScope(env, "user");
-      const system = await findSystemdGatewayScope(env, "system", options, !user);
+      const discoveryOptions = {
+        ...options,
+        checkDeadline: () => {
+          const remaining = deadline === undefined ? undefined : deadline - inspectionBudget.now();
+          if (remaining !== undefined && remaining <= 0) {
+            throw new SystemdInspectionTimeout("Gateway installation discovery");
+          }
+          return Math.min(remaining ?? Infinity, options?.checkDeadline?.() ?? Infinity);
+        },
+      };
+      const user = await findSystemdGatewayScope(env, "user", discoveryOptions);
+      const system = await findSystemdGatewayScope(env, "system", discoveryOptions, !user);
       if (user) {
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
           return { kind: "dueling", user, system };

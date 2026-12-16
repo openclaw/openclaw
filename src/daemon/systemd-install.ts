@@ -36,6 +36,7 @@ import {
   type GatewayServiceInstallArgs,
   type GatewayServiceManageArgs,
   type GatewayServiceUninstallResult,
+  type SystemdServiceReadTarget,
 } from "./service-types.js";
 import {
   isUpdateOwnedGatewayServiceCommand,
@@ -62,7 +63,7 @@ import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallEnvironment,
-  resolveLegacySystemdInstallUnit,
+  resolveSystemdInstallUnit,
   resolveLegacySystemdUninstallTarget,
 } from "./systemd-scope.js";
 import {
@@ -80,6 +81,10 @@ import {
   renderSystemdEnvAssignment,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
+
+type SystemdInstallArgs = GatewayServiceInstallArgs & {
+  systemdReadTarget?: SystemdServiceReadTarget;
+};
 
 const SYSTEMD_GATEWAY_CREDENTIAL_KEYS = new Set([
   "OPENCLAW_GATEWAY_TOKEN",
@@ -218,16 +223,17 @@ async function assertSystemdInstallAllowed(env: GatewayServiceEnv) {
 
 async function withSystemdInstall<T>(
   args: GatewayServiceInstallArgs,
-  install: (selected: GatewayServiceInstallArgs) => Promise<T>,
+  install: (selected: SystemdInstallArgs) => Promise<T>,
 ): Promise<T> {
+  const legacyUnit = resolveLegacyGatewayProfileUnit(args.env.OPENCLAW_PROFILE);
   const target = await withGatewayServiceInstallationRecovery(
     async () => {
       await assertSystemdAvailable(args.env);
-      const legacy = await resolveLegacySystemdInstallUnit(args.env);
-      if (!legacy) {
+      const installed = await resolveSystemdInstallUnit(args.env);
+      if (!installed || installed.unitName !== legacyUnit) {
         await assertSystemdInstallAllowed(args.env);
       }
-      return legacy;
+      return installed;
     },
     async () => false,
   );
@@ -236,10 +242,13 @@ async function withSystemdInstall<T>(
   }
   const env = { ...args.env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   return await withGatewayServiceOperationLock(env, async (assertCurrent) => {
-    const environment = await resolveLegacySystemdInstallEnvironment(target, env, args.environment);
+    const environment =
+      target.unitName === legacyUnit
+        ? await resolveLegacySystemdInstallEnvironment(target, env, args.environment)
+        : args.environment;
     await assertSystemdInstallAllowed(env);
     assertCurrent();
-    return await install({ ...args, env, environment });
+    return await install({ ...args, env, environment, systemdReadTarget: target });
   });
 }
 
@@ -254,10 +263,11 @@ async function writeSystemdUnit(
     definitionTransaction,
     warn,
     beforeRecovery,
-  }: Omit<GatewayServiceInstallArgs, "stdout">,
+    systemdReadTarget,
+  }: Omit<SystemdInstallArgs, "stdout">,
   load?: (replacing: boolean, beforeAction?: (action: string) => void) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
-  const unitPath = resolveSystemdUnitPath(env);
+  const unitPath = systemdReadTarget?.unitPath ?? resolveSystemdUnitPath(env);
   return await withSystemdDefinitionMutation(
     env,
     environment ?? env,
@@ -494,7 +504,7 @@ async function writeSystemdUnit(
       }
       return { unitPath, backedUp: existingUnit !== null };
     },
-    { definitionTransaction, warn },
+    { definitionTransaction, warn, systemdReadTarget },
   );
 }
 
@@ -677,14 +687,17 @@ export async function uninstallSystemdService({
   const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
   const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
-  const profileUnit =
-    implicitGateway && !fragmentPath && (!installed || defaultProfile)
+  const selectedLegacy =
+    implicitGateway && installed && selectedName !== `${resolveSystemdServiceName(env)}.service`;
+  const profileUnit = selectedLegacy
+    ? selectedName
+    : implicitGateway && !fragmentPath && (!installed || defaultProfile)
       ? defaultProfile
         ? "openclaw.service"
         : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
       : undefined;
   const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
-  if (typeof legacy === "string") {
+  if (typeof legacy === "string" || (selectedLegacy && !legacy)) {
     throw new Error(
       `OpenClaw left the old service unchanged. Check it with systemctl --user status ${profileUnit}`,
     );

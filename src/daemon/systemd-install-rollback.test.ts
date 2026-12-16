@@ -17,6 +17,7 @@ import { installSystemdService, stageSystemdService } from "./systemd-install.js
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 const native = vi.hoisted(() => ({
+  paths: [] as string[],
   checkSystemUnit: vi.fn<typeof import("./systemd-system.js").assertNoSystemSystemdOwnership>(),
   exec: vi.fn<typeof import("./systemd-exec.js").execSystemctlUser>(),
   active: vi.fn<typeof import("./systemd-exec.js").isSystemdUnitActive>(),
@@ -34,6 +35,14 @@ vi.mock("./systemd-system.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-system.js")>()),
   assertNoSystemSystemdOwnership: native.checkSystemUnit,
 }));
+vi.mock("./systemd-command-query.js", () => ({
+  createSystemdCommandQuery: async () => ({
+    query: async () => [native.paths],
+    destination: "org.freedesktop.systemd1",
+    binding: undefined,
+    close: async () => {},
+  }),
+}));
 vi.mock("./systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-service-files.js")>()),
   readSystemdServiceExecStart: native.read,
@@ -47,6 +56,7 @@ beforeEach(() => {
   native.active.mockReset();
   native.available.mockReset().mockResolvedValue(undefined);
   native.read.mockReset().mockResolvedValue(null);
+  native.paths = [];
 });
 
 async function createInstallFixture() {
@@ -57,6 +67,7 @@ async function createInstallFixture() {
     OPENCLAW_SYSTEMD_UNIT: "openclaw-rollback",
   };
   const unit = path.join(root, ".config/systemd/user/openclaw-rollback.service");
+  native.paths = [path.dirname(unit)];
   const environment = path.join(env.OPENCLAW_STATE_DIR, "gateway.systemd.env");
   const originals = new Map([
     [unit, "[Service]\nExecStart=/usr/bin/node /prefix-a/openclaw/dist/index.js gateway\n"],
@@ -78,7 +89,7 @@ async function createInstallFixture() {
 }
 
 async function legacyProfile() {
-  const { unit, installArgs } = await createInstallFixture();
+  const { unit, installArgs, environment } = await createInstallFixture();
   const name = "openclaw-work.service";
   const legacy = path.join(path.dirname(unit), name);
   await fs.rename(unit, legacy);
@@ -89,7 +100,7 @@ async function legacyProfile() {
     native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: legacy });
     return stageSystemdService({ ...installArgs, env: profile, programArguments });
   };
-  return { unit, installArgs, name, legacy, profile, programArguments, stage };
+  return { unit, installArgs, environment, name, legacy, profile, programArguments, stage };
 }
 
 it.skipIf(process.platform !== "linux")(
@@ -124,6 +135,52 @@ it.skipIf(process.platform !== "linux")(
       await Promise.all([install, other]);
     }
     expect(competing).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["legacy", "canonical"])(
+  "keeps the manager-selected %s file through staging and failed reinstall rollback",
+  async (kind) => {
+    const fixture = await legacyProfile();
+    const { installArgs, profile, programArguments, environment } = fixture;
+    const name = kind === "canonical" ? "openclaw-gateway-work.service" : fixture.name;
+    const legacy = path.join(path.dirname(fixture.legacy), name);
+    if (legacy !== fixture.legacy) {
+      await fs.rename(fixture.legacy, legacy);
+    }
+    const env = { ...profile, XDG_CONFIG_HOME: path.join(profile.HOME, "other config") };
+    native.read.mockResolvedValue({
+      programArguments,
+      environment: profile,
+      sourcePath: legacy,
+      definitionPaths: [legacy],
+    });
+    native.active.mockResolvedValue({ ok: true, value: true });
+    let refuseRestart = true;
+    native.exec.mockImplementation(async (_, args) => {
+      if (args[0] === "restart" && refuseRestart) {
+        refuseRestart = false;
+        return { ...nativeExit(), code: 1, stderr: "start refused" };
+      }
+      return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
+    });
+    const before = await fs.readFile(legacy);
+    const input = { ...installArgs, env, programArguments };
+    await expect(stageSystemdService(input)).resolves.toEqual({ unitPath: legacy });
+    expect(await fs.readFile(`${legacy}.bak`)).toEqual(before);
+    const staged = await fs.readFile(legacy);
+    const stagedEnvironment = await fs.readFile(environment);
+    await expect(installSystemdService({ ...input, description: "replacement" })).rejects.toThrow(
+      "start refused",
+    );
+    expect(await fs.readFile(legacy)).toEqual(staged);
+    expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
+    expect(await fs.readFile(`${legacy}.bak`)).toEqual(before);
+    await expect(
+      fs.stat(path.join(env.XDG_CONFIG_HOME, "systemd/user", name)),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );
 

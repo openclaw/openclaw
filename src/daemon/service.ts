@@ -126,11 +126,11 @@ export async function startGatewayService(
 
   let nextState: GatewayServiceState;
   try {
-    await service.start({ ...args, env: state.env });
-    nextState = await readGatewayServiceState(service, { env: state.env });
+    await service.start({ ...args, installedEnv: state.env });
+    nextState = await readGatewayServiceState(service, { env: args.env });
   } catch (err) {
     assertServiceInspectionFallbackAllowed(err);
-    const recoveryState = await readGatewayServiceState(service, { env: state.env });
+    const recoveryState = await readGatewayServiceState(service, { env: args.env });
     if (!recoveryState.installed) {
       return {
         outcome: "missing-install",
@@ -301,6 +301,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
 function guardGatewayServiceMutation<
   TArgs extends {
     env?: GatewayServiceEnv;
+    installedEnv?: GatewayServiceEnv;
     assertCurrent?: () => void;
     beforeMutation?: () => void | Promise<void>;
   },
@@ -318,6 +319,14 @@ function guardGatewayServiceMutation<
       assertGatewayServiceMutationAllowed(action, process.env);
       if (args.env && args.env !== process.env) {
         assertGatewayServiceMutationAllowed(action, args.env);
+      }
+      if (args.installedEnv) {
+        assertGatewayServiceMutationAllowed(action, {
+          ...args.installedEnv,
+          OPENCLAW_LAUNCHD_LABEL: undefined,
+          OPENCLAW_SYSTEMD_UNIT: undefined,
+          OPENCLAW_WINDOWS_TASK_NAME: undefined,
+        });
       }
     }
     const assertCaller = args.assertCurrent;

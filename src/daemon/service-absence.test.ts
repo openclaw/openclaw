@@ -210,8 +210,8 @@ it.each(["absent", "system-loaded", "system-unavailable"])(
       if (args.includes("GetUnitFileState")) {
         return failure("Call failed: No such file or directory");
       }
-      if (system && args.includes("UnitPath")) {
-        return success("as", ["/etc/systemd/system"]);
+      if (args.includes("UnitPath")) {
+        return success("as", system ? ["/etc/systemd/system"] : []);
       }
       return failure("Unexpected native query");
     });

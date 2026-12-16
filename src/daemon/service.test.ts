@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { admitUpdateCommandRun } from "../cli/update-cli/update-command-run.js";
 import * as containerEnvironment from "../infra/container-environment.js";
+import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
 import { getUpdateRun } from "../infra/update-run-ledger.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -427,6 +428,70 @@ describe("readGatewayServiceState", () => {
 });
 
 describe("startGatewayService", () => {
+  it("keeps the caller selection when a legacy service saves its own unit name", async () => {
+    mockProcessPlatform("linux");
+    const env = { HOME: os.userInfo().homedir, OPENCLAW_PROFILE: "work" };
+    let running = false;
+    const service = startableService({
+      readCommand: vi.fn(async () => ({
+        ...gatewayCommand,
+        environment: {
+          OPENCLAW_PROFILE: "work",
+          OPENCLAW_SYSTEMD_UNIT: "openclaw-work.service",
+        },
+      })),
+      start: vi.fn(async (args) => {
+        assertGatewayServiceMutationAllowed("start the gateway service", args.env);
+        running = true;
+      }),
+      readRuntime: vi.fn(async () => ({ status: running ? "running" : "stopped" })),
+    });
+
+    await expect(startGatewayService(service, { ...startArgs, env })).resolves.toMatchObject({
+      outcome: "started",
+      state: { running: true },
+    });
+  });
+
+  it.each([
+    ["OPENCLAW_STATE_DIR", "isolated", "non-default state dir or config path"],
+    ["OPENCLAW_SUPERVISOR_MODE", "external", "managed by an external supervisor"],
+  ])("preserves installed %s admission before start", async (key, value, refusal) => {
+    mockProcessPlatform("linux");
+    const keys = [
+      "OPENCLAW_HOME",
+      "OPENCLAW_STATE_DIR",
+      "OPENCLAW_CONFIG_PATH",
+      "OPENCLAW_PROFILE",
+      "OPENCLAW_SYSTEMD_UNIT",
+      "OPENCLAW_SUPERVISOR_MODE",
+    ];
+    const snapshot = captureEnv(keys);
+    try {
+      for (const name of keys) {
+        delete process.env[name];
+      }
+      const env = { HOME: os.userInfo().homedir };
+      const beforeMutation = vi.fn(async () => {
+        throw new Error("Unexpected mutation admission");
+      });
+      const service = startableService({
+        readCommand: vi.fn(async () => ({
+          ...gatewayCommand,
+          environment: { [key]: value },
+        })),
+        start: resolveGatewayService().start,
+      });
+
+      await expect(
+        startGatewayService(service, { ...startArgs, env, beforeMutation }),
+      ).rejects.toThrow(refusal);
+      expect(beforeMutation).not.toHaveBeenCalled();
+    } finally {
+      snapshot.restore();
+    }
+  });
+
   it("rejects an unknown post-start service inspection", async () => {
     const service = startableService({
       isLoaded: vi

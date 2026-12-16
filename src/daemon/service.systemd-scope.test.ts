@@ -352,14 +352,24 @@ it.each([
     expect(admitted.blockMessage).toBeUndefined();
   });
   expect(
-    exec.mock.calls.every(([command, args]) =>
-      command === "systemctl"
-        ? args[0] === "is-enabled"
-        : args.includes("--system") &&
-          args.includes("--auto-start=no") &&
-          !args.some((arg) => /^(Load|Start|Stop|Restart|Enable)Unit$/.test(arg)),
-    ),
-  ).toBe(true);
+    exec.mock.calls
+      .filter(([command, args]) =>
+        command === "systemctl"
+          ? !(
+              args[0] === "is-enabled" ||
+              (args.length === 2 && args[0] === "--system" && args[1] === "is-system-running")
+            )
+          : !(
+              (args.includes("--system") ||
+                (args.includes("get-property") &&
+                  args.includes("org.freedesktop.systemd1.Manager") &&
+                  ["Version", "UnitPath"].includes(args.at(-1) ?? ""))) &&
+              args.includes("--auto-start=no") &&
+              !args.some((arg) => /^(Load|Start|Stop|Restart|Enable)Unit$/.test(arg))
+            ),
+      )
+      .map(([command, args]) => ({ command, args })),
+  ).toEqual([]);
 });
 
 it("reads the system template instance while a separate user Gateway is installed", async () => {

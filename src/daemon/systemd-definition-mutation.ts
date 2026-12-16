@@ -327,6 +327,7 @@ export async function withSystemdDefinitionMutation<T>(
   run: (mutation: SystemdDefinitionMutation) => Promise<T>,
   options?: {
     timeoutMs?: number;
+    systemdReadTarget?: SystemdServiceReadTarget;
     definitionTransaction?: GatewayServiceDefinitionTransactionHooks;
     warn?: (message: string) => void;
   },
@@ -335,12 +336,17 @@ export async function withSystemdDefinitionMutation<T>(
     options?.timeoutMs && options.timeoutMs > 0 ? performance.now() + options.timeoutMs : undefined;
   const remainingTimeoutMs = () =>
     deadlineAt === undefined ? undefined : Math.max(1, deadlineAt - performance.now());
-  const { unit, generated } = resolveMutationTargets(env, environment);
+  const { unit, generated } = resolveMutationTargets(env, environment, options?.systemdReadTarget);
+  const inspectCurrent = () =>
+    inspect(env, environment, {
+      timeoutMs: remainingTimeoutMs(),
+      systemdReadTarget: options?.systemdReadTarget,
+    });
   const canonicalTargets = () =>
     Promise.all([unit, generated].map(canonicalPathFromExistingAncestor));
   const preparation = await withGatewayServiceInstallationRecovery(
     async () => {
-      const initial = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
+      const initial = await inspectCurrent();
       assertServiceDefinitionWritable(initial.capability);
       assertGatewayServiceUpdateCurrent();
       await fs.mkdir(path.dirname(unit), { recursive: true, mode: 0o755 });
@@ -373,7 +379,7 @@ export async function withSystemdDefinitionMutation<T>(
     .toSorted();
   const execute = async (): Promise<T> => {
     const refresh = async (unchanged = false, firstUnitPublication = false) => {
-      const current = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
+      const current = await inspectCurrent();
       assertServiceDefinitionWritable(current.capability);
       const expected = new Map(initial.fingerprint);
       if (firstUnitPublication && !initial.sourcePath && current.sourcePath === unit) {
@@ -520,7 +526,7 @@ export async function withSystemdDefinitionMutation<T>(
       if (published === undefined) {
         return false;
       }
-      const current = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
+      const current = await inspectCurrent();
       if (current.capability.kind !== "writable" || current.fingerprint.get(file) !== published) {
         return false;
       }

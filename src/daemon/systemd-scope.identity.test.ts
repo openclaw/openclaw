@@ -3,12 +3,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  ServiceInspectionError,
   ServiceOwnershipRefusalError,
+  SystemdInspectionTimeout,
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import * as manager from "./systemd-command-query.js";
-import { findSystemdGatewayScope } from "./systemd-scope.js";
+import { findSystemdGatewayInstallation, findSystemdGatewayScope } from "./systemd-scope.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
@@ -35,10 +37,14 @@ const userPath = (name: string) => `${HOME}/.config/systemd/user/${name}.service
 const findScope = (profile?: string, override?: string) =>
   findInstalledSystemdGatewayScope({
     HOME,
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
     OPENCLAW_PROFILE: profile,
     OPENCLAW_SYSTEMD_UNIT: override,
   });
 let files: string[];
+let managerDirectories: string[];
+const query = vi.fn(async () => [managerDirectories]);
+const close = vi.fn(async () => {});
 
 function marker(name: string) {
   findServices.mockResolvedValueOnce([
@@ -56,6 +62,15 @@ function marker(name: string) {
 beforeEach(() => {
   readCommand.refusal = undefined;
   files = [];
+  managerDirectories = [`${HOME}/.config/systemd/user`];
+  query.mockReset().mockImplementation(async () => [managerDirectories]);
+  close.mockReset().mockResolvedValue();
+  vi.spyOn(manager, "createSystemdCommandQuery").mockResolvedValue({
+    query,
+    close,
+    destination: "org.freedesktop.systemd1",
+    binding: undefined,
+  });
   findServices.mockReset().mockResolvedValue([]);
   vi.spyOn(fs, "access").mockImplementation(async (file) => {
     if (!files.includes(String(file))) {
@@ -69,14 +84,14 @@ it.runIf(process.platform === "linux")(
   "skips the manager when neither systemd nor the unit exists",
   async () => {
     vi.spyOn(fs, "lstat").mockRejectedValue(Object.assign(new Error("absent"), { code: "ENOENT" }));
-    const query = vi
+    const createQuery = vi
       .spyOn(manager, "createSystemdCommandQuery")
       .mockRejectedValue(new Error("unavailable"));
     const env = { HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" };
     await expect(
       readSystemdServiceExecStart(env, { checkDeadline: () => 5000 }),
     ).resolves.toBeNull();
-    expect(query).not.toHaveBeenCalled();
+    expect(createQuery).not.toHaveBeenCalled();
     expect(findServices).toHaveBeenCalledOnce();
   },
 );
@@ -209,4 +224,109 @@ it("accepts legacy command-failure install probes", () => {
       new Error("Command failed: systemctl --user is-enabled openclaw-gateway.service"),
     ),
   ).toBe(true);
+});
+
+it.each([
+  "canonical",
+  "legacy",
+  "canonical-before-local-legacy",
+  "legacy-before-stale-canonical",
+  "private-before-stale-canonical",
+  "explicit",
+])("discovers %s using the user manager's paths without loading a unit", async (scenario) => {
+  const dir = `${HOME}/manager config/systemd/user`;
+  managerDirectories = [dir];
+  const canonical = "openclaw-gateway-work.service";
+  const legacy = "openclaw-work.service";
+  const unitName =
+    scenario === "legacy" || scenario.endsWith("before-stale-canonical")
+      ? legacy
+      : scenario === "explicit"
+        ? "custom.service"
+        : canonical;
+  files = [`${dir}/${unitName}`];
+  if (scenario === "canonical-before-local-legacy") {
+    files.push(userPath("openclaw-work"));
+  } else if (scenario.endsWith("before-stale-canonical")) {
+    files.push(userPath("openclaw-gateway-work"));
+  }
+  if (scenario === "private-before-stale-canonical") {
+    vi.mocked(manager.createSystemdCommandQuery).mockImplementation(
+      async (_env, _unit, options) => {
+        if (options?.requireLoaded) {
+          throw new ServiceInspectionError("systemd-user-bus-unavailable");
+        }
+        return { query, close, destination: "org.freedesktop.systemd1", binding: undefined };
+      },
+    );
+  }
+  const env = {
+    HOME,
+    OPENCLAW_PROFILE: "work",
+    OPENCLAW_SYSTEMD_UNIT: scenario === "explicit" ? "custom" : undefined,
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
+  };
+  const checkDeadline = vi.fn(() => 1000);
+  await expect(
+    findSystemdGatewayInstallation(env, { requireLoaded: true, checkDeadline }),
+  ).resolves.toEqual({
+    kind: "user",
+    user: { scope: "user", unitName, unitPath: `${dir}/${unitName}` },
+  });
+  expect(query).toHaveBeenCalledExactlyOnceWith(
+    [
+      "get-property",
+      "org.freedesktop.systemd1",
+      "/org/freedesktop/systemd1",
+      "org.freedesktop.systemd1.Manager",
+      "UnitPath",
+    ],
+    ["as"],
+  );
+  expect(close).toHaveBeenCalledOnce();
+  expect(checkDeadline).toHaveBeenCalled();
+});
+
+it.each([
+  new SystemdInspectionTimeout("unit paths"),
+  new ServiceOwnershipRefusalError("systemd-manager-changed"),
+])("retains discovery failure: %s", async (error) => {
+  query.mockRejectedValue(error);
+  await expect(findScope("work")).rejects.toBe(error);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("discovers a system unit without binding the user path query to its manager", async () => {
+  files = [systemPath("openclaw-gateway-work")];
+  vi.mocked(manager.createSystemdCommandQuery).mockImplementation(async (_env, _unit, options) => {
+    if (options?.loadForInspection?.managerUid === 0) {
+      throw new ServiceOwnershipRefusalError("systemd-manager-changed");
+    }
+    return { query, close, destination: "org.freedesktop.systemd1", binding: undefined };
+  });
+  const assertCurrent = vi.fn();
+  await expect(
+    findSystemdGatewayInstallation(
+      {
+        HOME,
+        OPENCLAW_PROFILE: "work",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
+      },
+      { requireLoaded: true, loadForInspection: { managerUid: 0, assertCurrent } },
+    ),
+  ).resolves.toEqual({
+    kind: "system",
+    system: { scope: "system", unitName: "openclaw-gateway-work.service", unitPath: files[0] },
+  });
+  expect(assertCurrent).toHaveBeenCalled();
+});
+
+it("still discovers a system unit when the user bus is unavailable", async () => {
+  query.mockRejectedValue(new ServiceInspectionError("systemd-user-bus-unavailable"));
+  files = [systemPath("openclaw-gateway-work")];
+  await expect(findScope("work")).resolves.toEqual({
+    scope: "system",
+    unitName: "openclaw-gateway-work.service",
+    unitPath: files[0],
+  });
 });

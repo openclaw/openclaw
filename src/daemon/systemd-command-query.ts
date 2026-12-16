@@ -18,7 +18,7 @@ import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 export async function createSystemdCommandQuery(
   env: GatewayServiceEnv,
   unitName: string,
-  opts: GatewayServiceReadOptions | undefined,
+  opts: (GatewayServiceReadOptions & { noAutoStart?: boolean }) | undefined,
   unavailable: () => Error,
 ) {
   return await withServiceInspectionBudget(async (budget) => {
@@ -77,7 +77,7 @@ export async function createSystemdCommandQuery(
         (managerUid !== undefined ? 6 : 3) +
         (scope === "system" && opts?.inspectStateIdentity ? 2 : 0),
       boundCalls: managerUid !== undefined,
-      noAutoStart: Boolean(opts?.requireLoaded),
+      noAutoStart: Boolean(opts?.requireLoaded || opts?.noAutoStart),
       unitName,
       unavailable,
       assertCurrent: (args) =>

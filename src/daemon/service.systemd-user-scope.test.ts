@@ -76,6 +76,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
     return access(...args);
   });
   exec.mockImplementation(async (command, args) => {
+    if (command === "busctl" && args.includes("UnitPath")) {
+      return success(JSON.stringify({ type: "as", data: [path.dirname(unitPath)] }));
+    }
     if (command === "systemctl") {
       return success(args.includes("is-enabled") ? "enabled\n" : "");
     }
@@ -158,4 +161,7 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
     });
   });
   expect(close).toHaveBeenCalledOnce();
+  const pathQueries = exec.mock.calls.filter(([, args]) => args.includes("UnitPath"));
+  expect(pathQueries.length).toBeGreaterThan(0);
+  expect(pathQueries.every(([, args]) => args.includes("--auto-start=no"))).toBe(true);
 });
