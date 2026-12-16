@@ -406,31 +406,34 @@ it("reuses resource-only profile changes after context, job and group environmen
   expect(fullPlan).toHaveBeenCalledTimes(2);
 });
 
-it("keeps a valid profile baseline independent of an unrelated global job-cap failure", () => {
-  const options = {
-    compactMode: "pull-request" as const,
-    runnerBackend: "blacksmith",
-    compactNodeJobCap: 1,
-    includeProofTests: false,
-    includeReleaseOnlyPluginShards: false,
-    includeReleaseOnlyToolingShards: false,
-    includeReleaseOnlyRuntimeTests: false,
-    includePrExemptRuntimeTests: false,
-    changedPaths: [],
-  };
-  expect(() => createNodeTestShardBundles(options)).toThrow(/exceeds .* jobs/u);
-  const config = "test/vitest/vitest.agents-spawn-production-boundary.config.ts";
-  const group = volumeGroup(
-    [config],
-    ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
-  );
-  const describe = prepareNodeTestVolumes({
-    ...volumeContextFor([]),
-    eligibility: options,
-    fullPlan: createNodeTestVolumeBaseline(options),
-  });
-  expect(describe(group).entries[0]?.full?.count).toBe(2);
-});
+it.each(["blacksmith", "boat", "runson"])(
+  "keeps a valid profile baseline independent of an unrelated global job-cap failure under %s",
+  (runnerBackend) => {
+    const options = {
+      compactMode: "pull-request" as const,
+      runnerBackend,
+      compactNodeJobCap: 1,
+      includeProofTests: false,
+      includeReleaseOnlyPluginShards: false,
+      includeReleaseOnlyToolingShards: false,
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+      changedPaths: [],
+    };
+    expect(() => createNodeTestShardBundles(options)).toThrow(/exceeds .* jobs/u);
+    const config = "test/vitest/vitest.agents-spawn-production-boundary.config.ts";
+    const group = volumeGroup(
+      [config],
+      ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
+    );
+    const describe = prepareNodeTestVolumes({
+      ...volumeContextFor([]),
+      eligibility: options,
+      fullPlan: createNodeTestVolumeBaseline(options),
+    });
+    expect(describe(group).entries[0]?.full?.count).toBe(2);
+  },
+);
 
 it("adds volumes to all-tooling selections without changing execution bytes", () => {
   const targets = ["test/scripts/ci-workflow-planning.test.ts"];

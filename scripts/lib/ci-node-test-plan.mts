@@ -2986,7 +2986,7 @@ function createNodeTestShardBundlesImpl(
     const compact = options.compactMode !== undefined || options.compact === true;
     return routeBoatNodeTestJobs<NodeTestShard | CompactNodeTestShard>(
       jobs,
-      compact
+      compact && !projectSelectedOwners
         ? Math.min(
             COMPACT_NODE_TEST_JOB_CAP,
             (options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP) +
@@ -4775,6 +4775,7 @@ export function packCompactNodeTestJobsToCapacity(
 function routeRunsOnJobs(
   jobs: CompactNodeTestShard[],
   compactNodeJobCap: number,
+  projectSelectedOwners = false,
 ): CompactNodeTestShard[] {
   const cronGroups: NodeTestShardGroup[] = [];
   const cronTimeouts: number[] = [];
@@ -4833,7 +4834,7 @@ function routeRunsOnJobs(
     COMPACT_NODE_TEST_JOB_CAP,
     compactNodeJobCap + routed.filter((job) => job.requiresDist).length,
   );
-  if (routed.length > jobCap) {
+  if (!projectSelectedOwners && routed.length > jobCap) {
     throw new Error(
       `compact runson node test plan exceeds ${jobCap} jobs (${routed.length} planned)`,
     );
@@ -4868,6 +4869,7 @@ function createCompactNodeTestShardBundles(
         prioritizeSerialGateway,
       ),
       options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP,
+      options.projectSelectedOwners,
     );
   }
   const fullHostedInventory =
