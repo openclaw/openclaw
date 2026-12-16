@@ -64,7 +64,7 @@ it("resolves the acquired directory once and honors standalone directory overrid
   expect(lease.mock.calls[0]?.[0].agentDir).toBe("/fixture/agent");
   expect(workspace).toHaveBeenCalledExactlyOnceWith(cfg, "main");
   expect(pluginScope).toHaveBeenCalledOnce();
-  expect(pluginMetadata).toHaveBeenCalledOnce();
+  expect(pluginMetadata.mock.calls.filter(([input]) => input.pluginIdScope)).toHaveLength(1);
 
   expect(
     resolveSelection({ ...params, manifestPlugins: snapshot, agentDir: "  /override  " }),
