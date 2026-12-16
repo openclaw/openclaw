@@ -532,7 +532,13 @@ async function runBranchActions(
 ) {
   const observations: BranchPhase[] = [];
   const finish = async (phase: string, durationMs: number, engine: EngineMetrics | null = null) => {
+    if (!rpc.eventsComplete) {
+      throw new Error("History event trace exceeded its bounded metadata budget");
+    }
     await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
+    if (!rpc.eventsComplete) {
+      throw new Error("History event trace exceeded its bounded metadata budget");
+    }
     const reads = rpc.records.filter(
       (read) => read.phase === phase && read.method === "sessions.branches.list",
     );
@@ -689,7 +695,15 @@ async function runBranchActions(
         }
       }
     }
-    return { observations, rpc: rpc.records, variant: values.variant, sessionKey: key };
+    return {
+      observations,
+      rpc: rpc.records,
+      events: rpc.events,
+      sockets: rpc.sockets,
+      eventsComplete: rpc.eventsComplete,
+      variant: values.variant,
+      sessionKey: key,
+    };
   } finally {
     await writeFile(
       path.join(sampleDir, "branch-demand.json"),
@@ -697,6 +711,9 @@ async function runBranchActions(
         {
           observations,
           rpc: rpc.records,
+          events: rpc.events,
+          sockets: rpc.sockets,
+          eventsComplete: rpc.eventsComplete,
           variant: values.variant,
           sessionKey: key,
         },
@@ -745,6 +762,7 @@ async function runSample(params: {
     rpc = trackHistoryRpc(page, {
       sessionKeys: values.scenario === "branch-demand" ? branchKeys : [sessionKey],
       trackBranches: values.scenario === "branch-demand",
+      traceEvents: values.scenario === "branch-demand",
     });
     const bootStarted = Date.now();
     await page.goto(url.toString());

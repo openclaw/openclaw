@@ -131,6 +131,11 @@ observed final. Every counted request must finish successfully. Baseline runs
 record their eager calls without enforcing candidate-only expectations. Failed
 assertions or browser samples exit nonzero after writing their available results.
 
+Each sample also retains filtered event and connection metadata, without message
+bodies or authentication data. These are WebSocket arrival records, not proof of
+application-level commitment. The trace caps events at 256, connections at 64 and
+string fields at 256 characters; overflow marks it incomplete and fails the run.
+
 Aggregate the four independent observations from each of at least ten pairs:
 at least forty observations per phase and variant. Compare the matched baseline
 and control runs separately. Report branch RPC count, total decoded response
