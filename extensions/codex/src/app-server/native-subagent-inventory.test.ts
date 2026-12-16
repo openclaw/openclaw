@@ -867,13 +867,16 @@ describe("native pending assignment inventory through registered monitor admissi
   );
 
   it.each([
-    ["interrupted", false],
-    ["completed", false],
-    ["interrupted", true],
-    ["completed", true],
+    ["interrupted", "immediate"],
+    ["completed", "immediate"],
+    ["interrupted", "partial"],
+    ["interrupted", "metadata"],
+    ["interrupted", "owner"],
+    ["completed", "owner"],
+    ["completed", "overlap"],
   ] as const)(
-    "checks whether a saved turn was %s before following its new ID during backoff (another owner %s)",
-    async (status, anotherOwner) => {
+    "checks whether a saved turn was %s before following its new ID during backoff (%s)",
+    async (status, scenario) => {
       const f = await fixture();
       const initial = {
         runId: "codex-thread:child-thread",
@@ -887,21 +890,53 @@ describe("native pending assignment inventory through registered monitor admissi
       client.setThreadReadFactory("child-thread", () => {
         throw new Error("history unavailable");
       });
+      const sibling = createDeferred<History>();
+      const entered = createDeferred<void>();
+      const blocked = scenario === "overlap";
+      if (blocked) {
+        await f.record({ ...initial, runId: "codex-thread:sibling", childThreadId: "sibling" });
+        client.setThreadReadFactory("sibling", () => {
+          entered.resolve();
+          return sibling.promise;
+        });
+      }
       const recovered = await f.register(client);
       try {
-        await recovered.ready;
+        await (blocked ? entered.promise : recovered.ready);
         const surviving = { ...initial, nativeTurnId: "resumed-turn" };
         await f.record(surviving);
+        if (scenario === "metadata" || scenario === "partial") {
+          client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+            const earlier = threadRead({ turnId: initial.nativeTurnId, status });
+            if (scenario === "partial") {
+              return earlier;
+            }
+            if (includeTurns) {
+              throw new Error("history unavailable");
+            }
+            return { thread: { ...earlier.thread, turns: [] } };
+          });
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(await f.assignments()).toEqual([surviving]);
+        }
         client.setThreadReadFactory("child-thread", () =>
           prependHistory(
             finalHistory("resumed-turn", "Resumed result"),
             threadRead({ turnId: initial.nativeTurnId, status }),
           ),
         );
-        const peer = anotherOwner ? await f.register(client) : undefined;
+        const peer = scenario === "owner" || blocked ? await f.register(client) : undefined;
         try {
-          await peer?.ready;
-          await vi.advanceTimersByTimeAsync(2_000);
+          if (blocked) {
+            await vi.advanceTimersByTimeAsync(0);
+            sibling.resolve(
+              finalHistory("child-turn", "Sibling result", { childThreadId: "sibling" }),
+            );
+          }
+          await Promise.all([peer?.ready, recovered.ready]);
+          await vi.advanceTimersByTimeAsync(
+            scenario === "partial" || scenario === "metadata" ? 5_000 : 2_000,
+          );
         } finally {
           await peer?.unregister();
         }
@@ -915,10 +950,13 @@ describe("native pending assignment inventory through registered monitor admissi
           );
           expect(await f.assignments()).toEqual([]);
         } else {
-          expect(f.deliver).not.toHaveBeenCalled();
+          expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(
+            blocked ? ["Sibling result"] : [],
+          );
           expect(await f.assignments()).toEqual([surviving]);
         }
       } finally {
+        sibling.resolve(finalHistory("child-turn", "Sibling result", { childThreadId: "sibling" }));
         await closeAssignment(recovered, client);
       }
     },
@@ -930,6 +968,7 @@ describe("native pending assignment inventory through registered monitor admissi
     "canonical locator",
     "bound during backoff",
     "another owner",
+    "live receipt",
   ])(
     "restores an earlier run before a newer active run on the same worker (%s)",
     async (change) => {
@@ -949,7 +988,25 @@ describe("native pending assignment inventory through registered monitor admissi
             ? { ...first, runId: "codex-thread:child-thread" }
             : first,
       );
-      await f.record(saved("second-turn"));
+      const receipt = {
+        parentTurnId: "parent-turn",
+        callId: "send-input",
+        childThreadId: first.childThreadId,
+        submissionId: "second-turn",
+        predecessorRunId: first.runId,
+        predecessorNativeTurnId: first.nativeTurnId,
+      };
+      const live = change === "live receipt";
+      await f.record({ ...saved("second-turn"), ...(live ? { submission: receipt } : {}) });
+      if (live) {
+        await f.store.mutate(
+          f.identity,
+          { kind: "record-native-subagent-submission", owner: first.owner, receipt },
+          () => {},
+        );
+      }
+      const promotion = createDeferred<History>();
+      let reconciling = live;
       const client = createClient();
       const latest = prependHistory(
         threadRead({ turnId: "second-turn", status: "inProgress", threadStatus: "active" }),
@@ -957,6 +1014,10 @@ describe("native pending assignment inventory through registered monitor admissi
       );
       let unavailable = true;
       client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+        if (reconciling) {
+          reconciling = false;
+          return promotion.promise;
+        }
         if (unavailable) {
           if (includeTurns === false) {
             unavailable = false;
@@ -974,7 +1035,7 @@ describe("native pending assignment inventory through registered monitor admissi
         if (change === "bound during backoff") {
           await f.record({ ...first, runId: "codex-thread:child-thread" });
         }
-        if (change !== "unchanged") {
+        if (!live && change !== "unchanged") {
           await f.record(first);
         }
         expect((await f.assignments())?.map((entry) => entry.nativeTurnId)).toEqual([
@@ -985,7 +1046,15 @@ describe("native pending assignment inventory through registered monitor admissi
           peer = await f.register(client);
           await peer.ready;
         }
+        if (live) {
+          promotion.resolve(latest);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(recovered.listPendingChildren()).toHaveLength(1);
+        }
         await vi.advanceTimersByTimeAsync(2_000);
+        if (live) {
+          client.setThreadRead("child-thread", new Error("notifications only"));
+        }
         await completeChild(client, "Second result", "second-turn");
         await peer?.unregister();
         await recovered.unregister();
@@ -995,7 +1064,11 @@ describe("native pending assignment inventory through registered monitor admissi
         ]);
         expect(pending).toBe(0);
         expect(await f.assignments()).toEqual([]);
+        if (live) {
+          expect(await f.submissions()).toEqual([]);
+        }
       } finally {
+        promotion.resolve(latest);
         await peer?.unregister();
         await closeAssignment(recovered, client);
       }

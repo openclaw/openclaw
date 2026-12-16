@@ -347,6 +347,7 @@ class Monitor {
           }
           return;
         }
+        const current = this.currentChild(assignment.childThreadId);
         const child = this.registerChildThread(
           state,
           {
@@ -355,7 +356,12 @@ class Monitor {
             nativeTurnId: assignment.nativeTurnId,
           },
           {
-            admitAssignment: true,
+            admitAssignment:
+              current?.nativeTurnState === "active" &&
+              !current.terminal &&
+              recovery.threadState !== "active"
+                ? undefined
+                : true,
             completionCustody: custody,
             historyOwner: assignment.owner,
             nativeParentThreadId: assignment.nativeParentThreadId,

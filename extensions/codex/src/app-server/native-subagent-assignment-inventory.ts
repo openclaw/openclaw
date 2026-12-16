@@ -19,6 +19,8 @@ import type { CodexNativeSubagentSubmission } from "./native-subagent-submission
 type Restoration = {
   custody: AgentHarnessCompletionCustody;
   attempt: number;
+  refresh: boolean;
+  scan?: Promise<void>;
   failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
   timer?: NodeJS.Timeout;
 };
@@ -275,12 +277,17 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return;
     }
-    const previous = this.restorations.get(state);
-    const custody = previous?.custody.isCurrent() ? previous.custody : owner.completionCustody;
-    const batch: Restoration = { custody: custody.retain(), attempt: 0 };
-    this.retire(state);
-    this.restorations.set(state, batch);
-    await this.restorePending(state, batch, previous?.failed);
+    let batch = this.restorations.get(state);
+    if (!batch?.custody.isCurrent()) {
+      this.retire(state);
+      batch = { custody: owner.completionCustody.retain(), attempt: 0, refresh: true };
+      this.restorations.set(state, batch);
+    }
+    batch.refresh = true;
+    clearTimeout(batch.timer);
+    batch.timer = undefined;
+    batch.scan ??= this.restorePending(state, batch);
+    await batch.scan;
   }
 
   private canObserve(state: ParentState, childThreadId: string): boolean {
@@ -296,11 +303,7 @@ export class CodexNativeSubagentAssignmentInventory {
     );
   }
 
-  private async restorePending(
-    state: ParentState,
-    batch: Restoration,
-    previous?: Restoration["failed"],
-  ): Promise<void> {
+  private async restorePending(state: ParentState, batch: Restoration): Promise<void> {
     const { custody } = batch;
     const store = state.assignmentStore;
     const current = state.historyOwner;
@@ -310,78 +313,87 @@ export class CodexNativeSubagentAssignmentInventory {
       custody.isCurrent() &&
       store === state.assignmentStore;
     try {
-      if (!store || !current || !active() || (batch.failed && !this.canRetry(state, batch))) {
-        return;
-      }
-      await this.drain(state);
-      if (!active()) {
-        return;
-      }
-      const assignments = await store.read();
-      const queue = batch.failed ? [...batch.failed.values()].flat() : assignments;
-      const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
-      for (const saved of queue) {
+      do {
+        const retries = batch.refresh ? undefined : batch.failed;
+        batch.refresh = false;
+        if (!store || !current || !active() || (retries && !this.canRetry(state, batch))) {
+          return;
+        }
+        await this.drain(state);
         if (!active()) {
           return;
         }
-        const { childThreadId } = saved;
-        if (
-          !matchesNativeAssignmentLifecycle(saved.owner, current) ||
-          (batch.failed && !this.canObserve(state, childThreadId))
-        ) {
-          continue;
+        const assignments = await store.read();
+        const queue = retries ? [...retries.values()].flat() : assignments;
+        const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
+        for (const saved of queue) {
+          if (!active()) {
+            return;
+          }
+          const { childThreadId } = saved;
+          if (
+            !matchesNativeAssignmentLifecycle(saved.owner, current) ||
+            (retries && !this.canObserve(state, childThreadId))
+          ) {
+            continue;
+          }
+          const retry = retries
+            ? saved
+            : batch.failed?.get(childThreadId)?.find((entry) => entry.runId === saved.runId);
+          const assignment = retry ? findPendingAssignment(assignments, retry) : saved;
+          if (!assignment) {
+            continue;
+          }
+          const earlier = failed.get(childThreadId);
+          if (earlier) {
+            earlier.push(assignment);
+            continue;
+          }
+          let recovery: ThreadRecovery | undefined;
+          try {
+            recovery = await this.dependencies.readHistory(assignment);
+          } catch (error) {
+            failed.set(childThreadId, [assignment]);
+            embeddedAgentLog.warn("Native assignment history unavailable", {
+              error: formatErrorMessage(error),
+            });
+            continue;
+          }
+          if (!active()) {
+            return;
+          }
+          const pending = await store.read();
+          if (!active()) {
+            return;
+          }
+          if (retries && !this.canObserve(state, childThreadId)) {
+            continue;
+          }
+          if (!recovery || recovery.parentThreadId !== assignment.nativeParentThreadId) {
+            continue;
+          }
+          if (recovery.awaitingTurn) {
+            failed.set(childThreadId, [assignment]);
+            continue;
+          }
+          const surviving = findPendingAssignment(pending, assignment, recovery);
+          if (surviving) {
+            await this.dependencies.restore(state, surviving, recovery, custody);
+            await this.drain(state);
+          } else if (
+            (recovery.resumable || !recovery.nativeTurnId) &&
+            findPendingAssignment(pending, assignment)
+          ) {
+            failed.set(childThreadId, [assignment]);
+          }
         }
-        const retry = batch.failed
-          ? saved
-          : previous?.get(childThreadId)?.find((entry) => entry.runId === saved.runId);
-        const assignment = retry ? findPendingAssignment(assignments, retry) : saved;
-        if (!assignment) {
-          continue;
-        }
-        const earlier = failed.get(childThreadId);
-        if (earlier) {
-          earlier.push(assignment);
-          continue;
-        }
-        let recovery: ThreadRecovery | undefined;
-        try {
-          recovery = await this.dependencies.readHistory(assignment);
-        } catch (error) {
-          failed.set(childThreadId, [assignment]);
-          embeddedAgentLog.warn("Native assignment history unavailable", {
-            error: formatErrorMessage(error),
-          });
-          continue;
-        }
-        if (!active()) {
-          return;
-        }
-        const pending = await store.read();
-        if (!active()) {
-          return;
-        }
-        if (batch.failed && !this.canObserve(state, childThreadId)) {
-          continue;
-        }
-        if (!recovery || recovery.parentThreadId !== assignment.nativeParentThreadId) {
-          continue;
-        }
-        if (recovery.awaitingTurn) {
-          failed.set(childThreadId, [assignment]);
-          continue;
-        }
-        const surviving = findPendingAssignment(pending, assignment, recovery);
-        if (surviving) {
-          await this.dependencies.restore(state, surviving, recovery, custody);
-          await this.drain(state);
-        }
-      }
-      batch.failed = failed;
+        batch.failed = failed;
+      } while (batch.refresh && active());
       if (active() && this.canRetry(state, batch)) {
         batch.timer = setTimeout(
           () => {
             batch.timer = undefined;
-            void this.restorePending(state, batch);
+            batch.scan = this.restorePending(state, batch);
           },
           delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
         );
@@ -392,6 +404,7 @@ export class CodexNativeSubagentAssignmentInventory {
         error: formatErrorMessage(error),
       });
     } finally {
+      batch.scan = undefined;
       if (!batch.timer && this.restorations.get(state) === batch) {
         this.retire(state);
         this.dependencies.onSettled(state);
