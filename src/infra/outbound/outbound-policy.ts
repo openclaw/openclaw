@@ -170,40 +170,27 @@ export function enforceCrossContextPolicy(params: {
     }
   }
   const threadId = normalizeOptionalString(params.args.threadId);
-  const isCrossTarget = (value: string) => isCrossContextTarget({ ...params, target: value });
-  if (threadId && params.action === "sticker") {
-    const resolveTarget = getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId;
-    const baseTarget = target ?? currentTarget;
-    target = resolveTarget?.({ to: baseTarget, threadId }) ?? target;
-    // Sticker handlers may prefer a native messageThreadId over the confined threadId.
-    if (resolveTarget && (!target || !isCrossTarget(target))) {
-      for (const raw of [params.args.messageThreadId, params.args.message_thread_id]) {
-        const numeric = typeof raw === "number" && Number.isFinite(raw);
-        const aliasId = numeric ? String(raw) : normalizeOptionalString(raw);
-        if (aliasId && aliasId !== threadId) {
-          const aliasTarget = resolveTarget({ to: baseTarget, threadId: aliasId });
-          if (aliasTarget && isCrossTarget(aliasTarget)) {
-            target = aliasTarget;
-            break;
-          }
-        }
-      }
-    }
-  }
+  const threading = getChannelPlugin(params.channel)?.threading;
   if (
     threadId &&
     (params.action === "send" ||
       params.action === "upload-file" ||
       params.action === "poll" ||
-      params.action === "thread-reply")
+      params.action === "thread-reply" ||
+      // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
+      // side-band topic channels resolve sticker topics from provider-specific params.
+      (params.action === "sticker" && Boolean(threading?.isThreadAddressedByTarget)))
   ) {
     target =
-      getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
+      threading?.resolveCurrentChannelId?.({
         to: target ?? currentTarget,
         threadId,
       }) ?? target;
   }
-  if (!target || !isCrossTarget(target)) {
+  if (
+    !target ||
+    !isCrossContextTarget({ channel: params.channel, target, toolContext: params.toolContext })
+  ) {
     return;
   }
 
