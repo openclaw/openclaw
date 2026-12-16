@@ -57,17 +57,19 @@ it("preserves and removes orphan session windows when Gateway startup migrates a
         VALUES ('retained', 'agent:main:retained', 1, 1),
                ('orphan', 'agent:main:missing', 1, 1);`);
   }
+  const warn = vi.fn();
   const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
   expect(lock).not.toBeNull();
   try {
     await expect(
       withLiveStateReads(() =>
-        lock!.run(() => upgradeStateDirectory({ env, log: { info() {}, warn() {} } })),
+        lock!.run(() => upgradeStateDirectory({ env, log: { info() {}, warn } })),
       ),
     ).resolves.toEqual({ status: "upgraded" });
   } finally {
     await lock?.release();
   }
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("Removed 1 orphan session window(s)"));
   {
     using agent = new DatabaseSync(agentPath, { readOnly: true });
     expect(agent.prepare("PRAGMA user_version").get()).toEqual({

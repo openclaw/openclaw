@@ -170,17 +170,21 @@ function ensureAgentSchema(
     hasSessionWindowOrphans(db)
   ) {
     // The migration validates session_windows; orphans move to a backup instead of blocking it.
-    warnings.push(
-      ...repairSessionWindowOrphans(
-        db,
-        pathname,
-        () => {
-          maintenanceLease.assertAgentDatabaseMaintenanceAuthority();
-          assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
-        },
-        integrityCheck !== undefined,
-      ),
+    // Report the committed repair now: a later migration failure must not hide its backup.
+    const changes = repairSessionWindowOrphans(
+      db,
+      pathname,
+      () => {
+        maintenanceLease.assertAgentDatabaseMaintenanceAuthority();
+        assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
+      },
+      integrityCheck !== undefined,
     );
+    for (const change of changes) {
+      const message = `Agent ${agentId}: ${change}`;
+      agentDbLog.warn(message);
+      onMigrationWarning?.(message);
+    }
   }
   db.exec("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = OFF;");
   let created = false;
