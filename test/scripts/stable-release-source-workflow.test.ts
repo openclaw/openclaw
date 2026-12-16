@@ -63,6 +63,23 @@ describe("stable client compatibility release wiring", () => {
           (step: { name?: string }) => step.name === "Checkout independent candidate Gateway",
         ),
       );
+      if (platform === "ios") {
+        const capabilitySetup = steps.findIndex(
+          (step: { name?: string }) => step.name === "Prepare capability Node environment",
+        );
+        expect(capabilitySetup).toBeGreaterThan(
+          steps.findIndex(
+            (step: { name?: string }) =>
+              step.name === "Verify target and require target-owned harness",
+          ),
+        );
+        expect(capabilitySetup).toBeLessThan(
+          steps.findIndex(
+            (step: { name?: string }) => step.name === "Checkout independent candidate Gateway",
+          ),
+        );
+        expect(steps[capabilitySetup].with["cache-mode"]).toBe("off");
+      }
       expect(
         steps.find(
           (step: { name?: string }) => step.name === "Checkout independent candidate Gateway",

@@ -123,6 +123,15 @@ jobs:
           test -f scripts/lib/ios-release-e2e-native.ts
           test -f test/helpers/openclaw-test-instance.ts
 
+      - name: Prepare capability Node environment
+        timeout-minutes: ${{ inputs.capability_fidelity && 15 || 240 }}
+        if: inputs.capability_fidelity
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          cache-mode: "off"
+
       - name: Verify frozen published client before execution
         id: stable-client
         if: inputs.client_sha != ''
@@ -176,15 +185,6 @@ jobs:
         with:
           artifact-name: ios-release-gateway-selection-${{ github.run_id }}
           record-install-clock: "true"
-
-      - name: Prepare capability Node environment
-        timeout-minutes: ${{ inputs.capability_fidelity && 15 || 240 }}
-        if: inputs.capability_fidelity
-        uses: ./.github/actions/setup-node-env
-        with:
-          node-version: "24.22.1"
-          install-bun: "false"
-          cache-mode: "off"
 
       - name: Prepare capability workflow test tools
         timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
