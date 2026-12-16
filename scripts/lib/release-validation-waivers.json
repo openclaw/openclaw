@@ -132,6 +132,97 @@
       "jobName": "Kova mock provider performance",
       "step": "Run Kova",
       "reason": "Approved mock-provider Gateway peak RSS thresholds only; retain raw measurements and all non-performance gates."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (1/3)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: editor readiness timeout."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "normalCi",
+      "jobName": "macos-node-3",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: macOS test deadline."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: aggregate of waived jobs."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: Google billing or availability failure."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: Google billing or availability failure."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: aggregate of waived jobs."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: Codex test binary mismatch."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: Google billing or availability failure."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: aggregate of waived jobs."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: Google billing or availability failure."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: aggregate of waived jobs."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run Windows-node prerelease E2E / Setup, connect, and invoke candidate gateway",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: prerelease runner disconnect."
+    },
+    {
+      "targetVersion": "2026.12.13",
+      "targetSha": "f3484c090a2a9d18b6ab08360751fb5777898882",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Approved FRV 49723395739 attempt 1 exception: mock runtime build timeout, no measurements."
     }
   ]
 }
