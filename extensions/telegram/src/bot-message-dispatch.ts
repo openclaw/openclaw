@@ -328,7 +328,6 @@ export const dispatchTelegramMessage = async (
 
   let shouldLabelDmTopic = false;
   let topicNameScope: string | undefined;
-  let topicNameBeforeLabel: string | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
@@ -345,8 +344,8 @@ export const dispatchTelegramMessage = async (
           accountId: dispatchContext.accountId,
           direct: true,
         });
-        topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        const incoming = dispatchContext.topicNameSource;
+        const topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
+        const incoming = dispatchContext.ctxPayload.ThreadLabelSource;
         const intent =
           (!incoming || incoming === "quoted") &&
           entry?.topicName &&
@@ -355,6 +354,7 @@ export const dispatchTelegramMessage = async (
             : incoming;
         shouldLabelDmTopic =
           !entry?.label?.trim() &&
+          dispatchContext.topicNameSource !== "created" &&
           entry?.topicNameSource !== "explicit" &&
           (intent === "automatic" ||
             (!intent &&
@@ -575,7 +575,7 @@ export const dispatchTelegramMessage = async (
           observed?.nameSource === "created" ||
           (observed?.nameSource !== "quoted" &&
             observed?.name !== undefined &&
-            observed.name !== topicNameBeforeLabel)
+            observed.name !== dispatchContext.topicName)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
