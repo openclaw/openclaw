@@ -127,7 +127,9 @@ describe("resolveWorkerToolAuthority", () => {
     reused: boolean;
   }>([
     { name: "matching turn", earlier: {}, reused: true },
+    { name: "different provider", earlier: { provider: "previous" }, reused: false },
     { name: "different model", earlier: { modelId: "previous" }, reused: false },
+    { name: "different runtime", earlier: { runtime: "codex" }, reused: false },
     { name: "different wire model", earlier: { wireModelId: "previous" }, reused: false },
     { name: "different catalog identity", earlier: { modelParams: {} }, reused: false },
     { name: "different agent selection", earlier: { config: {} }, reused: false },
@@ -193,7 +195,7 @@ describe("resolveWorkerToolAuthority", () => {
       modelProfile: { ...candidate.modelProfile, codeMode },
     };
     plugin.resolveModelProfileClasses.mockClear();
-    const { presentation } = await resolveWorkerToolAuthority({
+    const { presentation, modelProfile } = await resolveWorkerToolAuthority({
       modelRef,
       model,
       placement,
@@ -201,6 +203,22 @@ describe("resolveWorkerToolAuthority", () => {
       assertCurrent: () => {},
     });
     expect(plugin.resolveModelProfileClasses).toHaveBeenCalledTimes(reused ? 0 : 1);
+    if (reused) {
+      expect(modelProfile).toBe(preparedModelProfile.modelProfile);
+    } else {
+      expect(modelProfile).not.toBe(preparedModelProfile.modelProfile);
+    }
+    expect(modelProfile.resolved).toMatchObject({
+      profileId: "openclaw/openai",
+      context: {
+        providerId: modelRef.provider,
+        canonicalModelId: modelRef.model,
+        wireModelId: model.id,
+        runtime: "embedded",
+        task: "chat",
+      },
+    });
+    expect(presentation).not.toHaveProperty("modelProfile");
     expect(presentation.codeMode).toMatchObject({
       enabled: reused,
       maxSearchLimit: reused ? 2 : 50,
