@@ -209,7 +209,7 @@ export class DurableChatComposerPersistence {
   restore(
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
-      onCurrentWins: (storedRevision: number) => void;
+      onCurrentWins: (storedRevision: number, storedWriteId?: string) => void;
     },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
     apply: (draft: RestoredDraft) => void,
@@ -222,20 +222,18 @@ export class DurableChatComposerPersistence {
     const baseline = { scope, ...prepared };
     this.restoredScopeKey = scopeIdentity;
     const generation = ++this.restoreGeneration;
-    const isCurrent = () => {
-      const active = current();
-      return (
-        generation === this.restoreGeneration &&
-        active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
-        active.scope.recoveryScope === baseline.scope.recoveryScope &&
-        active.scope.scopeKey === baseline.scope.scopeKey &&
-        (baseline.unresolvedAttachments ||
-          (active.signature === baseline.signature && active.revision === baseline.latestRevision))
-      );
-    };
+    const ownsRestore = (active: ReturnType<typeof current>) =>
+      generation === this.restoreGeneration &&
+      active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
+      active.scope.recoveryScope === baseline.scope.recoveryScope &&
+      active.scope.scopeKey === baseline.scope.scopeKey;
+    const isCurrent = (active: ReturnType<typeof current>) =>
+      ownsRestore(active) &&
+      (baseline.unresolvedAttachments ||
+        (active.signature === baseline.signature && active.revision === baseline.latestRevision));
     const restoreFailed = () => {
       if (generation === this.restoreGeneration) {
-        const report = isCurrent();
+        const report = ownsRestore(current());
         this.resetRestoreScope();
         if (report) {
           this.onStorageError("restore");
@@ -260,21 +258,38 @@ export class DurableChatComposerPersistence {
       const revision = result.status === "found" ? result.draft.revision : result.revision;
       const draft = result.status === "found" ? result.draft : undefined;
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
+      const writeId = result.status === "found" ? result.draft.writeId : result.writeId;
       const sameAttachments =
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
       if (
         !baseline.attachmentManifest &&
-        (revision === undefined || (revision < baseline.latestRevision && !sameAttachments))
+        (revision === undefined ||
+          (revision < baseline.latestRevision &&
+            !sameAttachments &&
+            (!baseline.unresolvedAttachments || baseline.attachmentVersion !== undefined)))
       ) {
-        if (isCurrent()) {
-          onCurrentWins(revision ?? 0);
+        if (isCurrent(current())) {
+          onCurrentWins(revision ?? 0, writeId);
         }
         return;
       }
+      const active = current();
+      if (!isCurrent(active)) {
+        return;
+      }
       let attachments: ChatAttachment[] = [];
-      if (draft) {
+      const requested = baseline.attachmentManifest;
+      if (
+        draft &&
+        !(
+          draft.revision < active.revision &&
+          requested &&
+          requested.visible.length === 0 &&
+          !requested.original?.length
+        )
+      ) {
         try {
           attachments = await hydrateDurableComposerAttachments(draft.attachments, draft.writeId);
         } catch {
@@ -282,7 +297,7 @@ export class DurableChatComposerPersistence {
           return;
         }
       }
-      if (!isCurrent()) {
+      if (!isCurrent(current())) {
         return;
       }
       const legacyIds =
@@ -295,7 +310,7 @@ export class DurableChatComposerPersistence {
       };
       apply({
         revision: revision ?? 0,
-        writeId: result.status === "found" ? result.draft.writeId : result.writeId,
+        writeId,
         attachmentVersion,
         attachmentManifest,
         text: draft ? draft.text : "",

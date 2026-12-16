@@ -76,14 +76,15 @@ export function captureChatComposerDraftSnapshot(
         revision: draftRevision,
         attachmentVersion:
           restoredAttachmentVersion ??
-          unresolved?.version ??
-          (previous?.durable &&
-          durableComposerScopeIdentity(previous.durable.scope) ===
-            durableComposerScopeIdentity(durableScope) &&
-          chatAttachmentDraftSignature("", previous.attachments) ===
-            chatAttachmentDraftSignature("", attachments)
-            ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
-            : writeId),
+          (unresolved
+            ? unresolved.version
+            : previous?.durable &&
+                durableComposerScopeIdentity(previous.durable.scope) ===
+                  durableComposerScopeIdentity(durableScope) &&
+                chatAttachmentDraftSignature("", previous.attachments) ===
+                  chatAttachmentDraftSignature("", attachments)
+              ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
+              : writeId),
         text,
         ...input,
         storedAttachments: stored,

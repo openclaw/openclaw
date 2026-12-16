@@ -238,7 +238,7 @@ it.each([false, true])(
 );
 
 it("reports a failed draft read without consuming the warning for a later failed save", async () => {
-  draftRead().mockResolvedValue({ status: "storage-failed" });
+  draftRead().mockResolvedValueOnce({ status: "storage-failed" }).mockResolvedValue(missing);
   vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
   const state = createState();
   const persistence = persistenceFor(state);
@@ -246,6 +246,7 @@ it("reports a failed draft read without consuming the warning for a later failed
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
   expect(write).not.toHaveBeenCalled();
   state.chatMessage = "Keep my edit";
+  persistence.schedule();
   persistence.persistNow();
   await settleStorage();
   expect(state.chatError).toContain("Couldn’t save the previous draft.");

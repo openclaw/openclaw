@@ -127,6 +127,10 @@ export class ChatComposerPersistence {
       if (!state) {
         return;
       }
+      const scope = operation === "restore" && this.#resolveDurableScope(state);
+      if (scope && !this.#unresolvedFor(scope)) {
+        this.#unresolvedAttachments = { scope: durableComposerScopeIdentity(scope) };
+      }
       reportChatComposerDraftStorageError(state, operation);
     },
     () => this.persistChangedState(),
@@ -361,6 +365,7 @@ export class ChatComposerPersistence {
     const supersedesAttachments = change === "replace" && unresolved !== undefined;
     if (supersedesAttachments) {
       unresolved.manifest = { visible: [] };
+      this.#durablePersistence.resetRestoreScope();
     }
     const unchanged = !supersedesAttachments && this.#isUnchanged(state);
     if (unchanged && !this.#pending) {
@@ -696,7 +701,7 @@ export class ChatComposerPersistence {
           attachmentManifest: unresolved?.manifest,
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
-          onCurrentWins: (storedRevision) => {
+          onCurrentWins: (storedRevision, storedWriteId) => {
             this.#forceDurableOwnerRestore = false;
             this.#unresolvedAttachments = undefined;
             const last = this.#lastPersisted;
@@ -705,8 +710,9 @@ export class ChatComposerPersistence {
               last.draftRevision > last.expectedDraftRevision &&
               isChatComposerOwnerCurrent(state, last.owner) &&
               this.#isUnchanged(state);
+            const durable = unresolved ? this.#snapshot(state).durable : baseline.durable;
             if (
-              baseline.durable &&
+              durable &&
               (retryLocalEdit ||
                 state.chatMessage ||
                 state.chatGoalDraftMode ||
@@ -714,8 +720,9 @@ export class ChatComposerPersistence {
                 (state.chatAttachments?.length ?? 0) > 0)
             ) {
               void this.#durablePersistence.persist({
-                ...baseline.durable,
+                ...durable,
                 expectedRevision: storedRevision,
+                expectedWriteId: storedWriteId,
               });
             }
           },

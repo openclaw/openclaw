@@ -15,10 +15,11 @@ import * as sessionKeys from "../sessions/session-key.ts";
 import * as draftApi from "./composer-draft-store.runtime.ts";
 import * as databaseApi from "./control-ui-database.runtime.ts";
 import * as scopes from "./outbox-store-scope.ts";
+import { storageTargetForComposer } from "./outbox-store.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
 
-it.each(["rewind", "retry"] as const)(
+it.each(["rewind", "retry", "retry without tab"] as const)(
   "settles saved attachment hydration with %s and reopens the expected bytes",
   async (operation) => {
     const client = createTestGatewayClient(async () => ({ messages: [] }));
@@ -51,14 +52,18 @@ it.each(["rewind", "retry"] as const)(
         .toEqual(files);
     await waitForBytes(["original bytes"]);
     first.persistence.stop();
+    if (operation === "retry without tab") {
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+    }
 
     const held = createDeferred<() => void>();
-    const read = FileReader.prototype.readAsDataURL;
+    const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+      ?.value as FileReader["readAsDataURL"];
     const intercept = vi
       .spyOn(FileReader.prototype, "readAsDataURL")
       .mockImplementationOnce(function (this: FileReader, blob: Blob) {
         held.resolve(() => {
-          if (operation === "retry") {
+          if (operation !== "rewind") {
             this.dispatchEvent(new ProgressEvent("error"));
           } else {
             read.call(this, blob);
@@ -78,6 +83,7 @@ it.each(["rewind", "retry"] as const)(
         await expect(
           rewindChatHistory(state, "entry", owner.attachmentReads),
         ).resolves.toMatchObject({ editorText: "Rewound caption" });
+        await waitForBytes(["replacement bytes"]);
       } finally {
         settle();
       }

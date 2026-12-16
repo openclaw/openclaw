@@ -253,8 +253,8 @@ export class ChatAttachmentReadLifecycle {
     this.controller = new AbortController();
     this.entries = [];
     this.pendingReads = 0;
-    this.ownerDestination = undefined;
     controller.abort();
+    this.ownerDestination = undefined;
     this.notify();
   }
 }
