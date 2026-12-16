@@ -32,12 +32,13 @@ import { ELEVENLABS_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js
 import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
 
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
+const DEFAULT_ELEVENLABS_SPEED: number = ELEVENLABS_SPEECH_DEFAULTS.speed;
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
   stability: 0.5,
   similarityBoost: 0.75,
   style: 0,
   useSpeakerBoost: true,
-  speed: 1,
+  speed: DEFAULT_ELEVENLABS_SPEED,
 };
 
 const ELEVENLABS_TTS_MODELS = [

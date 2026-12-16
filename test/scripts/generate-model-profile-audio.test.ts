@@ -37,6 +37,10 @@ const boundedSpeech = [
   speechSource,
   { ...sources[0][2], speed: [0.5, 2] },
 ] as const satisfies ProfileSource;
+const elevenLabsSpeech = [
+  "ELEVENLABS_SPEECH",
+  "extensions/elevenlabs/model-profiles/speech.yml",
+] as const satisfies ProfileSource;
 const talk = [
   "TALK",
   "extensions/studio/model-profiles/talk.yml",
@@ -115,6 +119,16 @@ function resource(name: string, overrides: Record<string, unknown>) {
 
 function speechSpec(settings: Record<string, unknown>) {
   return { common: { behavior: { synthesis: settings } } };
+}
+
+function generateElevenLabsSpeech(speed: number | undefined) {
+  const speech = resource("elevenlabs-speech", {
+    extends: "openclaw/base",
+    appliesTo: { providers: ["elevenlabs"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+    spec: speechSpec({ ...synthesis, speed }),
+  });
+  files.set(new URL(elevenLabsSpeech[1], root).href, JSON.stringify(speech));
+  return generateModelProfileModules();
 }
 
 function generateAudio(
@@ -301,6 +315,24 @@ it.each([0.5, 1.25, 2])("emits speech speed %s within inclusive limits", async (
   ]);
   expect(outputs.get("extensions/openai/model-profiles/speech.generated.ts")).toContain(
     `export const OPENAI_SPEECH_DEFAULTS = { voice: "jade", speed: ${speed} } as const;`,
+  );
+});
+
+it("emits the ElevenLabs voice and speed from the registered speech profile", async () => {
+  expect(projectedDefaults(await generateModelProfileModules(), elevenLabsSpeech)).toEqual({
+    voice: "pMsXgVXv3BLzUgSXRplE",
+    speed: 1,
+  });
+});
+
+it.each([0.7, 1.2])("accepts ElevenLabs speed %s at the native limit", async (speed) => {
+  const outputs = await generateElevenLabsSpeech(speed);
+  expect(projectedDefaults(outputs, elevenLabsSpeech)).toEqual({ ...synthesis, speed });
+});
+
+it.each([undefined, 0.69, 1.21])("rejects invalid ElevenLabs speed %s", async (speed) => {
+  await expect(generateElevenLabsSpeech(speed)).rejects.toThrow(
+    "Missing or out-of-range speech speed for elevenlabs",
   );
 });
 

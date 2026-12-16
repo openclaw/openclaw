@@ -95,7 +95,7 @@ const profileSources = /** @type {const} */ ([
   [
     "ELEVENLABS_SPEECH",
     "extensions/elevenlabs/model-profiles/speech.yml",
-    { provider: "elevenlabs", task: "speech-synthesis" },
+    { provider: "elevenlabs", task: "speech-synthesis", speed: [0.7, 1.2] },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   [
