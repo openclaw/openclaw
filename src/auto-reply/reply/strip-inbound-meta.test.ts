@@ -209,11 +209,15 @@ Hello from user`;
     expect(stripInboundMetadata(input)).toBe(expected);
   });
 
-  it.each(["\n", "\r\n"])("keeps a long run of %j line breaks in linear time", (newline) => {
-    const input = `Context:${newline.repeat(32_000)}x`;
+  // Sizes keep quadratic scans well above the bound while linear scans stay far below it.
+  it.each([
+    ["\n", 128_000],
+    ["\r\n", 64_000],
+  ])("keeps a long run of %j line breaks in linear time", (newline, count) => {
+    const input = `Context:${newline.repeat(count)}x`;
     const startedAt = performance.now();
     expect(stripInboundMetadata(input)).toBe(input);
-    expect(performance.now() - startedAt).toBeLessThan(500);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
   });
 
   it("keeps unclosed active-memory blocks after a closed one", () => {
@@ -226,12 +230,12 @@ Hello from user`;
     ["stripLeadingInboundMetadata", stripLeadingInboundMetadata],
   ])("%s scans many unclosed active-memory blocks in linear time", (_name, strip) => {
     const input =
-      "Context:\n<active_memory_plugin>\n".repeat(10_000) +
-      "</active_memory_plugin>x\n".repeat(10_000) +
+      "Context:\n<active_memory_plugin>\n".repeat(15_000) +
+      "</active_memory_plugin>x\n".repeat(15_000) +
       "end";
     const startedAt = performance.now();
     expect(strip(input)).toBe(input);
-    expect(performance.now() - startedAt).toBeLessThan(500);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
   });
 });
 
