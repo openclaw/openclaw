@@ -106,9 +106,10 @@ On desktop, opening Home or a rail shortcut for a session, page, plugin, or pers
 the list while leaving the rail available. The mobile drawer keeps its normal
 navigation behavior.
 
-The rail starts without personal shortcuts, including after an upgrade from the
-older sidebar. Older sidebar order and pins are not carried over. Drag a page, dashboard, session, or
-person into its empty space to add one; a drop target appears while you drag.
+The default rail shortcuts are **Automations**, **Customize**, and **Usage**.
+Your saved list replaces these defaults, even if you unpin every shortcut.
+Upgrading from the older sidebar doesn’t carry over its pins or their order.
+Drag a page, dashboard, session, or person onto the rail to see the drop target.
 Drag shortcuts directly to reorder them. Right-click or touch and hold a shortcut, or focus it and
 press the Context Menu key or Shift+F10, to move or unpin it without dragging. Unpinning removes the shortcut, not the session, dashboard,
 or person. Pinning a session does not change its owner, sharing, archive state,
@@ -668,6 +669,8 @@ During text composition, the command palette pauses searches and leaves Enter, E
 After token or device-token authentication, the sidebar can show its cached session roster on reload only when the browser will present the Gateway token that authenticated the previous connection, or the paired device token retained from that connection. The cached roster has no live run state and is replaced by the live list after connecting. Other authentication methods wait for the connection; see [Warm reload](/web/control-ui/offline-and-reconnect#warm-reload).
 
 Switching agents refreshes the session list even while other conversations are active. A session action finishing for another agent keeps the selected agent’s filtered sidebar and pagination active. Confirmed permission changes remain visible if their follow-up list refresh fails. Read acknowledgments for known sessions update unread and attention state from their committed receipt without reloading the roster. Older responses cannot undo confirmed read state; newer activity or a later manual unread mark still takes effect.
+
+In chip mode with **Active** and **All owners** selected, the agent picker shows a dot for each other agent with unread, unarchived conversations you can access, even outside the current sidebar page. Reading one chat clears the dot only when no other eligible chat for that agent is unread. With an owner filter, **Involving me**, or another status selected, the dot uses the conversations already loaded for that agent.
 
 A session becomes unread when something you can see is added to it: a run ends with a new visible reply, a channel message arrives, or a background or scheduled result is delivered into it. A run that adds no visible reply does not mark it unread, for example one that ends in `NO_REPLY`, a quiet heartbeat, an internal wake, or a parent answering its child's `sessions_send` message.
 

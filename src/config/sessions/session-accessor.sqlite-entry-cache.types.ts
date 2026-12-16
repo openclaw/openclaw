@@ -75,6 +75,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
       : { repositoryWorkspaceId: entry.repositoryWorkspaceId }),
     visibility: entry.visibility,
     incognito: entry.incognito,
+    participantToolGrants: entry.participantToolGrants,
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,
@@ -82,6 +83,8 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     spawnDepth: entry.spawnDepth,
     createdIndependently: entry.createdIndependently,
     parentSessionKey: entry.parentSessionKey,
+    // Fork lineage, including the room a scheduled owner's tool policy reads.
+    forkSource: entry.forkSource,
     sessionStartedAt: entry.sessionStartedAt,
     deviceFolder: entry.deviceFolder,
     permissionMode: entry.permissionMode,

@@ -6,6 +6,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-
 import {
   capturePreparedModelRuntimeRefreshError,
   isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeInputSupersededError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import { retirePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
@@ -245,6 +246,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       owners: PreparedModelRuntimeOwner[],
       includeCredentialProviders: boolean,
       reusePluginGenerations: boolean,
+      isBuildCurrent: (isCurrent: () => boolean) => boolean,
     ) => Promise<void>;
     publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void;
     commit?: () => void;
@@ -276,6 +278,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         for (const gate of gates) {
           gate.retries = retries;
         }
+        const hasQueuedUpdate = () =>
+          this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
         try {
           if (owners.length > 0) {
             const publish = async () => {
@@ -284,6 +288,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
                   owners,
                   this.#transaction?.profileSetChanged === true,
                   !retrying,
+                  (isCurrent) => isCurrent() && !hasQueuedUpdate(),
                 );
               } catch (error) {
                 const transaction = this.#transaction;
@@ -329,14 +334,17 @@ export class PreparedModelRuntimeAuthPublicationOwner {
             this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
           }
         } catch (error) {
-          if (this.#transaction?.adoptedBy) {
-            if (
-              error instanceof PreparedModelRuntimePublicationSupersededError &&
-              this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)))
-            ) {
-              this.#events.push(componentOwners);
-              continue;
-            }
+          const adopted = this.#transaction?.adoptedBy;
+          if (
+            (adopted
+              ? error instanceof PreparedModelRuntimePublicationSupersededError
+              : error instanceof PreparedModelRuntimeInputSupersededError) &&
+            hasQueuedUpdate()
+          ) {
+            this.#events.push(componentOwners);
+            continue;
+          }
+          if (adopted) {
             throw error;
           }
           const transaction = this.#transaction;

@@ -37,8 +37,9 @@ permissions. If the run already ended, the correction is dropped. When the agent
 is on track, nothing happens.
 
 Each review is an extra model call on the session's model. With the default
-`everyToolCalls: 0`, that is at most one per `everyMinutes` of work in a run.
-Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
+`everyToolCalls: 0`, that is about one per `everyMinutes` of a task. A review
+cancelled because its run ended is retried when work resumes, so a task whose
+runs are all very short can start several reviews in a row. Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
 and more often. A review that misses the provider cache
 processes the whole conversation again, which on a long session can be hundreds
 of thousands of tokens.
@@ -61,9 +62,10 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 ```
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
-  of work in an active run. Once Advisor observes an admitted run event, it
-  schedules the deadline without needing another tool event. Runs shorter than
-  this are not reviewed.
+  of a task. A task starts with a user message and includes every run that
+  continues it, such as the agent resuming after a background command or a
+  subagent finishes. Waiting counts toward the interval, but a review only runs
+  while the agent is working; an overdue review runs when work resumes.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
@@ -73,14 +75,18 @@ Set both triggers to `0` to turn reviews off.
 
 Behavior and limits:
 
-- Each review attempt, including a failed attempt, resets the interval. Time
-  does not accumulate across runs. Scheduled deadlines can produce more model
-  calls during event-free active work than waiting for another tool event.
+- Each review attempt, including a failed attempt, resets the interval. A
+  review cancelled because the run ended is retried when work resumes. A new
+  user message starts a new task and a new interval.
+- The task lives in memory: session reset, an aborted run, plugin stop or a
+  Gateway restart ends it, and later work is reviewed from the next user
+  message.
 
 - User-triggered runs are reviewed, including subagent runs, each in its own
-  session. Heartbeat and cron runs are not, but subagents they spawn are, like
-  any other subagent.
-- After a correction steers a run, later reviews in that run are told what was
+  session. A subagent's completion reaching its parent continues the parent's
+  task rather than starting a new one. Heartbeat and cron runs are not, but subagents they spawn are, like
+  any other subagent. A heartbeat run does not end or restart the task.
+- After a correction steers a run, later reviews in that task are told what was
   already said and stay quiet unless they find a different problem.
 - A due review waits until every running tool call has its result, so the fork
   never sees a missing or synthetic tool outcome. A stalled call delays the

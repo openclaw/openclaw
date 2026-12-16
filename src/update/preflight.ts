@@ -155,24 +155,9 @@ export async function preflight(params: {
         );
       }
     }
-    let engine = params.target.engines?.node;
-    if (params.target.kind === "package" && !params.target.engines) {
-      reason = "target-metadata-unavailable";
-      const metadata = await runCommandWithTimeout(
-        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
-        { env, timeoutMs: 30_000, killProcessTree: true },
-      );
-      if (metadata.code !== 0) {
-        return refuse(
-          reason,
-          metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
-        );
-      }
-      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
-      engine = parsed.node;
-    }
+    const engine = params.target.engines?.node;
+    reason = bun ? "bun-runtime-unsupported" : "node-engine-mismatch";
     if (bun) {
-      reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
         throw runtime.error;
@@ -194,7 +179,7 @@ export async function preflight(params: {
         (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))
       ) {
         return refuse(
-          "node-engine-mismatch",
+          reason,
           `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${runtime.stdout.trim() || node}. Upgrade the service's Node and retry.`,
         );
       }

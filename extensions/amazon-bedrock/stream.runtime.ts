@@ -624,7 +624,11 @@ function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream
 }
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
-  const defaultLevel = resolveBedrockThinkingProfile(model.id, model.params).defaultLevel;
+  const defaultLevel = resolveBedrockThinkingProfile({
+    provider: model.provider,
+    modelId: model.id,
+    params: model.params,
+  }).defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":

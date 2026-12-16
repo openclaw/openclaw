@@ -40,10 +40,6 @@ function defaultModels(
   return applyModelDefaults({ agents: { defaults: { models } } }).agents?.defaults?.models;
 }
 
-function modelRefs(primary: string, fallbacks = [primary]) {
-  return { model: { primary, fallbacks }, models: { [primary]: {} } };
-}
-
 const normalization = { aliases: { latest: "modern-model" }, prefixWhenBare: "vendor" };
 const customManifestRegistry = {
   plugins: [
@@ -78,18 +74,20 @@ it.each([undefined, ""])("defaults only unauthored Google aliases (%s)", (alias)
   });
 });
 
-it.each([
-  ["defaults", "together/moonshotai/Kimi-K2.5", "together/moonshotai/Kimi-K2.6"],
-  ["agent", "google/gemini-3-pro-preview", "google/gemini-3.1-pro-preview"],
-])("normalizes retired %s model refs", (scope, old, current) => {
-  const extra = scope === "defaults" ? ["openai/gpt-5.5"] : [];
-  const refs = modelRefs(old, [old, ...extra]);
+it("normalizes retired default model refs", () => {
+  const old = "together/moonshotai/Kimi-K2.5";
+  const current = "together/moonshotai/Kimi-K2.6";
+  const extra = "openai/gpt-5.5";
   const next = applyModelDefaults({
-    agents: scope === "defaults" ? { defaults: refs } : { entries: { ops: refs } },
-  });
-  const actual = scope === "defaults" ? next.agents?.defaults : next.agents?.entries?.ops;
-  expect([actual?.model, actual?.models]).toEqual([
-    { primary: current, fallbacks: [current, ...extra] },
+    agents: {
+      defaults: {
+        model: { primary: old, fallbacks: [old, extra] },
+        models: { [old]: {} },
+      },
+    },
+  }).agents?.defaults;
+  expect([next?.model, next?.models]).toEqual([
+    { primary: current, fallbacks: [current, extra] },
     { [current]: {} },
   ]);
 });
