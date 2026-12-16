@@ -88,6 +88,54 @@ it("keeps context windows across agent preference edits but not roster or catalo
   );
 });
 
+it("refreshes context windows when a display edit also switches the system agent", () => {
+  const roster = (agentId: string, description: string): OpenClawConfig => ({
+    agents: {
+      ownership: "explicit",
+      defaults: { systemAgent: { agentId } },
+      entries: { main: {}, worker: { description } },
+    },
+  });
+  expect(
+    prepareReload(roster("main", "first"), roster("worker", "second")).refreshContextWindows,
+  ).toBe(true);
+});
+
+it("invalidates the catalog when a worker loses a profile-qualified alias", () => {
+  const worker = (alias: string): OpenClawConfig => ({
+    agents: {
+      entries: {
+        worker: {
+          model: "openai/anthropic/small@work",
+          models: { "openai/gpt-4o-mini": { alias } },
+        },
+      },
+    },
+  });
+  const reload = prepareReload(worker("anthropic/small@work"), worker("other"));
+  expect(reload.refreshContextWindows).toBe(true);
+  expect(reload.scope.preservePluginGenerations).not.toBe(true);
+});
+
+it("does not retain native inventory when a selected alias moves to another model", () => {
+  const withAlias = (target: string): OpenClawConfig => ({
+    agents: {
+      defaults: {
+        model: "quick",
+        models: Object.fromEntries(
+          ["provider/one", "provider/two"].map((ref) => [
+            ref,
+            ref === target ? { alias: "quick" } : {},
+          ]),
+        ),
+      },
+    },
+  });
+  const reload = prepareReload(withAlias("provider/one"), withAlias("provider/two"));
+  expect(reload.refreshContextWindows).toBe(true);
+  expect(reload.scope).toEqual({});
+});
+
 it("keeps worker model presentation edits scoped without rebuilding context or plugins", () => {
   const worker = (options: AgentModelEntryConfig): OpenClawConfig => ({
     agents: { entries: { main: {}, worker: { models: { "provider/model.with.dots": options } } } },

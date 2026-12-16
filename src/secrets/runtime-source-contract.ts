@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import { haveSameCatalogInputs } from "../config/model-runtime-inputs.js";
+import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -96,8 +96,6 @@ function credentialInputs({ agents, ui: _ui, meta, ...rest }: OpenClawConfig) {
     agentRefs: listLocatedSecretRefs(agents, rest.secrets?.defaults),
     defaults: {
       cwd: defaults?.cwd,
-      systemAgent: defaults?.systemAgent,
-      authInheritance: defaults?.authInheritance,
       sandbox: defaults?.sandbox,
       voiceModel: defaults?.voiceModel,
     },
@@ -117,7 +115,7 @@ function credentialInputs({ agents, ui: _ui, meta, ...rest }: OpenClawConfig) {
 export function hasSameCredentialInputs(before: OpenClawConfig, after: OpenClawConfig): boolean {
   return (
     isDeepStrictEqual(credentialInputs(before), credentialInputs(after)) &&
-    haveSameCatalogInputs(before, after)
+    compareCatalogInputs(before, after).sameCatalogInputs
   );
 }
 

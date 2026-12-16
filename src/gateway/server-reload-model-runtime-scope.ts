@@ -5,7 +5,7 @@ import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
-import { haveSameCatalogInputs } from "../config/model-runtime-inputs.js";
+import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { collectConfiguredProviderIds } from "../plugins/gateway-startup-plugin-config.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -99,10 +99,14 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = resolveModelRuntimeReloadPaths(plan, baseline.config, nextConfig);
+      const { selectionChanged, sameCatalogInputs } = compareCatalogInputs(
+        baseline.config,
+        nextConfig,
+      );
       const retainNativeInventory =
+        !selectionChanged &&
         !pluginCapabilitiesChanged &&
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
-      const sameCatalogInputs = haveSameCatalogInputs(baseline.config, nextConfig);
       const preservePluginGenerations =
         !pluginCapabilitiesChanged &&
         (retainNativeInventory ||
@@ -112,7 +116,9 @@ export function createGatewayModelRuntimeReload() {
         required:
           pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig),
         refreshContextWindows:
-          pending !== undefined || shouldRefreshContextWindowCache(plan, sameCatalogInputs),
+          pending !== undefined ||
+          selectionChanged ||
+          shouldRefreshContextWindowCache(plan, sameCatalogInputs),
         agentIds,
         scope: {
           ...(agentIds ? { agentIds } : {}),
