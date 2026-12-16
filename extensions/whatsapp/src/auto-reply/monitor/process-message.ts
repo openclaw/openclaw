@@ -123,9 +123,6 @@ export async function processMessage(params: {
   const ingressHistory = ingressLifecycle?.groupHistory;
   const admittedGroupHistory =
     params.groupHistory !== null ? ingressHistory?.read(params.route.sessionKey) : undefined;
-  const restoredGroupHistory = admittedGroupHistory
-    ? restoreGroupHistory(admittedGroupHistory)
-    : undefined;
   const conversationId = admission.conversation.id;
   const conversationKind = admission.conversation.kind;
   const self = getSelfIdentity(params.msg);
@@ -171,35 +168,8 @@ export async function processMessage(params: {
           },
         }
       : params.msg;
-  using snapshot =
-    conversationKind === "group" && params.groupHistory === undefined
-      ? snapshotGroupHistory(
-          params.groupHistories,
-          params.groupHistoryKey,
-          admission.ingress.admission === "dispatch",
-        )
-      : undefined;
-  const historySnapshot = params.groupHistory ?? snapshot;
-  const unread = historySnapshot?.entries ?? [];
-  const historyLimit = params.groupHistoryLimit ?? 0;
-  const historyVisibility = {
-    mode: contextVisibilityMode,
-    groupPolicy: inboundPolicy.groupPolicy,
-    groupAllowFrom: [...inboundPolicy.groupAllowFrom],
-    authDir: account.authDir,
-  };
-  const eligibleRows =
-    conversationKind === "group" && historyLimit > 0
-      ? resolveVisibleWhatsAppGroupHistory({
-          history: restoredGroupHistory ? [...unread, ...restoredGroupHistory] : unread,
-          ...historyVisibility,
-        })
-      : [];
-  const visibleRows = conversationKind === "group" ? eligibleRows.slice(-historyLimit) : undefined;
-  const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   const visibleReplyTo = resolveVisibleWhatsAppReplyContext({
     msg: params.msg,
-    history: visibleGroupHistory,
     authDir: account.authDir,
     mode: contextVisibilityMode,
     groupPolicy: inboundPolicy.groupPolicy,
@@ -229,6 +199,34 @@ export async function processMessage(params: {
     envelope: envelopeOptions,
     fromMe: msgForAgent.platform.fromMe,
   });
+  using snapshot =
+    conversationKind === "group" && params.groupHistory === undefined
+      ? snapshotGroupHistory(
+          params.groupHistories,
+          params.groupHistoryKey,
+          admission.ingress.admission === "dispatch",
+        )
+      : undefined;
+  const historySnapshot = params.groupHistory ?? snapshot;
+  const unread = historySnapshot?.entries ?? [];
+  const historyLimit = params.groupHistoryLimit ?? 0;
+  const historyVisibility = {
+    mode: contextVisibilityMode,
+    groupPolicy: inboundPolicy.groupPolicy,
+    groupAllowFrom: [...inboundPolicy.groupAllowFrom],
+    authDir: account.authDir,
+  };
+  const eligibleRows =
+    conversationKind === "group" && historyLimit > 0
+      ? resolveVisibleWhatsAppGroupHistory({
+          history: admittedGroupHistory
+            ? [...unread, ...restoreGroupHistory(admittedGroupHistory)]
+            : unread,
+          ...historyVisibility,
+        })
+      : [];
+  const visibleRows = conversationKind === "group" ? eligibleRows.slice(-historyLimit) : undefined;
+  const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
     if (history.length > 0) {

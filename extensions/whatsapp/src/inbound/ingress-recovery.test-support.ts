@@ -7,7 +7,6 @@ import {
   createWhatsAppIngressMonitor,
   type WhatsAppDurableInboundQueue,
 } from "./durable-receive.js";
-import { describeReplyContext, extractText } from "./extract.js";
 import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
 
@@ -32,13 +31,11 @@ function inbound(id: string, body: string, sender: string, edit = false) {
 export async function runWhatsAppInbox(
   stateDir: string,
   restart: boolean,
-  scenario: "batch" | "blocked" | "restricted" | "quote" | "quote-middle" | "quote-middle-edited",
+  scenario: "batch" | "blocked" | "restricted",
   dispatchReplyFromConfig: Parameters<
     typeof createWebOnMessageHandler
   >[0]["dispatchReplyFromConfig"],
 ) {
-  const quoted = scenario.startsWith("quote");
-  const middleQuote = scenario.startsWith("quote-middle");
   const queue: WhatsAppDurableInboundQueue = createChannelIngressQueueForTests({
     channelId: "whatsapp",
     accountId: "default",
@@ -72,10 +69,8 @@ export async function runWhatsAppInbox(
     pollIntervalMs: 10,
     onError,
     dispatch: async ({ message, receiveOrder }, lifecycle) => {
-      const quote = describeReplyContext(message.message ?? undefined);
       await debouncer.enqueue({
-        ...inbound(message.key.id!, extractText(message.message ?? undefined) ?? "", "222"),
-        ...(quote && { quote: { context: quote } }),
+        ...inbound(message.key.id!, message.message!.conversation!, "222"),
         receiveOrder,
         turnAdoptionLifecycle: lifecycle,
       });
@@ -85,47 +80,14 @@ export async function runWhatsAppInbox(
   let order = 0;
   const send = (id: string, conversation: string) =>
     monitor.admit({
-      message: {
-        key: { remoteJid: group, id },
-        message:
-          quoted && id === "ask"
-            ? {
-                extendedTextMessage: {
-                  text: conversation,
-                  contextInfo: {
-                    stanzaId: "note",
-                    participant: "111@s.whatsapp.net",
-                    quotedMessage: { conversation: "Thursday" },
-                  },
-                },
-              }
-            : { conversation },
-      },
+      message: { key: { remoteJid: group, id }, message: { conversation } },
       receivedAt: Date.now(),
       receiveOrder: ++order,
     });
   try {
     monitor.start();
     if (!restart) {
-      const note = inbound("note", "Thursday", "111");
-      if (middleQuote) {
-        const parts = [
-          { id: "head", body: "Left sibling " + "L".repeat(2_000) },
-          { id: "note", body: "Thursday" },
-          { id: "tail", body: "R".repeat(2_000) + " Right sibling" },
-        ];
-        note.event.id = "tail";
-        note.payload.body = parts.map((part) => part.body).join("\n");
-        note.group!.batchedMessages = parts;
-      } else if (quoted) {
-        note.event.id = "sibling";
-        note.payload.body += "\nKeep this sibling";
-        note.group!.batchedMessages = [
-          { id: "note", body: "Thursday" },
-          { id: "sibling", body: "Keep this sibling" },
-        ];
-      }
-      await handler(note);
+      await handler(inbound("note", "Thursday", "111"));
       await handler(inbound("dock", "Dock 7", "222"));
       if (scenario === "batch") {
         await send("part", "Which");
@@ -136,20 +98,8 @@ export async function runWhatsAppInbox(
     await monitor.waitForIdle();
     await debouncer.drain();
     if (!restart) {
-      if (scenario !== "quote-middle") {
-        await handler(inbound("note", "Friday", "111", true));
-      }
+      await handler(inbound("note", "Friday", "111", true));
       await handler(inbound("note", "Saturday", "222", true));
-      if (middleQuote) {
-        const entries = (await queue.listClaims()).flatMap((row) =>
-          Object.values(row.metadata?.groupHistory ?? {}).flatMap((history) => history.entries),
-        );
-        const entry = entries.find((row) => row.parts.some((part) => part.id === "note"));
-        expect(entry).toBeDefined();
-        expect(entry!.parts.reduce((sum, part) => sum + part.body.length, 0)).toBeLessThanOrEqual(
-          2_000,
-        );
-      }
       if (scenario === "blocked") {
         await send("next", "Remind me @123?");
         await monitor.waitForIdle();

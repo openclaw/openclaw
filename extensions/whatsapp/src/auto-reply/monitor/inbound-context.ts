@@ -398,33 +398,14 @@ export function resolveVisibleWhatsAppGroupHistory(
 }
 
 export function resolveVisibleWhatsAppReplyContext(
-  params: ContextVisibilityOptions & {
-    msg: AdmittedWebInboundMessage;
-    history?: readonly GroupHistoryEntry[];
-  },
+  params: ContextVisibilityOptions & { msg: AdmittedWebInboundMessage },
 ): WhatsAppReplyContext | null {
   const replyTo = getReplyContext(params.msg, params.authDir);
   if (!replyTo) {
     return null;
   }
   const admission = params.msg.admission;
-  const replyId = replyTo.id;
-  const selected = replyId
-    ? params.history?.find((row) =>
-        matchesGroupHistoryEdit(row, {
-          messageId: replyId,
-          sender: replyTo.sender,
-          authDir: params.authDir,
-        }),
-      )
-    : undefined;
-  const selectedPart: GroupHistoryPart | undefined = selected?.batchedMessages
-    ? selected.batchedMessages.find((part) => part.id === replyId)
-    : selected;
-  const previewBody = formatReplyCaption(
-    selectedPart && !selectedPart.omission ? selectedPart.body : replyTo.body,
-    replyTo.media,
-  );
+  const previewBody = formatReplyCaption(replyTo.body, replyTo.media);
   const senderAllowed = isWhatsAppContextSenderAllowed(
     params,
     admission.conversation.kind === "group",

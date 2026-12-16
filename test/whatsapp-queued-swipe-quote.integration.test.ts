@@ -41,11 +41,10 @@ import { resolveAgentRoute } from "../src/routing/resolve-route.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-it.each(["standalone", "first-part", "last-part", "edited-before-question"] as const)(
+it.each(["standalone", "first-part", "last-part"] as const)(
   "refreshes a queued WhatsApp reply to edited group history (%s)",
   async (kind) => {
     const batched = kind === "first-part" || kind === "last-part";
-    const editBeforeQuestion = kind === "edited-before-question";
     await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
       const group = "123@g.us";
       const cfg: OpenClawConfig = {
@@ -72,9 +71,6 @@ it.each(["standalone", "first-part", "last-part", "edited-before-question"] as c
         backgroundTasks,
         replyResolver: async () => undefined,
         dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
-          if (editBeforeQuestion) {
-            expect(ctx.ReplyToBody).toBe("Delivery is Friday");
-          }
           const { text, pendingGroupHistory } = buildInboundUserContext(
             ctx,
             undefined,
@@ -129,9 +125,6 @@ it.each(["standalone", "first-part", "last-part", "edited-before-question"] as c
         await handler(note);
         const edit = inbound("note", "Delivery is Friday", "111");
         edit.event.revision = "edit";
-        if (editBeforeQuestion) {
-          await handler(edit);
-        }
         const question = inbound("ask", "@123 Which day is delivery?", "222");
         question.quote = {
           context: {
@@ -141,9 +134,7 @@ it.each(["standalone", "first-part", "last-part", "edited-before-question"] as c
           },
         };
         await handler(question);
-        if (!editBeforeQuestion) {
-          await handler(edit);
-        }
+        await handler(edit);
         expect(queued).toHaveLength(1);
         const run = queued[0]!;
         const prompt = buildCurrentInboundPrompt({
@@ -153,9 +144,7 @@ it.each(["standalone", "first-part", "last-part", "edited-before-question"] as c
         expect(prompt).toContain("Which day is delivery?");
         expect(prompt).toContain('"message_id":"note","sender_label":"Alice"');
         expect(prompt).not.toContain("Thursday");
-        if (!editBeforeQuestion) {
-          expect(prompt.match(/Friday/g)).toHaveLength(1);
-        }
+        expect(prompt.match(/Friday/g)).toHaveLength(1);
         if (batched) {
           expect(prompt).toMatch(/#dock[^\n]*: Dock 7/);
           expect(prompt).not.toMatch(/#note[^\n]*Dock 7/);

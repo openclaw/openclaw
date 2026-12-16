@@ -16,7 +16,6 @@ import type { GetReplyOptions, GroupHistorySnapshot } from "../get-reply-options
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import {
-  MAX_CONTEXT_JSON_STRING_CHARS,
   formatContextJson,
   formatContextJsonBlock,
   selectInboundHistoryContext,
@@ -191,25 +190,14 @@ function formatChatWindowTimestamp(
 
 type HistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
 
-function snapshotHistoryParts(parts: readonly HistoryPart[], replyToId?: string): HistoryPart[] {
+function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
   const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
-  const quotedIndex = replyToId ? parts.findIndex((part) => part.id === replyToId) : -1;
-  const quotedBody = quotedIndex >= 0 ? truncateBodyHeadTail(bodies[quotedIndex]!) : undefined;
-  const budget = MAX_CONTEXT_JSON_STRING_CHARS - (quotedBody?.length ?? 0);
-  const length = bodies.reduce(
-    (sum, text, index) => (index === quotedIndex ? sum : sum + text.length + 1),
-    -1,
-  );
+  const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
   let offset = 0;
   return parts.map(({ id, timestamp, structuredContext, omission }, i) => {
     const text = bodies[i]!;
-    const clipped =
-      i === quotedIndex
-        ? { body: quotedBody!, omission }
-        : clipHistoryPart(text, offset, length, budget);
-    if (i !== quotedIndex) {
-      offset += text.length + 1;
-    }
+    const clipped = clipHistoryPart(text, offset, length);
+    offset += text.length + 1;
     return {
       id: sanitizeTranscriptText(id) === id ? id : undefined,
       timestamp,
@@ -656,27 +644,30 @@ export function buildInboundUserContext(
           ? pending?.parts?.(entry)?.filter((part) => part.id !== replyToId)
           : undefined;
         const lastRemaining = remainingParts?.at(-1);
-        const messageId = remainingParts?.length ? lastRemaining?.id : entry.messageId;
-        const timestamp = remainingParts?.length ? lastRemaining?.timestamp : entry.timestamp;
-        const structuredContext = remainingParts
+        const historyMessageId = remainingParts?.length ? lastRemaining?.id : entry.messageId;
+        const historyTimestamp = remainingParts?.length
+          ? lastRemaining?.timestamp
+          : entry.timestamp;
+        const historyStructuredContext = remainingParts
           ? remainingParts.flatMap((part) => part.structuredContext ?? [])
           : entry.structuredContext;
         const line = formatChatWindowMessage(
           {
-            message_id: messageId,
+            message_id: historyMessageId,
             sender: entry.sender,
-            timestamp_ms: timestamp,
+            timestamp_ms: historyTimestamp,
             body,
-            media_type: messageId === entry.messageId ? mediaType() || undefined : undefined,
-            is_reply_target: captionInQuote && !remainingParts?.length && messageId === replyToId,
+            media_type: historyMessageId === entry.messageId ? mediaType() || undefined : undefined,
+            is_reply_target:
+              captionInQuote && !remainingParts?.length && historyMessageId === replyToId,
           },
           envelope,
           Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),
         );
-        if (!line || !structuredContext?.length) {
+        if (!line || !historyStructuredContext?.length) {
           return line;
         }
-        const context = structuredContext.map(({ label, source, type, payload }) => ({
+        const context = historyStructuredContext.map(({ label, source, type, payload }) => ({
           label,
           source,
           type,
@@ -708,10 +699,7 @@ export function buildInboundUserContext(
                   sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
                   timestamp: entry.timestamp,
                   mediaType: sanitizeTranscriptText(mediaType()),
-                  parts: snapshotHistoryParts(
-                    parts,
-                    replyTarget?.entry === entry ? replyToId : undefined,
-                  ),
+                  parts: snapshotHistoryParts(parts),
                 };
               }
             : undefined,
