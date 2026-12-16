@@ -12,7 +12,7 @@ import { purgeDeletedAgentSessionEntries } from "../../config/sessions/session-a
 import { createNativeBindingFixture } from "../../config/sessions/session-native-binding.test-support.js";
 import { assertPluginStatePublicationSettled } from "../../plugin-state/plugin-state-publication.js";
 import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
-import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "../../state/openclaw-agent-db-lease-inspection.js";
+import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "../../state/openclaw-agent-db-lease-rows.js";
 import { assertNoOpenClawAgentDatabaseLeases } from "../../state/openclaw-agent-db-lease.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { drainAgentDatabaseResources } from "../../state/openclaw-agent-db-resources.js";

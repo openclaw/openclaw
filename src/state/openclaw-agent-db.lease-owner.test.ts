@@ -23,8 +23,8 @@ import {
 import {
   assertNoOpenClawAgentDatabaseLeasesReadOnly,
   readActiveOpenClawAgentDatabaseLeasesReadOnly,
-  readActiveOpenClawAgentDatabaseLeasesInDatabase,
 } from "./openclaw-agent-db-lease-inspection.js";
+import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "./openclaw-agent-db-lease-rows.js";
 import * as agentLeases from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";

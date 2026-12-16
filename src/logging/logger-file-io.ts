@@ -2,10 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
-import {
-  resolveExistingPreferredOpenClawTmpDir,
-  resolvePreferredOpenClawTmpDir,
-} from "../infra/tmp-openclaw-dir.js";
+import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 
 const MAX_ROTATED_LOG_FILES = 5;
@@ -96,14 +93,6 @@ function defaultFileLogRootOptions({ stateDir }: DefaultFileLogRoot) {
     tmpdir: () => path.join(stateDir, "tmp"),
     stateDir,
   };
-}
-
-export function resolveExistingDefaultFileLogTarget(
-  file: string,
-  root: DefaultFileLogRoot,
-): string | undefined {
-  const directory = resolveExistingPreferredOpenClawTmpDir(defaultFileLogRootOptions(root));
-  return directory ? path.join(directory, file) : undefined;
 }
 
 export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRoot): string {

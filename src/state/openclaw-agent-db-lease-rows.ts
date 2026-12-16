@@ -1,10 +1,15 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { AgentLeaseRowIdentity } from "./openclaw-agent-db-contract.js";
-import { mayShareAgentDatabaseFile } from "./openclaw-agent-db-lease-provenance.js";
+import {
+  createAgentDatabaseLeaseStaleReasonReader,
+  mayShareAgentDatabaseFile,
+} from "./openclaw-agent-db-lease-provenance.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
 const log = createSubsystemLogger("state/agent-db");
@@ -18,6 +23,17 @@ export function readAgentDatabaseLeases(database: EngineConnection, leaseId?: st
     database,
     leaseId === undefined ? query : query.where("lease_id", "=", leaseId),
   ).rows;
+}
+
+export function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnection) {
+  const read = () => {
+    if (!tableExists(database, "agent_database_leases")) {
+      return [];
+    }
+    const staleReasonFor = createAgentDatabaseLeaseStaleReasonReader();
+    return readAgentDatabaseLeases(database).filter((row) => !staleReasonFor(row));
+  };
+  return isPostgresSqlConnection(database) ? read() : runWithSqliteBusyTimeout(database, 250, read);
 }
 
 function agentDatabaseLeasePaths(database: EngineConnection): string[] {
