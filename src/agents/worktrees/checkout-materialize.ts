@@ -204,7 +204,16 @@ export async function materializeManagedWorktree(
     }
     const result = await git.run(
       params.destination,
-      ["read-tree", "--verbose", "--reset", "--no-recurse-submodules", "-u", params.commit],
+      [
+        "-c",
+        "checkout.workers=0",
+        "read-tree",
+        "--verbose",
+        "--reset",
+        "--no-recurse-submodules",
+        "-u",
+        params.commit,
+      ],
       {
         ...options,
         env: { ...options.env, GIT_NO_LAZY_FETCH: "1" },

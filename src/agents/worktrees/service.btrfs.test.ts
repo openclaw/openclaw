@@ -264,7 +264,7 @@ it("keeps cloning after a slow snapshot and refreshes changed commits", async ()
     commands.mockClear();
     const next = await createSourceOnly(name);
     await expect(fs.access(hookMarker)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(commands.mock.calls.filter(([, args]) => args[0] === "read-tree")).toHaveLength(
+    expect(commands.mock.calls.filter(([, args]) => args.includes("read-tree"))).toHaveLength(
       name === "commit-b" ? 0 : 1,
     );
     expect(await read(next.path, "README.md")).toBe(`${name}\n`);

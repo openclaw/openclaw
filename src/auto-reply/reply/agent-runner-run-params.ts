@@ -16,7 +16,10 @@ import {
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
@@ -85,6 +88,9 @@ export function resolveModelFallbackOptions(
   if (
     modelFallbackAvailability.kind === "disabled_by_model_override" &&
     run.modelOverrideSource === "user" &&
+    // A parent can pin a different model on a visible child. Only a direct chat
+    // turn can use the chat picker's backups for that otherwise strict pin.
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
     resolveReplyRunTrigger({ followupRun: { run } }) === "user"
   ) {
     const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });

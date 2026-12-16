@@ -166,7 +166,6 @@ function options(
   requesterId = "alice",
   method = "mcp.app.callTool",
 ) {
-  const controller = new AbortController();
   return {
     req: { type: "req", id: "app-call", method, params },
     params,
@@ -180,7 +179,7 @@ function options(
     context,
     sessionAccessAuthority: {
       target: { agentId: "main", sessionKey, sessionId: runtime.sessionId },
-      assertCurrent: () => controller.signal.throwIfAborted(),
+      assertCurrent: () => {},
       retain: () => {
         const lease = new AbortController();
         return {
