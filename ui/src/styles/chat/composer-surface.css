@@ -608,22 +608,6 @@
   padding-right: calc(6px + var(--chat-composer-send-size));
 }
 
-.agent-chat__dictation-delivery {
-  display: inline-flex;
-  justify-content: flex-end;
-  min-inline-size: 8.5em;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.agent-chat__dictation-delivery svg {
-  width: 14px;
-  height: 14px;
-}
-
 .agent-chat__composer-actions {
   display: flex;
   align-items: center;
@@ -1197,24 +1181,6 @@
 }
 
 @container chat-composer (max-width: 560px) {
-  /* Keep the delivery label above the toolbar without squeezing its touch targets. */
-  .agent-chat__input--mobile-toolbar:has(.agent-chat__dictation-delivery)
-    .agent-chat__composer-input-row {
-    margin-block-end: 20px;
-  }
-
-  .agent-chat__input--mobile-toolbar:has(.agent-chat__dictation-delivery:not(:empty))
-    .agent-chat__dictation-status {
-    margin-inline-end: calc(8.5em + 8px);
-  }
-
-  .agent-chat__input--mobile-toolbar .agent-chat__dictation-delivery {
-    position: absolute;
-    inset-block-end: calc(100% + 6px);
-    inset-inline-end: 0;
-    line-height: 20px;
-  }
-
   .agent-chat__input--mobile-toolbar .agent-chat__composer-context,
   .agent-chat__input--mobile-toolbar
     .agent-chat__composer-context:not(:has(> .context-usage))

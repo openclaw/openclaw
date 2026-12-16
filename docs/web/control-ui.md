@@ -766,8 +766,10 @@ Switching the file or session cancels a pending read.
 Dictation sends text only by default. To send the original recording as well,
 open **Settings > Talk > Advanced** and turn on **Transcript + audio**.
 Start with an empty draft in an idle local chat using the OpenClaw runtime.
-Send while dictating or stop and review the transcript first. The microphone
-indicator shows when audio is included.
+Send while dictating or stop and review the transcript first. After the model
+provider confirms a request with audio, a small waveform appears beside the
+sent transcript. Hover over it, focus it, or tap it to see what was sent.
+The waveform is a receipt, not a saved recording or a playback control.
 
 The selected model must list both text and audio **input** on a supported route:
 Responses over HTTP, Chat Completions, or Gemini GenerateContent. A model that

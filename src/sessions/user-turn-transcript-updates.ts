@@ -66,12 +66,56 @@ export async function confirmPersistedSteerTargetRunId(
 
 type AudioApiKeyFailure = { reference: string; provider: string };
 
-async function annotateAudioApiKeyFailures(
+async function annotateUserTurn(
+  admission: UserTurnTranscriptAdmissionReceipt,
+  prepare: (message: PersistedUserTurnMessage) => PersistedUserTurnMessage | undefined,
+  assertCurrent?: () => void,
+) {
+  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
+    admission,
+    (message) => (isUserMessage(message) ? prepare(message) : undefined),
+    assertCurrent ? { assertCurrent, active: "sequence" } : undefined,
+  );
+  if (!rewritten) {
+    return undefined;
+  }
+  const next = { ...admission, generation: rewritten.generation };
+  await publishTranscriptUpdate(next, {
+    message: rewritten.message,
+    messageId: next.entryId,
+    messageSeq: next.activeMessagePosition + 1,
+  });
+  return { admission: next, message: rewritten.message };
+}
+
+export function confirmPersistedDictationAudioDelivery(
+  admission: UserTurnTranscriptAdmissionReceipt,
+  key: string,
+  assertCurrent: () => void,
+) {
+  return annotateUserTurn(
+    admission,
+    (message) => {
+      const metadata = message["__openclaw"];
+      if (
+        message.idempotencyKey !== key ||
+        metadata?.requiresDictationAudio !== true ||
+        metadata.dictationAudioDelivered === true
+      ) {
+        return undefined;
+      }
+      return { ...message, __openclaw: { ...metadata, dictationAudioDelivered: true } };
+    },
+    assertCurrent,
+  );
+}
+
+function annotateAudioApiKeyFailures(
   admission: UserTurnTranscriptAdmissionReceipt,
   failures: readonly AudioApiKeyFailure[],
 ) {
-  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(admission, (message) => {
-    if (!isUserMessage(message) || message["__openclaw"]?.audioApiKeyRequired) {
+  return annotateUserTurn(admission, (message) => {
+    if (message["__openclaw"]?.audioApiKeyRequired) {
       return undefined;
     }
     const media = readPersistedMediaFacts(message);
@@ -87,16 +131,6 @@ async function annotateAudioApiKeyFailures(
         }
       : undefined;
   });
-  if (!rewritten) {
-    return undefined;
-  }
-  const next = { ...admission, generation: rewritten.generation };
-  await publishTranscriptUpdate(next, {
-    message: rewritten.message,
-    messageId: next.entryId,
-    messageSeq: next.activeMessagePosition + 1,
-  });
-  return { admission: next, message: rewritten.message };
 }
 
 export function createAudioApiKeyFailureCapture(params: {

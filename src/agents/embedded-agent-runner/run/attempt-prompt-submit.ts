@@ -247,7 +247,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           let requestContext = context;
           let requestOptions = options;
-          if (foregroundRequest && recording?.take) {
+          let completedDictationKey: string | undefined;
+          const takeRecording = foregroundRequest && recording?.take;
+          if (takeRecording) {
             const key = persistedUserTurnKey(userTurnRecorder);
             const sources = requestContext.messages.filter(
               (message) =>
@@ -260,10 +262,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
             const recorded = { ...source };
             const streamOptions = { ...options };
             modelDictationRecording.set(streamOptions, {
-              take: recording.take,
+              take: takeRecording,
               matchesInput: bindModelInputMessage(recorded),
               onCompleted: () => {
                 recording.take = undefined;
+                completedDictationKey = key;
               },
             });
             requestContext = {
@@ -276,10 +279,24 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff : undefined;
-          if (handoff) {
-            // Later turns of this model's run keep the view only when its replies record it.
+          if (handoff || takeRecording) {
             const result = stream.result.bind(stream);
-            stream.result = async () => withContextHandoff(await result(), handoff);
+            stream.result = async () => {
+              const answer = await result();
+              const key = completedDictationKey;
+              completedDictationKey = undefined;
+              const confirm = userTurnRecorder?.confirmDictationAudioDelivery;
+              if (
+                key &&
+                confirm &&
+                answer.stopReason !== "error" &&
+                answer.stopReason !== "aborted"
+              ) {
+                const write = () => confirm(key, assertRequestCurrent);
+                await (input.withTranscriptWrite ? input.withTranscriptWrite(write) : write());
+              }
+              return handoff ? withContextHandoff(answer, handoff) : answer;
+            };
           }
           return stream;
         },

@@ -8,6 +8,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { Context, ImageContent } from "../../../llm/types.js";
+import { onSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -112,6 +113,95 @@ it("retires recorded input after a successful text response before the next stee
   expect(requests).toEqual([true, false]);
   expect(dictationRecording.take).toBeUndefined();
 });
+
+it.each(["toolUse", "unconfirmed", "error"] as const)(
+  "persists delivery only for the confirmed dictation request (%s)",
+  async (outcome) => {
+    await withOpenClawTestState({ label: "dictation-receipt" }, async (state) => {
+      const target = {
+        agentId: "main",
+        sessionId,
+        sessionKey: "agent:main:dictation-receipt",
+        storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
+      };
+      await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+      const manager = await SessionManager.openAsync(target, state.workspaceDir);
+      const previous = userMessage("same words", 1, "text-only");
+      const user = {
+        ...userMessage("same words", 2, "recorded"),
+        __openclaw: { requiresDictationAudio: true },
+      };
+      await manager.appendMessageAsync(previous);
+      const recorder = createUserTurnTranscriptRecorder({
+        message: user,
+        target: { ...target, sessionEntry: { sessionId, updatedAt: 1 } },
+      });
+      await recorder.persistApproved();
+      const { activeSession } = createSession();
+      const model: typeof testModel = { ...testModel, catalogInput: ["text", "audio"] };
+      activeSession.agent.streamFn = (_, _context, options) => {
+        const recording = modelDictationRecording.get(options);
+        expect(recording).toBeDefined();
+        if (outcome !== "unconfirmed") {
+          recording?.onCompleted();
+        }
+        return createAssistantResultStream({
+          ...createAssistant(model, "response"),
+          stopReason: outcome === "unconfirmed" ? "stop" : outcome,
+        });
+      };
+      await submitEmbeddedAttemptPrompt({
+        ...createBaseInput(),
+        activeSession,
+        attempt: {
+          sessionId,
+          userTurnTranscriptRecorder: recorder,
+          dictationRecording: { take: () => "YQ==" },
+        },
+        promptActiveSession: async (_, options) => {
+          options?.preflightResult?.(true);
+          const stream = await activeSession.agent.streamFn(model, { messages: [previous, user] });
+          expect(
+            recorder.getPersistedMessage?.()?.["__openclaw"]?.dictationAudioDelivered,
+          ).toBeUndefined();
+          const updates: unknown[] = [];
+          const unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
+          try {
+            await stream.result();
+          } finally {
+            unsubscribe();
+          }
+          if (outcome === "toolUse") {
+            expect(updates).toMatchObject([
+              {
+                messageId: recorder.getAdmissionReceipt()?.entryId,
+                messageSeq: 2,
+                message: {
+                  role: "user",
+                  idempotencyKey: "recorded",
+                  __openclaw: { dictationAudioDelivered: true },
+                },
+              },
+            ]);
+          } else {
+            expect(updates).toHaveLength(0);
+          }
+        },
+      });
+      const messages = (
+        await SessionManager.openAsync(target, state.workspaceDir)
+      ).buildSessionContext().messages;
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).not.toHaveProperty("__openclaw.dictationAudioDelivered");
+      expect(messages[1]).toHaveProperty("__openclaw.requiresDictationAudio", true);
+      if (outcome === "toolUse") {
+        expect(messages[1]).toHaveProperty("__openclaw.dictationAudioDelivered", true);
+      } else {
+        expect(messages[1]).not.toHaveProperty("__openclaw.dictationAudioDelivered");
+      }
+    });
+  },
+);
 
 function dispatchSession(session: Submission["activeSession"]) {
   return session.agent.streamFn({} as never, { messages: session.messages } as never, {} as never);

@@ -333,6 +333,27 @@ it.each([false, true])(
   },
 );
 
+it("marks only the confirmed recording among identical sent transcripts", () => {
+  const message = { role: "user", content: "How does my pacing sound?", timestamp: 1000 };
+  const group = createMessageGroup(message, "user", {
+    messages: [
+      { key: "typed", message },
+      { key: "pending", message: { ...message, __openclaw: { requiresDictationAudio: true } } },
+      { key: "delivered", message: { ...message, __openclaw: { dictationAudioDelivered: true } } },
+    ],
+  });
+  const view = mountSolid(() => <MessageGroup group={group} options={{ showReasoning: false }} />);
+  flush();
+  const receipts = view.container.querySelectorAll(
+    'button[aria-label="Dictated · Audio sent with transcript"]',
+  );
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]?.closest(".chat-bubble")).toBe(
+    view.container.querySelectorAll(".chat-bubble")[2],
+  );
+  expect(receipts[0]?.closest("openclaw-tooltip")?.openOnClick).toBe(true);
+});
+
 it("does not give provider speech unframed answer actions", () => {
   const speech = {
     role: "assistant",

@@ -1597,6 +1597,37 @@ button.chat-reply-attribution__target:disabled {
   display: contents;
 }
 
+.chat-message-avatar-anchor:has(> .chat-dictation-receipt) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-dictation-receipt button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chat-dictation-receipt button:is(:hover, :focus-visible) {
+  color: var(--text-strong);
+  background: var(--surface-hover);
+}
+
+.chat-dictation-receipt svg {
+  width: 15px;
+  height: 15px;
+}
+
 .chat-message-avatar-anchor > :is(.chat-avatar, .chat-avatar-slot) {
   position: absolute;
   inset-block-start: 0;

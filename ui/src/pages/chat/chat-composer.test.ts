@@ -542,7 +542,6 @@ async function mountRecordedDictation(draft: string, fresh = false) {
     true,
   );
   view.textarea.setSelectionRange(0, draft.length);
-  const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
   voiceButton(view.container).click();
   await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
   const frame = () =>
@@ -553,7 +552,7 @@ async function mountRecordedDictation(draft: string, fresh = false) {
   await vi.waitFor(() =>
     expect(view.query(".agent-chat__dictation-phase--listening")).not.toBeNull(),
   );
-  return { view, status, frame };
+  return { view, frame };
 }
 
 it.each([
@@ -561,69 +560,60 @@ it.each([
   { draft: "", partial: "", audio: false, fresh: true },
   { draft: "old draft", partial: "", audio: false },
   { draft: "", partial: "/help", audio: false },
-])("matches direct Send to the live label for %j", async ({ draft, partial, audio, fresh }) => {
-  const { view, status } = await mountRecordedDictation(draft, fresh);
-  if (partial) {
-    for (const [listener] of view.addEventListener.mock.calls) {
-      listener({
-        type: "event",
-        event: "talk.event",
-        payload: { transcriptionSessionId: "dictation-1", type: "partial", text: partial },
-      });
+  { draft: "", partial: "", audio: false, overLimit: true },
+])(
+  "sends audio only for eligible direct dictation %j",
+  async ({ draft, partial, audio, fresh, overLimit }) => {
+    const { view, frame } = await mountRecordedDictation(draft, fresh);
+    if (overLimit) {
+      for (let i = 1; i < 59; i++) {
+        frame();
+      }
     }
-    await vi.waitFor(() => expect(view.textarea.value).toBe(partial));
-  }
-  expect(status()).toContain(
-    !audio
-      ? t("chat.composer.dictationAudioUnavailable")
-      : t("chat.composer.dictationAudioAttached"),
-  );
-  button(view.container, t("chat.runControls.send")).click();
-  await vi.waitFor(() =>
-    expect(view.request).toHaveBeenCalledWith(
-      "talk.session.close",
-      { sessionId: "dictation-1" },
-      { timeoutMs: null },
-    ),
-  );
-  for (const [listener] of view.addEventListener.mock.calls) {
-    for (const payload of [
-      { type: "transcript", text: "Same transcript", final: true },
-      { type: "close", reason: "completed" },
-    ]) {
-      listener({
-        type: "event",
-        event: "talk.event",
-        payload: { transcriptionSessionId: "dictation-1", ...payload },
-      });
+    if (partial) {
+      for (const [listener] of view.addEventListener.mock.calls) {
+        listener({
+          type: "event",
+          event: "talk.event",
+          payload: { transcriptionSessionId: "dictation-1", type: "partial", text: partial },
+        });
+      }
+      await vi.waitFor(() => expect(view.textarea.value).toBe(partial));
     }
-  }
-  await vi.waitFor(() => expect(view.props.onSend).toHaveBeenCalledOnce());
-  expect(view.props.draft).toBe("Same transcript");
-  if (!audio) {
-    expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(MouseEvent));
-  } else {
-    expect(view.props.onSend).toHaveBeenCalledWith(
-      undefined,
-      expect.any(MouseEvent),
-      expect.stringMatching(/^UklGR/),
+    expect(view.query(".agent-chat__dictation-delivery")).toBeNull();
+    button(view.container, t("chat.runControls.send")).click();
+    await vi.waitFor(() =>
+      expect(view.request).toHaveBeenCalledWith(
+        "talk.session.close",
+        { sessionId: "dictation-1" },
+        { timeoutMs: null },
+      ),
     );
-  }
-});
-
-it("shows direct Send audio eligibility while listening and drops it at the clip limit", async () => {
-  const { view, status, frame } = await mountRecordedDictation("");
-  await vi.waitFor(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
-  renderComposerInto(view.container, { ...view.props, modelCatalog: [] });
-  expect(status()).toContain(t("chat.composer.dictationAudioUnavailable"));
-  renderComposerInto(view.container, view.props);
-  expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
-  for (let i = 1; i < 59; i++) {
-    frame();
-  }
-  await vi.waitFor(() => expect(status()).toContain(t("chat.composer.dictationAudioUnavailable")));
-  expect(view.props.onSend).not.toHaveBeenCalled();
-});
+    for (const [listener] of view.addEventListener.mock.calls) {
+      for (const payload of [
+        { type: "transcript", text: "Same transcript", final: true },
+        { type: "close", reason: "completed" },
+      ]) {
+        listener({
+          type: "event",
+          event: "talk.event",
+          payload: { transcriptionSessionId: "dictation-1", ...payload },
+        });
+      }
+    }
+    await vi.waitFor(() => expect(view.props.onSend).toHaveBeenCalledOnce());
+    expect(view.props.draft).toBe("Same transcript");
+    if (!audio) {
+      expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(MouseEvent));
+    } else {
+      expect(view.props.onSend).toHaveBeenCalledWith(
+        undefined,
+        expect.any(MouseEvent),
+        expect.stringMatching(/^UklGR/),
+      );
+    }
+  },
+);
 
 it("automatically includes unchanged dictation only on eligible sessions", async () => {
   const selectedSession = {
@@ -660,28 +650,14 @@ it("automatically includes unchanged dictation only on eligible sessions", async
     vi.fn(),
   ).onRecording;
   record?.(view.props.draft, "audio");
-  const status = () => view.query(".agent-chat__dictation-delivery")?.textContent;
-  await waitForSolid(() => expect(status()).toContain(t("chat.composer.dictationAudioAttached")));
-  for (const session of [
-    { ...selectedSession, sessionId: undefined },
-    { ...selectedSession, agentRuntime: { id: "codex", source: "session" as const } },
-    { ...selectedSession, thinkingLevel: "persistent" },
-    { ...selectedSession, invitedAccess: "send" as const, sharingRole: "member" as const },
-  ]) {
-    renderComposerInto(view.container, { ...view.props, selectedSession: session });
-    expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
-  }
-  renderComposerInto(view.container, {
-    ...view.props,
-    selectedSession: { ...selectedSession, sharingRole: "owner" },
-  });
-  expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
-  view.textarea.dispatchEvent(
-    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-  );
+  await waitForSolid(() => expect(state.presentation.recording?.audio).toBe("audio"));
+  const send = () =>
+    view.textarea.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  send();
   expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(KeyboardEvent), "audio");
   renderComposerInto(view.container, { ...view.props, sending: true });
-  expect(status()).toBe("");
   view.textarea.dispatchEvent(
     new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
   );
@@ -697,30 +673,32 @@ it("automatically includes unchanged dictation only on eligible sessions", async
     new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
   );
   expect(state.presentation.queuedSubmit).toBeNull();
-  renderComposerInto(view.container, { ...view.props, sending: false });
-  expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
-  renderComposerInto(view.container, {
-    ...view.props,
-    selectedSession: { ...selectedSession, modelProvider: "other" },
-  });
-  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
-  renderComposerInto(view.container, {
-    ...view.props,
-    selectedSession: {
-      ...selectedSession,
-      placement: createActiveSessionPlacement(),
-    },
-  });
-  expect(view.container.textContent).toContain(t("chat.composer.dictationAudioUnavailable"));
-  connectedOwner = false;
-  renderComposerInto(view.container, { ...view.props, selectedSession: { ...selectedSession } });
-  expect(status()).toContain(t("chat.composer.dictationAudioUnavailable"));
   renderComposerInto(view.container, { ...view.props, sending: true, draft: "Follow-up" });
-  view.textarea.dispatchEvent(
-    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-  );
+  send();
   expect(view.props.onSend).toHaveBeenCalledTimes(2);
   expect(view.props.onSend).toHaveBeenLastCalledWith(undefined, expect.any(KeyboardEvent));
+  for (const session of [
+    { ...selectedSession, sessionId: undefined },
+    { ...selectedSession, agentRuntime: { id: "codex", source: "session" as const } },
+    { ...selectedSession, thinkingLevel: "persistent" },
+    { ...selectedSession, invitedAccess: "send" as const, sharingRole: "member" as const },
+    { ...selectedSession, modelProvider: "other" },
+    { ...selectedSession, placement: createActiveSessionPlacement() },
+    selectedSession,
+  ]) {
+    connectedOwner = session !== selectedSession;
+    renderComposerInto(view.container, {
+      ...view.props,
+      draft: "Transcript",
+      sending: false,
+      selectedSession: session,
+    });
+    record?.("Transcript", "audio");
+    await waitForSolid(() => expect(state.presentation.recording?.audio).toBe("audio"));
+    vi.mocked(view.props.onSend).mockClear();
+    send();
+    expect(view.props.onSend).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(KeyboardEvent));
+  }
 });
 
 it("discards audio on edit even if the original transcript is typed back", async () => {

@@ -688,8 +688,6 @@ export function createChatComposerContext(
     canCompose,
     showAbortableUi,
     currentRecording,
-    showRecording: liveAudio !== undefined || Boolean(currentRecording),
-    includesAudio,
     visibleDraft,
     slashArgsHint,
     submitQueued: queuedSubmit.submitQueued,

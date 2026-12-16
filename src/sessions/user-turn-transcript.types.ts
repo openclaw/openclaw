@@ -144,6 +144,7 @@ export type PreparedModelPromptProjection = {
 
 export type UserTurnTranscriptRecorder = {
   readonly message: PersistedUserTurnMessage | undefined;
+  confirmDictationAudioDelivery?: (key: string, assertCurrent: () => void) => Promise<void>;
   recordAudioApiKeyFailures?: (
     failures: readonly { reference: string; provider: string }[],
   ) => Promise<void>;

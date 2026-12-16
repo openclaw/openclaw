@@ -421,9 +421,10 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
 }
 
 function BubbleContents(props: ContentProps) {
+  const messageMeta = () =>
+    asNullableRecord(asNullableRecord(props.state().message)?.["__openclaw"]);
   const audioKeyRequired = () => {
-    const message = asNullableRecord(props.state().message);
-    const provider = asNullableRecord(message?.["__openclaw"])?.audioApiKeyRequired;
+    const provider = messageMeta()?.audioApiKeyRequired;
     return props.state().normalizedRole === "user" && typeof provider === "string"
       ? provider
       : undefined;
@@ -511,6 +512,17 @@ function BubbleContents(props: ContentProps) {
           <SubmittedAppContext message={props.state().message} />
           <div class="chat-message-avatar-anchor">
             <MessageText {...props} />
+            <Show when={messageMeta()?.dictationAudioDelivered === true}>
+              <openclaw-tooltip
+                class="chat-dictation-receipt"
+                prop:openOnClick={true}
+                prop:content={t("chat.messages.dictationAudioDelivered")}
+              >
+                <button type="button" aria-label={t("chat.messages.dictationAudioDelivered")}>
+                  <Icon name="audioLines" />
+                </button>
+              </openclaw-tooltip>
+            </Show>
             <MessageAvatar render={props.options.avatar} />
           </div>
         </Show>
