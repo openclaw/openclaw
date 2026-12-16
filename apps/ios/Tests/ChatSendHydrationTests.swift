@@ -15,7 +15,7 @@ private actor ChatSendHydrationGateway {
     }
 
     enum OpeningHistory: CaseIterable {
-        case bundled, unavailable, unsupported
+        case bundled, unavailable, unsupported, legacy
     }
 
     private let openingHistory: OpeningHistory?
@@ -39,6 +39,7 @@ private actor ChatSendHydrationGateway {
     private var historyRefusalsRemaining = 0
     private(set) var historyReads = 0
     private(set) var historyCursors: [String] = []
+    private(set) var historyMaxBytes: [Int?] = []
     private var holdNextHistory = false
     private var heldHistory: (GatewayTestWebSocketTask, String, [String: Any])?
     private var historyEntered: CheckedContinuation<Void, Never>?
@@ -230,7 +231,7 @@ private actor ChatSendHydrationGateway {
                 ]] as [String: Any]
             case .unavailable:
                 payload["initialHistory"] = ["ok": false, "error": ["code": "UNAVAILABLE"]] as [String: Any]
-            case .unsupported:
+            case .unsupported, .legacy:
                 let frame: [String: Any] = ["type": "res", "id": id, "ok": false, "error": [
                     "code": "INVALID_REQUEST",
                     "message": "invalid sessions.messages.subscribe params: " +
@@ -246,6 +247,15 @@ private actor ChatSendHydrationGateway {
     private func respondToHistory(socket: GatewayTestWebSocketTask, id: String, params: [String: Any]) throws {
         self.historyReads += 1
         if let cursor = params["cursor"] as? String { self.historyCursors.append(cursor) }
+        self.historyMaxBytes.append(params["maxBytes"] as? Int)
+        if self.openingHistory == .legacy, params["maxBytes"] != nil {
+            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                id: id,
+                code: "INVALID_REQUEST",
+                message: "invalid chat.history params: at root: unexpected property 'maxBytes'",
+                details: [:])))
+            return
+        }
         if self.historyRefusalsRemaining > 0 {
             self.historyRefusalsRemaining -= 1
             let frame: [String: Any] = [
@@ -411,10 +421,15 @@ final class ChatSendHydrationTests: XCTestCase {
         await model.bootstrapTask?.value
         let subscriptions = await fixture.subscriptionReads
         let standalone = await fixture.historyReads
-        XCTAssertEqual(subscriptions, outcome == .unsupported ? 2 : 1, "subscription frames: \(outcome)")
-        XCTAssertEqual(standalone, outcome == .bundled ? 0 : 1, "standalone history frames: \(outcome)")
+        let legacy = outcome == .legacy
+        XCTAssertEqual(subscriptions, outcome == .unsupported || legacy ? 2 : 1, "subscription frames: \(outcome)")
+        XCTAssertEqual(standalone, outcome == .bundled ? 0 : (legacy ? 2 : 1), "standalone history frames: \(outcome)")
         let openingBudgets = await fixture.bundledHistoryMaxBytes
         XCTAssertEqual(openingBudgets, [256 * 1024], "bundled opening must carry the history byte cap")
+        if legacy {
+            let historyBudgets = await fixture.historyMaxBytes
+            XCTAssertEqual(historyBudgets, [256 * 1024, nil])
+        }
         XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
         if approvals { await self.fulfillment(of: [replayed], timeout: 2) }
         print("Opening RPCs: \(outcome), approvals=\(approvals), subscribe=\(subscriptions), history=\(standalone)")
@@ -425,7 +440,7 @@ final class ChatSendHydrationTests: XCTestCase {
         let repeatedReads = await fixture.historyReads
         let cursors = await fixture.historyCursors
         XCTAssertEqual(repeatedSubscriptions, subscriptions)
-        XCTAssertEqual(repeatedReads, standalone + 1, "A same-session reload must read fresh history")
+        XCTAssertEqual(repeatedReads, standalone + (legacy ? 2 : 1), "A same-session reload must read fresh history")
         XCTAssertEqual(cursors, outcome == .bundled ? ["opening-tip"] : [])
         model.detachTransport()
         await gateway.disconnect()
