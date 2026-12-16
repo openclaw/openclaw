@@ -214,7 +214,7 @@ Notes:
 
 - Thread-scoped sessions use the triggering post id as the thread root.
 - Per-chat-type overrides take precedence over `replyToMode`.
-- After a restart or session reset, thread-scoped conversations (including threaded DMs) reload recent posts from Mattermost, bounded by `historyLimit` and 200 posts. Recovery respects sender access and context visibility.
+- After a restart or session reset, thread-scoped conversations (including threaded DMs) reload recent posts from Mattermost, bounded by `historyLimit`, 200 posts, and five seconds, so a slow server does not hold up the new message. Recovery respects sender access and context visibility.
 
 ## Access control (DMs)
 
@@ -350,7 +350,7 @@ Preview streaming is **on by default** in `partial` mode. Configure via `channel
     - If the preview cannot be finalized in place (for example it was deleted), OpenClaw sends a fresh final post.
     - The preview is finalized in place only while it is still the newest post in its thread (or channel). If anything else was posted after it, such as a `message` tool send or another reply, OpenClaw sends the answer as a new post and deletes the preview, because edits neither move a post nor notify. System posts such as channel joins do not count.
     - If an old preview cannot be deleted, it may remain; verbose logs show the failure.
-    - Thinking-only text, including `> Thinking` blockquotes, is never posted. The final post contains only the answer.
+    - Thinking-only text, including `> Thinking` blockquotes, is never posted. The final post contains only the answer; use `/reasoning on` to see thinking on other surfaces.
     - See [Streaming](/concepts/streaming#preview-streaming-modes) for the channel-mapping matrix.
 
   </Accordion>
