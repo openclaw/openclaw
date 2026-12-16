@@ -310,6 +310,7 @@ class Monitor {
         }
       },
       isCurrent: (state) => this.isCurrentParent(state),
+      hasObservationBacking: options.hasObservationBacking,
       isNativeChildThread: (threadId) => this.historyRecovery.isNativeChildThread(threadId),
       readHistory: (assignment) =>
         this.historyRecovery.read(
@@ -420,6 +421,7 @@ class Monitor {
     }
     const parents = [...this.parentStates.values()];
     for (const state of parents) {
+      this.assignments.retire(state);
       notifyNativeModelSourceWaiters(state);
     }
     const pending = parents.some(
@@ -948,6 +950,7 @@ class Monitor {
     const settlements: Promise<void>[] = [];
     for (const state of states) {
       const parentThreadId = state.parentThreadId;
+      this.assignments.retire(state);
       this.submissions.retire(state);
       for (const owner of state.owners.values()) {
         releaseCompletionCustody(owner);
@@ -2279,6 +2282,7 @@ class Monitor {
         !this.disposed &&
         !this.retiredParentStates.has(state)) ||
       this.assignments.hasWrites(state) ||
+      this.assignments.hasRestoration(state) ||
       this.submissions.hasCustody(state) ||
       state.owners.size > 0 ||
       this.childCloses.hasPending(state) ||
@@ -2344,6 +2348,7 @@ class Monitor {
       return;
     }
     for (const state of states) {
+      this.assignments.retire(state);
       this.submissions.retire(state);
       this.childCloses.clear(state);
       this.recovery.clearTerminalThreadsForParent(state.parentThreadId);

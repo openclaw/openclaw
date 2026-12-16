@@ -63,9 +63,17 @@ export class CodexNativeSubagentHistoryRecovery {
   ): Promise<ThreadRecovery> {
     const { childThreadId } = assignment;
     const { recordedCompletion } = options;
-    const response = await this.requestThreadRead(childThreadId, true).catch(() =>
-      this.requestThreadRead(childThreadId, false),
-    );
+    const response = await this.requestThreadRead(childThreadId, true).catch((error: unknown) => {
+      // Metadata alone cannot identify the first turn or prove a submitted successor.
+      // Registering an unbound child would let a later notification claim this result.
+      if (
+        options.predecessorNativeTurnId ||
+        (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion)
+      ) {
+        throw error;
+      }
+      return this.requestThreadRead(childThreadId, false);
+    });
     const thread = isJsonObject(response.thread) ? response.thread : undefined;
     if (!thread || readString(thread, "id")?.trim() !== childThreadId) {
       return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };

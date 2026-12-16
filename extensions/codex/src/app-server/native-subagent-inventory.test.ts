@@ -226,6 +226,171 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["first", "followup", "later start", "later completion"])(
+    "recovers a rotated assignment after history becomes available (%s)",
+    async (scenario) => {
+      const followup = scenario === "followup";
+      const { f, client: firstClient, parent: first } = await startAssignment(followup);
+      if (followup) {
+        await completeInForeground(firstClient);
+        await submitFollowup(firstClient);
+      }
+      await first.unregister();
+      first.closeCaller();
+      firstClient.close();
+      const owner = f.historyOwner("rotated-parent");
+      await f.rotate(owner.parentThreadId);
+      expect(await f.submissions(owner)).toEqual([]);
+      const saved = await f.assignments(owner);
+      const client = createClient();
+      const turnId = followup ? "followup-turn" : "child-turn";
+      const history = finalHistory(turnId, "Original result");
+      if (followup) {
+        prependHistory(history, threadRead({ turnId: "child-turn", result: "Native result" }));
+      }
+      const later = finalHistory("later-turn", "Unrelated result");
+      const available = prependHistory(later, history);
+      let complete = false;
+      client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+        if (!includeTurns) {
+          return { thread: { ...history.thread, turns: [] } };
+        }
+        if (!complete) {
+          throw new Error("history not ready");
+        }
+        return available;
+      });
+      const recovered = await f.register(client, owner);
+      try {
+        await recovered.ready;
+        if (scenario === "later start") {
+          await client.startTurn("later-turn");
+        }
+        if (scenario === "later completion") {
+          await completeChild(client, "Unrelated result", "later-turn");
+        }
+        expect(await f.assignments(owner)).toEqual(saved);
+        expect(f.deliver).not.toHaveBeenCalled();
+        complete = true;
+        await vi.advanceTimersByTimeAsync(2_000);
+        await recovered.unregister();
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            childSessionKey: followup
+              ? "codex-thread:child-thread:turn:followup-turn"
+              : "codex-thread:child-thread",
+            result: "Original result",
+          }),
+        );
+        expect(await f.assignments(owner)).toEqual([]);
+        expect(await f.submissions(owner)).toEqual([]);
+      } finally {
+        await closeAssignment(recovered, client);
+      }
+    },
+  );
+
+  it("retries just the unresolved assignment while restoring siblings immediately", async () => {
+    const f = await fixture();
+    const client = createClient();
+    const unavailable = vi.fn(() => {
+      if (unavailable.mock.calls.length < 3) {
+        throw new Error("temporarily unavailable");
+      }
+      return finalHistory("first-turn", "first", { childThreadId: "first" });
+    });
+    const available = vi.fn(() =>
+      finalHistory("second-turn", "second", { childThreadId: "second" }),
+    );
+    for (const childThreadId of ["first", "second"]) {
+      await f.record({
+        runId: `codex-thread:${childThreadId}`,
+        childThreadId,
+        nativeParentThreadId: "parent-thread",
+        owner: f.historyOwner(),
+      });
+    }
+    client.setThreadReadFactory("first", unavailable);
+    client.setThreadReadFactory("second", available);
+    const recovered = await f.register(client);
+    try {
+      await recovered.ready;
+      expect(recovered.listPendingChildren()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(unavailable).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(unavailable).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(recovered.listPendingChildren()).toHaveLength(2);
+      expect(available).toHaveBeenCalledOnce();
+      await recovered.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.result).toSorted()).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      await closeAssignment(recovered, client);
+    }
+  });
+
+  it.each(["unregistered", "retired", "closed", "binding rotated", "custody revoked"])(
+    "stops pending history polls when %s",
+    async (reason) => {
+      const f = await detachedAssignment(false);
+      const client = createClient();
+      const request = vi.fn(() => {
+        throw new Error("history not ready");
+      });
+      client.setThreadReadFactory("child-thread", request);
+      const recovered = await f.register(client);
+      try {
+        await recovered.ready;
+        expect(request).toHaveBeenCalledOnce();
+        if (reason === "closed") {
+          client.close();
+        } else if (reason === "retired") {
+          await codexNativeSubagentMonitorRuntime.retireParent(client.client, "parent-thread");
+        } else if (reason === "binding rotated") {
+          await f.rotate("new-parent");
+        } else if (reason === "custody revoked") {
+          recovered.closeGateway();
+        } else {
+          await recovered.unregister();
+        }
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(request).toHaveBeenCalledOnce();
+        expect(f.deliver).not.toHaveBeenCalled();
+      } finally {
+        await closeAssignment(recovered, client);
+      }
+    },
+  );
+
+  it("discards a history retry that resolves after the parent retires", async () => {
+    const f = await detachedAssignment(false);
+    const client = createClient();
+    client.setThreadReadFactory("child-thread", () => {
+      throw new Error("history not ready");
+    });
+    const recovered = await f.register(client);
+    await recovered.ready;
+    const { entered, history } = holdHistory(client);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      await entered;
+      await codexNativeSubagentMonitorRuntime.retireParent(client.client, "parent-thread");
+      history.resolve(finalHistory("child-turn", "retired"));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await recovered.unregister();
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(await f.assignments()).toHaveLength(1);
+    } finally {
+      history.resolve(finalHistory("child-turn", "retired"));
+      await closeAssignment(recovered, client);
+    }
+  });
+
   it("settles restoration writes before reading the next assignment or reporting readiness", async () => {
     const f = await fixture();
     const assignments = ["first-child", "second-child"].map((childThreadId) => ({

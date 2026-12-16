@@ -12,9 +12,19 @@ import {
   matchesNativeAssignmentLifecycle,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
+import { DEFAULT_RECOVERY_POLL_DELAYS_MS } from "./native-subagent-recovery-coordinator.js";
+import { delayForAttempt } from "./native-subagent-retry.js";
 import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
 
+type Restoration = {
+  custody: AgentHarnessCompletionCustody;
+  attempt: number;
+  failed?: Map<string, string>;
+  timer?: NodeJS.Timeout;
+};
+
 export class CodexNativeSubagentAssignmentInventory {
+  private readonly restorations = new Map<ParentState, Restoration>();
   private readonly writes = new Map<ParentState, Promise<void>>();
   private readonly snapshots = new WeakMap<ChildState, string>();
   private readonly acknowledged = new WeakSet<ChildState>();
@@ -23,6 +33,7 @@ export class CodexNativeSubagentAssignmentInventory {
     private readonly dependencies: {
       assertCurrent: (state: ParentState) => void;
       isCurrent: (state: ParentState) => boolean;
+      hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
       isNativeChildThread: (threadId: string) => Promise<boolean>;
       readHistory: (
         assignment: CodexNativeSubagentPendingAssignment,
@@ -44,6 +55,10 @@ export class CodexNativeSubagentAssignmentInventory {
   async drain(state: ParentState): Promise<void> {
     while (this.writes.has(state)) {
       await this.writes.get(state);
+    }
+    const batch = this.restorations.get(state);
+    if (batch?.timer && !this.canRetry(state, batch)) {
+      this.retire(state);
     }
   }
 
@@ -207,27 +222,99 @@ export class CodexNativeSubagentAssignmentInventory {
     });
   }
 
+  hasRestoration(state: ParentState): boolean {
+    return this.restorations.has(state);
+  }
+
+  retire(state: ParentState): void {
+    const batch = this.restorations.get(state);
+    if (batch) {
+      this.restorations.delete(state);
+      clearTimeout(batch.timer);
+      batch.custody.release();
+    }
+  }
+
   async restore(state: ParentState, owner: ParentOwner): Promise<void> {
-    const store = state.assignmentStore;
-    const current = state.historyOwner;
-    if (!store || !current || !owner.completionCustody?.isCurrent()) {
+    if (
+      !this.dependencies.isCurrent(state) ||
+      !state.assignmentStore ||
+      !state.historyOwner ||
+      !owner.completionCustody?.isCurrent()
+    ) {
       return;
     }
-    const custody = owner.completionCustody.retain();
+    // Registration takes a fresh snapshot. Cancel the old poll before replacing its custody.
+    const batch: Restoration = { custody: owner.completionCustody.retain(), attempt: 0 };
+    this.retire(state);
+    this.restorations.set(state, batch);
+    await this.restorePending(state, batch);
+  }
+
+  private canObserve(state: ParentState, childThreadId: string): boolean {
+    return (
+      state.owners.size > 0 ||
+      Boolean(this.dependencies.hasObservationBacking?.(state.parentThreadId, childThreadId))
+    );
+  }
+
+  private canRetry(state: ParentState, batch: Restoration): boolean {
+    return Boolean(
+      batch.failed?.size && [...batch.failed.values()].some((id) => this.canObserve(state, id)),
+    );
+  }
+
+  private async restorePending(state: ParentState, batch: Restoration): Promise<void> {
+    const { custody } = batch;
+    const store = state.assignmentStore;
+    const current = state.historyOwner;
+    const active = () =>
+      this.restorations.get(state) === batch &&
+      this.dependencies.isCurrent(state) &&
+      custody.isCurrent() &&
+      store === state.assignmentStore;
     try {
-      await this.drain(state);
-      const assignments = await store.read();
-      if (!this.dependencies.isCurrent(state) || !custody.isCurrent()) {
+      if (!store || !current || !active() || (batch.failed && !this.canRetry(state, batch))) {
         return;
       }
+      await this.drain(state);
+      if (!active()) {
+        return;
+      }
+      const assignments = await store.read();
+      const failed = new Map<string, string>();
       for (const assignment of assignments) {
-        if (!matchesNativeAssignmentLifecycle(assignment.owner, current)) {
+        if (!active()) {
+          return;
+        }
+        const { runId, childThreadId } = assignment;
+        if (
+          !matchesNativeAssignmentLifecycle(assignment.owner, current) ||
+          (batch.failed &&
+            (batch.failed.get(runId) !== childThreadId || !this.canObserve(state, childThreadId)))
+        ) {
           continue;
         }
-        const recovery = await this.dependencies.readHistory(assignment);
-        const pending = await store.read();
-        if (!this.dependencies.isCurrent(state) || !custody.isCurrent()) {
+        let recovery: ThreadRecovery | undefined;
+        try {
+          recovery = await this.dependencies.readHistory(assignment);
+        } catch (error) {
+          // A failed history request must not prevent an independent sibling from restoring.
+          failed.set(runId, childThreadId);
+          embeddedAgentLog.warn("Native assignment history unavailable", {
+            error: formatErrorMessage(error),
+          });
+          continue;
+        }
+        if (!active()) {
           return;
+        }
+        const pending = await store.read();
+        if (!active()) {
+          return;
+        }
+        if (batch.failed && !this.canObserve(state, childThreadId)) {
+          continue;
         }
         if (!recovery || recovery.parentThreadId !== assignment.nativeParentThreadId) {
           continue;
@@ -248,12 +335,26 @@ export class CodexNativeSubagentAssignmentInventory {
           await this.drain(state);
         }
       }
+      batch.failed = failed;
+      if (active() && this.canRetry(state, batch)) {
+        batch.timer = setTimeout(
+          () => {
+            batch.timer = undefined;
+            void this.restorePending(state, batch);
+          },
+          delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
+        );
+        batch.timer.unref();
+      }
     } catch (error) {
       embeddedAgentLog.warn("Native pending assignments remain for reconciliation", {
         error: formatErrorMessage(error),
       });
     } finally {
-      custody.release();
+      if (!batch.timer && this.restorations.get(state) === batch) {
+        this.retire(state);
+        this.dependencies.onSettled(state);
+      }
     }
   }
 
