@@ -138,6 +138,7 @@ export async function handleAgentExecutionError(params: {
     const terminal =
       params.state.pendingLifecycleTerminal?.backstop ??
       createAgentLifecycleTerminalBackstop({
+        dictationRecording: turn.followupRun.run.dictationRecording,
         runId: params.runId,
         sessionKey: turn.sessionKey,
         onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,

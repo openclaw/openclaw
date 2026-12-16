@@ -102,6 +102,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
   runId: string;
   sessionKey?: string;
   startedAt?: number;
+  dictationRecording?: { take?: () => string | undefined };
   getLifecycleGeneration: () => string;
   onTerminalEvent?: (event: Parameters<typeof emitAgentEvent>[0]) => void;
   resolveTerminationFields: (error?: unknown) => {
@@ -289,6 +290,9 @@ export function createAgentLifecycleTerminalBackstop(params: {
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
       }
+    }
+    if (data.phase === "error" && !data.aborted && params.dictationRecording?.take) {
+      data.requiresDictationAudio = true;
     }
     const replayAdmissionConflict =
       data.phase === "error" &&

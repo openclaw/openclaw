@@ -39,6 +39,20 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     return event;
   }
 
+  it.each([true, false])(
+    "checks recording delivery at terminal settlement (completed=%s)",
+    (completed) => {
+      const recording: { take?: () => string } = { take: vi.fn(() => "audio") };
+      const terminal = createTerminal({ dictationRecording: recording });
+      if (completed) {
+        recording.take = undefined;
+      }
+      terminal.emit("error", new Error("unavailable"));
+      expect(emitted().data.requiresDictationAudio).toBe(completed ? undefined : true);
+      expect(JSON.stringify(emitted())).not.toContain("dictationRecording");
+    },
+  );
+
   function finishing(terminal: ReturnType<typeof createTerminal>, data: Record<string, unknown>) {
     terminal.note({ stream: "lifecycle", data: { phase: "finishing", ...data } });
   }

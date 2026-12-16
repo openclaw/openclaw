@@ -22,6 +22,7 @@ import {
 } from "../shared/assistant-error-format.js";
 import {
   DICTATION_OUTPUT_LIMIT_GUIDANCE,
+  DICTATION_OUTPUT_LIMIT_PRESENTATION,
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
   RUN_FAILURE_FALLBACK_SUMMARY,
@@ -43,6 +44,7 @@ type GatewaySessionRunFailure = {
   errorKind?: "state_contention";
   sessionRefreshRequired?: true;
   suppressErrorNotice?: boolean;
+  requiresDictationAudio?: true;
   notice?: string;
   summaryAsTitle?: true;
   desktopNotice?: string;
@@ -121,7 +123,7 @@ export async function recordGatewaySessionRunFailure(
           }),
         )
       : undefined;
-  const presentation = !params.errorKind
+  const originalPresentation = !params.errorKind
     ? projectSessionRunFailurePresentation({
         summary: content,
         summaryAsTitle: Boolean(summaryAsTitle),
@@ -130,6 +132,14 @@ export async function recordGatewaySessionRunFailure(
         names,
       })
     : undefined;
+  const needsRecording = params.requiresDictationAudio && !params.errorKind;
+  const presentation = needsRecording
+    ? {
+        title: originalPresentation?.title ?? "The recorded request could not be completed.",
+        description: DICTATION_OUTPUT_LIMIT_PRESENTATION.description,
+        recoveries: [],
+      }
+    : originalPresentation;
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
     content,
@@ -142,7 +152,8 @@ export async function recordGatewaySessionRunFailure(
       ...(presentation ? { presentation } : {}),
       ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
-      ...(cause ? { cause } : {}),
+      // The desktop derives retry and scheduled continuation actions from the cause.
+      ...(cause && !needsRecording ? { cause } : {}),
     },
   };
   const result = await withSessionTranscriptWriteAssertion(

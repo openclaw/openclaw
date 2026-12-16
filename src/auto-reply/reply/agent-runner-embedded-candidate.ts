@@ -112,6 +112,7 @@ export async function runEmbeddedFallbackCandidate(
   let postCompactionModelAttempted = false;
   let compactionAccounting: CompactionAccountingFact | undefined;
   const lifecycleBackstop = createAgentLifecycleTerminalBackstop({
+    dictationRecording: turn.followupRun.run.dictationRecording,
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,

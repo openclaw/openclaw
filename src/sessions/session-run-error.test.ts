@@ -26,6 +26,43 @@ const storageFailures = [
   ],
 ] as const;
 
+it.each([true, false])(
+  "offers a server-error retry only when audio is no longer required (%s)",
+  async (pending) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      const details = report.selectReport(undefined)?.details;
+      expect(details).toHaveProperty("presentation.title", "The AI service is having trouble.");
+      if (pending) {
+        expect(details).toHaveProperty(
+          "presentation.description",
+          expect.stringMatching(/resend the recording/i),
+        );
+        expect(details).not.toHaveProperty("cause");
+        expect(details).toHaveProperty("presentation.recoveries", []);
+      } else {
+        expect(details).toHaveProperty("presentation.recoveries", ["retry"]);
+      }
+      return { ok: true, value: undefined };
+    });
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:audio",
+        sessionId: "audio",
+      },
+      runId: "failed-run",
+      error: "Unavailable",
+      errorObservation: { provider: "fixture", failoverReason: "server_error" },
+      ...(pending ? { requiresDictationAudio: true } : {}),
+    });
+  },
+);
+
 const selectedLoginTitle = "This saved login isn't available.";
 const selectedLoginDescription =
   "Choose another login under Models in the OpenClaw app or run `openclaw configure`.";

@@ -304,6 +304,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       desktopNotice,
       summaryAsTitle,
       errorObservation,
+      requiresDictationAudio: failedRun.requiresDictationAudio,
       assertCommitAllowed: params.assertCommitAllowed,
     };
     await measureDiagnosticsTimelineSpan(
