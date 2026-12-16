@@ -52,6 +52,7 @@ import {
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
+  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
@@ -295,9 +296,10 @@ function prepareExecExitWake(
               : !session.sessionKey?.trim()
                 ? "no session"
                 : undefined;
-  // Log only wakes that were promised: awaited by a yield, or a backgrounded notifier.
+  // Log only wakes that were promised: awaited by a yield, or a backgrounded exec whose
+  // result told the model its exit wakes the conversation.
   const logSkipped = (reason: string) => {
-    if (session.resumesYieldedRun !== undefined || (session.backgrounded && session.notifyOnExit)) {
+    if (session.resumesYieldedRun !== undefined || (session.backgrounded && hasExitWake(session))) {
       logInfo(
         `exec: armed exit wake for ${session.id} skipped (${sessionKind(session.sessionKey)} session; ${reason}).`,
       );
