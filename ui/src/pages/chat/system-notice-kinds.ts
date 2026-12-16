@@ -203,13 +203,13 @@ export function restartNotice(text: string): Notice | undefined {
   if (text.startsWith("Gateway restart required")) {
     return { text: t("chat.systemNotice.restartRequired") };
   }
-  if (
-    text === "Gateway restarted. The conversation has been restored." ||
-    /^Gateway restart ok(?: \(.*\))?(?:\n|$)/u.test(text)
-  ) {
-    return undefined;
-  }
-  return { text: text.split(/\n(?:Reason:|Run .*openclaw )/u)[0] ?? text };
+  const note = text
+    .split(/\n(?:Reason:|Run .*openclaw |Recommended follow-up: run )/u)[0]
+    ?.replace(/^Gateway restart(?: config-(?:apply|patch))? ok(?: \(.*\))?(?:\n|$)/u, "")
+    .trim();
+  return note && note !== "Gateway restarted. The conversation has been restored."
+    ? { text: note }
+    : undefined;
 }
 
 export function eventNotice(
@@ -218,6 +218,8 @@ export function eventNotice(
   itemId: string,
 ): Notice | { activity: AgentActivityItem } | undefined {
   switch (source ?? "") {
+    case "cron":
+      return /^script job .+ completed$/u.test(text) ? undefined : { text };
     case "plugin-command-schedule":
       return undefined;
     case "restart-sentinel":

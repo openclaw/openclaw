@@ -303,7 +303,12 @@ it("recognizes saved restart and automation notices in delivery mirrors", () => 
     },
   });
   const messages = [
-    { ...mirror, idempotencyKey: "restart-sentinel-notice:main:1", content: "Gateway restart ok" },
+    {
+      ...mirror,
+      idempotencyKey: "restart-sentinel-notice:main:1",
+      content:
+        "Gateway restart config-patch ok (config.patch)\nRecommended follow-up: run openclaw doctor",
+    },
     automation(
       '⚠️ Automation "Health check" was auto-disabled after 3 consecutive schedule errors.\nRun `openclaw automations enable private-id`.',
     ),
