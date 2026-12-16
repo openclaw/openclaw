@@ -452,6 +452,8 @@ export type AgentHarnessModelCatalogParams = {
   workspaceDir: string;
   configuredModelRefs?: readonly ModelRef[];
   providerIds?: readonly string[];
+  signal?: AbortSignal;
+  onSnapshot?: (snapshot: AgentHarnessModelCatalogResult) => Promise<void>;
 };
 
 export type AgentHarnessModelCatalogResult =

@@ -3,6 +3,7 @@ import {
   type AcpSessionRecord,
   type InspectAgentModelsOptions,
 } from "acpx/runtime";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
@@ -54,13 +55,16 @@ export async function inspectNativeModelCatalog(
   agent: string,
   options: InspectAgentModelsOptions & { signal: AbortSignal },
   normalizeLevel: NormalizeThinkingLevel,
+  onSnapshot?: (entries: ModelCatalogEntry[]) => Promise<void>,
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
   const { agentCommand, signal: generation, timeoutMs = 120_000, ...environment } = options;
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();
   const records = new Map<string, AcpSessionRecord>();
-  const observationFinished = Promise.withResolvers<void>();
+  const observationFinished = createDeferred<void>();
+  let publishRecord: ((record: AcpSessionRecord) => Promise<void>) | undefined;
+  let publication = Promise.resolve();
   const runtime = createAcpRuntime({
     ...environment,
     agentRegistry: { resolve: () => agentCommand, list: () => [agent] },
@@ -68,6 +72,7 @@ export async function inspectNativeModelCatalog(
       load: async (key) => records.get(key),
       save: async (record) => {
         records.set(record.acpxRecordId, record);
+        await publishRecord?.(record);
       },
     },
     permissionMode: "deny-all",
@@ -143,6 +148,41 @@ export async function inspectNativeModelCatalog(
     if (agent !== "vibe") {
       return entries;
     }
+    const inspected = new Map(entries.map((entry) => [entry.id, entry]));
+    const projectRecord = (record: AcpSessionRecord | undefined) => {
+      if (!record) {
+        return entries;
+      }
+      const latestInput: ModelCatalogEntry["input"] = record.agentCapabilities?.promptCapabilities
+        ?.image
+        ? ["text", "image"]
+        : ["text"];
+      return (record.acpx?.available_models ?? []).map((id) => {
+        const entry: ModelCatalogEntry = {
+          ...inspected.get(id),
+          provider,
+          id,
+          name: record.acpx?.available_model_names?.[id] ?? id,
+          nativeRuntime: provider,
+          input: [...latestInput],
+        };
+        applyVibeThinking(entry, record, normalizeLevel);
+        return entry;
+      });
+    };
+    const recordKey = handle.acpxRecordId ?? handle.sessionKey;
+    publishRecord = async (record) => {
+      if (record.acpxRecordId !== recordKey) {
+        return;
+      }
+      const snapshot = projectRecord(record);
+      publication = publication.then(async () => {
+        signal.throwIfAborted();
+        await onSnapshot?.(snapshot);
+      });
+      await publication;
+    };
+    await onSnapshot?.(projectRecord(records.get(recordKey)));
     const timer = setTimeout(() => observationFinished.resolve(), 15_500);
     try {
       await observationFinished.promise;
@@ -150,29 +190,10 @@ export async function inspectNativeModelCatalog(
       clearTimeout(timer);
     }
     await runtime.shutdown();
-    const record = records.get(handle.acpxRecordId ?? handle.sessionKey);
-    if (!record?.acpx?.available_models) {
-      return entries;
-    }
-    const inspected = new Map(entries.map((entry) => [entry.id, entry]));
-    const latestInput: ModelCatalogEntry["input"] = record.agentCapabilities?.promptCapabilities
-      ?.image
-      ? ["text", "image"]
-      : ["text"];
-    return record.acpx.available_models.map((id) => {
-      const entry: ModelCatalogEntry = inspected.get(id) ?? {
-        provider,
-        id,
-        name: id,
-        nativeRuntime: provider,
-        input: latestInput,
-      };
-      entry.name = record.acpx?.available_model_names?.[id] ?? id;
-      entry.input = latestInput;
-      applyVibeThinking(entry, record, normalizeLevel);
-      return entry;
-    });
+    await publication;
+    return projectRecord(records.get(recordKey));
   } finally {
+    publishRecord = undefined;
     signal.removeEventListener("abort", stop);
     await runtime.shutdown();
     generation.throwIfAborted();

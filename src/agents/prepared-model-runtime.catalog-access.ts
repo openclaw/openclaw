@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
@@ -58,7 +59,6 @@ import {
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import {
-  isPreparedModelCatalogFull,
   markPreparedModelCatalogFull,
 } from "./prepared-model-runtime.full-catalog.js";
 import { capturePreparedModelRuntimeLifetime } from "./prepared-model-runtime.lifecycle.js";
@@ -152,7 +152,21 @@ export function createPersistentModelCatalogAccess(
     nativeCatalogAcquired: !hasNativeCatalog,
   };
   let pending: PendingCatalogAcquisition | undefined;
-  let nativePending: Promise<ModelCatalogSnapshot> | undefined;
+  type NativeAcquisition = {
+    providers?: readonly string[];
+    runtimes: Set<string>;
+    settled: Set<string>;
+    failures: Map<string, unknown>;
+    pendingProviders: Set<string>;
+    observers: Set<() => void>;
+    catalog?: ModelCatalogSnapshot;
+    promise: Promise<ModelCatalogSnapshot>;
+  };
+  const nativePending = new Set<NativeAcquisition>();
+  const reportNativePending = () => attempt.setPending(
+    [...new Set([...nativePending].flatMap(({ pendingProviders }) => [...pendingProviders]))],
+    "native",
+  );
   const assertCurrent = () =>
     assertPreparedModelRuntimeInputCurrent(params.agentFacts.input, params.isCurrent);
   const worker = withRemoteModelCatalogSnapshot(params.pluginGeneration.remoteCatalog, () =>
@@ -226,20 +240,13 @@ export function createPersistentModelCatalogAccess(
         inventory.catalog,
         getPreparedModelFullCatalogAuth(candidate.inventory.catalog) ?? currentAuth,
       );
-      const baseline = source === "native" ? (previous.catalog ?? staticCatalog) : undefined;
       next = preparePublication(
         inventory,
         source === "native" ? previous.configuredRuntimeModels : candidate.configuredRuntimeModels,
         source === "provider" ? previous.nativeCatalogAcquired : candidate.nativeCatalogAcquired,
       );
       assertCurrent();
-      if (baseline && next.catalog) {
-        baseline.authoritative = next.catalog.authoritative;
-        if (isPreparedModelCatalogFull(next.catalog)) {
-          markPreparedModelCatalogFull(baseline);
-        }
-        next.catalog = retainPreparedModelCatalogPublication(next.catalog, baseline);
-      }
+
     }
     published = {
       ...next,
@@ -416,9 +423,8 @@ export function createPersistentModelCatalogAccess(
       (!params.isCurrent() ? capturedCatalog : undefined) ?? published.catalog ?? staticCatalog;
     const assertObservationCurrent = () =>
       assertPreparedModelRuntimeInputCurrent(input, isObservationCurrent);
-    const readReadyCatalog = () => {
+    const readReadyCatalog = (snapshot = readCatalog()) => {
       assertObservationCurrent();
-      const snapshot = readCatalog();
       const ready =
         !refresh &&
         isPreparedNativeModelCatalogReady({
@@ -435,15 +441,75 @@ export function createPersistentModelCatalogAccess(
     if (readyCatalog) {
       return Promise.resolve(readyCatalog);
     }
-    const previousNative = nativePending;
+    const runtimes = new Set(
+      selection
+        ? [selection.runtime]
+        : (params.pluginGeneration.pluginRegistry?.agentHarnesses ?? [])
+            .filter(({ harness }) =>
+              harness.loadModelCatalog &&
+              (!providerIds || !harness.modelCatalogProviderIds ||
+                harness.modelCatalogProviderIds.some((id) => providerIds.includes(normalizeProvider(id)))),
+            )
+            .map(({ harness }) => harness.id),
+    );
+    const waitForSelection = async (acquisition: NativeAcquisition) => {
+      if (!selection) {
+        return await acquisition.promise;
+      }
+      for (;;) {
+        assertObservationCurrent();
+        const catalog = acquisition.catalog ?? readCatalog();
+        if (acquisition.failures.has(selection.runtime)) {
+          throw acquisition.failures.get(selection.runtime);
+        }
+        if (readReadyCatalog(catalog) || acquisition.settled.has(selection.runtime)) {
+          return catalog;
+        }
+        const changed = createDeferredCore();
+        acquisition.observers.add(changed.resolve);
+        try {
+          const settled = await Promise.race([
+            acquisition.promise.then((catalog) => ({ catalog })),
+            changed.promise.then(() => undefined),
+          ]);
+          if (settled) {
+            assertObservationCurrent();
+            return settled.catalog;
+          }
+        } finally {
+          acquisition.observers.delete(changed.resolve);
+        }
+      }
+    };
+    const covering = [...nativePending].find((acquisition) =>
+      [...runtimes].every((runtime) => acquisition.runtimes.has(runtime)) &&
+      (!acquisition.providers || providerIds?.every((id) => acquisition.providers!.includes(id))),
+    );
+    if (!refresh && covering) {
+      return waitForSelection(covering);
+    }
+    const previousNative = [...nativePending].filter((acquisition) =>
+      [...runtimes].some((runtime) => acquisition.runtimes.has(runtime)),
+    );
+    const completion = createDeferredCore<ModelCatalogSnapshot>();
+    const acquisition: NativeAcquisition = {
+      providers: providerIds,
+      runtimes,
+      settled: new Set(),
+      failures: new Map(),
+      pendingProviders: new Set(),
+      observers: new Set(),
+      promise: completion.promise,
+    };
+    nativePending.add(acquisition);
     let failedProviders: readonly string[] | undefined;
     const promise = runWithPreparedPluginGeneration(params, async () => {
-      await previousNative?.catch(() => undefined);
+      await Promise.all(previousNative.map(({ promise }) => promise.catch(() => undefined)));
       const settledCatalog = readReadyCatalog();
       if (settledCatalog) {
         return settledCatalog;
       }
-      attempt.setPending([], "native");
+      reportNativePending();
       let discoveredProviders: string[] = [];
       let completed = false;
       const failures: Array<{ error: unknown; providers?: readonly string[] }> = [];
@@ -459,11 +525,60 @@ export function createPersistentModelCatalogAccess(
         normalizeProvider,
         preparedSnapshot: readCatalog(),
         pluginRegistry: params.pluginGeneration.pluginRegistry,
+        signal: borrowed ? undefined : params.retirementSignal,
+        readSnapshot: () => {
+          assertObservationCurrent();
+          return params.isCurrent()
+            ? (published.inventory?.catalog ?? params.catalogFacts.modelCatalog)
+            : (acquisition.catalog ?? readCatalog());
+        },
+        onSnapshot: async (rawCatalog, runtime, settled, error) => {
+          assertObservationCurrent();
+          if (params.isCurrent()) {
+            const latest = published;
+            const inventory = {
+              runtimeModels: new Map(),
+              providers: new Map(),
+              discoveryOrigins: [],
+              ...latest.inventory,
+              key: inventoryKey,
+              pluginFingerprint,
+              nativeSource,
+              catalog: {
+                ...rawCatalog,
+                authoritative: (latest.inventory?.catalog ?? params.catalogFacts.modelCatalog)
+                  .authoritative,
+              },
+            };
+            setCatalogAuth(inventory.catalog,
+              getPreparedModelFullCatalogAuth(latest.inventory?.catalog ?? staticCatalog) ?? currentAuth);
+            notifyPreparedModelCatalogPublication(publishCatalog({ ...latest, inventory }, "native"));
+            acquisition.catalog = published.catalog ?? staticCatalog;
+          } else {
+            const catalog = projectInventory({
+              catalog: rawCatalog,
+              discoveryOrigins: capturedCatalog?.acceptedDiscoveryOrigins ?? [],
+            }, params.catalogFacts.configuredRuntimeModels);
+            setCatalogAuth(catalog,
+              getPreparedModelFullCatalogAuth(capturedCatalog ?? staticCatalog) ?? currentAuth);
+            acquisition.catalog = catalog;
+          }
+          if (settled) {
+            acquisition.settled.add(runtime);
+            if (error !== undefined) {
+              acquisition.failures.set(runtime, error);
+            }
+          }
+          for (const notify of acquisition.observers) {
+            notify();
+          }
+        },
         includesProvider: providerIds
           ? (provider) => providerIds.includes(normalizeProvider(provider))
           : undefined,
         onDiscoveryStarted: (provider) => {
-          attempt.setPending([normalizeProvider(provider)], "native");
+          acquisition.pendingProviders.add(normalizeProvider(provider));
+          reportNativePending();
         },
         onError: (error, failedProviderIds) => {
           failures.push({ error, providers: failedProviderIds?.map(normalizeProvider) });
@@ -518,7 +633,7 @@ export function createPersistentModelCatalogAccess(
         completed || failures.length
           ? {
               catalog: {
-                ...rawCatalog,
+                ...(latestInventory?.catalog ?? rawCatalog),
                 authoritative: (latestInventory?.catalog ?? params.catalogFacts.modelCatalog)
                   .authoritative,
               },
@@ -565,12 +680,11 @@ export function createPersistentModelCatalogAccess(
         throw error;
       })
       .finally(() => {
-        if (nativePending === promise) {
-          nativePending = undefined;
-        }
+        nativePending.delete(acquisition);
+        reportNativePending();
       });
-    nativePending = promise;
-    return promise;
+    void promise.then(completion.resolve, completion.reject);
+    return waitForSelection(acquisition);
   };
 
   const authOwner = {
@@ -772,7 +886,7 @@ export function createPersistentModelCatalogAccess(
       retry.waitForDiscovery(
         acquireCatalog(options),
         () => published.catalog ?? staticCatalog,
-        options?.refresh && (options.wait || params.inventoryOwner.provenance === "standalone"),
+        options?.wait || (options?.refresh && params.inventoryOwner.provenance === "standalone"),
       ),
   };
 }

@@ -80,6 +80,9 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
+  signal?: AbortSignal;
+  readSnapshot?: () => ModelCatalogSnapshot;
+  onSnapshot?: (snapshot: ModelCatalogSnapshot, runtime: string, settled: boolean, error?: unknown) => Promise<void>;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;
@@ -177,7 +180,13 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     return params.snapshot;
   }
   let result = params.snapshot;
-  const completedRows: ModelCatalogEntry[] = [];
+  const completedRows = new Map<string, readonly ModelCatalogEntry[]>();
+  let publication = Promise.resolve();
+  const publish = (update: () => Promise<void>) => {
+    const next = publication.then(update);
+    publication = next.catch(() => {});
+    return next;
+  };
   const requestedProviderIds = params.nativeSelection
     ? [params.nativeSelection.provider]
     : params.providerIds;
@@ -188,13 +197,13 @@ export async function augmentModelCatalogWithAgentHarness(params: {
           requestedProviderIds.some((id) => normalizeProvider(id) === normalizeProvider(provider))
       : undefined);
   let discovered = false;
-  for (const [runtime, providers] of runtimeProviders) {
+  await Promise.all([...runtimeProviders].map(async ([runtime, providers]) => {
     const harness = withPluginRuntimeRegistryScope(
       pluginRegistry,
       () => getRegisteredAgentHarness(runtime)?.harness,
     );
     if (!harness?.loadModelCatalog) {
-      continue;
+      return;
     }
     const discoveryProviders =
       harness.modelCatalogProviderIds ?? (params.requireProviderOwnership ? [] : [...providers]);
@@ -208,54 +217,30 @@ export async function augmentModelCatalogWithAgentHarness(params: {
         harness.modelCatalogProviderIds !== undefined ||
         requestedProviderIds?.length === 0)
     ) {
-      continue;
+      return;
     }
     for (const provider of scopedProviders) {
       params.onDiscoveryStarted?.(provider);
     }
     const outsideScope = ({ provider }: { provider: string }) =>
       includesProvider !== undefined && !includesProvider(provider);
-    let listedRows: readonly ModelCatalogEntry[];
-    let outcomes: readonly ProviderCatalogOutcome[] = [];
-    try {
-      const loaded = await harness.loadModelCatalog({
-        config: params.observationConfig ?? params.cfg,
-        agentId: params.agentId,
-        agentDir: params.agentDir,
-        workspaceDir: params.workspaceDir,
-        configuredModelRefs,
-        ...(requestedProviderIds ? { providerIds: requestedProviderIds } : {}),
-      });
-      if (isCatalogRowList(loaded)) {
-        listedRows = loaded;
-      } else {
-        listedRows = loaded.entries;
-        outcomes = copyProviderCatalogOutcomes(loaded);
+    let accepting = true;
+    const accept = (loaded: AgentHarnessModelCatalogResult, settled: boolean) => {
+      params.signal?.throwIfAborted();
+      if (!settled && !accepting) {
+        return Promise.reject(new Error("Native model catalog observation has settled"));
+      }
+      return publish(async () => {
+        params.signal?.throwIfAborted();
+        if (!settled && !accepting) {
+          throw new Error("Native model catalog observation has settled");
+        }
+        result = params.readSnapshot?.() ?? result;
+        const listedRows = isCatalogRowList(loaded) ? loaded : loaded.entries;
+        const outcomes = isCatalogRowList(loaded) ? [] : copyProviderCatalogOutcomes(loaded);
         for (const outcome of outcomes) {
           outcome.provider = normalizeProvider(outcome.provider);
         }
-      }
-    } catch (error) {
-      const failedProviders = new Set(
-        [
-          ...scopedProviders,
-          ...[...result.entries, ...result.routeVariants]
-            .filter((entry) => entry.nativeRuntime === runtime && !outsideScope(entry))
-            .map((entry) => entry.provider),
-        ].map(normalizeProvider),
-      );
-      if (result === params.snapshot) {
-        result = { ...params.snapshot };
-      }
-      result.nativeProviderOutcomes = replaceRuntimeScope<ProviderCatalogOutcome>(
-        result.nativeProviderOutcomes,
-        runtime,
-        [...failedProviders].map((provider) => ({ provider, status: "unavailable" })),
-        outsideScope,
-      );
-      params.onError?.(error, scopedProviders);
-      continue;
-    }
     const scopedRows = includesProvider
       ? listedRows.filter((entry) => includesProvider(entry.provider))
       : listedRows;
@@ -280,14 +265,14 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       nativeProviderOutcomes !== result.nativeProviderOutcomes ||
       nativeHostRows !== result.nativeHostRows
     ) {
-      if (result === params.snapshot) {
-        result = { ...params.snapshot };
-      }
+      result = { ...result };
       result.nativeProviderOutcomes = nativeProviderOutcomes;
       result.nativeHostRows = nativeHostRows;
     }
-    completedRows.push(...scopedRows);
-    discovered = true;
+    if (settled) {
+      completedRows.set(runtime, scopedRows);
+    }
+    discovered ||= settled;
     const rows = enrichHarnessRows(scopedRows, prepared);
     const keyOf = createModelCatalogIdentityKeyResolver();
     const configuredKeys = new Set([
@@ -300,7 +285,8 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     const retain = (entry: ModelCatalogEntry) =>
       entry.nativeRuntime !== runtime ||
       failedProviders.has(normalizeProvider(entry.provider)) ||
-      configuredKeys.has(resolveModelCatalogIdentityKey(entry)) ||
+      (configuredKeys.has(resolveModelCatalogIdentityKey(entry)) &&
+        !rows.some((row) => row.nativeRuntime === runtime && keyOf(row) === keyOf(entry))) ||
       (includesProvider !== undefined && !includesProvider(entry.provider));
     const retainedEntries = result.entries.filter(retain);
     const retainedVariants = result.routeVariants.filter(retain);
@@ -309,11 +295,10 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       retainedEntries.length === result.entries.length &&
       retainedVariants.length === result.routeVariants.length
     ) {
-      continue;
+      await params.onSnapshot?.(result, runtime, settled);
+      return;
     }
-    if (result === params.snapshot) {
-      result = { ...params.snapshot };
-    }
+    result = { ...result };
     result.entries = dedupeByKey(
       runtime === defaultRuntime ? [...rows, ...retainedEntries] : [...retainedEntries, ...rows],
       createModelCatalogIdentityKeyResolver(),
@@ -322,9 +307,53 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     result.routeVariants = dedupeByKey([...rows, ...retainedVariants], (entry) =>
       modelCatalogRouteVariantKey(entry, variantKeyOf(entry)),
     );
-  }
+    await params.onSnapshot?.(result, runtime, settled);
+      });
+    };
+    try {
+      const loaded = await harness.loadModelCatalog({
+        config: params.observationConfig ?? params.cfg,
+        agentId: params.agentId,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        configuredModelRefs,
+        ...(requestedProviderIds ? { providerIds: requestedProviderIds } : {}),
+        signal: params.signal,
+        onSnapshot: async (snapshot) => await accept(snapshot, false),
+      });
+      accepting = false;
+      await accept(loaded, true);
+    } catch (error) {
+      accepting = false;
+      await publish(async () => {
+        params.signal?.throwIfAborted();
+        result = params.readSnapshot?.() ?? result;
+        const failedProviders = new Set(
+          [
+            ...scopedProviders,
+            ...[...result.entries, ...result.routeVariants]
+              .filter((entry) => entry.nativeRuntime === runtime && !outsideScope(entry))
+              .map((entry) => entry.provider),
+          ].map(normalizeProvider),
+        );
+        result = {
+          ...result,
+          nativeProviderOutcomes: replaceRuntimeScope<ProviderCatalogOutcome>(
+            result.nativeProviderOutcomes,
+            runtime,
+            [...failedProviders].map((provider) => ({ provider, status: "unavailable" })),
+            outsideScope,
+          ),
+        };
+        params.onError?.(error, scopedProviders);
+        await params.onSnapshot?.(result, runtime, true, error);
+      });
+    } finally {
+      accepting = false;
+    }
+  }));
   if (discovered) {
-    params.onDiscoveryCompleted?.(completedRows);
+    params.onDiscoveryCompleted?.([...completedRows.values()].flat());
   }
   return result;
 }
@@ -410,6 +439,9 @@ export function augmentPreparedModelCatalogWithAgentHarness(params: {
   requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
+  signal?: AbortSignal;
+  readSnapshot?: () => ModelCatalogSnapshot;
+  onSnapshot?: (snapshot: ModelCatalogSnapshot, runtime: string, settled: boolean, error?: unknown) => Promise<void>;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;

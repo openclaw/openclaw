@@ -694,7 +694,10 @@ export async function loadPreparedModelCatalogSnapshot(
   return await withPreparedModelCatalogOwnerPolicy(
     params,
     "exact",
-    async (owner) => (await owner.loadNativeModelCatalog?.()) ?? owner.modelCatalog,
+    async (owner) =>
+      readOnly
+        ? (owner.readFullModelCatalog?.() ?? owner.modelCatalog)
+        : ((await owner.loadNativeModelCatalog?.()) ?? owner.modelCatalog),
   );
 }
 

@@ -1,4 +1,5 @@
 import type { AcpSessionRecord } from "acpx/runtime";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inspectNativeModelCatalog } from "./harness-catalog.js";
@@ -6,7 +7,7 @@ import { inspectNativeModelCatalog } from "./harness-catalog.js";
 const catalog = vi.hoisted(() => ({
   initial: ["big", "haiku"],
   started: vi.fn<() => void>(),
-  update: vi.fn<(ids: string[]) => Promise<void>>(),
+  update: vi.fn<(ids: string[] | undefined) => Promise<void>>(),
   switched: vi.fn<(id: string) => void>(),
 }));
 
@@ -61,7 +62,7 @@ vi.mock("acpx/runtime", () => ({
       save: (record: Pick<AcpSessionRecord, "acpxRecordId" | "acpx">) => Promise<void>;
     };
   }) => {
-    const record = {
+    const record: Pick<AcpSessionRecord, "acpxRecordId" | "acpx"> = {
       acpxRecordId: "catalog",
       acpx: {
         available_models: catalog.initial,
@@ -70,8 +71,8 @@ vi.mock("acpx/runtime", () => ({
       },
     };
     catalog.update.mockImplementation(async (ids) => {
-      record.acpx.available_models = ids;
-      record.acpx.config_options = configOptions("big", ids);
+      record.acpx!.available_models = ids;
+      record.acpx!.config_options = ids ? configOptions("big", ids) : [];
       await sessionStore.save(record);
     });
     return {
@@ -83,44 +84,52 @@ vi.mock("acpx/runtime", () => ({
       getStatus: async () => ({
         models: {
           currentModelId: "big",
-          availableModels: record.acpx.available_models.map((modelId) => ({
+          availableModels: record.acpx!.available_models!.map((modelId) => ({
             modelId,
             name: modelId,
           })),
         },
-        details: { configOptions: record.acpx.config_options },
+        details: { configOptions: record.acpx!.config_options },
       }),
       setConfigOption: async ({ value }: { value: string }) => {
         catalog.switched(value);
-        return { configOptions: configOptions(value, record.acpx.available_models) };
+        return { configOptions: configOptions(value, record.acpx!.available_models) };
       },
       shutdown: async () => {},
     };
   },
 }));
 
-function startVibeInspection() {
+function startVibeInspection(onSnapshot?: Parameters<typeof inspectNativeModelCatalog>[3]) {
   catalog.initial = ["big"];
-  const ready = Promise.withResolvers<void>();
+  const ready = createDeferred<void>();
   catalog.started.mockImplementation(ready.resolve);
   const controller = new AbortController();
   const entries = inspectNativeModelCatalog(
     "vibe",
     { agentCommand: ["vibe-acp"], cwd: "/workspace", signal: controller.signal },
     createPluginRuntimeMock().agent.normalizeThinkingLevel,
+    onSnapshot,
   );
   return { ready: ready.promise, entries, controller };
 }
 
 it("includes models advertised after Vibe opens its discovery session", async () => {
-  const { ready, entries } = startVibeInspection();
+  const snapshots: Awaited<ReturnType<typeof inspectNativeModelCatalog>>[] = [];
+  const { ready, entries } = startVibeInspection(async (rows) => { snapshots.push(rows); });
+  const settled = vi.fn();
+  void entries.then(settled);
   await ready;
   await vi.advanceTimersByTimeAsync(0);
+  expect(snapshots[0]).toMatchObject([{ id: "big", reasoning: false }]);
   await catalog.update(["big"]);
   await vi.advanceTimersByTimeAsync(1);
   await catalog.update(["big", "haiku"]);
   await vi.advanceTimersByTimeAsync(1);
   await catalog.update(["big", "haiku", "medium"]);
+  expect(snapshots.at(-1)).toMatchObject([{ id: "big" }, { id: "haiku" }, { id: "medium" }]);
+  expect(snapshots[0]).toMatchObject([{ id: "big", reasoning: false }]);
+  expect(settled).not.toHaveBeenCalled();
   await vi.runAllTimersAsync();
   expect(await entries).toMatchObject([
     { id: "big", reasoning: false },
@@ -160,4 +169,15 @@ it("reads each model's advertised thinking levels for any ACP agent", async () =
       compat: { thinkingLevels: ["high", "max"], defaultThinkingLevel: "high" },
     },
   ]);
+});
+
+it("publishes an authoritative model-selector withdrawal without restoring initial rows", async () => {
+  const onSnapshot = vi.fn(async () => {});
+  const { ready, entries } = startVibeInspection(onSnapshot);
+  await ready;
+  await vi.advanceTimersByTimeAsync(0);
+  await catalog.update(undefined);
+  expect(onSnapshot).toHaveBeenLastCalledWith([]);
+  await vi.runAllTimersAsync();
+  expect(await entries).toEqual([]);
 });

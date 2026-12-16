@@ -62,7 +62,7 @@ beforeEach(() => {
 
 function installHarnesses(
   ...harnesses: (Pick<AgentHarness, "id" | "loadModelCatalog"> &
-    Partial<Pick<AgentHarness, "label" | "authBootstrap" | "readModelCatalogReadiness">>)[]
+    Partial<Pick<AgentHarness, "label" | "authBootstrap" | "readModelCatalogReadiness" | "modelCatalogProviderIds">>)[]
 ) {
   mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
     const registry = createEmptyPluginRegistry();
@@ -116,7 +116,7 @@ async function prepareOwner(
 ) {
   await publish(config);
   const owner = readSnapshot(fixture.agentInput("pro", config))!;
-  await owner.loadFullModelCatalog!(options);
+  await owner.loadFullModelCatalog!({ ...options, wait: true });
   return owner;
 }
 
@@ -866,4 +866,53 @@ describe("native selection authority", () => {
     expect(owner.isCurrent()).toBe(false);
     expect(loadB).toHaveBeenCalledTimes(calls);
   });
+});
+
+it("publishes native snapshots before completion and joins only the selected runtime", async ({ signal }) => {
+  const config = nativeConfig("custom/saved-model", {});
+  const initial = nativeModel("acp-vibe", "initial", "acp-vibe");
+  const later = nativeModel("acp-vibe", "later", "acp-vibe");
+  const other = nativeModel("other", "ready", "native-other");
+  const observed = createDeferredCore<NonNullable<Parameters<NonNullable<AgentHarness["loadModelCatalog"]>>[0]["onSnapshot"]>>();
+  const release = createDeferredCore();
+  const loadVibe = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async ({ onSnapshot }) => {
+    await onSnapshot!([initial]);
+    observed.resolve(onSnapshot!);
+    await release.promise;
+    return [initial, later];
+  });
+  const loadOther = vi.fn(async () => [other]);
+  installHarnesses(
+    { id: "acp-vibe", modelCatalogProviderIds: ["acp-vibe"], loadModelCatalog: loadVibe },
+    { id: "native-other", modelCatalogProviderIds: ["other"], loadModelCatalog: loadOther },
+  );
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  const owner = await prepareOwner(config);
+  const select = (row: ModelCatalogEntry) => owner.loadNativeModelCatalog!({
+    provider: row.provider, modelId: row.id, runtime: row.nativeRuntime!,
+  });
+  try {
+    const first = await withinTest(select(initial), signal);
+    const emit = await withinTest(observed.promise, signal);
+    expect(first.entries).toContainEqual(expect.objectContaining(initial));
+    const firstEntries = structuredClone(first.entries);
+    const waiting = select(later);
+    const settled = vi.fn();
+    void waiting.then(settled);
+    const disjoint = await withinTest(select(other), signal);
+    expect(disjoint.entries).toContainEqual(expect.objectContaining(other));
+    expect(settled).not.toHaveBeenCalled();
+    await emit([initial, later]);
+    expect((await withinTest(waiting, signal)).entries).toContainEqual(expect.objectContaining(later));
+    expect(owner.readFullModelCatalog!()!.entries).toContainEqual(expect.objectContaining(other));
+    expect(first.entries).toEqual(firstEntries);
+    expect(first.authoritative).toBe(false);
+    const read = await loadCatalog({ agentId: "pro", config });
+    expect(read.entries).toContainEqual(expect.objectContaining(later));
+    expect(loadVibe).toHaveBeenCalledOnce();
+    expect(loadOther).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    await owner.loadFullModelCatalog!({ wait: true });
+  }
 });
