@@ -53,7 +53,7 @@ import {
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
-import { isChatQueuePaused } from "./chat-queue-pause.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
@@ -662,7 +662,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...sessionActionCallbacks,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
-      queuePaused: isChatQueuePaused(state),
+      pausedQueueIds: new Set(parkedChatQueueRows(state)),
       onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),

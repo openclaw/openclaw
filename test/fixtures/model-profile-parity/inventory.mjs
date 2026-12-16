@@ -174,9 +174,37 @@ function coverageTask(row, modelIndex, pluginId) {
     facts: {
       ...pick(facts, "status", "replacedBy", "upstreamModel", "family", "input", "reasoning"),
       chat: facts.inference?.chat,
+      ...(task === "chat"
+        ? {
+            ...pick(
+              facts.compat,
+              "defaultThinkingLevel",
+              "thinkingLevels",
+              "supportedReasoningEfforts",
+            ),
+            thinkingLevelMap: pick(
+              facts.thinkingLevelMap,
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+            ),
+          }
+        : {}),
       decisionInput: decision?.input,
       decisionReasoning: pick(decision?.reasoning, "modes", "default"),
-      ...pick(limits, "maxInputTokens", "inputTokenScope"),
+      ...pick(
+        limits,
+        "maxQuestions",
+        "maxRequestTokens",
+        "maxStateAndQuestionTokens",
+        "maxInputTokens",
+        "inputTokenScope",
+      ),
+      decisionImage: pick(limits?.image, "maxBytes", "mimeTypes", "remoteUrls"),
       questionTypes: decision?.questions
         ? Object.keys(decision.questions)
         : facts.capabilities?.questionTypes,

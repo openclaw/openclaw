@@ -15,6 +15,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
+import { CLAWROUTER_OPENAI_SPEECH_DEFAULTS } from "./model-profiles/openai-speech.generated.js";
 
 const MODEL = "openai/tts-1";
 const VOICES = OPENAI_TTS_VOICES;
@@ -46,7 +47,11 @@ function readConfig(raw: Record<string, unknown>, path: string) {
     model:
       normalizeOptionalString(raw.model ?? raw.modelId) ??
       (upstreamProvider === "gradium" ? undefined : MODEL),
-    voice: readVoice(raw) ?? (upstreamProvider === "gradium" ? DEFAULT_GRADIUM_VOICE_ID : "alloy"),
+    voice:
+      readVoice(raw) ??
+      (upstreamProvider === "gradium"
+        ? DEFAULT_GRADIUM_VOICE_ID
+        : CLAWROUTER_OPENAI_SPEECH_DEFAULTS.voice),
     speed: raw.speed,
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat,

@@ -31,6 +31,7 @@ export type ProfileSource = readonly [
         classId: string;
         mode?: never;
         segmentation?: "endpointing" | "commit-strategy" | "provider";
+        inputAudio?: true;
       }
     | {
         provider: string;
@@ -38,6 +39,12 @@ export type ProfileSource = readonly [
         classId: string;
         mode: "batch";
         segmentation?: never;
+      }
+    | {
+        provider: string;
+        task: "realtime";
+        classId: string;
+        mode: "delegation";
       }
     | {
         provider: string;
