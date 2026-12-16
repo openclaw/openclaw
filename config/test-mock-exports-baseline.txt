@@ -1378,7 +1378,6 @@
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","../logger.js","2d88401a9de1fc9cad9e04e77313cc447ec4346952f149736f6d95af4a659e29",1]
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","../stream-resolution.js","aa7eae0c4e10db02e6925b4e5d502ebbc42758c2ab52098116aedd9f1540f08c",1]
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./attempt-prompt-build.js","da76c3f5f7bca28be514db768fc0d52d766895a1441d6bd931432bb69af2c3f8",1]
-["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./attempt-prompt-submit.js","4b5d4c3edb77989dbc8b7fe1c20426fbd69f590b2b486ca4ef9139447e941a39",1]
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./attempt-prompt-support.js","6c095e39bedbf169e1f3072e300ea3f3096aa1949913067344452f4b27428f9b",1]
 ["src/agents/embedded-agent-runner/run/attempt-prompt-phase.test-support.ts","./prompt-image-preparation.js","5db03c23c840b78d7b57351140e93bfc9d1368e596428378c5e3bc335ef3e332",1]
 ["src/agents/embedded-agent-runner/run/attempt-required-work.test.ts","../../../infra/shell-env.js","f27bbd01bd7da07311fb2473f0b96cc510e3614cdba55b2dcde3a26b065df220",1]
