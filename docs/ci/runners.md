@@ -445,13 +445,18 @@ verifier.
 
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
-Before allocating another attempt, confirm **Remove Boat watcher** succeeded.
-If cleanup failed, rerun that job first; it uses the original allocation attempt
-and receipts. If it still cannot finish, reconcile that VM and runner before
-replacing the provisioning outputs. Then re-run **Provision Boat watcher** to
-allocate a new runner and rerun Watch and cleanup as dependent jobs, preserving
-the execution plan. This recovery sequence is manual; rerunning provisioning
-does not automatically reconcile an earlier failed cleanup.
+Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
+recover earlier allocations before creating a replacement, then rerun the dependent
+Watch and cleanup jobs. Recovery uses the same authenticated receipts as the nightly
+runner, including original job logs after full reruns remove artifacts. Missing or
+invalid allocation evidence still requires manual reconciliation.
+
+A hosted startup watchdog waits up to five minutes for the current watcher to
+start on its unique runner. If the runner stays offline or startup cannot be
+verified, it cancels this workflow run. Cleanup waits for Watch to terminate before
+removing the runner and VM; it never deletes a VM while Watch is still running.
+If cancellation fails, cancel the run manually and confirm **Remove Boat watcher**
+finishes before retrying provisioning.
 
 Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
@@ -485,7 +490,7 @@ cleanup because other jobs in the run can upload artifacts. A missing or invalid
 signature, including after rotating the Boat key, requires manual reconciliation
 and a new workflow run. Same-run cleanup still uses the original job outputs.
 
-Before a nightly retry allocates another runner, its hosted recovery step checks
+Before a watcher or nightly retry allocates another runner, its hosted recovery step checks
 all earlier attempts. An allocation step that never started needs no cleanup.
 Otherwise, recovery downloads the original public receipts and uses the existing
 cleanup helper with their original attempt, including when a previous cleanup

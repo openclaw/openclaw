@@ -1,8 +1,9 @@
+import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import * as workflow from "./ci-workflow.test-support.js";
 
 const watcher = workflow.readWorkflow(".github/workflows/full-release-state-watcher.yml");
-const { provision, watch, cleanup } = watcher.jobs;
+const { provision, watch, startup, cleanup } = watcher.jobs;
 const context = {
   eventName: "workflow_dispatch" as const,
   workflowRef: "openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main",
@@ -63,6 +64,12 @@ it("does not allocate a runner for rejected tooling", () => {
       inputs: { mode: "decision", source_admitted: false },
     }),
   ).toBe(false);
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${watch.if} }}`, {
+      ...context,
+      inputs: { mode: "decision", source_admitted: false },
+    }),
+  ).toBe(false);
 });
 
 it("fails selective retries promptly instead of waiting for a deleted runner", () => {
@@ -73,7 +80,7 @@ it("fails selective retries promptly instead of waiting for a deleted runner", (
   expect(workflow.evaluateWorkflow(`\${{ ${guard.if} }}`, { ...context, runAttempt: 2 })).toBe(
     true,
   );
-  expect(guard.run).toContain("Re-run this watcher's Provision Boat watcher job");
+  expect(guard.run).toContain("Re-run this watcher's Provision Boat decision watcher");
   const refused = workflow.runWorkflowCommand("bash", ["-c", guard.run]);
   expect(refused.status).toBe(1);
   expect(refused.stdout).toContain("previous attempt's Boat runner has been removed");
@@ -94,7 +101,24 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
       "app-private-key": "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
     });
   }
-  expect(setup.with).toMatchObject({ operation: "provision" });
+  const recovery = workflow.requiredWorkflowStep(
+    provision.steps,
+    "Recover earlier Boat allocations",
+  );
+  expect(provision.name).toBe("Provision Boat ${{ inputs.mode }} watcher");
+  expect(provision.permissions).toEqual({ actions: "read", contents: "read" });
+  expect(provision["timeout-minutes"]).toBe(40);
+  expect(recovery["timeout-minutes"]).toBe(10);
+  expect(recovery.with).toMatchObject({
+    operation: "recover",
+    role: "${{ inputs.mode }}",
+    "runner-group": "${{ vars.BOAT_RELEASE_RUNNER_GROUP }}",
+  });
+  expect(provision.steps.indexOf(recovery)).toBeLessThan(provision.steps.indexOf(setup));
+  expect(setup.with).toMatchObject({
+    operation: "provision",
+    "runner-token": "${{ steps.recovery.outputs.token }}",
+  });
   expect(teardown.with).toMatchObject({
     operation: "cleanup",
     vm: "${{ needs.provision.outputs.vm }}",
@@ -102,4 +126,86 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
     "runner-attempt": "${{ needs.provision.outputs.attempt }}",
   });
   expect(teardown.if).toBe("always()");
+});
+
+it("stops Watch on cancellation while cleanup waits for termination", () => {
+  const cancelled = { ...context, cancelled: true };
+  expect(workflow.evaluateWorkflow(`\${{ ${watch.if} }}`, cancelled)).toBe(false);
+  expect(workflow.evaluateWorkflow(`\${{ ${startup.if} }}`, cancelled)).toBe(false);
+  expect(workflow.evaluateWorkflow(`\${{ ${cleanup.if} }}`, cancelled)).toBe(true);
+  expect(cleanup.needs).toEqual(["provision", "watch"]);
+  expect(workflow.evaluateWorkflow(`\${{ ${startup.if} }}`, context)).toBe(true);
+  expect(workflow.evaluateWorkflow(`\${{ ${startup.if} }}`, { ...context, runAttempt: 2 })).toBe(
+    false,
+  );
+});
+
+it.each([
+  "running",
+  "completed",
+  "offline",
+  "missing",
+  "foreign",
+  "ambiguous",
+  "unreadable",
+] as const)("bounds startup with %s watcher evidence", async (scenario) => {
+  let now = 0;
+  let cancelled = false;
+  let reads = 0;
+  const failures: string[] = [];
+  const job = {
+    name: "release_decision / Watch",
+    head_sha: scenario === "foreign" ? "other-source" : "source",
+    labels: ["owned-label"],
+    status:
+      scenario === "completed" ? "completed" : scenario === "running" ? "in_progress" : "queued",
+    runner_id: scenario === "running" ? 7 : 0,
+    runner_name: scenario === "running" ? "owned-label" : "",
+  };
+  const step = workflow.requiredWorkflowStep(startup.steps, "Bound the Boat watcher queue");
+  const listJobs = Symbol("listJobsForWorkflowRunAttempt");
+  await runInNewContext(`(async () => { ${step.with.script} })()`, {
+    context: { repo: { owner: "openclaw", repo: "openclaw" }, runId: 123, sha: "source" },
+    process: { env: { GITHUB_RUN_ATTEMPT: "2", WATCHER_LABEL: "owned-label" } },
+    Date: { now: () => now },
+    setTimeout: (callback: () => void, delay: number) => {
+      now += delay;
+      callback();
+    },
+    core: { warning: () => {}, setFailed: (message: string) => failures.push(message) },
+    github: {
+      paginate: async (method: unknown, request: unknown) => {
+        expect(method).toBe(listJobs);
+        expect(request).toMatchObject({
+          run_id: 123,
+          attempt_number: 2,
+          per_page: 100,
+          request: { timeout: 10_000 },
+        });
+        reads++;
+        if (scenario === "unreadable") throw new Error("GitHub unavailable");
+        // The matching job can follow a full first page of unrelated jobs.
+        const unrelated = Array.from({ length: 100 }, () => ({ ...job, labels: ["other-label"] }));
+        return [
+          ...unrelated,
+          ...(scenario === "missing" ? [] : [job]),
+          ...(scenario === "ambiguous" ? [job] : []),
+        ];
+      },
+      rest: {
+        actions: {
+          listJobsForWorkflowRunAttempt: listJobs,
+          cancelWorkflowRun: async (request: unknown) => {
+            expect(request).toMatchObject({ run_id: 123, request: { timeout: 10_000 } });
+            cancelled = true;
+          },
+        },
+      },
+    },
+  });
+  const accepted = scenario === "running" || scenario === "completed";
+  expect(cancelled).toBe(!accepted);
+  expect(failures).toHaveLength(accepted ? 0 : 1);
+  expect(now).toBe(scenario === "offline" || scenario === "missing" ? 300_000 : 0);
+  expect(reads).toBeGreaterThan(0);
 });
