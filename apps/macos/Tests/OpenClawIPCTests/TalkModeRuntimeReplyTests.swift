@@ -15,6 +15,7 @@ enum TalkCustodyCase: Equatable, Sendable {
 
 private actor TalkReplyWire {
     enum Scenario: Equatable, Sendable {
+        case gatewayPCM
         case terminalAck
         case terminalSendFailure
         case startupRefusals
@@ -111,6 +112,10 @@ private actor TalkReplyWire {
         case "talk.config":
             return #"{"config":{"talk":{"resolved":{"provider":"fixture","config":{}},"interruptOnSpeech":false}}}"#
         case "talk.speak":
+            if self.scenario == .gatewayPCM {
+                let silence = Data(repeating: 0, count: 4800).base64EncodedString()
+                return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
+            }
             // Capture the real TTS wire request without starting desktop audio.
             return #"{"provider":"fixture","audiobase64":""}"#
         case "chat.send":
@@ -377,9 +382,16 @@ private func makeTalkReplyFixture(
         stopPCM: { nil },
         stopMP3: { nil },
         stopBuffered: { nil },
-        stopSystem: {},
+        stopSystem: {
+            if scenario == .gatewayPCM { Issue.record("Gateway PCM fell back to system speech") }
+        },
         stopMLX: {})
-    let runtime = TalkModeRuntime(state: { nil }, controller: { nil }, dependencies: dependencies, gateway: gateway)
+    let preview = scenario == .gatewayPCM ? await AppState(preview: true) : nil
+    let runtime = TalkModeRuntime(
+        state: { nil },
+        controller: { preview?.voiceRuntime.talkController },
+        dependencies: dependencies,
+        gateway: gateway)
     await runtime._test_enableForReply()
     return (runtime, gateway, wire, sink)
 }
@@ -483,6 +495,13 @@ struct TalkModeRuntimeReplyTests {
             #expect(await wire.requestedHistoryInputRunIDs() == [[TalkReplyWire.runID], nil])
             #expect(await sink.snapshot().isEmpty)
             #expect(await runtime.recognitionGeneration == 1)
+        }
+    }
+
+    @Test func `Gateway PCM plays without switching to system speech`() async throws {
+        try await withTalkReplyFixture(.gatewayPCM) { runtime, _, sink in
+            await runtime.sendAndSpeak("synthetic")
+            #expect(await sink.snapshot() == ["Matching reply"])
         }
     }
 

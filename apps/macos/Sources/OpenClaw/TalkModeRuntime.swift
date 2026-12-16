@@ -1150,7 +1150,18 @@ extension TalkModeRuntime {
         _ = await self.dependencies.stopPCM()
         _ = await self.dependencies.stopMP3()
         guard await self.beginSpeaking(generation: input.generation) else { return }
-        let playback = await playTalkAudio(data: audioData)
+        let playback: StreamingPlaybackResult
+        if let sampleRate = TalkTTSValidation.pcmSampleRate(from: result.outputformat) {
+            self.lastPlaybackWasPCM = true
+            let stream = AsyncThrowingStream<Data, Error> { continuation in
+                continuation.yield(audioData)
+                continuation.finish()
+            }
+            playback = await self.playPCM(stream: stream, sampleRate: sampleRate)
+        } else {
+            self.lastPlaybackWasPCM = false
+            playback = await self.playTalkAudio(data: audioData)
+        }
         self.ttsLogger
             .info(
                 "talk gateway audio provider=\(result.provider, privacy: .public) " +
