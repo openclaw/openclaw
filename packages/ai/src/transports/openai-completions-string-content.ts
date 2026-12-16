@@ -2,6 +2,7 @@ import {
   asOptionalObjectRecord,
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
+import { bindDictationInputPart } from "./dictation.js";
 
 export function flattenCompletionMessagesToStringContent(messages: unknown[]): unknown[] {
   return messages.map((message) => {
@@ -31,9 +32,11 @@ export function stripCompletionMessagesToRoleContent(messages: unknown[]): unkno
     if (!record) {
       return message;
     }
-    return {
+    const projected = {
       ...(Object.hasOwn(record, "role") ? { role: record.role } : {}),
       ...(Object.hasOwn(record, "content") ? { content: record.content } : {}),
     };
+    bindDictationInputPart(record, projected);
+    return projected;
   });
 }

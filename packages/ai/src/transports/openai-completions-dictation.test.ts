@@ -49,6 +49,35 @@ it("rejects a recorded turn before dispatch when an adapter switches to Messages
   expect(recording.take).not.toHaveBeenCalled();
 });
 
+it("keeps the selected WAV on the correct turn under strict message keys", async () => {
+  const { context, options } = fixture();
+  const run = createOpenAICompletionsTransportStreamFn();
+  let sent: unknown;
+  await withServer(
+    (_req, res, body) => {
+      sent = JSON.parse(body).messages;
+      startSse(res);
+      writeSse(res, makeCompletionsChunk({ content: "ok" }, "stop"));
+      res.end("data: [DONE]\n\n");
+    },
+    async (baseUrl) => {
+      const base = makeCompletionsModel({ baseUrl, ...audioCatalog });
+      const model = { ...base, compat: { ...base.compat, strictMessageKeys: true } };
+      expect((await collectStream(run(model, context, options))).result.stopReason).toBe("stop");
+    },
+  );
+  expect(sent).toEqual([
+    { role: "user", content: "same" },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "same" },
+        { type: "input_audio", input_audio: { data: audio, format: "wav" } },
+      ],
+    },
+  ]);
+});
+
 describe.each([
   ["managed", createOpenAICompletionsTransportStreamFn()],
   ["direct", streamSimpleOpenAICompletions],
@@ -121,6 +150,14 @@ describe.each([
     expect(sent).toHaveProperty("messages.1.content.1.input_audio.data", audio);
     expect.soft(sent).not.toHaveProperty("store");
     expect(recording.onCompleted).not.toHaveBeenCalled();
+  });
+  it("rejects a string-only route before consuming the recording", async () => {
+    const { context, options, recording } = fixture();
+    const base = makeCompletionsModel({ baseUrl: "http://127.0.0.1:1", ...audioCatalog });
+    const model = { ...base, compat: { ...base.compat, requiresStringContent: true } };
+    const { result } = await collectStream(run(model, context, options));
+    expect(result.errorMessage).toContain("Send again as text");
+    expect(recording.take).not.toHaveBeenCalled();
   });
   it("does not replay an uncertain request", async () => {
     const { context, options, recording } = fixture();

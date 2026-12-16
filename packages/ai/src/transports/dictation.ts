@@ -1,3 +1,5 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+
 export const encodeResponsesWav = (data: string) => ({
   type: "input_audio",
   audio_url: `data:audio/wav;base64,${data}`,
@@ -18,6 +20,7 @@ const dictationEncoders = new Map<string, DictationEncoder>([
 export function supportsDictationAudio(
   model: {
     api?: string;
+    compat?: unknown;
     input?: readonly string[];
     catalogInput?: readonly string[];
   },
@@ -27,6 +30,8 @@ export function supportsDictationAudio(
   const encoder = model.api && dictationEncoders.get(model.api);
   return (
     Boolean(encoder) &&
+    (model.api !== "openai-completions" ||
+      asOptionalRecord(model.compat)?.requiresStringContent !== true) &&
     (!expected || encoder === expected) &&
     Array.isArray(input) &&
     input.includes("text") &&

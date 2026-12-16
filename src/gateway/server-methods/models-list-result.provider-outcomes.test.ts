@@ -517,17 +517,19 @@ it.each(["auto", "websocket", "websocket-cached"] as const)(
 it.each([
   { provider: "apple-fm", api: "openai-completions", supported: false },
   { provider: "ollama", api: "openai-completions", supported: true },
+  { provider: "ollama", api: "openai-completions", supported: false, stringOnly: true },
   { provider: "google", api: "google-generative-ai", supported: true },
   { provider: "google", api: "openai-completions", supported: true },
 ] as const)(
-  "projects the prepared $provider/$api encoder without starting its stream",
-  async ({ provider, api, supported }) => {
+  "projects the prepared encoder without starting its stream %j",
+  async ({ provider, api, supported, stringOnly }) => {
     const entry: ModelCatalogEntry = {
       id: "system",
       name: "System",
       provider,
       api,
       input: ["text", "audio"],
+      compat: stringOnly ? { requiresStringContent: true } : undefined,
     };
     const cfg: OpenClawConfig = {
       agents: {
