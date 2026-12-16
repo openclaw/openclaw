@@ -405,8 +405,8 @@ it("forgets the task when a CLI user turn is aborted before any other event", as
   await run.wake("wake", 0);
 });
 
-it("retries a tool-count review cancelled by the run end on the next wake", async () => {
-  const run = await startAdvisor(2);
+it("keeps tool calls made during a review that the run end cancels", async () => {
+  const run = await startAdvisor(3, "NO_CHANGE", "user", 20);
   run.forkSession.mockImplementationOnce(
     ({ signal }) =>
       new Promise((_, reject) => {
@@ -414,10 +414,15 @@ it("retries a tool-count review cancelled by the run end on the next wake", asyn
       }),
   );
   await run.tool();
-  await run.tool();
-  const review = run.flush();
+  const review = (async () => {
+    await run.clock.advanceBy(20 * 60_000);
+    await run.flush();
+  })();
   await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
+  await run.tool();
+  await run.tool();
   await run.send("lifecycle", "end");
   await review;
-  await run.wake("wake", 2);
+  await run.startRun("next");
+  await run.tool(2, "next");
 });

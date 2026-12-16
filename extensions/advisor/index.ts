@@ -49,7 +49,10 @@ function endRun(session: Session | undefined, reason: string) {
   if (session) {
     if (session.review) {
       // A short resumed run ended under the review: retry on the next run instead of waiting.
-      Object.assign(session, session.beforeReview);
+      if (session.beforeReview) {
+        session.since = session.beforeReview.since;
+        session.toolCalls += session.beforeReview.toolCalls;
+      }
       session.review.abort(new DOMException(reason, "AbortError"));
       session.review = undefined;
     }
@@ -279,7 +282,8 @@ export default definePluginEntry({
           // Exec and subagent completions wake the session without a user message; they continue
           // its task. Only lifecycle events carry the session key, so bind the run here and resume
           // on its next event: CLI runtimes emit a user or heartbeat turn's start before its hook
-          // marks the run. Accepted: any such wake continues the task, even hours later.
+          // marks the run. Accepted: any such wake continues the task, even hours later, and a wake
+          // that only replies without tools is not reviewed; its review would be cancelled at run end.
           if (!terminal && event.sessionKey && sessions.has(event.sessionKey)) {
             ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { sessionKey: event.sessionKey });
           }
