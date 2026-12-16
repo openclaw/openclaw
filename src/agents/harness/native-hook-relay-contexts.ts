@@ -8,7 +8,10 @@ import type {
 } from "../agent-tools.before-tool-call.js";
 import type { CodexMcpServersConfig } from "../codex-mcp-config.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
-import type { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
+import type {
+  NativeChildApprovalHost,
+  retainBeforeToolCallForNativeHookRelay,
+} from "./host-private-capabilities.js";
 import type {
   NativeHookRelayDeferredApprovalOutcome,
   NativeHookRelayEvent,
@@ -117,6 +120,11 @@ export type ActiveNativeHookRelayRegistrationHandle = NativeHookRelayRegistratio
 };
 
 export type OwnedNativeHookRelayRegistrationHandle = ActiveNativeHookRelayRegistrationHandle & {
+  withChildApproval: <T>(
+    childId: string,
+    signal: AbortSignal,
+    run: (host: NativeChildApprovalHost) => Promise<T>,
+  ) => Promise<T | undefined>;
   bindForegroundTurn: (threadId: string, turnId: string) => void;
   enableRemoteCallback: () => { token: string };
   ready: Promise<void>;

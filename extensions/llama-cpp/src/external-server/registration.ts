@@ -22,6 +22,12 @@ export function createLlamaServerAuthMethod(server: LlamaServerIdentity): Provid
       methodId: "existing-server",
     },
     appGuidedSetup: {
+      ...(app
+        ? {
+            detectAvailability: async (ctx) =>
+              (await import("./setup.js")).detectLlamaAppAvailability(ctx),
+          }
+        : {}),
       detect: async (ctx) => (await import("./setup.js")).detectLlamaServerSetup(ctx, server),
       prepare: async (ctx) => (await import("./setup.js")).prepareLlamaServerSetup(ctx, server),
     },

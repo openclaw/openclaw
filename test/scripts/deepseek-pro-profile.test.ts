@@ -54,8 +54,18 @@ afterEach(() => {
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const pluginRoot = path.join(repoRoot, "extensions/deepseek");
-const modelId = "deepseek-v4-pro";
-const profileId = "openclaw/deepseek-v4-pro";
+const catalogProfiles = [
+  {
+    modelId: "deepseek-v4-pro",
+    profileId: "openclaw/deepseek-v4-pro",
+    profileFile: "model-profiles/v4-pro.yml",
+  },
+  {
+    modelId: "deepseek-flash",
+    profileId: "openclaw/deepseek-flash",
+    profileFile: "model-profiles/flash.yml",
+  },
+];
 const expectedDefaults = {
   "deepseek-v4-flash": "high",
   "deepseek-v4-pro": "high",
@@ -64,15 +74,18 @@ const expectedDefaults = {
 };
 const ids = Object.keys(expectedDefaults);
 
-it("publishes V4 Pro and its siblings without private profile origins", async () => {
-  await expectPublishedProfileDefaults({
-    pluginDir: "deepseek",
-    provider: "deepseek",
-    profileFile: "model-profiles/v4-pro.yml",
-    modelId,
-    expectedDefaults,
-  });
-});
+it.each(catalogProfiles)(
+  "publishes $modelId and its siblings without private profile origins",
+  async ({ modelId, profileFile }) => {
+    await expectPublishedProfileDefaults({
+      pluginDir: "deepseek",
+      provider: "deepseek",
+      profileFile,
+      modelId,
+      expectedDefaults,
+    });
+  },
+);
 
 function runtimeRows(config: ModelProviderConfig) {
   return buildInlineProviderModels({ deepseek: config }).map((row) =>
@@ -80,7 +93,11 @@ function runtimeRows(config: ModelProviderConfig) {
   );
 }
 
-async function verifySelection(provider: ProviderPlugin, model: ProviderRuntimeModel) {
+async function verifySelection(
+  provider: ProviderPlugin,
+  model: ProviderRuntimeModel,
+  { modelId, profileId }: (typeof catalogProfiles)[number],
+) {
   const identity = { provider: provider.id, modelId, wireModelId: model.id };
   const selected = {
     ...identity,
@@ -232,7 +249,13 @@ async function liveRows(provider: ProviderPlugin) {
     });
   expect(await discover()).toBeNull();
   expect(catalogFetch).not.toHaveBeenCalled();
-  const previews = ["deepseek-v4-flash-preview", "deepseek-v4-pro-preview"];
+  const previews = [
+    "deepseek-v4-flash-preview",
+    "deepseek-v4-pro-preview",
+    "deepseek-flash-preview",
+    "deepseek-flash:preview",
+    "DEEPSEEK-FLASH",
+  ];
   const listed = [...ids, ...previews];
   const release = vi.fn(async () => {});
   catalogFetch.mockResolvedValueOnce({
@@ -270,7 +293,7 @@ async function liveRows(provider: ProviderPlugin) {
   return rows;
 }
 
-it("carries the admitted V4 Pro default through each catalog to the request", async () => {
+it("carries the admitted V4 Pro and Flash defaults through each catalog to the request", async () => {
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const discovery = discoverOpenClawPlugins({
@@ -293,22 +316,25 @@ it("carries the admitted V4 Pro default through each catalog to the request", as
     );
     const admittedDefaults = expectDefined(record.manifestModelDefaults, "admitted model defaults");
     const defaults = expectDefined(admittedDefaults.deepseek, "DeepSeek defaults");
-    const admitted = expectDefined(
-      defaults.models.find((entry) => entry.id === modelId),
-      "admitted Pro default",
-    );
-    const sources = captureProfileDefaultSources([admitted.compat]);
-    expect(sources).toStrictEqual([
-      {
-        profileId,
-        pluginId: "deepseek",
-        providerCatalogEntry: "./provider-discovery.ts",
-        provider: "deepseek",
-        model: modelId,
-        scope: "catalog",
-        defaultThinkingLevel: "high",
-      },
-    ]);
+    const profiles = catalogProfiles.map((profile) => {
+      const admitted = expectDefined(
+        defaults.models.find((entry) => entry.id === profile.modelId),
+        profile.modelId,
+      );
+      const sources = captureProfileDefaultSources([admitted.compat]);
+      expect(sources).toStrictEqual([
+        {
+          profileId: profile.profileId,
+          pluginId: "deepseek",
+          providerCatalogEntry: "./provider-discovery.ts",
+          provider: "deepseek",
+          model: profile.modelId,
+          scope: "catalog",
+          defaultThinkingLevel: "high",
+        },
+      ]);
+      return { profile, source: sources[0] };
+    });
     const resolveCold = createBundledStaticCatalogModelResolver({
       includeRuntimeDiscovery: true,
       metadataSnapshot: createPluginMetadataSnapshotFixture(registry),
@@ -337,16 +363,18 @@ it("carries the admitted V4 Pro default through each catalog to the request", as
       for (const row of models) {
         expect(row.compat?.defaultThinkingLevel, row.id).toBe("high");
         const source = captureProfileDefaultSources([row.compat])[0];
-        if (row.id === modelId) {
-          expect(source).toBe(sources[0]);
-          await verifySelection(provider, row);
-          continue;
-        }
-        const sibling = defaults.models.find((entry) => entry.id === row.id);
-        expect(source, row.id).toBe(captureProfileDefaultSources([sibling?.compat])[0]);
+        const admitted = defaults.models.find((entry) => entry.id === row.id);
+        expect(source, row.id).toBe(captureProfileDefaultSources([admitted?.compat])[0]);
         if (source) {
           expect(source.model).toBe(row.id);
-          expect(source.profileId).not.toBe(profileId);
+        }
+        for (const { profile, source: expectedSource } of profiles) {
+          if (row.id === profile.modelId) {
+            expect(source).toBe(expectedSource);
+            await verifySelection(provider, row, profile);
+          } else if (source) {
+            expect(source.profileId).not.toBe(profile.profileId);
+          }
         }
       }
     }

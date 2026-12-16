@@ -691,7 +691,7 @@ export function needsCronTimerMaintenance(
     return false;
   }
   if (options?.activeHoursUserTimezone !== undefined) {
-    return isJobEnabled(job) && deferredUserWindowUpdate(job, nowMs, options) !== undefined;
+    return deferredUserWindowUpdate(job, nowMs, options) !== undefined;
   }
   if (!isTimeScheduledJob(job)) {
     return TIME_SCHEDULE_STATE_FIELDS.some((key) => job.state[key] !== undefined);
@@ -718,7 +718,7 @@ export function recomputeSingleJobForMaintenance(
 ): boolean {
   const now = opts.nowMs ?? state.deps.nowMs();
   if (opts.activeHoursUserTimezone !== undefined) {
-    if (!isJobEnabled(job) || hasActiveCronRun(job, ownership.isJobActive(job.id))) {
+    if (hasActiveCronRun(job, ownership.isJobActive(job.id))) {
       return false;
     }
     const deferred = deferredUserWindowUpdate(job, now, opts);

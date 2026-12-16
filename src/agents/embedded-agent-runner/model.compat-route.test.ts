@@ -14,8 +14,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
+import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normalize.js";
 import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -24,6 +26,7 @@ import { createEmptyPreparedModelRuntimeFixture } from "./model.fixture.test-sup
 import { buildInlineProviderModels } from "./model.inline-provider.js";
 import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "./model.js";
 import { resolveRuntimeHooks } from "./model.provider-hooks.js";
+import { normalizeConfiguredProviderModel } from "./model.registry-resolution.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./model.static-id.js";
 
 const provider = "route-compat-fixture";
@@ -112,6 +115,52 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("marks provider normalization only after merging the selected model's overrides", () => {
+    const { catalogModel, metadataSnapshot } = createCatalogFixture();
+    const config = providerConfig({ baseUrl: catalogRoute.baseUrl }, [
+      { ...configuredModel, reasoning: true, thinkingLevelMap: { xhigh: null } },
+    ]);
+    config.agents = {
+      defaults: {
+        models: { [`${provider}/${catalogModel.id}`]: { params: { canonicalModelId: "target" } } },
+      },
+    };
+    const observed: unknown[] = [];
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.providers.push({
+      pluginId: provider,
+      source: "fixture",
+      provider: {
+        id: provider,
+        label: provider,
+        auth: [],
+        normalizeResolvedModel: ({ phase, model }) => {
+          observed.push([phase, model.params?.canonicalModelId, model.thinkingLevelMap]);
+          return model;
+        },
+      },
+    });
+    withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, () => {
+      const discoveredModel = createDiscoveredAgentModelNormalizer(agentDir, {
+        config,
+      })(catalogModel);
+      const resolved = normalizeConfiguredProviderModel({
+        provider,
+        modelId: catalogModel.id,
+        cfg: config,
+        providerConfig: config.models?.providers?.[provider],
+        manifestAlias: { provider },
+        discoveredModel,
+      });
+      expect(resolved?.thinkingLevelMap).toEqual({ xhigh: null });
+      expect(discoveredModel.thinkingLevelMap).toBeUndefined();
+      expect(observed).toEqual([
+        [undefined, undefined, undefined],
+        ["configured", "target", { xhigh: null }],
+      ]);
+    });
+  });
+
   function createThinkingFixture() {
     const fixture = createCatalogFixture();
     const catalogModel = {

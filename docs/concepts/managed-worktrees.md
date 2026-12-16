@@ -1054,6 +1054,8 @@ Ordinary forced checkout removal first renames the captured file tree, then lets
 
 On Linux, the cleanup worker uses `btrfs subvolume delete` for a retired checkout
 that is a Btrfs subvolume when the command and filesystem permissions allow it.
+This operation makes progress under I/O pressure, with an eight-second pause
+in the shared deletion queue after each pressured subvolume deletion.
 The checkout path disappears when the deletion succeeds. Btrfs reclaims its space
 asynchronously. This operation applies to the whole subvolume, including files
 with inode flags such as immutable. Managed worktree run leases protect active
@@ -1073,8 +1075,10 @@ root's btrfs metadata reservation counter: it pauses at 40 GiB and resumes below
 20 GiB, allowing delayed-reference work to drain even when commits remain fast.
 Missing or inaccessible counters leave ordinary pacing in place. A Linux pass
 that reaches its 30-second time budget rejoins the back of the deletion queue.
-When a pass sees I/O pressure, the deletion queue waits 30 seconds before any
-checkout can resume. A resumed pass initially uses the 20 GiB reservation watermark.
+If a recursive pass sees I/O pressure, a newly retired checkout waits 30 seconds
+outside the deletion queue before retrying. A checkout found by a sweep defers
+recursive deletion until the next sweep. A resumed pass in the same deletion attempt
+initially uses the 20 GiB reservation watermark.
 Each pass ignores completed commits from before its first sample. Pending ownership
 protects unfinished trees from orphan GC across passes. Each child retains a separate
 30-minute timeout for stalled operations; a single filesystem call can exceed the
@@ -1089,8 +1093,15 @@ directories, both totals are lower bounds and the receipt sets
 scan sets `bytesComplete` to false. Shared file extents can keep some of those bytes
 allocated after deletion.
 
-Orphan cleanup uses the same deletion worker, removal rate limit, and host I/O
-backoff. It skips queued or active deletions. Before claiming a directory, it
+The Gateway sweeps for retired artifacts at startup and every five minutes,
+independently of paced logical cleanup. The sweep handles already-retired
+directories first and stops taking more candidates after four minutes so other
+Gateway maintenance can run between sweeps. The next sweep continues with the
+remaining candidates before revisiting earlier skips. Other orphan removals
+still share the logical removal rate limit and host I/O backoff. The batch log
+reports deletions, the remaining count from the sweep's directory inventory,
+and reasons for skipped entries.
+The sweep skips queued or active deletions. Before claiming a directory, it
 rechecks registered and pending paths under the allocation lease. Activity on an
 unrelated checkout doesn't stop the sweep.
 

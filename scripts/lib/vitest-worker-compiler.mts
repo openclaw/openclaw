@@ -70,6 +70,9 @@ async function compileVitestWorkerArtifacts(
     console.error(
       `[vitest-workers] local cache ${restored ? "hit" : "miss"} after ${Math.round(performance.now() - started)}ms`,
     );
+    if (!restored && cache.missReason) {
+      console.error(`[vitest-workers] cache miss reason: ${cache.missReason}`);
+    }
   }
   if (restored) {
     const manifest = await prepareVitestWorkerManifest(

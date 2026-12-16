@@ -255,26 +255,43 @@ it("describes an unclassified failed reply and offers only admitted actions", as
   }
 });
 
-it("refreshes the callback for the same row without mounting diagnostics", () => {
+it("keeps Try again focused on refresh but not across failed runs", async () => {
   const onRetry = vi.fn();
   const item = failure("First failure\nFirst details");
-  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
+  const view = mountStatefulSolid(
+    nativeRows.notice,
+    {
+      item,
+      recovery: { failureActionsRunId: "run-a", onRetryRun: onRetry },
+    },
+    container,
+  );
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
   const host = query("openclaw-chat-run-failure-notice");
+  const button = part("retry");
+  button?.focus();
   expect(container.textContent).not.toContain("First details");
 
   const nextRetry = vi.fn();
   const detail = `${"Long failure ".repeat(30)}\nUpdated details`;
   const summary = `⚠️ ${detail}`;
-  drawNotice(
-    { ...item, runError: { runId: "run-a", summary } },
-    { failureActionsRunId: "run-a", onRetryRun: nextRetry },
-  );
+  const update = (runId: string) =>
+    view.update({
+      item: { ...item, runError: { runId, summary } },
+      recovery: { failureActionsRunId: runId, onRetryRun: nextRetry },
+    });
+  update("run-a");
   expect(query("openclaw-chat-run-failure-notice")).toBe(host);
   expect(container.textContent).not.toContain("Updated details");
   expect(query(disclosureTarget)).toBeNull();
-  retry();
+  expect(document.activeElement).toBe(button);
+  button?.click();
   expect(onRetry).not.toHaveBeenCalled();
   expect(nextRetry).toHaveBeenCalledExactlyOnceWith("run-a");
+
+  update("run-b");
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
+  expect(part("retry")).not.toBe(button);
 });
 
 it.each([{ failureActionsRunId: "run-b" }, { failureActionsRunId: "run-a", runActive: true }])(
