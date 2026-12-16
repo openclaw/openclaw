@@ -6723,9 +6723,13 @@ describe("ci workflow guards", () => {
     }
   });
 
-  it.each(["restore-main", "save-main", "publish-run", "restore-run"])(
-    "computes the %s SDK identity only in its authoritative operation",
-    (mode) => {
+  it.each(
+    ["restore-main", "save-main", "publish-run", "restore-run"].flatMap((mode) =>
+      ["restore", "off"].map((cacheMode) => ({ mode, cacheMode })),
+    ),
+  )(
+    "computes the $mode SDK identity only when needed with cache $cacheMode",
+    ({ mode, cacheMode }) => {
       const action = readWorkflow(".github/actions/sdk-declarations/action.yml");
       const root = tempDirs.make("sdk-action-identity-");
       const bin = path.join(root, "bin");
@@ -6752,7 +6756,12 @@ describe("ci workflow guards", () => {
           env: {
             ...process.env,
             PATH: bin + path.delimiter + process.env.PATH,
-            SDK_OPERATION: mode,
+            ...Object.fromEntries(
+              Object.entries(step.env ?? {}).map(([name, value]) => [
+                name,
+                String(evaluateWorkflow(value, { inputs: { mode, "cache-mode": cacheMode } })),
+              ]),
+            ),
             SDK_NODE_CALLS: calls,
             GITHUB_OUTPUT: output,
           },
@@ -6762,6 +6771,11 @@ describe("ci workflow guards", () => {
       };
       run("identity");
       expect(steps.identity.outputs).toMatchObject({ enabled: "true" });
+      if (mode === "restore-main" && cacheMode === "off") {
+        expect(existsSync(calls)).toBe(false);
+        expect(evaluateWorkflow(action.outputs["cache-key"].value, { steps })).toBeFalsy();
+        return;
+      }
       if (mode !== "restore-main") {
         expect(existsSync(calls)).toBe(false);
         run(mode === "publish-run" ? "pack" : mode === "save-main" ? "main-pack" : "restore");
