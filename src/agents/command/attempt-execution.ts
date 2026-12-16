@@ -18,7 +18,6 @@ import { annotateInterSessionPromptText } from "../../sessions/input-provenance.
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
-import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../bootstrap-budget.js";
 import {
@@ -616,10 +615,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     hasRepliedRef: params.runContext.hasRepliedRef,
-    permissionMode: params.sessionEntry?.permissionMode,
-    sessionRoot:
-      readRunOperatorAuthority(params)?.participationCeiling?.source?.root ??
-      params.sessionEntry?.sessionRoot,
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),

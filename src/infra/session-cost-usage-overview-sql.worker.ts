@@ -19,9 +19,12 @@ import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
+  hasSessionUsageIndex,
   hasSessionUsageTables,
   SESSION_NODE_USAGE_FACT_FIELDS,
+  SESSION_NODE_USAGE_RESTRICTED_INDEX,
   sessionNodeUsageFactsQuery,
+  sessionNodeUsageRestrictedQuery,
   type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
@@ -256,8 +259,55 @@ function readVisibleOverviewKeys(
 ): Set<string> {
   const creatorIds = new Set(viewer.creatorIds);
   const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
+  const visible = new Set<string>();
+  const includeIfVisible = (sessionKey: string, shared: number, member: number) => {
+    if (viewer.sessionCap !== "none" && member === 1 && shared === 1) {
+      visible.add(sessionKey);
+      return;
+    }
+    const creator = sessionCreatorProfileId(stored.get(sessionKey).createdActor);
+    if (creator !== undefined && creatorIds.has(creator)) {
+      visible.add(sessionKey);
+    }
+  };
+  if (hasSessionUsageIndex(db, SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
+    const draftKeys = new Set<string>();
+    const incognitoKeys = new Set<string>();
+    for (const row of iterateStatement(db, sessionNodeUsageRestrictedQuery(db, keys))) {
+      if (row.kind === 2) {
+        incognitoKeys.add(row.session_key);
+      } else if (row.kind === 1) {
+        draftKeys.add(row.session_key);
+      }
+    }
+    let memberKeys: Set<string> | undefined;
+    if (viewer.sessionCap === "invited") {
+      memberKeys = new Set<string>();
+      if (viewer.creatorIds.length > 0 && keys.length > 0) {
+        const query = /* kysely-allow-raw: scoped membership lookup using the identity index. */ sql<{
+          session_key: string;
+        }>`SELECT session_key FROM session_members
+          WHERE identity_id IN ${sqliteStringSet(viewer.creatorIds)}
+            AND session_key IN ${sqliteStringSet(keys)}`;
+        for (const row of iterateStatement(db, query)) {
+          memberKeys.add(row.session_key);
+        }
+      }
+    }
+    for (const key of keys) {
+      if (incognitoKeys.has(key)) {
+        continue;
+      }
+      includeIfVisible(
+        key,
+        draftKeys.has(key) ? 0 : 1,
+        memberKeys === undefined || memberKeys.has(key) ? 1 : 0,
+      );
+    }
+    return visible;
+  }
   const entry = expressionBuilder<{ n: DB["session_nodes"] }, "n">().ref("n.entry_json");
-  const rows = iterateStatement(
+  for (const row of iterateStatement(
     db,
     /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
     sql<{ session_key: string; shared: number; member: number }>`SELECT n.session_key,
@@ -269,17 +319,8 @@ function readVisibleOverviewKeys(
       } AS member
       FROM session_nodes n WHERE n.session_key IN ${sqliteStringSet(keys)}
         AND ${jsonType(db, entry, ["incognito"])} IS NOT 'true'`,
-  );
-  const visible = new Set<string>();
-  for (const row of rows) {
-    if (viewer.sessionCap !== "none" && row.member === 1 && row.shared === 1) {
-      visible.add(row.session_key);
-      continue;
-    }
-    const creator = sessionCreatorProfileId(stored.get(row.session_key).createdActor);
-    if (creator !== undefined && creatorIds.has(creator)) {
-      visible.add(row.session_key);
-    }
+  )) {
+    includeIfVisible(row.session_key, row.shared, row.member);
   }
   return visible;
 }
@@ -991,7 +1032,11 @@ range_sources AS MATERIALIZED (
 ),
 tq AS MATERIALIZED (
   SELECT t.source_id, t.tool, min(t.quarter_time) AS quarter_time, sum(t.calls) AS calls
-  FROM (${rangeSources}) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id
+  FROM ${
+    restricted
+      ? sql`(${rangeSources}) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id`
+      : sql`session_usage_tools t JOIN (${rangeSources}) r ON r.source_id = t.source_id`
+  }
   WHERE ${reported(sql`t.quarter_time`)}
   GROUP BY t.source_id, t.tool
 )

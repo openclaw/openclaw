@@ -26,7 +26,7 @@ import {
   enqueueSystemEventWithReceipt,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
-import { logWarn } from "../logger.js";
+import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
   getInProcessGatewayRequestContext,
@@ -52,6 +52,7 @@ import {
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
+  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
@@ -280,19 +281,37 @@ function prepareExecExitWake(
   if (session.exitNotified) {
     return undefined;
   }
-  if (
-    !session.backgrounded ||
-    !session.notifyOnExit ||
-    session.resumesYieldedRun === false ||
-    session.requestCancelled ||
-    readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
-    session.terminalPollObserved ||
-    !session.sessionKey?.trim()
-  ) {
+  const skipped = !session.backgrounded
+    ? "not backgrounded"
+    : !session.notifyOnExit
+      ? "notify off"
+      : session.resumesYieldedRun === false
+        ? "yield wake retired"
+        : session.requestCancelled
+          ? "request cancelled"
+          : readExecRequestOwners(session)?.some((owner) => owner.signal.aborted)
+            ? "request owner stopped"
+            : session.terminalPollObserved
+              ? "result already polled"
+              : !session.sessionKey?.trim()
+                ? "no session"
+                : undefined;
+  // Log only wakes that were promised: awaited by a yield, or a backgrounded exec whose
+  // result told the model its exit wakes the conversation.
+  const logSkipped = (reason: string) => {
+    if (session.resumesYieldedRun !== undefined || (session.backgrounded && hasExitWake(session))) {
+      logInfo(
+        `exec: armed exit wake for ${session.id} skipped (${sessionKind(session.sessionKey)} session; ${reason}).`,
+      );
+    }
+  };
+  if (skipped) {
+    logSkipped(skipped);
     return undefined;
   }
   session.exitNotified = true;
   if (session.exitReason === "manual-cancel" && session.finalizationFailed !== true) {
+    logSkipped("stopped by request");
     return undefined;
   }
   const tail = session.tail;
@@ -417,6 +436,10 @@ async function settleOwedExecWake(
   if (outcome.status === "failed") {
     logWarn(
       `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
+    );
+  } else if (outcome.status === "cancelled") {
+    logInfo(
+      `exec: completion ${owed.id} wake cancelled (${sessionKind(owed.to.sessionKey)} session; turn ${outcome.executionStarted ? "started" : "not started"}).`,
     );
   }
   try {
