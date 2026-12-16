@@ -174,7 +174,13 @@ const profileSources = /** @type {const} */ ([
   [
     "XIAOMI_SPEECH",
     "extensions/xiaomi/model-profiles/speech.yml",
-    { provider: "xiaomi", task: "speech-synthesis" },
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/xiaomi/speech-formats.json", root), "utf8"),
+      ),
+    },
   ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_MAX", "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml"],
@@ -240,8 +246,10 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
     if (
-      association.outputFormats &&
-      (!outputFormat || !association.outputFormats.includes(outputFormat))
+      association.outputFormats !== undefined &&
+      (!Array.isArray(association.outputFormats) ||
+        !outputFormat ||
+        !association.outputFormats.includes(outputFormat))
     ) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
