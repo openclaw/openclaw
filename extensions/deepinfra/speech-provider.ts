@@ -10,8 +10,7 @@ import {
 } from "./media-models.js";
 import type { DeepInfraSurfaceModel } from "./media-models.js";
 import { DEEPINFRA_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
-
-const DEEPINFRA_TTS_RESPONSE_FORMATS = ["mp3", "opus", "flac", "wav", "pcm"] as const;
+import responseFormats from "./speech-formats.json" with { type: "json" };
 
 export function buildDeepInfraSpeechProvider(options?: {
   ttsModels?: readonly DeepInfraSurfaceModel[];
@@ -33,7 +32,7 @@ export function buildDeepInfraSpeechProvider(options?: {
     defaultBaseUrl: DEEPINFRA_BASE_URL,
     defaultTimeoutMs: 120_000,
     envKey: "DEEPINFRA_API_KEY",
-    responseFormats: DEEPINFRA_TTS_RESPONSE_FORMATS,
+    responseFormats,
     defaultResponseFormat: DEEPINFRA_SPEECH_DEFAULTS.outputFormat,
     voiceCompatibleResponseFormats: ["mp3", "opus"],
     baseUrlPolicy: { kind: "trim-trailing-slash" },

@@ -154,7 +154,9 @@ const profileSources = /** @type {const} */ ([
     {
       provider: "deepinfra",
       task: "speech-synthesis",
-      outputFormats: ["mp3", "opus", "flac", "wav", "pcm"],
+      outputFormats: JSON.parse(
+        readFileSync(new URL("extensions/deepinfra/speech-formats.json", root), "utf8"),
+      ),
     },
   ],
   [
@@ -244,8 +246,10 @@ function projectAudioDefaults(association, behavior) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
     if (
-      association.outputFormats &&
-      (!outputFormat || !association.outputFormats.includes(outputFormat))
+      association.outputFormats !== undefined &&
+      (!Array.isArray(association.outputFormats) ||
+        !outputFormat ||
+        !association.outputFormats.includes(outputFormat))
     ) {
       throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
     }
