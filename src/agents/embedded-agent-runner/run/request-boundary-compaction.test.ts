@@ -2258,6 +2258,9 @@ describe("stored provider compaction checkpoints", () => {
 
     expect(requestUrls).toEqual(["https://api.openai.com/v1/responses"]);
     expect(requests.map(isSummaryRequest)).toEqual([true]);
+    const request = expectDefined(requests[0], "direct Responses checkpoint");
+    expect(request).not.toHaveProperty("context_management");
+    expect(request.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
     expect(completedCompactions(f.events)).toHaveLength(1);
     expect(
       f.sessionManager.getEntries().findLast((entry) => entry.type === "compaction"),

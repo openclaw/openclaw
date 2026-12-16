@@ -5,7 +5,7 @@ import { RepoE2eSequencer } from "./vitest.e2e.sequencer.ts";
 import { vitestE2eTestGlob } from "./vitest.pattern-file.ts";
 import { resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { tuiPtyTestFiles } from "./vitest.test-shards.mjs";
-import { controlUiE2eTestGlobs, uiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
+import { controlUiE2eTestGlobs, getUiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
 
 function resolveE2EWorkerCount(env: Record<string, string | undefined>): number {
   const requestedWorkers = Number.parseInt(env.OPENCLAW_E2E_WORKERS ?? "", 10);
@@ -27,7 +27,7 @@ const exclude = [
   ...(baseTest.exclude ?? []).filter((pattern) => pattern !== vitestE2eTestGlob),
   ...tuiPtyTestFiles,
   ...controlUiE2eTestGlobs,
-  ...uiE2eRealGatewayTestFiles,
+  ...getUiE2eRealGatewayTestFiles(),
 ];
 
 export function createE2EVitestConfig(env: Record<string, string | undefined> = process.env) {

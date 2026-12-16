@@ -1038,6 +1038,7 @@ export async function processGatewayAllowlist(
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
+              shellPathBaseline: params.shellPathBaseline,
               secretEgressBindings: params.secretEgressBindings,
               durable: params.durable,
               sessionId: params.sessionId,

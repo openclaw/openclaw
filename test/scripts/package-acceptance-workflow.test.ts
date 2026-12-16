@@ -3683,6 +3683,9 @@ exit 2
 `,
   );
   writeExecutable(sleepPath, "#!/bin/sh\nexit 0\n");
+  if (existsSync("/usr/bin/shasum")) {
+    writeExecutable(resolve(workdir, "sha256sum"), '#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n');
+  }
   const result = runBash(
     script
       .replaceAll(
@@ -3705,7 +3708,8 @@ exit 2
     calls.push({ args: fields.slice(cursor, cursor + argc), childWorkflowRef, dispatchRunName });
     cursor += argc;
   }
-  return { calls, result };
+  const summary = readOptionalText(env.GITHUB_STEP_SUMMARY);
+  return { calls, result, summary };
 }
 
 function fullReleaseChild(kind: string) {
@@ -9462,6 +9466,33 @@ test "$package_manager" = "pnpm@12.1.0"
       });
     },
   );
+
+  it.each([
+    ["artifact-docker", "[]", "no exact match observed"],
+    ["plugin-prerelease", "[101,102]", "multiple matches: [101,102]"],
+  ])("records unresolved %s dispatch without reposting", (kind, matches, outcome) => {
+    const child = fullReleaseChild(kind);
+    const { calls, result, summary } = runFullReleaseChildDispatch(child, {
+      MOCK_GH_DISPATCH_ERROR: "HTTP 500: Failed to run workflow dispatch",
+      MOCK_GH_MATCHES: matches,
+    });
+    expect(result.status).toBe(1);
+    expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
+    expect(summary).toContain(`full-release-validation-77-2${child.nonceSuffix}`);
+    const dispatch = calls.find(({ args }) => args[0] === "workflow")!;
+    const request = [
+      "openclaw/openclaw",
+      child.workflow,
+      dispatch.childWorkflowRef,
+      "a".repeat(40),
+      ...dispatch.args.slice(5),
+    ];
+    const digest = createHash("sha256")
+      .update(request.join("\0") + "\0")
+      .digest("hex");
+    expect(summary).toContain(`request SHA256: \`${digest}\``);
+    expect(summary).toContain(outcome);
+  });
 
   it("recovers one ambiguous dispatch by exact name without reposting", () => {
     const { calls, result } = runFullReleaseChildDispatch(FULL_RELEASE_CHILD_DISPATCHES[0], {

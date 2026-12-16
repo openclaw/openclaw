@@ -8,6 +8,8 @@ metadata:
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
     - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/xai/speech-provider-metadata-factory.ts#L101
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+    - uri: https://github.com/openclaw/openclaw/blob/bad276bfbcfd2949c84c13a5ff644bc7a937afaa/extensions/xai/tts.ts#L87
+      revision: bad276bfbcfd2949c84c13a5ff644bc7a937afaa
 extends: openclaw/base
 appliesTo:
   providers: [xai]
@@ -18,3 +20,4 @@ spec:
     behavior:
       synthesis:
         voice: eve
+        language: en

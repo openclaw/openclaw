@@ -671,7 +671,9 @@ export function applyTriggerNoFireResult(
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   try {
-    const naturalNext = computeJobNextRunAtMs(job, result.endedAt);
+    const naturalNext = computeJobNextRunAtMs(job, result.endedAt, {
+      preserveEveryAnchor: true,
+    });
     const floorMs = Math.max(MIN_REFIRE_GAP_MS, resolveCronTriggerMinIntervalMs());
     job.state.nextRunAtMs = naturalNext;
     if (naturalNext !== undefined || job.schedule.kind === "every") {

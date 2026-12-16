@@ -159,11 +159,11 @@ function claudeJsonl(events: unknown[]): string {
   return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 }
 
-function successExit(text: string, sessionId = "cli-success"): RunExit {
+function successExit(text: string): RunExit {
   return makeExit({
     stdout: claudeJsonl([
-      { type: "system", subtype: "init", session_id: sessionId },
-      { type: "result", subtype: "success", session_id: sessionId, result: text },
+      { type: "system", subtype: "init", session_id: "cli-success" },
+      { type: "result", subtype: "success", session_id: "cli-success", result: text },
     ]),
   });
 }

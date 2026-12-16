@@ -35,9 +35,10 @@ final class SessionSnoozeUITests: XCTestCase {
         setupField.tap()
         setupField.typeText(setupCode)
         app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
-        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
+        let connect = app.buttons["Onboarding.SetupLink.Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()
+        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 60))
         app.buttons["RootTabs.Sidebar.Show"].tap()
         let sessions = app.buttons["RootTabs.Sidebar.Destination.sessions"]
         XCTAssertTrue(sessions.waitForExistence(timeout: 10))
