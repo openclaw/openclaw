@@ -11,7 +11,6 @@ import {
   readSqliteDatabaseIntegrityVerification,
 } from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
 import { readSqliteSchemaCookie } from "../infra/sqlite-schema-contract.js";
 import {
@@ -43,7 +42,6 @@ import {
   prepareStateDatabaseInitialization,
   type StateDatabaseInitialization,
 } from "./openclaw-state-db-initialization.js";
-import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
@@ -319,22 +317,17 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         if (getStateRuntimeSchemaAdmission(db) || checkpointAdmission.get(db)) {
           return { value: callback(db) };
         }
-        assertStateDatabaseIntegrityOnce(db, pathname);
         const userVersion = assertSupportedStateSchemaVersion(db, pathname);
         const initialize = isUninitializedNativeStartupDatabase(db, userVersion);
         const needsSchema = initialize || !hasStartupMigrationCheckpointSchema(db);
         if (needsSchema && !schemaOwned) {
           return undefined;
         }
-        const schemaCookie = options.atomic && needsSchema ? readSqliteSchemaCookie(db) : undefined;
         if (initialize) {
           initializeCanonicalSchema(db, pathname, env, initialization);
         }
         if (needsSchema) {
           ensureStartupMigrationCheckpointSchema(db, pathname, env);
-        }
-        if (schemaCookie !== undefined && readSqliteSchemaCookie(db) !== schemaCookie) {
-          assertSqliteIntegrity(db, pathname);
         }
         admitSqliteSchema(db);
         checkpointAdmission.publish(db, true);
@@ -425,7 +418,6 @@ export function initializeNativeOpenClawStateConnection(
       if (!isUninitializedNativeStartupDatabase(db)) {
         return;
       }
-      assertStateDatabaseIntegrityOnce(db, pathname);
       initializeCanonicalSchema(db, pathname, env, initialization);
     } finally {
       clearNodeSqliteKyselyCacheForDatabase(db);

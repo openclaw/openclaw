@@ -68,8 +68,14 @@ it.each([false, true])("preserves system authority with literal markers=%s", (ma
   );
   if (markers) {
     expect(first.messages).toHaveLength(2);
-    expect(first.messages[1]).toEqual({ role: "user", content: "hello" });
-    expectMessage(first.messages[0], "system", "Keep project policy.", "session=alpha");
+    expectMessage(
+      first.messages[0],
+      "system",
+      "Project instructions.",
+      "Documented example.",
+      "Keep project policy.",
+    );
+    expectMessage(first.messages[1], "user", "hello", "session=alpha");
   } else {
     const second = request("beta");
     expect(first.messages[0]).toEqual(second.messages[0]);

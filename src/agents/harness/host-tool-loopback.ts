@@ -317,6 +317,9 @@ export async function openHarnessToolLoopback(params: {
     }
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
+      ...(runtimeToolsAllowPolicy !== undefined
+        ? { sessionEventSourcePolicy: { toolsAllow: runtimeToolsAllowPolicy } }
+        : {}),
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
       preparedSandbox: projection.preparedSandbox,

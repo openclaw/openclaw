@@ -10,7 +10,7 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
-export type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
+type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
 type CatalogEntries = TalkCatalogResult["realtime"]["providers"] | undefined;
 const keyed = (entries: CatalogEntries, ready?: boolean, selected?: string) =>
@@ -30,7 +30,7 @@ function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, sp
   };
 }
 
-export type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
+type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
 
 type SplitTalkMissing = "transcription" | "speech" | "both";
 

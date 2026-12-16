@@ -11,6 +11,7 @@ import {
   writeRestartToolCall,
 } from "../../test/gateway-restart.test-support.ts";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 type DryTask = { id: string; effect?: string; steer?: string };
 
@@ -256,10 +257,7 @@ export async function startRestartStressProvider(options: {
       response.end();
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("Provider listener missing");

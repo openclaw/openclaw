@@ -14,9 +14,11 @@ title: "Update"
 Update OpenClaw and switch between stable/extended-stable/beta/dev channels.
 
 Git checkouts and **npm/pnpm/Bun global installs** use the same release updater:
-prepare beside the serving version, check with the new code, maintain plugins,
-then start a trial under a resident launcher. A candidate that cannot start rolls
-back automatically. See [Updating](/install/updating).
+prepare beside the serving version, check with the new code, then start a trial
+under a resident launcher. A candidate that cannot start rolls back
+automatically. On a normal update, plugin maintenance runs after the new Gateway
+is ready. Node-only package installs without a local Gateway keep updating
+through their package manager. See [Updating](/install/updating).
 
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
 in-place migration, with a recorded warning and without automatic data rollback.
@@ -25,13 +27,7 @@ See the [database protection policy](/install/updating).
 `--no-restart` leaves the Gateway running and activates the trial at its next
 start, using the same database protection policy. The new Gateway performs state
 migrations at boot; plugin failures are reported without failing the core update.
-When a schema change may require a startup check of the SQLite state database,
-the updater reports the size and an estimated duration in text and JSON. The
-estimate uses a reference read speed of 300 MB/s and excludes migration time.
-For a recognized additive change, the estimate applies if startup cannot reuse
-the clean-close seal. When a check lasts at least five seconds, startup logs and
-`openclaw update status` show the database size and approximate bytes read when
-available. SQLite can read the same pages more than once.
+Startup never runs a full SQLite integrity check; `openclaw doctor` checks on request.
 
 The older admission, in-place replacement, and recovery details on this page
 remain relevant to the first hop performed by an older installed updater.
@@ -271,10 +267,12 @@ default. Declining or cancelling preserves the failed update's nonzero exit
 status. JSON, non-interactive, `--yes`, and managed-service handoff invocations do
 not prompt after rollback.
 
-The release-update run settles once after required plugin maintenance. Its CLI,
-status and final notice use the same summary: the version serving, any failed
-plugin step, and its exact recovery command. Plugin failures do not change a
-successful core update into a failure or trigger rollback.
+The release-update run settles when the new core is ready. The CLI can return,
+and the completion notice can arrive, before plugin maintenance finishes.
+Plugin maintenance then records its result on the same run, without a second
+notice. `openclaw update status` shows the version serving, any failed plugin
+step, and its exact recovery command. Plugin failures do not change a successful
+core update into a failure or trigger rollback.
 
 When another process holds the state database writer, the update driver gives
 its worker-backed phase and progress writes up to two minutes to acquire the
@@ -881,7 +879,9 @@ work, and retained generations. See
 for retention, cleanup warnings, and legacy recovery distinctions.
 
 Candidate SQLite migrations use whole-database `quick_check`, full integrity
-checks of rewritten or re-indexed tables, and foreign-key checks by default. Agent
+checks of rewritten or re-indexed tables, and foreign-key checks by default.
+These checks run on candidate copies; an update, including its Doctor pass,
+never integrity-scans a live database. Run `openclaw doctor` for that. Agent
 database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
@@ -1110,7 +1110,7 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | `--yes`                                          | Skip confirmation prompts (for example downgrade confirmation).                                                                                                                                                                                                                                                                                                                                  |
 | `--reapply-local-overrides`                      | Replay trusted packaged code edits on the first forward package-to-dev switch. Other prepared-release updates require [manual replay](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                          |
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
-| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                              |
+| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`, where it applies to copies only; `update wizard` follows the selected update path.                                                                                                                             |
 
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,
@@ -1305,11 +1305,19 @@ freshness or dependencies. Those checks run when you apply the update; use
 
 Plugin maintenance for the release this command runs from: channel sync, plugin
 updates and repair, the same work `openclaw update` does after a core update.
-For Git and global package installs, `openclaw update` runs it from the new
-release before the restart, so the new core chooses its plugins, and from the
-serving release when the core is already current. A plugin problem is reported
-as a warning and never fails the update; `openclaw plugins update` retries it.
-You do not normally run this command yourself.
+When the release updater runs, `openclaw update` runs it:
+
+- **Normal update:** from the new release, after the restarted Gateway is ready.
+  Changed plugins reload without another restart when possible.
+- **Downgrade:** from the prepared release, before the restart, when its
+  database schemas are compatible.
+- **Already current:** from the serving release. The Gateway restarts when
+  plugins changed, unless `--no-restart` is set.
+
+A plugin problem is reported as a warning and never fails the update. Run the
+recovery command shown by `openclaw update status`, such as
+`openclaw plugins update` or `openclaw plugins reload`. You do not normally run
+this command yourself.
 
 | Flag                    | Default  | Description                                |
 | ----------------------- | -------- | ------------------------------------------ |

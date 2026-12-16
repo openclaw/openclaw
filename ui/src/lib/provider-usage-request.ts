@@ -1,7 +1,7 @@
 import type { UsageSummary } from "../../../src/infra/provider-usage.types.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 
-export type ProviderUsageRequestResult = { ok: true; value: UsageSummary } | { ok: false };
+type ProviderUsageRequestResult = { ok: true; value: UsageSummary } | { ok: false };
 
 export async function requestProviderUsage(
   client: GatewayBrowserClient,
