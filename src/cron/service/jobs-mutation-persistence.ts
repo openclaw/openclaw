@@ -99,9 +99,14 @@ function isIndependentOperator(source: WatcherSource) {
 function matchesWatcherSource(
   previous: CronStoredJob,
   saved: CronStoredJob,
-  change: { cadenceEdit: boolean; deliveryOnly: boolean; metadataOnly: boolean },
+  change: {
+    cadenceEdit: boolean;
+    intervalEdit: boolean;
+    deliveryOnly: boolean;
+    metadataOnly: boolean;
+  },
 ): boolean {
-  const { cadenceEdit, deliveryOnly, metadataOnly } = change;
+  const { cadenceEdit, intervalEdit, deliveryOnly, metadataOnly } = change;
   const before = previous.operatorSource;
   const after = saved.operatorSource;
   if (
@@ -117,11 +122,6 @@ function matchesWatcherSource(
   ) {
     return false;
   }
-  const intervalEdit =
-    cadenceEdit &&
-    previous.schedule.kind === "every" &&
-    saved.schedule.kind === "every" &&
-    saved.schedule.everyMs !== previous.schedule.everyMs;
   if (!before) {
     const canAttach = after.source.snapshot.grant
       ? intervalEdit && after.directGatewayCapture
@@ -272,6 +272,13 @@ export async function persistUpdatedJob(params: {
     const deliveryOnly = !scheduleChanged && deliveryChanged;
     const sameSource = matchesWatcherSource(previousJob, saved, {
       cadenceEdit: timingEdit,
+      intervalEdit:
+        timingEdit &&
+        previousJob.state.runningScheduleChangeId === undefined &&
+        previous.kind === "every" &&
+        edit.schedule?.kind === "every" &&
+        edit.schedule.everyMs !== previous.everyMs &&
+        edit.schedule.anchorMs === undefined,
       deliveryOnly,
       metadataOnly:
         !otherEditor &&

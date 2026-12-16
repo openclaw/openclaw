@@ -852,14 +852,25 @@ describe("cron trigger evaluation", () => {
     return saved;
   }
 
-  it.each(["interval", "pacing"] as const)(
-    "keeps legacy scoped-source attachment limited to interval edits (%s)",
+  it.each(["interval", "anchored interval", "repeated interval", "pacing"] as const)(
+    "keeps legacy scoped-source attachment limited to one interval-only edit (%s)",
     async (edit) => {
       const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 60_000 } });
+      if (edit === "repeated interval") {
+        await pending.h.cron.update(pending.jobId, {
+          schedule: { kind: "every", everyMs: 75_000 },
+        });
+      }
       const patch =
-        edit === "interval"
-          ? { schedule: { kind: "every" as const, everyMs: 90_000 } }
-          : { pacing: { min: "30s", max: "5m" } };
+        edit === "pacing"
+          ? { pacing: { min: "30s", max: "5m" } }
+          : {
+              schedule: {
+                kind: "every" as const,
+                everyMs: 90_000,
+                ...(edit === "anchored interval" ? { anchorMs: 0 } : {}),
+              },
+            };
       const scoped = {
         ...writeSource,
         snapshot: {
@@ -868,8 +879,8 @@ describe("cron trigger evaluation", () => {
         },
       };
       const saved = await finishAfterEdit(pending, patch, scoped);
-      expect(saved.enabled).toBe(edit === "pacing");
-      if (edit === "pacing") {
+      expect(saved.enabled).toBe(edit !== "interval");
+      if (edit !== "interval") {
         expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
       } else {
         expect(saved.state.nextRunAtMs).toBeUndefined();
