@@ -1,4 +1,3 @@
-import photon from "@silvia-odwyer/photon-node";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { expect } from "vitest";
 
@@ -489,6 +488,7 @@ async function captureControlUiFrame(
     await Promise.all(elements.map((element) => element.boundingBox())),
     "Proof surfaces moved during frame capture",
   ).toEqual(rectangles);
+  const { default: photon } = await import("@silvia-odwyer/photon-node");
   const image = photon.PhotonImage.new_from_byteslice(png);
   try {
     const width = image.get_width();
