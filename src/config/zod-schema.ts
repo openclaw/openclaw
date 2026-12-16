@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { listAgentEntries } from "../agents/agent-roster.js";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { DEFAULT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
@@ -34,6 +35,20 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
         message: `Unknown agent id "${target.agentId}" (not in agents.entries).`,
       });
     }
+  }
+
+  const notificationAgentId = cfg.gateway?.nodes?.notifications?.agentId;
+  if (
+    cfg.session?.scope === "global" &&
+    typeof notificationAgentId === "string" &&
+    normalizeAgentId(notificationAgentId) !== tryResolveAmbientOwnerAgentId(cfg as OpenClawConfig)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["gateway", "nodes", "notifications", "agentId"],
+      message:
+        'With session.scope "global" every notification goes to the one global session, owned by the system agent. Set the system agent as the notification agent, or unset it.',
+    });
   }
 
   if (agents.length > 0) {

@@ -696,10 +696,11 @@ describe("notifications changed events", () => {
     runtimeMocks.resolveSystemMainSessionTarget.mockImplementationOnce(
       actual.resolveSystemMainSessionTarget,
     );
-    runtimeMocks.getRuntimeConfig.mockReturnValueOnce({
+    const cfg: OpenClawConfig = {
       agents: { ownership: "explicit", defaults: { systemAgent: { agentId: "ops" } } },
       gateway: { nodes: { notifications: { agentId: "main" } } },
-    } as never);
+    };
+    runtimeMocks.getRuntimeConfig.mockReturnValueOnce(cfg);
 
     await nodeFixture().notify();
 

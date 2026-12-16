@@ -483,11 +483,9 @@ const GatewayConfigObjectSchema = z
           })
           .optional(),
         allowSkills: z.boolean().optional(),
-        /** Routing for forwarded device notifications (`notifications.changed` node events). */
         notifications: z
           .strictObject({
-            /** Agent whose main session receives notifications that carry no sessionKey. */
-            agentId: z.string().optional(),
+            agentId: z.string().trim().min(1).optional(),
           })
           .optional(),
         commands: z

@@ -200,6 +200,44 @@ describe("explicit ambient agent targets", () => {
     }
   });
 
+  it("rejects a blank notification agent", () => {
+    const result = OpenClawSchema.safeParse({
+      agents: { entries: { main: {} } },
+      gateway: { nodes: { notifications: { agentId: " " } } },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("refuses a notification agent that is not the owner of the global session", () => {
+    const base = {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {}, ops: {} },
+        defaults: { systemAgent: { agentId: "ops" } },
+      },
+      session: { scope: "global" as const },
+    };
+    const refused = OpenClawSchema.safeParse({
+      ...base,
+      gateway: { nodes: { notifications: { agentId: "main" } } },
+    });
+    expect(refused.success).toBe(false);
+    if (!refused.success) {
+      expect(refused.error.issues[0]?.path).toEqual([
+        "gateway",
+        "nodes",
+        "notifications",
+        "agentId",
+      ]);
+    }
+    expect(
+      OpenClawSchema.safeParse({
+        ...base,
+        gateway: { nodes: { notifications: { agentId: "ops" } } },
+      }).success,
+    ).toBe(true);
+  });
+
   it("accepts configured system-agent, compatibility, and Talk targets", () => {
     expect(
       OpenClawSchema.safeParse({
