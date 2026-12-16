@@ -2,6 +2,7 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendAgentRunFailure } from "../../agents/agent-run-result.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { resolveRequestStreamTransportOverrides } from "../../agents/embedded-agent-runner/run/runtime-resolution.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { recordModelFallbackStop } from "../../agents/failover-error.js";
 import { resolveAvailableAgentHarnessPolicy } from "../../agents/harness/availability.js";
@@ -77,14 +78,16 @@ function workspaceError(error: unknown): string {
 }
 
 function assertRemoteExecTurnRuntime(turn: SessionPlacementTurnParams): void {
+  const requestTransportOverrides = resolveRequestStreamTransportOverrides(turn.streamParams);
   const runtime = resolveAvailableAgentHarnessPolicy({
-    provider: turn.provider ?? "",
+    provider: turn.resolvedModelSelection?.provider ?? turn.provider ?? "",
     modelId: turn.resolvedModelSelection?.modelId ?? turn.model ?? "",
     config: turn.config,
     agentId: turn.agentId,
     sessionKey: turn.sessionKey,
     agentHarnessId: turn.agentHarnessId,
     agentHarnessRuntimeOverride: turn.agentHarnessRuntimeOverride,
+    ...(requestTransportOverrides ? { modelProvider: { requestTransportOverrides } } : {}),
     mode: "execution",
   }).runtime;
   if (resolveWorkerPlacementCapabilities(runtime).executionMode === "remote-exec") {
