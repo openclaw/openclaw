@@ -42,8 +42,9 @@ const { withPreparedEmbeddedRunToolAuthority } = requireHost(
   "../agents/harness/tool-authority.runtime.ts",
 ) as typeof import("../agents/harness/tool-authority.runtime.js"); // SAFETY: Both specifiers name the turn authority owner.
 
-vi.mock(import("../agents/model-profiles/providers.generated.js"), async (importOriginal) => {
-  const actual = await importOriginal();
+vi.mock("../agents/model-profiles/plugin-bindings.generated.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../agents/model-profiles/plugin-bindings.generated.js")>();
   const profile = actual.META_MUSE_SPARK_1_3_MODEL_PROFILE;
   const { common } = profile.spec;
   const behavior = common?.behavior;
@@ -69,7 +70,14 @@ vi.mock(import("../agents/model-profiles/providers.generated.js"), async (import
       },
     },
   };
-  return { ...actual, META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile };
+  return {
+    ...actual,
+    META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile,
+    PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
+      ([resource, selector]) =>
+        [resource === profile ? alternateProfile : resource, selector] as const,
+    ),
+  };
 });
 
 function describeMuseFixtureError(error: unknown, redaction: SupportRedactionContext) {

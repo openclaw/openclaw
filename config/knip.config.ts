@@ -41,6 +41,7 @@ const repositoryScriptEntries = [
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
   "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
@@ -594,6 +595,7 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/correction-continuation.mjs!",
   // worktree.sh executes the selected-task inventory and artifact closeout helper.
   "scripts/pr-lib/finalized-task.mjs!",
+  "scripts/pr-lib/orphan-refs.mjs!",
   "scripts/pr-lib/gh-api-preflight.mjs!",
   "scripts/pr-lib/materialize-dependencies.mjs!",
   "scripts/pr-lib/merge-body.mjs!",

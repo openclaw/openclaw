@@ -168,17 +168,6 @@ it("keeps an unassociated chat profile host-only", async () => {
   expect(outputs.has("extensions/synthetic/model-profiles/cache.generated.ts")).toBe(false);
 });
 
-it("preserves profiles whose former output path matches the aggregate", async () => {
-  files.clear();
-  const source = "extensions/qwen/model-profiles/token-plan-glm-5-1.yml";
-  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-  put(source, { ...profile, metadata: { ...profile.metadata, name: "providers" } });
-  const outputs = await generateModelProfileModules();
-  const modules = [...outputs.values()].join("\n");
-  expect(modules).toContain("export const QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE = JSON.parse(");
-  expect(modules).toContain("export const OPENAI_MODEL_PROFILE = JSON.parse(");
-});
-
 it.each([
   [baseSource, { defaults: { context: { budgetTokens: 1000 } } }],
   ["src/agents/model-profiles/gpt-5.yml", { defaults: { tools: { parallelCalls: false } } }],
@@ -248,7 +237,7 @@ it("preserves authored false and an alternate verbosity on the OpenAI child", as
   const updated = { ...profile, spec: { common: common(defaults) } };
   put(source, updated);
   const outputs = await generateModelProfileModules();
-  expect(outputs.get("src/agents/model-profiles/providers.generated.ts")).toContain(
+  expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
     JSON.stringify(updated),
   );
 });
@@ -269,8 +258,11 @@ it.each([
   ["google", "gemini-3-5-flash", "off"],
   ["google", "gemini-3-6-flash", "high"],
   ["minimax", "m3", "max"],
+  ["mistral", "api-reasoning", "medium"],
+  ["ollama", "cloud-thinking", "minimal"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
+  ["zai", "glm-binary", "high"],
   ["zai", "glm-5-2", "medium"],
   ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
@@ -290,23 +282,54 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   const muse = setBuiltinLevel("meta", "muse-spark-1.3", "minimal");
   const flash = setBuiltinLevel("qwen", "qwen-3-8-flash", "high");
   const outputs = await generateModelProfileModules();
-  const hostProfiles = outputs.get("src/agents/model-profiles/providers.generated.ts");
+  const hostProfiles = outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts");
   expect(hostProfiles).toContain(JSON.stringify(binary));
   expect(hostProfiles).toContain(JSON.stringify(muse));
   expect(hostProfiles).toContain(JSON.stringify(flash));
 });
 
 it.each([
-  { slug: "glm-5-2", ids: ["glm-5.2"] },
-  { slug: "glm-5-3", ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"] },
+  {
+    providerId: "mistral",
+    slug: "api-reasoning",
+    ids: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+  },
+  {
+    providerId: "ollama",
+    slug: "cloud-thinking",
+    ids: [
+      "kimi-k2.6",
+      "kimi-k2.7-code",
+      "kimi-k3",
+      "deepseek-v4-pro",
+      "deepseek-v4-pro:0813",
+      "gemma4",
+      "gemma4:31b",
+      "glm-5.2",
+      "gpt-oss:120b",
+      "gpt-oss:20b",
+      "minimax-m2.7",
+      "minimax-m3",
+      "nemotron-3-nano:30b",
+      "nemotron-3-super",
+      "nemotron-3-ultra",
+    ],
+  },
+  { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
+  { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
+  {
+    providerId: "zai",
+    slug: "glm-5-3",
+    ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+  },
 ])(
   "projects the same changed level to the $slug host and exact fallback models",
-  async ({ slug, ids }) => {
+  async ({ providerId, slug, ids }) => {
     files.clear();
     const original = await generateModelProfileModules();
-    const updated = setBuiltinLevel("zai", slug, "low");
-    const host = "src/agents/model-profiles/providers.generated.ts";
-    const plugin = `extensions/zai/model-profiles/${slug}.generated.ts`;
+    const updated = setBuiltinLevel(providerId, slug, "low");
+    const host = "src/agents/model-profiles/plugin-bindings.generated.ts";
+    const plugin = `extensions/${providerId}/model-profiles/${slug}.generated.ts`;
     const outputs = await generateModelProfileModules();
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),

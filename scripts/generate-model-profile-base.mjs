@@ -373,6 +373,42 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
   ],
   [
+    "OLLAMA_CLOUD_THINKING",
+    "extensions/ollama/model-profiles/cloud-thinking.yml",
+    {
+      provider: "ollama-cloud",
+      canonicalModelId: [
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "kimi-k3",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro:0813",
+        "gemma4",
+        "gemma4:31b",
+        "glm-5.2",
+        "gpt-oss:120b",
+        "gpt-oss:20b",
+        "minimax-m2.7",
+        "minimax-m3",
+        "nemotron-3-nano:30b",
+        "nemotron-3-super",
+        "nemotron-3-ultra",
+      ],
+      defaultThinkingLevels: ["off", "low", "medium", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "ZAI_GLM_BINARY",
+    "extensions/zai/model-profiles/glm-binary.yml",
+    {
+      provider: "zai",
+      canonicalModelId: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+      defaultThinkingLevels: ["off", "low"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     {
@@ -441,6 +477,16 @@ const profileSources = /** @type {const} */ ([
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
     { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+  ],
+  [
+    "MISTRAL_API_REASONING",
+    "extensions/mistral/model-profiles/api-reasoning.yml",
+    {
+      provider: "mistral",
+      canonicalModelId: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+      defaultThinkingLevels: ["low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "VOLCENGINE_SPEECH",
@@ -1287,7 +1333,7 @@ export async function generateModelProfileModules(sources = profileSources) {
     // can replace the plugin table. Plugin-only defaults have already returned.
     if (sources === profileSources && exportStem !== "GPT5") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
-      pluginProfiles.push({ symbol, target: hostTarget, declaration });
+      pluginProfiles.push({ target: hostTarget, declaration });
       for (const selector of pluginSelectors(binding, source)) {
         pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
       }
@@ -1379,23 +1425,8 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error(`Duplicate model profile output ${target}`);
       }
     }
-    if (pluginProfiles.length) {
-      for (const { target } of pluginProfiles) {
-        outputs.delete(target);
-      }
-      const providersTarget = `${profileDir}/providers.generated.ts`;
-      if (outputs.has(providersTarget)) {
-        throw new Error(`Duplicate model profile output ${providersTarget}`);
-      }
-      outputs.set(
-        providersTarget,
-        [
-          header,
-          'import type { AgentProfileV2Resource } from "agentprofiles";',
-          "",
-          ...pluginProfiles.map(({ declaration }) => declaration),
-        ].join("\n"),
-      );
+    for (const { target } of pluginProfiles) {
+      outputs.delete(target);
     }
     const ids = `export const BUILT_IN_MODEL_PROFILE_IDS = ${JSON.stringify(publicIds)} as const;`;
     outputs.set(idsTarget, await formatDefaultTable(idsTarget, [header, ids, ""].join("\n")));
@@ -1405,15 +1436,9 @@ export async function generateModelProfileModules(sources = profileSources) {
         bindingsTarget,
         [
           header,
+          'import type { AgentProfileV2Resource } from "agentprofiles";',
           "",
-          ...(pluginProfiles.length
-            ? [
-                "import {",
-                ...pluginProfiles.map(({ symbol }) => `  ${symbol},`).toSorted(),
-                '} from "./providers.generated.js";',
-              ]
-            : []),
-          "",
+          ...pluginProfiles.map(({ declaration }) => declaration),
           "export const PLUGIN_MODEL_PROFILE_BINDINGS = [",
           ...pluginBindings,
           "] as const;",

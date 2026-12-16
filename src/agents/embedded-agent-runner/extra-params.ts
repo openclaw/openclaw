@@ -653,7 +653,6 @@ export function applyExtraParamsToAgent(
   agent.streamFn = createOpenRouterSystemCacheWrapper(agent.streamFn, cacheStreamParams);
   agent.streamFn = createOpenAIStringContentWrapper(agent.streamFn);
   agent.streamFn = createOpenAICompletionsStrictMessageKeysWrapper(agent.streamFn);
-  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
 
   if (!providerWrapperHandled) {
     agent.streamFn = createDeepSeekV4OpenAICompatibleThinkingWrapper({
@@ -702,5 +701,8 @@ export function applyExtraParamsToAgent(
     log.warn(`ignoring invalid parallel_tool_calls param: ${summary}`);
   }
 
+  // Payload patches run inside out. Apply the model's opt-out after extra_body
+  // and parallel calls so the next observer sees only admitted controls.
+  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
   return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy };
 }

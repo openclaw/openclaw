@@ -20,7 +20,7 @@ import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import {
   QWEN_38_MAX_MODEL_PROFILE,
   QWEN_4_MAX_MODEL_PROFILE,
-} from "./model-profiles/providers.generated.js";
+} from "./model-profiles/plugin-bindings.generated.js";
 import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 import type { StreamFn } from "./runtime/index.js";
 
