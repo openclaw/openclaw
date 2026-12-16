@@ -545,7 +545,19 @@ it.each(
       includeReleaseOnlyToolingShards: false,
       includeProofTests: false,
     }).flatMap((job) => {
-      const groups = job.groups.filter((group) => group.configs.includes(config));
+      const groups = job.groups
+        .filter((group) => group.configs.includes(config))
+        .flatMap((group) => {
+          const splitTarget = targets[1];
+          const files = group.includePatterns;
+          if (!splitTarget || !files || !targets.every((target) => files.includes(target))) {
+            return [group];
+          }
+          return [
+            { ...group, includePatterns: files.filter((file) => file !== splitTarget) },
+            { ...group, includePatterns: [splitTarget] },
+          ];
+        });
       return groups.length ? [{ ...job, groups }] : [];
     });
     const scheduled = expectDefined(
@@ -554,7 +566,7 @@ it.each(
         .find(
           (group) =>
             group.configs.includes(config) &&
-            targets.every(
+            targets.some(
               (target) => !group.includePatterns || group.includePatterns.includes(target),
             ),
         ),

@@ -395,7 +395,6 @@
 ["extensions/google/provider-policy-api.test.ts","openclaw/plugin-sdk/provider-stream-shared","0f45b4631145bdd884cba250956d71fe2abde974702c3df9afd2e85dc2882278",1]
 ["extensions/google/realtime-voice-lazy.test.ts","./realtime-voice-provider.js","63ea60b868e0acecc7a96ddf26136057c8a319c356cb39a81aee796c00389e67",1]
 ["extensions/google/realtime-voice-meeting.test.ts","./google-genai-runtime.js","5774ec0934f225557d670fa1c4b73e5a25c0ffb3872ae1c1980db7737238b2c9",1]
-["extensions/google/realtime-voice-provider.test.ts","./google-genai-runtime.js","8053ece490048742780b051aedce29ebd3043cc78faf387b072123ff58274087",1]
 ["extensions/google/realtime-voice-transcript-finality.test.ts","./google-genai-runtime.js","135583b744803871c2adc5d8dacf9cb91f00bd043c6a14e7f1c5651b6fbe571b",1]
 ["extensions/google/speech-provider.test.ts","openclaw/plugin-sdk/media-runtime","99cdfd03b56718b76c3621561a1bf94af7e86788f68e4981710c6cde88eea9d1",1]
 ["extensions/google/video-generation-provider.test.ts","./google-genai-runtime.js","b1a7ce8a9b5ece694e3872d2036744ec5f9bf27a4e8d7365e8e029dc6c4afa86",1]

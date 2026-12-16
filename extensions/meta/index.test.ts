@@ -271,6 +271,22 @@ describe("meta provider", () => {
     }
   });
 
+  it("accepts a Wonder profile default only on Muse with the requested effort available", () => {
+    const resolveProfile = captureThinkingResolver();
+    const native = { provider: "meta", modelId: "muse-wonder-1.0", agentRuntime: "muse" };
+    const fallback = resolveProfile(native);
+    const requested = { ...native, modelProfileDefaultThinkingLevel: "medium" } as const;
+    expect(fallback?.defaultLevel).toBe("high");
+    expect(fallback).not.toHaveProperty("requestedDefaultLevel");
+    expect(resolveProfile(requested)).toEqual({ ...fallback, requestedDefaultLevel: "medium" });
+    expect(resolveProfile({ ...requested, agentRuntime: "openclaw" })).toEqual(fallback);
+    expect(resolveProfile({ ...requested, thinkingLevelMap: { medium: null } })).toEqual(fallback);
+    expect(
+      resolveProfile({ ...requested, compat: { supportedReasoningEfforts: ["high", "max"] } }),
+    ).toEqual(fallback);
+    expect(resolveProfile({ ...requested, reasoning: false })).toBeUndefined();
+  });
+
   it("respects an authored max-effort restriction", () => {
     const resolveProfile = captureThinkingResolver();
     for (const overrides of [
