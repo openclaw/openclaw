@@ -48,7 +48,10 @@ import {
 } from "../infra/update-doctor-migration-attribution.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import {
+  CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+} from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
@@ -337,6 +340,8 @@ export async function backupDoctorMigrationDatabases(params: {
       const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
       if (
         migration?.kind !== "agent" ||
+        // Older sources lack session_windows/session_nodes; the repair owner skips them too.
+        migration.foundVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION - 1 ||
         !resolveSchemaMigrationIntegrityTables({
           ...migration,
           versionMigrationOnly: params.versionMigrationsOnly,

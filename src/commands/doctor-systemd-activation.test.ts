@@ -284,6 +284,16 @@ test("preserves and removes an orphan session window its automatic migration val
   });
 });
 
+test("migrates a store that predates session windows on activation", async () => {
+  await fixture(async (pathname) => {
+    await bootstrap();
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+  }, 13);
+});
+
 test("reads a healthy, cleanly closed agent store in place on activation instead of copying it", async () => {
   await fixture(async (pathname, home) => {
     await bootstrap();
