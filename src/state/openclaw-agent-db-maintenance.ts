@@ -81,7 +81,13 @@ export function assertOpenClawAgentDatabaseForMaintenance(
 }
 
 export async function migrateOpenClawAgentDatabaseForMaintenance(
-  options: { agentId: string; pathname: string; env?: NodeJS.ProcessEnv; register?: boolean },
+  options: {
+    agentId: string;
+    pathname: string;
+    env?: NodeJS.ProcessEnv;
+    register?: boolean;
+    integrityCheck?: "quick" | "full";
+  },
   maintenance: OpenClawStateLeaseContext,
 ): Promise<void> {
   const agentId = normalizeAgentId(options.agentId);
@@ -146,7 +152,8 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       path: pathname,
       env,
       register: options.register,
-      integrityCheck: getOpenClawDatabaseMaintenanceScope()?.sqliteIntegrityCheck,
+      integrityCheck:
+        options.integrityCheck ?? getOpenClawDatabaseMaintenanceScope()?.sqliteIntegrityCheck,
     });
     await runSqliteIntegrityOperationInWorker(operation, {
       busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,

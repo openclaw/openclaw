@@ -41,6 +41,7 @@ import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 
 const roots = createTempDirTracker();
 const pending: Promise<unknown>[] = [];
+const releases: Array<() => void> = [];
 let queued = vi.spyOn(writerQueue, "runQueuedStoreWrite");
 
 beforeEach(() => {
@@ -50,6 +51,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  for (const release of releases.splice(0)) {
+    release();
+  }
   await Promise.allSettled(pending.splice(0));
   let joined = -1;
   while (joined !== queued.mock.results.length) {

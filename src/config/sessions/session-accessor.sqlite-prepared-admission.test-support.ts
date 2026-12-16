@@ -3,10 +3,7 @@ import type { Worker } from "node:worker_threads";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as integrity from "../../infra/sqlite-integrity-worker.js";
-import {
-  closeOpenClawAgentDatabaseByPathAsync,
-  type OpenClawAgentDatabase,
-} from "../../state/openclaw-agent-db.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { observeNativeSqliteIntegrityChecks } from "./session-accessor.sqlite-native-integrity.test-support.js";
 import * as reclamationWorker from "./session-accessor.sqlite-reclamation-worker.js";

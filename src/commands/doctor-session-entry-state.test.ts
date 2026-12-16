@@ -85,12 +85,8 @@ function readBackup(databasePath: string) {
 }
 
 function recover(store: string, agent?: string) {
-  // `openclaw doctor` always requests a check (quick by default).
   return withMaintenance((authority) =>
-    runDoctorSessionSqlite(
-      { env: state.env, cfg: {}, mode: "recover", store, agent, integrityCheck: "quick" },
-      authority,
-    ),
+    runDoctorSessionSqlite({ env: state.env, cfg: {}, mode: "recover", store, agent }, authority),
   );
 }
 

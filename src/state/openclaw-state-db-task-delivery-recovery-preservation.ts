@@ -12,6 +12,7 @@ import {
   assertSqliteIntegrity,
   SqliteRepairableForeignKeyError,
 } from "../infra/sqlite-integrity.js";
+import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export type PreservedOrphanTaskDelivery = { count: number; payloadSha256: string };
@@ -82,23 +83,18 @@ export function assertOrphanTaskDeliveryRecoveryShape(database: DatabaseSync): v
       match: "NONE",
     },
   ];
-  const triggers = database
-    .prepare(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'task_delivery_state'",
-    )
-    .get();
-  // No canonical table references task_delivery_state; deleting orphans would cascade into or orphan a dependent.
-  const dependents = database
-    .prepare(
-      `SELECT 1 FROM sqlite_schema AS m, pragma_foreign_key_list(m.name) AS f
-       WHERE m.type = 'table' AND f."table" = 'task_delivery_state' COLLATE NOCASE LIMIT 1`,
-    )
-    .get();
+  // No canonical trigger or table targets task_delivery_state; deleting orphans must not fire
+  // unknown triggers or cascade into (or orphan) a dependent table's rows.
+  const foreign = readSqliteSchemaObjects(database).some(
+    (object) =>
+      (object.type === "trigger" && object.tbl_name === "task_delivery_state") ||
+      (object.type === "table" &&
+        /\bREFERENCES\s+["'`[]?task_delivery_state\b/iu.test(String(object.sql))),
+  );
   if (
     JSON.stringify(columns) !== JSON.stringify(expected) ||
     JSON.stringify(foreignKeys) !== JSON.stringify(canonicalForeignKey) ||
-    triggers ||
-    dependents
+    foreign
   ) {
     throw new Error(
       "Orphan task delivery recovery refused an unrecognized table, foreign key, or trigger.",
