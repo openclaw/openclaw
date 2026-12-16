@@ -165,7 +165,7 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
         completionModelDefinition({ id: MODEL.model, contextWindow: 32768, maxTokens: 173 }),
       ],
     });
-    const nativeInferenceSnapshot = snapshotNodeWorkerNativeInference(config, env)!;
+    const nativeInferenceSnapshot = (await snapshotNodeWorkerNativeInference(config, env))!;
     supervisor = createNodeWorkerSupervisor({
       bundleRoot,
       env,
