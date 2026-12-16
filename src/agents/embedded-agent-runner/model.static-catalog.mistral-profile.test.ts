@@ -64,19 +64,40 @@ vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
 }));
 
 const provider = "mistral";
-const optionalProfiles = [
-  { modelId: "mistral-medium-3-5", profileId: "openclaw/mistral-medium-3-5", alias: "my-medium" },
-  { modelId: "mistral-small-latest", profileId: "openclaw/mistral-small-4", alias: "my-small" },
-  { modelId: "mistral-small-2603", profileId: "openclaw/mistral-small-4", alias: "my-pinned" },
-];
-const requiredProfiles = [
-  { modelId: "mistral-large-4", profileId: "openclaw/mistral-large-4", alias: "my-large" },
-  { modelId: "mistral-large-4-0", profileId: "openclaw/mistral-large-4", alias: "my-large-pinned" },
-];
-const profiles = [
-  ...optionalProfiles.map((entry) => ({ ...entry, defaultLevel: "off" as const })),
-  ...requiredProfiles.map((entry) => ({ ...entry, defaultLevel: "high" as const })),
-].map(({ modelId, profileId, alias, defaultLevel }) => ({
+const profiles = (
+  [
+    {
+      modelId: "mistral-medium-3-5",
+      profileId: "openclaw/mistral-medium-3-5",
+      alias: "my-medium",
+      defaultLevel: "off",
+    },
+    {
+      modelId: "mistral-small-latest",
+      profileId: "openclaw/mistral-small-4",
+      alias: "my-small",
+      defaultLevel: "off",
+    },
+    {
+      modelId: "mistral-small-2603",
+      profileId: "openclaw/mistral-small-4",
+      alias: "my-pinned",
+      defaultLevel: "off",
+    },
+    {
+      modelId: "mistral-large-4",
+      profileId: "openclaw/mistral-large-4",
+      alias: "my-large",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "mistral-large-4-0",
+      profileId: "openclaw/mistral-large-4",
+      alias: "my-large-pinned",
+      defaultLevel: "high",
+    },
+  ] as const
+).map(({ modelId, profileId, alias, defaultLevel }) => ({
   defaultLevel,
   modelId,
   profileId,
@@ -346,9 +367,12 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
       cfg: {},
       model: preview,
       catalog: live,
-      preparedModelProfile: prepareThinkingProfileFixture({ ...previewIdentity, level: "high" }),
+      preparedModelProfile: prepareThinkingProfileFixture({
+        ...previewIdentity,
+        level: alternateLevel,
+      }),
     }),
-  ).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
+  ).toStrictEqual({ requestedLevel: defaultLevel, level: defaultLevel, supported: true });
 
   for (const [catalog, runtimeModel] of [
     [cold, coldModel],
