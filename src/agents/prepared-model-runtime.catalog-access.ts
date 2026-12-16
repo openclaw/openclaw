@@ -406,7 +406,7 @@ export function createPersistentModelCatalogAccess(
     const borrowed =
       captured?.loadNativeModelCatalog === loadNativeModelCatalog ? captured : undefined;
     const assertLifetime = capturePreparedModelRuntimeLifetime();
-    const isObservationCurrent = () => {
+    const isSelectionCurrent = () => {
       assertLifetime();
       return borrowed
         ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration) === borrowed
@@ -420,8 +420,13 @@ export function createPersistentModelCatalogAccess(
       : undefined;
     const readCatalog = () =>
       (!params.isCurrent() ? capturedCatalog : undefined) ?? published.catalog ?? staticCatalog;
+    const assertSelectionCurrent = () =>
+      assertPreparedModelRuntimeInputCurrent(input, isSelectionCurrent);
     const assertObservationCurrent = () =>
-      assertPreparedModelRuntimeInputCurrent(input, isObservationCurrent);
+      assertPreparedModelRuntimeInputCurrent(input, () => {
+        assertLifetime();
+        return params.isCurrent() || isSelectionCurrent();
+      });
     const publishNative = (
       catalog: ModelCatalogSnapshot | undefined,
       acquiredNative = published.nativeCatalogAcquired,
@@ -486,7 +491,9 @@ export function createPersistentModelCatalogAccess(
       assertObservationCurrent();
       return ready ? snapshot : undefined;
     };
+    assertSelectionCurrent();
     let readyCatalog = readReadyCatalog();
+    assertSelectionCurrent();
     if (readyCatalog) {
       return Promise.resolve(readyCatalog);
     }
@@ -502,7 +509,9 @@ export function createPersistentModelCatalogAccess(
       const ready = createDeferredCore<ModelCatalogSnapshot>();
       const check = (catalog = readCatalog()) => {
         try {
+          assertSelectionCurrent();
           const matched = readReadyCatalog(catalog);
+          assertSelectionCurrent();
           if (matched) {
             readyCatalog = matched;
             ready.resolve(matched);
@@ -518,7 +527,7 @@ export function createPersistentModelCatalogAccess(
       check();
       return Promise.race([load, ready.promise])
         .then((catalog) => {
-          assertObservationCurrent();
+          assertSelectionCurrent();
           return catalog;
         })
         .finally(() => {

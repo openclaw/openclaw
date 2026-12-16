@@ -451,8 +451,27 @@ it.each(["discovery failure", "superseded owner"])(
         runtime: "native-test",
       }),
     ).rejects.toBe(failure);
-    await expect(pick(true)).rejects.toBe(failure);
-    expect(loadNative).toHaveBeenCalledTimes(3);
+    const releaseRefresh = createDeferredCore();
+    loadNative.mockImplementationOnce(async () => {
+      await releaseRefresh.promise;
+      throw failure;
+    });
+    let failedRefresh: Promise<void> | undefined;
+    try {
+      expectModels(await pick(true), [saved]);
+      failedRefresh = expect(
+        loadCatalog({ agentId: "pro", config, refreshFullCatalog: "wait" }),
+      ).rejects.toBe(failure);
+      releaseRefresh.resolve();
+      await failedRefresh;
+      const failed = await pick();
+      expectModels(failed, [saved], { refreshFailed: true });
+      expect(failed.mock.calls[0]?.[1]).not.toHaveProperty("pendingProviders");
+      expect(loadNative).toHaveBeenCalledTimes(3);
+    } finally {
+      releaseRefresh.resolve();
+      await failedRefresh;
+    }
   },
 );
 
@@ -1059,5 +1078,76 @@ it("starts uncovered runtimes when a full catalog queues behind scoped Vibe", as
     otherRelease.resolve();
     await Promise.allSettled(calls);
     await owner.loadFullModelCatalog!({ wait: true });
+  }
+});
+
+it("live owner continues discovery after the selecting lease closes", async ({ signal }) => {
+  const config = nativeConfig("custom/saved-model", {});
+  const firstRow = nativeModel("acp-vibe", "first", "acp-vibe");
+  const lateRow = nativeModel("acp-vibe", "late", "acp-vibe");
+  const later = createDeferredCore();
+  const accepted = createDeferredCore<boolean>();
+  const release = createDeferredCore();
+  const load = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async ({ onSnapshot }) => {
+    await onSnapshot!([firstRow]);
+    await later.promise;
+    accepted.resolve(
+      await onSnapshot!([firstRow, lateRow]).then(
+        () => true,
+        () => false,
+      ),
+    );
+    await release.promise;
+    return [firstRow, lateRow];
+  });
+  installHarnesses({
+    id: "acp-vibe",
+    modelCatalogProviderIds: ["acp-vibe"],
+    loadModelCatalog: load,
+  });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  const owner = await prepareOwner(config, { includeNative: false, refresh: true, wait: true });
+  const lease = scopePreparedModelRuntimeLease(
+    await acquirePreparedModelRuntimeSnapshot(fixture.agentInput("pro", config)),
+  );
+  expect(lease.snapshot.loadNativeModelCatalog).toBe(owner.loadNativeModelCatalog);
+  const select = (entry: typeof firstRow) =>
+    lease.run(() =>
+      lease.snapshot.loadNativeModelCatalog!({
+        provider: entry.provider,
+        modelId: entry.id,
+        runtime: "acp-vibe",
+      }),
+    );
+  const first = select(firstRow);
+  const calls: Promise<unknown>[] = [first];
+  try {
+    expect((await withinTest(first, signal)).entries).toContainEqual(
+      expect.objectContaining(firstRow),
+    );
+    const waiting = select(lateRow);
+    const closedWait = waiting.then(
+      () => true,
+      () => false,
+    );
+    calls.push(waiting, closedWait);
+    await lease[Symbol.asyncDispose]();
+    expect(owner.isCurrent()).toBe(true);
+    later.resolve();
+    expect(
+      await withinTest(accepted.promise, signal),
+      "live owner lost late publication after caller disposal",
+    ).toBe(true);
+    expect(
+      await withinTest(closedWait, signal),
+      "closed caller must not receive a later selection",
+    ).toBe(false);
+    expect(owner.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(lateRow));
+  } finally {
+    later.resolve();
+    release.resolve();
+    await lease[Symbol.asyncDispose]();
+    await Promise.allSettled(calls);
+    if (owner.isCurrent()) await owner.loadFullModelCatalog!({ wait: true });
   }
 });

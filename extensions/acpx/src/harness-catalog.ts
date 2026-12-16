@@ -181,6 +181,7 @@ export async function inspectNativeModelCatalog(
     }
     await runtime.shutdown();
     await publication;
+    signal.throwIfAborted();
     return projectRecord(records.get(recordKey));
   } finally {
     publishRecord = undefined;

@@ -611,3 +611,57 @@ it("keeps progressive values immutable and closes retained callbacks", async () 
   await expect(emit([])).rejects.toThrow("retired");
   expect(snapshots.at(-1)!.entries).toEqual([next]);
 });
+
+it("cancellation waits for every launched observation cleanup", async () => {
+  const aborted = createDeferredCore();
+  const fastStarted = createDeferredCore();
+  const slowStarted = createDeferredCore();
+  const cleanup = createDeferredCore();
+  const controller = new AbortController();
+  const cancelled = new Error("catalog observation cancelled");
+  const registry = catalogRegistry({
+    "native-one": async () => {
+      fastStarted.resolve();
+      await aborted.promise;
+      throw cancelled;
+    },
+    "native-two": async () => {
+      slowStarted.resolve();
+      await aborted.promise;
+      await cleanup.promise;
+      throw cancelled;
+    },
+  });
+  let settled = false;
+  const outcome = augmentPreparedModelCatalogWithAgentHarness({
+    input: pickerInput(pickerConfig("native-one")),
+    snapshot: catalog([]),
+    pluginRegistry: registry,
+    signal: controller.signal,
+  }).then(
+    (value) => {
+      settled = true;
+      return { value };
+    },
+    (error: unknown) => {
+      settled = true;
+      return { error };
+    },
+  );
+  try {
+    await Promise.all([fastStarted.promise, slowStarted.promise]);
+    controller.abort(cancelled);
+    aborted.resolve();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(settled, "cancelled acquisition settled before its slow cleanup").toBe(false);
+    cleanup.resolve();
+    expect(await outcome).toEqual({ error: cancelled });
+  } finally {
+    controller.abort(cancelled);
+    aborted.resolve();
+    cleanup.resolve();
+    await outcome;
+  }
+});

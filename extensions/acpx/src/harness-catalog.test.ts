@@ -247,3 +247,33 @@ it("publishes an authoritative model-selector withdrawal without restoring initi
   await vi.runAllTimersAsync();
   expect(await entries).toEqual([]);
 });
+
+it("observation deadline rejects after an initial publication", async () => {
+  const deadline = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  const onSnapshot = vi.fn(async () => {});
+  const { entries, ready, controller } = startVibeInspection(onSnapshot);
+  const outcome = entries.then(
+    () => ({ ok: true }),
+    (error: unknown) => ({ ok: false, error }),
+  );
+  const timedOut = new DOMException("catalog deadline", "TimeoutError");
+  try {
+    await ready;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSnapshot).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ id: "big" })]),
+    );
+    deadline.abort(timedOut);
+    expect(controller.signal.aborted).toBe(false);
+    expect(await outcome, "expired observation deadline must not report success").toEqual({
+      ok: false,
+      error: timedOut,
+    });
+  } finally {
+    deadline.abort(timedOut);
+    controller.abort();
+    await outcome;
+    timer.mockRestore();
+  }
+});

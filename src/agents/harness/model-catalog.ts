@@ -282,7 +282,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     );
     await params.onSnapshot?.(result);
   };
-  await Promise.all(
+  const observations = await Promise.allSettled(
     [...runtimeProviders].map(async ([runtime, providers]) => {
       const harness = withPluginRuntimeRegistryScope(
         pluginRegistry,
@@ -370,6 +370,11 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       await (params.runCatalog ? params.runCatalog(runtime, observe) : observe());
     }),
   );
+  for (const observation of observations) {
+    if (observation.status === "rejected") {
+      throw observation.reason;
+    }
+  }
   if (discovered) {
     params.onDiscoveryCompleted?.(completedRows);
   }
