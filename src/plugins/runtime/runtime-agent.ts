@@ -67,6 +67,7 @@ import { createRuntimeSessionEntry } from "./runtime-agent-session-create.js";
 import { ensurePluginAgentWorkspace } from "./runtime-agent-workspace.js";
 import { defineCachedValue } from "./runtime-cache.js";
 import { createRuntimeConfig } from "./runtime-config.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 type RuntimeSession = PluginRuntime["agent"]["session"];
@@ -356,10 +357,16 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const toolPolicyCeilingOrigin = await readToolPolicyCeilingOrigin(
+                getRuntimeConfig(),
+                toolPolicyCeilingSessionKey,
+              );
               const result = await command.agentCommandFromGatewayIngress(
                 {
-                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                   ...read?.command,
+                  toolPolicyCeilingOrigin,
                   senderIsOwner: cfg
                     ? readIngressSenderAdmission(cfg, {
                         ...opts,

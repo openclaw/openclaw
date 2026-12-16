@@ -47,11 +47,14 @@ vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   guardedJsonApiRequest: mocks.carrierRequest,
 }));
 
+// mock-isolation: Runtime wiring tests must not open the call store or start real call timers.
 vi.mock("./manager.js", () => ({
   CallManager: class {
     initialize = mocks.managerInitialize;
     stop = mocks.managerStop;
     getCall = mocks.managerGetCall;
+    getActiveCalls = () => [];
+    getCallHistory = async () => [];
   },
 }));
 
@@ -495,6 +498,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(consultParams).toMatchObject({
       agentId: "support",
       sessionKey: "agent:support:voice:15550009999",
+      toolPolicyCeilingSessionKey: "agent:main:discord:channel:general",
       messageProvider: "voice",
       lane: "voice",
       senderIsOwner: false,
