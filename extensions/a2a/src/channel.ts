@@ -362,9 +362,14 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
               if (method === "ListTasks") {
                 const params = A2aListTasksParamsSchema.safeParse(request.params ?? {});
                 if (!params.success) {
-                  throw new A2aProtocolError(-32602, "Invalid ListTasks filters or pagination");
+                  throw new A2aProtocolError(
+                    -32602,
+                    `Invalid ListTasks params: ${params.error.issues.map((issue) => `${issue.path.join(".") || "params"}: ${issue.message}`).join("; ")}`,
+                  );
                 }
-                result = store.list(peerName, params.data);
+                const envelopeBytes =
+                  Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id, result: null })) - 4;
+                result = store.list(peerName, params.data, MAX_RESPONSE_BODY_BYTES - envelopeBytes);
               } else if (method === "SendMessage") {
                 const send = A2aSendMessageParamsSchema.safeParse(request.params);
                 if (!send.success) {

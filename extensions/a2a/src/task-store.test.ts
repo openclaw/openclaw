@@ -24,21 +24,25 @@ describe("A2A task store", () => {
     const reader = new A2aTaskStore(durable);
     await reader.restore();
     const params = { pageSize: 50, includeArtifacts: true };
-    const first = reader.list("alice", params);
+    const first = reader.list("alice", params, 1024 * 1024);
     expect(first.tasks).toHaveLength(2);
     expect(first.totalSize).toBe(3);
     expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(1024 * 1024);
-    const second = reader.list("alice", { ...params, pageToken: first.nextPageToken });
+    const second = reader.list("alice", { ...params, pageToken: first.nextPageToken }, 1024 * 1024);
     expect(second.tasks).toHaveLength(1);
     expect(second.nextPageToken).toBe("");
     expect(new Set([...first.tasks, ...second.tasks].map((task) => task.id)).size).toBe(3);
-    expect(reader.list("bob", params).tasks).toEqual([]);
-    const withoutArtifacts = reader.list("alice", { ...params, includeArtifacts: false });
+    expect(reader.list("bob", params, 1024 * 1024).tasks).toEqual([]);
+    const withoutArtifacts = reader.list(
+      "alice",
+      { ...params, includeArtifacts: false },
+      1024 * 1024,
+    );
     expect(withoutArtifacts.tasks).toHaveLength(3);
     for (const task of withoutArtifacts.tasks) expect(task).not.toHaveProperty("artifacts");
     expect(reader.get(first.tasks[0]!.id, "alice")?.artifacts).toHaveLength(1);
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
-    expect(reader.list("alice", params).totalSize).toBe(0);
+    expect(reader.list("alice", params, 1024 * 1024).totalSize).toBe(0);
     await writer.stop();
     await reader.stop();
   });
