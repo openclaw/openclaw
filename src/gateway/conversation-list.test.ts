@@ -223,46 +223,78 @@ describe("runGatewayConversationList", () => {
 
   it("previews scoped imports without registration and checks every address before applying", async () => {
     const onRegistered = vi.fn(async () => {});
-    const fixture=directoryFixture("reef",{
-      prepareThreadListing: async ({parent}) => ({
-        parent,entries:[{kind:"user",id:"chat/ordinary"}],onRegistered,
-        resolveImport: async (entries) => entries.map(({id,name})=>({kind:"user",id:parent+"/"+id,name})),
-        resolve: ({target})=> target.startsWith("chat/") ? {target,threadId:target.slice(5)}:undefined,
-      })
-    },async ({target})=>outboundRoute("reef",target),"project");
-    const entries=[{id:"12",name:"Builds"},{id:"12"},{id:"13"}];
-    const preview={accountId:"default",parent:"chat",import:{entries,apply:false}};
-    expect(await fixture.run({threads:preview})).toMatchObject({
-      conversations:[],threads:{import:{targets:["chat/12","chat/13"],duplicates:1,alreadyKnown:0,applied:false}}
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [{ kind: "user", id: "chat/ordinary" }],
+          onRegistered,
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target }) =>
+            target.startsWith("chat/") ? { target, threadId: target.slice(5) } : undefined,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const entries = [{ id: "12", name: "Builds" }, { id: "12" }, { id: "13" }];
+    const preview = { accountId: "default", parent: "chat", import: { entries, apply: false } };
+    expect(await fixture.run({ threads: preview })).toMatchObject({
+      conversations: [],
+      threads: {
+        import: { targets: ["chat/12", "chat/13"], duplicates: 1, alreadyKnown: 0, applied: false },
+      },
     });
     expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
-    const threads={...preview,import:{entries,apply:true}};
-    await expect(fixture.run({threads:{...threads,notice:"show"}})).rejects.toThrow(/separately/);
-    await expect(fixture.run({threads:{...threads,import:{apply:true,entries:[...entries,{id:"12",name:"Other"}]}}})).rejects.toThrow(/Two names/);
-    await expect(fixture.run({threads,config:{
-      agents:{entries:{main:{},other:{}}},
-      bindings:[{type:"route",agentId:"other",match:{channel:"reef",accountId:"default"}}],
-    }})).rejects.toThrow(/unavailable/);
+    const threads = { ...preview, import: { entries, apply: true } };
+    await expect(fixture.run({ threads: { ...threads, notice: "show" } })).rejects.toThrow(
+      /separately/,
+    );
+    await expect(
+      fixture.run({
+        threads: {
+          ...threads,
+          import: { apply: true, entries: [...entries, { id: "12", name: "Other" }] },
+        },
+      }),
+    ).rejects.toThrow(/Two names/);
+    await expect(
+      fixture.run({
+        threads,
+        config: {
+          agents: { entries: { main: {}, other: {} } },
+          bindings: [
+            { type: "route", agentId: "other", match: { channel: "reef", accountId: "default" } },
+          ],
+        },
+      }),
+    ).rejects.toThrow(/unavailable/);
     expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
-    expect(await fixture.run({threads})).toMatchObject({threads:{import:{applied:true}}});
+    expect(await fixture.run({ threads })).toMatchObject({
+      threads: { import: { applied: true } },
+    });
     expect(fixture.discovered).toMatchObject([
-      {deliveryTarget:"chat/12",label:"Builds",metadata:{threadSource:"imported"}},
-      {deliveryTarget:"chat/13",metadata:{threadSource:"imported"}},
+      { deliveryTarget: "chat/12", label: "Builds", metadata: { threadSource: "imported" } },
+      { deliveryTarget: "chat/13", metadata: { threadSource: "imported" } },
     ]);
-    expect(await fixture.run({threads:preview})).toMatchObject({threads:{import:{alreadyKnown:2}}});
+    expect(await fixture.run({ threads: preview })).toMatchObject({
+      threads: { import: { alreadyKnown: 2 } },
+    });
     expect(onRegistered).not.toHaveBeenCalled();
   });
 
   it("filters by parent and account before paging, verifies the cursor and separates notice acknowledgement", async () => {
     const listPeers = vi.fn(async () => []);
-    const notice = vi.fn(async ({ acknowledge }: { acknowledge: boolean }) =>
-      acknowledge ? undefined : "Partial catalogue",
-    );
+    const notice = vi.fn(async () => "Partial catalogue");
+    const acknowledgeThreadNotice = vi.fn(async () => {});
     const onRegistered = vi.fn(async () => {});
     const fixture = directoryFixture(
       "reef",
       {
         listPeers,
+        acknowledgeThreadNotice,
         prepareThreadListing: async ({ parent }) => ({
           parent,
           entries: [],
@@ -322,10 +354,25 @@ describe("runGatewayConversationList", () => {
       partial: true,
       notice: "Partial catalogue",
     });
-    await fixture.run({ operatorId: "op", threads: { ...threads, notice: "acknowledge" } });
-    expect(notice).toHaveBeenLastCalledWith(
-      expect.objectContaining({ operatorId: "op", acknowledge: true }),
+    const ack = { ...threads, notice: "acknowledge" as const };
+    await expect(fixture.run({ threads: ack })).rejects.toThrow(/same operator/);
+    await expect(
+      fixture.run({ operatorId: "op", threads: { ...ack, pageToken: "old" } }),
+    ).rejects.toThrow(/without a page token/);
+    await expect(fixture.run({ operatorId: "op", threads: ack })).resolves.toEqual({
+      conversations: [],
+    });
+    expect(acknowledgeThreadNotice).toHaveBeenCalledOnce();
+    expect(acknowledgeThreadNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...threads,
+        operatorId: "op",
+        assertCurrent: expect.any(Function),
+      }),
     );
+    expect(notice).toHaveBeenCalledOnce();
+    expect(onRegistered).toHaveBeenCalledTimes(2);
+    expect(listConversations).toHaveBeenCalledTimes(2);
     await expect(
       fixture.run({ threads: { ...threads, pageToken: rows[0]!.conversationRef } }),
     ).rejects.toThrow(/page token/);

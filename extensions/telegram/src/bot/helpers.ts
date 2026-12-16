@@ -395,6 +395,21 @@ export function buildTelegramInboundOriginTarget(
   return buildTelegramRoutingTarget(chatId, thread);
 }
 
+export function telegramPrivateTopicRoute(
+  accountId: string,
+  chatId: number | string,
+  thread: TelegramThreadSpec,
+) {
+  return thread.scope === "dm" && thread.id != null
+    ? {
+        channel: "telegram",
+        accountId,
+        to: buildTelegramInboundOriginTarget(chatId, thread),
+        threadId: thread.id,
+      }
+    : undefined;
+}
+
 export function buildTypingThreadParams(messageThreadId?: number) {
   if (messageThreadId == null) {
     return undefined;

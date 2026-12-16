@@ -6,6 +6,7 @@ import { isMessageToolSendActionName } from "../../agents/embedded-agent-messagi
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type {
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
@@ -49,6 +50,7 @@ export function normalizeMessageActionInput(params: {
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
+  readDeliveryThreadId?: ChannelThreadingAdapter["readDeliveryThreadId"];
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
@@ -81,10 +83,23 @@ export function normalizeMessageActionInput(params: {
     if (!Object.hasOwn(normalizedArgs, alias) || params.targetAliasSpec?.aliases.includes(alias)) {
       continue;
     }
-    if (!Object.hasOwn(normalizedArgs, key)) {
+    if (!Object.hasOwn(normalizedArgs, key) || (explicitThread && normalizedArgs[key] == null)) {
       normalizedArgs[key] = normalizedArgs[alias];
     }
     delete normalizedArgs[alias];
+  }
+  if (facts?.threadTarget === "delivery") {
+    const id = params.readDeliveryThreadId?.(normalizedArgs);
+    if (id !== undefined) {
+      normalizedArgs.threadId = id;
+    }
+  }
+  const threadId = normalizedArgs.threadId;
+  if ((explicitThread || facts?.threadTarget === "delivery") && typeof threadId === "number") {
+    if (!Number.isSafeInteger(threadId)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    normalizedArgs.threadId = String(threadId);
   }
   const { action, toolContext } = params;
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";

@@ -17,6 +17,7 @@ import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-e
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import {
   cleanupSessionLifecycleArtifacts,
   deleteSessionEntry,
@@ -323,6 +324,43 @@ describe("session-store-runtime", () => {
       expect(activeEntry?.archivedAt).toBeUndefined();
     },
   );
+
+  it("reads a private topic peer from a saved outbound origin without a title reference", async () => {
+    const sessionKey = "agent:main:main:thread:456:77";
+    await seedSessionEntry(sessionKey, {
+      sessionId: "outbound-topic",
+      updatedAt: Date.now(),
+      topicName: "Saved",
+      displayName: "Saved",
+      delivery: normalizeSessionDeliveryState({
+        origin: {
+          provider: "telegram",
+          chatType: "direct",
+          accountId: "default",
+          nativeDirectUserId: "456",
+          to: "telegram:456:topic:77",
+          threadId: 77,
+        },
+      }),
+    });
+    const threadTitleFor = {
+      channel: "telegram",
+      accountId: "default",
+      to: "telegram:456",
+      threadId: "77",
+    };
+    const scope = { sessionKey, storePath, threadTitleFor };
+    expect((await getSessionEntryAsync(scope))?.topicName).toBe("Saved");
+    for (const other of [{ accountId: "work" }, { to: "telegram:457" }, { threadId: "78" }]) {
+      const entry = await getSessionEntryAsync({
+        ...scope,
+        threadTitleFor: { ...threadTitleFor, ...other },
+      });
+      expect(entry?.sessionId).toBe("outbound-topic");
+      expect(entry?.topicName).toBeUndefined();
+      expect(entry?.displayName).toBeUndefined();
+    }
+  });
 
   it.each([
     { sessionKey: "agent:main:Delete:Guarded" },

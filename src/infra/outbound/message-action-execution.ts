@@ -50,6 +50,7 @@ import {
 import {
   applyCrossContextDecoration,
   buildCrossContextDecoration,
+  resolveThreadContextTarget,
   shouldApplyCrossContextMarker,
 } from "./outbound-policy.js";
 import { executePollAction } from "./outbound-send-service.js";
@@ -346,7 +347,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
     cfg,
     channel,
     action,
-    target: to,
+    target: resolveThreadContextTarget(to, resolvedThreadId, channelPlugin.threading),
     toolContext: input.toolContext,
     accountId,
     agentId,
