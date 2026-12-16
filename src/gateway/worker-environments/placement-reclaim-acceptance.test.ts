@@ -1,5 +1,4 @@
-import { beforeEach, expect, vi } from "vitest";
-import { createCommandTest } from "../../../test/helpers/command-fixture.js";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -12,7 +11,6 @@ import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 
 const tempDirs = useStateDatabaseTempDirs();
-const it = createCommandTest();
 let root: string;
 let database: OpenClawStateDatabase;
 let placementStore: PlacementStore;

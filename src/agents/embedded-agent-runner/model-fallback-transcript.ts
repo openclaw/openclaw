@@ -93,7 +93,10 @@ export async function persistModelFallbackTranscriptNotice(
     from: string;
     to: string;
     backup?: string;
+    /** The turn returned from a recorded backup to the selected model. */
+    restored?: boolean;
     reason?: FailoverReason;
+    reasonLabel?: string;
     position: number;
     requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
     ultrafastFallback?: UltrafastFallback;
@@ -145,9 +148,11 @@ export async function persistModelFallbackTranscriptNotice(
         idempotencyKey: `model-fallback:${transition}`,
         text: ultrafastFallback
           ? formatUltrafastFallbackNotice(ultrafastFallback, toModel)
-          : backup
-            ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
-            : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
+          : notice.restored
+            ? `Selected model ${toModel} restored (was ${fromModel}).`
+            : backup
+              ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
+              : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${notice.reasonLabel ?? reason})` : ""}.`,
         deliveryMirror:
           ultrafastFallback || backup
             ? {
@@ -158,12 +163,13 @@ export async function persistModelFallbackTranscriptNotice(
             : {
                 kind: MODEL_FALLBACK_NOTICE_KIND,
                 runId: identity.runId,
+                ...(notice.restored ? { phase: "restored" as const } : {}),
                 fromModel,
                 toModel,
                 ...(notice.requestedFastMode !== undefined
                   ? { requestedFastMode: notice.requestedFastMode }
                   : {}),
-                ...(reason ? { reason } : {}),
+                ...(reason && !notice.restored ? { reason: notice.reasonLabel ?? reason } : {}),
               },
       }),
     );
