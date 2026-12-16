@@ -200,12 +200,15 @@ struct ChatActivityChildren {
         if previous.isFinished {
             return Self.afterCompletion(row, state: incoming, previous: held, source: source)
         }
+        if incoming.isFinished, held.status == "queued", held.startedAt == nil, row.lastRunId == nil,
+           let previousEnd = held.endedAt, let end = row.endedAt, end <= previousEnd { return nil }
         if incoming.isFinished, let last = row.lastRunId, let ids = held.activeRunIds,
            !ids.isEmpty, !ids.contains(last),
            held.startedAt == nil || row.startedAt == nil || row.startedAt == held.startedAt { return nil }
         row.startedAt = row.startedAt ?? held.startedAt
-        if source == .partial, row.status == "queued", held.status == "queued", row.startedAt == held.startedAt {
-            row.activeRunIds = row.activeRunIds ?? held.activeRunIds
+        if row.status == "queued", held.status == "queued", row.startedAt == held.startedAt {
+            if row.startedAt == nil { row.endedAt = row.endedAt ?? held.endedAt }
+            if source == .partial { row.activeRunIds = row.activeRunIds ?? held.activeRunIds }
         }
         if source != .complete, row.subagentRunState == nil {
             if held.subagentRunState == "paused" || row.hasActiveSubagentRun == nil {
@@ -249,7 +252,7 @@ struct ChatActivityChildren {
             }
             row.startedAt = nil
         }
-        row.endedAt = nil
+        row.endedAt = row.status == "queued" && row.startedAt == nil ? previous.endedAt : nil
         row.runtimeMs = nil
         row.lastRunId = nil
         return row

@@ -201,9 +201,16 @@ struct ChatActivityRefreshTests {
         }
         model.activityChildren.observe(page: [partial], parentKey: "parent", advertised: [key])
         model.activityChildren.receive(.init(rows: [row], isComplete: true))
+        model.activityChildren.receive(.init(rows: [finished], isComplete: true))
         await model.loadActivityChildren(priorRequest)
         #expect(model.activityChildren.roster.first?.state == .queued)
         #expect(model.activityChildren.rows[key].flatMap(OpenClawChildStopTarget.init)?.runID == "new")
+        var stopped = finished
+        stopped.lastRunId = nil
+        stopped.endedAt = 180
+        stopped.status = "killed"
+        model.activityChildren.receive(.init(rows: [stopped], isComplete: true))
+        #expect(model.activityChildren.roster.first?.state == .stopped)
     }
 
     @Test func `a yielded turn stays in Running until its descendants finish`() throws {
