@@ -134,7 +134,7 @@ const profileSources = /** @type {const} */ ([
   [
     "XAI_SPEECH",
     "extensions/xai/model-profiles/speech.yml",
-    { provider: "xai", task: "speech-synthesis" },
+    { provider: "xai", task: "speech-synthesis", language: true },
   ],
   [
     "XAI_REALTIME_TRANSCRIPTION",
