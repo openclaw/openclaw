@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
-import { type CityResponse, Reader } from "maxmind";
+import type { CityResponse, Reader } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { tempFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
@@ -43,7 +43,11 @@ async function readFileAge(file: string, now: Date): Promise<number | undefined>
   }
 }
 
-async function downloadDatabase(deps: StoreDeps, target: string): Promise<DatabaseReader> {
+async function downloadDatabase(
+  deps: StoreDeps,
+  target: string,
+  ReaderConstructor: typeof Reader,
+): Promise<DatabaseReader> {
   const urls = expandDatabaseUrls(deps.settings.databaseUrl, new Date());
   const failures: string[] = [];
   for (const url of urls) {
@@ -65,7 +69,7 @@ async function downloadDatabase(deps: StoreDeps, target: string): Promise<Databa
       const body = new URL(url).pathname.endsWith(".gz")
         ? await gunzipAsync(raw, { maxOutputLength: MAX_DATABASE_BYTES })
         : raw;
-      const reader = new Reader<CityResponse>(body);
+      const reader = new ReaderConstructor<CityResponse>(body);
       let cached = false;
       try {
         await fs.mkdir(path.dirname(target), { recursive: true });
@@ -107,14 +111,16 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
   };
 
   const openFromDisk = async (): Promise<GeolocationDatabase> => {
+    // Plugin registration must not load the MMDB reader before a lookup needs it.
+    const { Reader } = await import("maxmind");
     const refreshDue = Date.now() > refreshAfter;
     const age = await readFileAge(target, new Date());
     let downloaded: DatabaseReader | undefined;
     if (age === undefined) {
-      downloaded = await downloadDatabase(deps, target);
+      downloaded = await downloadDatabase(deps, target, Reader);
     } else if (refreshDue && age > deps.settings.refreshMs) {
       try {
-        downloaded = await downloadDatabase(deps, target);
+        downloaded = await downloadDatabase(deps, target, Reader);
       } catch (err) {
         deps.logger?.warn(
           `geolocation: refresh failed, serving the cached database: ${coerceErrorMessage(err)}`,

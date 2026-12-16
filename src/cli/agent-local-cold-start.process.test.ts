@@ -122,6 +122,7 @@ it.skipIf(process.platform === "win32")(
         defaults: { ...config.agents?.defaults, workspace: path.join(root, "workspace") },
       };
       await fixture.writeConfig(config);
+      const startedAt = Date.now();
       const result = await runCliProcessChild({
         env: fixture.env,
         nodeExecutable: resolveTestNodeExecPath(),
@@ -169,8 +170,11 @@ it.skipIf(process.platform === "win32")(
       counts.mainKiB = Math.round(counts.mainKiB);
       const report = JSON.stringify({
         ...counts,
+        firstRequestMs: firstRequestAt! - startedAt,
         moduleGroups: Object.fromEntries(moduleGroups),
       });
+      console.info(`COLD_START_REPORT ${report}`);
+      expect(moduleGroups.has("maxmind"), report).toBe(false);
       expect(counts.nodeProcesses, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeProcesses);
       expect(counts.nodeSpawns, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeSpawns);
       expect(counts.workerThreads, report).toBeLessThanOrEqual(COLD_START_BUDGET.workerThreads);
