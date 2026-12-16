@@ -29,6 +29,7 @@ import {
 } from "./session-work-blocker.js";
 import {
   applyUnsavedWork,
+  CarryCheckoutRefusedError,
   deleteCarryRef,
   importCarriedWork,
   type CarrySource,
@@ -45,7 +46,7 @@ const log = createSubsystemLogger("gateway/project-move");
 export class ProjectMoveDeclinedError extends Error {
   constructor(
     message: string,
-    readonly reason?: "project-unavailable" | SessionWorkspaceBlocker["kind"],
+    readonly reason?: "project-unavailable" | "carry-checkout" | SessionWorkspaceBlocker["kind"],
   ) {
     super(message);
   }
@@ -194,6 +195,11 @@ export async function moveSessionIntoProject(params: {
             refName: `refs/openclaw/carry/${entry.sessionId}`,
             signal,
             assertCurrent,
+          }).catch((error: unknown) => {
+            if (error instanceof CarryCheckoutRefusedError) {
+              throw new ProjectMoveDeclinedError(error.message, "carry-checkout");
+            }
+            throw error;
           })
         : undefined;
       try {

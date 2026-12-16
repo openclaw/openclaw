@@ -11,6 +11,7 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as workspaceCommit from "./session-lifecycle-preparation.js";
 import * as workspaceBlockers from "./session-work-blocker.js";
+import * as worktreePreparation from "./session-worktree-preparation.js";
 import { makeFakePty } from "./terminal/session-manager.test-helpers.js";
 
 it("lets an invited participant move the conversation into a project their role grants", async ({
@@ -165,16 +166,19 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         });
       const commitWorkspace = workspaceCommit.commitPreparedSessionWorkspace;
       using commit = vi.spyOn(workspaceCommit, "commitPreparedSessionWorkspace");
+      using prepare = vi.spyOn(worktreePreparation, "prepareSessionWorktree");
       const notices: string[][] = [];
       for (const outcome of [
         "moved",
         "declined",
         "unknown",
         "terminal",
+        "missing-clone",
         "missing-checkout",
       ] as const) {
         continuation.mockClear();
         commit.mockClear();
+        prepare.mockClear();
         if (outcome === "unknown") {
           commit.mockImplementationOnce(async (params) => {
             await commitWorkspace(params);
@@ -223,7 +227,11 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
             request.tools?.some((tool) => tool.name === "session_project")
           ) {
             moveRequests++;
-            writeToolCall(response, "session_project", { action: "move", projectId });
+            writeToolCall(response, "session_project", {
+              action: "move",
+              projectId,
+              ...(outcome === "missing-clone" ? { checkout: "missing-clone" } : {}),
+            });
           } else {
             writeOpenAiResponsesText(response, {
               text: "Sample response.",
@@ -264,6 +272,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         expect(recordedBinding).toBe(didNotMove ? undefined : project.id);
         expect(moveRequests).toBe(1);
         expect(commit).toHaveBeenCalledTimes(didNotMove ? 0 : 1);
+        expect(prepare).toHaveBeenCalledTimes(didNotMove ? 0 : 1);
         if (terminal) {
           const { sessions } = await sender.request<{
             sessions: Array<{ sessionId: string; attached: boolean }>;
@@ -307,7 +316,9 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
                     ? `${terminalDiagnostic} Finish that work, then move again; nothing was stopped or moved.`
                     : missingCheckout
                       ? `project ${project.id} is unavailable (project path does not exist: ${missingCheckout}); update the agent workspace path or re-register the project`
-                      : terminalDiagnostic,
+                      : outcome === "missing-clone"
+                        ? "missing-clone is not a Git checkout with a commit in this conversation's workspace; nothing was moved."
+                        : terminalDiagnostic,
             }),
           );
         }
@@ -323,6 +334,9 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
           "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.",
         ],
         ["This conversation didn’t move. Close its open terminal before asking to move again."],
+        [
+          "This conversation didn’t move. Name a valid clone of this project in this chat’s workspace, or ask to move without carrying edits if you don’t want to bring them.",
+        ],
         [
           "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.",
         ],

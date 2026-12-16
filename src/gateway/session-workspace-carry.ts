@@ -11,6 +11,9 @@ export type CarrySource =
   | { kind: "sandbox"; sandbox: SandboxContext }
   | { kind: "host"; workspaceDir: string };
 
+// The checkout validator refused a known input before transferring any work.
+export class CarryCheckoutRefusedError extends Error {}
+
 type ImportedWork = {
   refName: string;
   commit: string;
@@ -56,11 +59,11 @@ printf '%s\n' "$exclusions" | git bundle create - ${TRANSFER_REF} --stdin
 `;
 
 const notCheckout = (checkout: string) =>
-  new Error(
+  new CarryCheckoutRefusedError(
     `${checkout} is not a Git checkout with a commit in this conversation's workspace; nothing was moved.`,
   );
 const unrelated = (checkout: string) =>
-  new Error(`${checkout} shares no history with this project; nothing was moved.`);
+  `${checkout} shares no history with this project; nothing was moved.`;
 
 function checkoutRelativePath(checkout: string): string {
   const normalized = path.posix.normalize(checkout.replaceAll("\\", "/")).replace(/\/+$/u, "");
@@ -72,7 +75,7 @@ function checkoutRelativePath(checkout: string): string {
     normalized === ".." ||
     normalized.startsWith("../")
   ) {
-    throw new Error(
+    throw new CarryCheckoutRefusedError(
       `Checkout ${JSON.stringify(checkout)} must be a folder inside this conversation's workspace; nothing was moved.`,
     );
   }
@@ -148,7 +151,7 @@ async function bundleOnHost(
     throw notCheckout(checkout);
   }
   if (!(await ownsGitData(directory, root, guard))) {
-    throw new Error(
+    throw new CarryCheckoutRefusedError(
       `${checkout} keeps Git data outside this conversation's workspace, or too large or unreadable to check; nothing was moved.`,
     );
   }
@@ -227,7 +230,7 @@ export async function importCarriedWork(params: {
         : bundleOnHost(source.workspaceDir, checkout, revisions, bundlePath, guard);
     };
     if (bases.length === 0) {
-      throw unrelated(checkout);
+      throw new Error(unrelated(checkout));
     }
     if (!(await bundle(bases.join("\n")))) {
       const history = await requireGit(projectRoot, ["rev-list", ...bases], {
@@ -237,7 +240,7 @@ export async function importCarriedWork(params: {
         terminateOnOutputLimit: true,
       });
       if (!(await bundle(history))) {
-        throw unrelated(checkout);
+        throw new CarryCheckoutRefusedError(unrelated(checkout));
       }
     }
     params.assertCurrent();
