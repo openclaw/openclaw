@@ -425,6 +425,7 @@ it("resolves each requester once per ancestor walk during event publication", as
       try {
         await projection.ensureMaterialized();
         await withPreparedSessionEventRow(projection, child, "main", () => {});
+        await drainSessionEventPublications(projection);
         reference.mockClear();
         const published = vi.fn();
         await withPreparedSessionEventRow(projection, child, "main", (_read, ancestors) => {

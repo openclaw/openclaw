@@ -36,12 +36,17 @@ extension OpenClawSnapshotUITests {
         self.assertMinimumTouchTarget(app.buttons["chat-talk-microphone"].firstMatch)
         self.assertMinimumTouchTarget(end)
         self.attachScreenshot(named: "talk-listening")
+        XCTAssertEqual(app.buttons["chat-camera-flip"].exists, UIDevice.current.userInterfaceIdiom != .phone)
 
         end.tap()
         XCTAssertTrue(status.waitForNonExistence(timeout: 3))
         XCTAssertTrue(input.waitForExistence(timeout: 3))
         XCTAssertEqual(talk.label, "Start voice conversation")
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1)
+
+        app.buttons["chat-attachment-picker"].tap()
+        XCTAssertTrue(app.buttons["chat-composer-add-camera"].waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "talk-ended-attachment-camera")
     }
 
     func testTalkKeepsSignInOneTapAwayWhenModelAuthFails() throws {
@@ -138,6 +143,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertLessThan(end.frame.midX, app.staticTexts["chat-talk-status"].firstMatch.frame.midX)
         XCTAssertFalse(app.buttons["chat-realtime-control"].exists)
         XCTAssertFalse(app.buttons["chat-send-message"].exists)
+        self.attachScreenshot(named: "talk-before-stop")
         stop.tap()
         XCTAssertTrue(stop.waitForNonExistence(timeout: 3))
         XCTAssertEqual(end.value as? String, "Listening")
@@ -158,6 +164,7 @@ extension OpenClawSnapshotUITests {
         let status = app.staticTexts["chat-talk-status"].firstMatch
         self.waitForLabel("Muted", of: status)
         XCTAssertTrue(mute.isSelected)
+        self.attachScreenshot(named: "talk-microphone-muted")
         mute.tap()
         self.waitForLabel("Listening", of: status)
         XCTAssertEqual(app.buttons["chat-end-talk"].firstMatch.label, "End voice conversation")

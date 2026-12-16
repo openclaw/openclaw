@@ -23,8 +23,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function inspect(root: string, repair = true, log?: (message: string) => void) {
-  return maintainBackupScratch({ roots: [root], repair, log });
+function inspect(root: string, log?: (message: string) => void) {
+  return maintainBackupScratch({ roots: [root], repair: true, log });
 }
 
 function pauseCreation(root: string) {
@@ -241,7 +241,7 @@ it.each([
       });
     }
     const log = vi.fn();
-    const report = await inspect(root, true, log);
+    const report = await inspect(root, log);
     expect(observedRemoval).toBe(true);
     if (boundary === "token") {
       expect(open.mock.results.find((result) => result.type === "throw")?.value).toBeInstanceOf(
@@ -416,7 +416,7 @@ it.each(["admitted", "creating"] as const)(
       if (phase === "admitted") {
         startSnapshot();
       }
-      const report = await inspect(root, true, () => {});
+      const report = await inspect(root, () => {});
       expect(observedMissingToken).toBe(phase === "creating");
       expect(report).toMatchObject({
         warnings: [],

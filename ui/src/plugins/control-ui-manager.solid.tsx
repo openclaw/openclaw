@@ -16,6 +16,7 @@ import type { PluginCatalogItem } from "../lib/plugins/index.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { projectMutableSource, projectOwner } from "../lib/reactive/projection.ts";
+import { showToast } from "../lib/toast.ts";
 import { CustomPluginUiDisabled } from "./control-ui-disabled.solid.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -133,26 +134,45 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
                 carapace
                 stackedOnNarrow
                 control={
-                  <select
-                    class="settings-select oc-select"
-                    aria-label={t(`pluginUi.surface.${surface}`)}
-                    value={source.read().selectedReplacement(surface)?.key ?? ""}
-                    onChange={(event) =>
-                      source.read().selectReplacement(surface, event.currentTarget.value || null)
-                    }
-                  >
-                    <option value="">{t("pluginUi.builtin")}</option>
-                    <For
-                      each={replacements().filter((entry) => entry.value.surface === surface)}
-                      keyed={(entry) => entry.key}
+                  <>
+                    <select
+                      class="settings-select oc-select"
+                      aria-label={t(`pluginUi.surface.${surface}`)}
+                      value={source.read().selectedReplacement(surface)?.key ?? ""}
+                      onChange={(event) =>
+                        source.read().selectReplacement(surface, event.currentTarget.value || null)
+                      }
                     >
-                      {(entry) => (
-                        <option value={entry().key}>
-                          {entry().value.label} ({entry().pluginId})
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                      <option value="">{t("pluginUi.builtin")}</option>
+                      <For
+                        each={replacements().filter((entry) => entry.value.surface === surface)}
+                        keyed={(entry) => entry.key}
+                      >
+                        {(entry) => (
+                          <option value={entry().key}>
+                            {entry().value.label} ({entry().pluginId})
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                    <button
+                      type="button"
+                      class="btn btn--sm oc-action oc-action-secondary"
+                      aria-label={t("pluginUi.keepViewFor", {
+                        surface: t(`pluginUi.surface.${surface}`),
+                      })}
+                      onClick={() => {
+                        const runtime = source.read();
+                        runtime.selectReplacement(
+                          surface,
+                          runtime.selectedReplacement(surface)?.key ?? null,
+                        );
+                        showToast({ severity: "success", message: t("pluginUi.viewKept") });
+                      }}
+                    >
+                      {t("pluginUi.keepView")}
+                    </button>
+                  </>
                 }
               />
             )}

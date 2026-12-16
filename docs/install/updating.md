@@ -127,6 +127,11 @@ If the Gateway is already running, `gateway start` leaves it running and reports
 the old serving version and the prepared new version. Run
 `openclaw gateway restart` to apply the prepared release.
 
+After installing a newer npm package, run `openclaw update --dry-run` from
+that CLI to preview the change without restarting the Gateway. If your service
+uses the selected release, the preview shows it as current and the local
+package as the target. Use `--tag` or `--channel` to preview a different target.
+
 `openclaw update status` shows the invoking CLI, selected release, pending
 trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,

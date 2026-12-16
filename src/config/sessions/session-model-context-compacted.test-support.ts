@@ -24,6 +24,7 @@ export type CompactedContextWorkerInput = {
 export type CompactedContextWorkerResult = Array<{
   json: string;
   navigationRows: number;
+  dependencyChecks: number;
   temporaryActiveGroupSorts: number;
   admittedKeyQueries: number;
   unboundedAdmittedKeyQueries: number;
@@ -31,15 +32,27 @@ export type CompactedContextWorkerResult = Array<{
 }>;
 
 let navigationRows = 0;
+let dependencyChecks = 0;
 let temporaryActiveGroupSorts = 0;
 let admittedKeyQueries = 0;
 let unboundedAdmittedKeyQueries = 0;
 let rows = 0;
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply forwards each native database receiver.
 DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
-  apply(prepare, database, parameters) {
-    const statement: StatementSync = Reflect.apply(prepare, database, parameters);
+  apply(prepare, database: DatabaseSync, parameters) {
     const query: unknown = parameters[0];
+    const dependency = 'json_extract("facts"."dependency_navigation_json",';
+    if (typeof query === "string" && query.includes(dependency)) {
+      database.function("observe_dependency", (value) => {
+        dependencyChecks++;
+        return value;
+      });
+      parameters[0] = query.replaceAll(
+        dependency,
+        'json_extract(observe_dependency("facts"."dependency_navigation_json"),',
+      );
+    }
+    const statement: StatementSync = Reflect.apply(prepare, database, parameters);
     const groupPlan: StatementSync | undefined =
       typeof query === "string" &&
       query.includes("session_transcript_active_events") &&
@@ -89,6 +102,7 @@ try {
     async () => {
       for (const request of input.requests) {
         navigationRows = 0;
+        dependencyChecks = 0;
         temporaryActiveGroupSorts = 0;
         admittedKeyQueries = 0;
         unboundedAdmittedKeyQueries = 0;
@@ -112,6 +126,7 @@ try {
           {
             json: JSON.stringify(context),
             navigationRows,
+            dependencyChecks,
             temporaryActiveGroupSorts,
             admittedKeyQueries,
             unboundedAdmittedKeyQueries,

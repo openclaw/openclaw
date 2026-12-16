@@ -102,9 +102,11 @@ it("inherits current host identity on cold compilation and real cache restoratio
       );
       if (mode === "cold") {
         expect(observed.builds).toBeGreaterThan(0);
+        expect(result.stderr).toContain("[vitest-workers] cache miss reason: record-unavailable");
       } else {
         expect(observed.builds).toBe(0);
         expect(result.stderr).toContain("[vitest-workers] reused local compiler outputs");
+        expect(result.stderr).not.toContain("[vitest-workers] cache miss reason:");
       }
       await verifyVitestWorkerArtifacts(directory);
       return JSON.parse(
