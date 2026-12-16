@@ -652,6 +652,11 @@ export function wrapToolWithBeforeToolCallHook(
           effectKind: "tool",
           conflictScopeKey: `tool:${toolName}`,
           payload: { toolName, args: params.args },
+          routeHint: {
+            agentId: inputContext?.agentId,
+            sessionKey: inputContext?.sessionKey,
+            turnRunId: inputContext?.runId,
+          },
         });
     recordToolExecutionTracked(params.toolCallId, inputContext?.runId);
     try {

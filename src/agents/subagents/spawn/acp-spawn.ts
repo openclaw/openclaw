@@ -519,6 +519,10 @@ export async function spawnAcpDirect(
           spawnMode,
           task: params.task,
         },
+        routeHint: {
+          agentId: ownerAgentId,
+          sessionKey: requesterInternalKey,
+        },
       });
       childCreationEntry =
         (await upsertSessionEntryCore(

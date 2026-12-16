@@ -10,6 +10,7 @@ import {
 } from "../state/continuation-effect-ledger.js";
 import {
   ContinuationEffectBlockedError,
+  runWithAdoptedContinuationTurnContext,
   runWithContinuationTurnContext,
 } from "../state/continuation-turn-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.js";
@@ -171,5 +172,54 @@ describe("Tier 2 Route 1: agent-tools.before-tool-call.wrapper.ts", () => {
       () => readTool.execute("call-read", { path: "README.md" }),
     );
     expect(readSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("W1_tool_wrapper_fails_closed_when_adopted_entry_exists_but_no_context_reaches_route", async () => {
+    const stateDir = makeTempDir("oc-route1-failclosed-");
+    const prevStateDir = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    try {
+      const agentHandle = openOpenClawAgentDatabase({
+        env: process.env,
+        agentId: "main",
+      });
+      const db = agentHandle.db as DatabaseSync;
+      const now = Date.now();
+      seedAdoption(db, "entry-fc", "root-fc", "T_FC", now);
+
+      const realExecuteSpy = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "should not run" }],
+      }));
+      const wrapped = wrapToolWithBeforeToolCallHook(
+        {
+          name: "unclassified_mutating_tool",
+          label: "unclassified_mutating_tool",
+          description: "Mutating tool",
+          parameters: {},
+          execute: realExecuteSpy,
+        },
+        { agentId: "main", sessionKey: "agent:main:main", runId: "T_FC" },
+      );
+
+      // NO runWithContinuationTurnContext wrapper! Adopted entry exists -> MUST FAIL CLOSED (0 real calls)!
+      await expect(wrapped.execute("call-no-ctx", { x: 1 })).rejects.toThrow(
+        /missing_continuation_context/,
+      );
+      expect(realExecuteSpy).toHaveBeenCalledTimes(0);
+
+      // When the real runner entry (`runWithAdoptedContinuationTurnContext`, called by `runEmbeddedAgent`)
+      // establishes context from the durable agent DB, an unblocked adopted turn executes cleanly (1 real call)!
+      await runWithAdoptedContinuationTurnContext(
+        { agentId: "main", sessionKey: "agent:main:main", turnRunId: "T_FC" },
+        () => wrapped.execute("call-with-runner-ctx", { x: 2 }),
+      );
+      expect(realExecuteSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = prevStateDir;
+      }
+    }
   });
 });

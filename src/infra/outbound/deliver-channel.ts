@@ -255,6 +255,10 @@ function createPluginHandler(
           text: "text" in route ? route.text : undefined,
           mediaUrl: "mediaUrl" in route ? route.mediaUrl : undefined,
         },
+        routeHint: {
+          agentId: params.agentId,
+          sessionKey: params.session?.key,
+        },
       });
       return send().then((result) => {
         completeActiveContinuationEffect(continuationClaim, "confirmed_succeeded");

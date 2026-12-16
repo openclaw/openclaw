@@ -35,6 +35,7 @@ import {
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
+import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import { resolveUserPath } from "../../utils.js";
 import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
@@ -142,9 +143,17 @@ export function runEmbeddedAgent(
             signal: prepared.params.abortSignal,
           },
           () =>
-            runEmbeddedAgentForSession(
-              prepared,
-              internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+            runWithAdoptedContinuationTurnContext(
+              {
+                agentId: prepared.contextEngineAgentId,
+                sessionKey: prepared.params.sessionKey,
+                turnRunId: prepared.params.runId,
+              },
+              () =>
+                runEmbeddedAgentForSession(
+                  prepared,
+                  internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+                ),
             ),
         );
       }),

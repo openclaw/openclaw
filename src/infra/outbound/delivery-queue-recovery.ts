@@ -809,6 +809,10 @@ async function drainQueuedEntry(
           effectKind: "channel_egress",
           conflictScopeKey: `queue-recovery:${entry.channel}:${entry.to}`,
           payload: { entryId: entry.id, channel: entry.channel, to: entry.to },
+          routeHint: {
+            agentId: entry.mirror?.agentId,
+            sessionKey: entry.mirror?.sessionKey,
+          },
         });
         if (dispatchAdmitted) {
           return;

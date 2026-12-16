@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import {
   claimContinuationEffectOperation,
@@ -7,6 +8,8 @@ import {
   type ClaimContinuationEffectResult,
   type ContinuationEffectKind,
 } from "./continuation-effect-ledger.js";
+import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
 export type ContinuationTurnExecutionContext = {
   db: DatabaseSync;
@@ -18,12 +21,27 @@ export type ContinuationTurnExecutionContext = {
   existingInvocationKey?: string | null;
 };
 
+export type ContinuationRouteHint = {
+  agentId?: string;
+  sessionKey?: string;
+  turnRunId?: string;
+  env?: NodeJS.ProcessEnv;
+};
+
+export type ContinuationEffectBlockedReason =
+  | Extract<ClaimContinuationEffectResult, { admitted: false }>["reason"]
+  | "missing_continuation_context";
+
 export class ContinuationEffectBlockedError extends Error {
-  readonly reason: Extract<ClaimContinuationEffectResult, { admitted: false }>["reason"];
+  readonly reason: ContinuationEffectBlockedReason;
   readonly existingOpId?: string;
   readonly pendingActionId?: string;
 
-  constructor(result: Extract<ClaimContinuationEffectResult, { admitted: false }>) {
+  constructor(result: {
+    reason: ContinuationEffectBlockedReason;
+    existingOpId?: string;
+    pendingActionId?: string;
+  }) {
     super(`Continuation effect blocked: ${result.reason}`);
     this.name = "ContinuationEffectBlockedError";
     this.reason = result.reason;
@@ -45,15 +63,121 @@ export function getActiveContinuationTurnContext(): ContinuationTurnExecutionCon
   return continuationTurnContextStorage.getStore();
 }
 
+function tryOpenExistingAgentDb(
+  agentId: string | undefined,
+  env?: NodeJS.ProcessEnv,
+): DatabaseSync | undefined {
+  if (!agentId) {
+    return undefined;
+  }
+  const effectiveEnv = env ?? process.env;
+  const dbPath = resolveOpenClawAgentSqlitePath(agentId, effectiveEnv);
+  if (!fs.existsSync(dbPath)) {
+    return undefined;
+  }
+  return openOpenClawAgentDatabase({ agentId, env: effectiveEnv }).db as DatabaseSync;
+}
+
+export function resolveAdoptedContinuationTurnContext(
+  hint: ContinuationRouteHint,
+): ContinuationTurnExecutionContext | undefined {
+  const db = tryOpenExistingAgentDb(hint.agentId, hint.env);
+  if (!db) {
+    return undefined;
+  }
+  if (hint.turnRunId) {
+    const rows = db
+      .prepare(
+        `SELECT entry_id, root_entry_id
+         FROM agent_delivery_adoptions
+         WHERE execution_turn_run_id = ?`,
+      )
+      .all(hint.turnRunId) as Array<{ entry_id: string; root_entry_id: string }>;
+    if (rows.length > 0) {
+      const entryIds = rows.map((r) => r.entry_id);
+      const rootEntryIds = rows.map((r) => r.root_entry_id);
+      return {
+        db,
+        turnRunId: hint.turnRunId,
+        entryIds,
+        rootEntryIds,
+        frozenContextEntryIds: entryIds,
+      };
+    }
+  }
+  return undefined;
+}
+
+function hasAdoptedEntryOrLiveInventoryWithoutContext(
+  hint: ContinuationRouteHint | undefined,
+): boolean {
+  if (!hint) {
+    return false;
+  }
+  const db = tryOpenExistingAgentDb(hint.agentId, hint.env);
+  if (!db) {
+    return false;
+  }
+  if (hint.turnRunId) {
+    const byTurn = db
+      .prepare(`SELECT 1 FROM agent_delivery_adoptions WHERE execution_turn_run_id = ? LIMIT 1`)
+      .get(hint.turnRunId);
+    if (byTurn) {
+      return true;
+    }
+    const inv = db
+      .prepare(
+        `SELECT 1 FROM agent_turn_effect_inventory WHERE turn_run_id = ? AND sealed = 0 LIMIT 1`,
+      )
+      .get(hint.turnRunId);
+    if (inv) {
+      return true;
+    }
+  }
+  if (hint.agentId && hint.sessionKey) {
+    const bySession = db
+      .prepare(
+        `SELECT 1 FROM agent_delivery_adoptions
+         WHERE agent_id = ? AND session_key = ?
+           AND dispatch_state IN ('not_sent', 'uncertain')
+         LIMIT 1`,
+      )
+      .get(hint.agentId, hint.sessionKey);
+    if (bySession) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function runWithAdoptedContinuationTurnContext<T>(
+  hint: ContinuationRouteHint,
+  fn: () => T,
+): T {
+  const existing = continuationTurnContextStorage.getStore();
+  if (existing) {
+    return fn();
+  }
+  const resolved = resolveAdoptedContinuationTurnContext(hint);
+  if (!resolved) {
+    return fn();
+  }
+  return continuationTurnContextStorage.run(resolved, fn);
+}
+
 export function claimActiveContinuationEffect(params: {
   effectKind: ContinuationEffectKind;
   conflictScopeKey: string;
   payload: unknown;
   egressIdempotencyKey?: string | null;
+  routeHint?: ContinuationRouteHint;
   now?: number;
 }): { opId: string; invocationKey: string; db: DatabaseSync } | undefined {
   const ctx = continuationTurnContextStorage.getStore();
   if (!ctx) {
+    if (hasAdoptedEntryOrLiveInventoryWithoutContext(params.routeHint)) {
+      throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });
+    }
     return undefined;
   }
   const payloadJson =
@@ -92,18 +216,18 @@ export function completeActiveContinuationEffect(
   });
 }
 
-export function assertActiveContinuationTurnNotFenced(): void {
+export function assertActiveContinuationTurnNotFenced(routeHint?: ContinuationRouteHint): void {
   const ctx = continuationTurnContextStorage.getStore();
   if (!ctx) {
+    if (hasAdoptedEntryOrLiveInventoryWithoutContext(routeHint)) {
+      throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });
+    }
     return;
   }
   const fenced = ctx.db
     .prepare(`SELECT 1 FROM agent_fenced_turns WHERE turn_run_id = ?`)
     .get(ctx.turnRunId);
   if (fenced) {
-    throw new ContinuationEffectBlockedError({
-      admitted: false,
-      reason: "turn_fenced",
-    });
+    throw new ContinuationEffectBlockedError({ reason: "turn_fenced" });
   }
 }
