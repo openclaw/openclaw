@@ -1,11 +1,17 @@
+import assert from "node:assert/strict";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
+import {
+  applyGatewayToolPolicy,
+  createGatewayToolPolicyAssertion,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "openclaw/plugin-sdk/model-session-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { Value } from "typebox/value";
 import { aroundEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { CODEX_CONTROL_METHODS } from "./app-server/capabilities.js";
 import { CODEX_INTERACTIVE_THREAD_SOURCE_KINDS } from "./app-server/protocol.js";
@@ -159,6 +165,36 @@ describe("native Codex thread tool", () => {
         : undefined,
     });
   }
+
+  it("keeps thread queries available under a read-only Gateway action policy", async () => {
+    const tool = await createTool();
+    assert(tool);
+    const config = {
+      tools: {
+        gatewayPolicy: {
+          allow: ["codex_threads"],
+          actions: { codex_threads: ["list", "read"] },
+        },
+      },
+    };
+    const [projected] = applyGatewayToolPolicy([tool], config);
+    assert(projected);
+    const read = { action: "read", thread_id: "thread-1" };
+    const archive = archiveParams("thread-1");
+    expect(projected.parameters).toMatchObject({
+      properties: { action: { type: "string", enum: ["list", "read"] } },
+      required: ["action"],
+    });
+    expect(Value.Check(projected.parameters, { action: "list" })).toBe(true);
+    expect(Value.Check(projected.parameters, read)).toBe(true);
+    expect(Value.Check(projected.parameters, { action: "read" })).toBe(false);
+    expect(Value.Check(tool.parameters, archive)).toBe(true);
+    expect(Value.Check(projected.parameters, archive)).toBe(false);
+
+    const assertAllowed = createGatewayToolPolicyAssertion(tool, config);
+    expect(() => assertAllowed(read)).not.toThrow();
+    expect(() => assertAllowed(archive)).toThrow('denies codex_threads action "archive"');
+  });
 
   it("declares native-home access but denies nonowner calls before native requests", async () => {
     expect(await createTool()).not.toBeNull();
