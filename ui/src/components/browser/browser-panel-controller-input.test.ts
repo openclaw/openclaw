@@ -87,8 +87,8 @@ describe("BrowserPanel capture and input ownership", () => {
     async (reselectDuring) => {
       stubScreenshotMedia();
       const opening = createDeferred<ReturnType<typeof makeTab>>();
-      const navigating = createDeferred<void>();
-      const navigationStarted = createDeferred<void>();
+      const navigating = createDeferred();
+      const navigationStarted = createDeferred();
       const active = makeTab("active-tab", initialUrl, "Active");
       const blank = makeTab("blank-tab", "about:blank", "");
       const visibleTabs = [active];
