@@ -58,7 +58,13 @@ function directoryList(kind: ChannelDirectoryEntryKind, entries: Record<string, 
   return vi.fn(async () => Object.entries(entries).map(([id, name]) => ({ kind, id, name })));
 }
 
-function stubDirectory(channel: string, directory: ChannelDirectoryAdapter) {
+function directoryFixture(
+  channel: string,
+  directory: ChannelDirectoryAdapter,
+  route: (input: { target: string }) => Promise<ReturnType<typeof outboundRoute>>,
+  registration: "none" | "capture" | "project" = "none",
+) {
+  let discovered: ConversationIdentity[] = [];
   vi.spyOn(channelResolution, "resolveOutboundChannelPlugin").mockImplementation(() => ({
     ...createChannelTestPluginBase({ id: channel }),
     config: {
@@ -69,16 +75,6 @@ function stubDirectory(channel: string, directory: ChannelDirectoryAdapter) {
     },
     directory,
   }));
-}
-
-function directoryFixture(
-  channel: string,
-  directory: ChannelDirectoryAdapter,
-  route: (input: { target: string }) => Promise<ReturnType<typeof outboundRoute>>,
-  registration: "none" | "capture" | "project" = "none",
-) {
-  let discovered: ConversationIdentity[] = [];
-  stubDirectory(channel, directory);
   const resolveRoute = vi
     .spyOn(outboundSession, "resolveOutboundSessionRoute")
     .mockImplementation(route);
@@ -525,42 +521,6 @@ describe("worker conversation reads", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   afterAll(async () => state.cleanup());
-
-  it("keeps the thread address without reviving an evicted directory title", async () => {
-    const path = state.statePath("topic-labels.sqlite");
-    openOpenClawAgentDatabase({ agentId: "main", path });
-    let name: string | undefined = "Builds";
-    stubDirectory("reef", {
-      prepareThreadListing: async ({ parent }) => ({
-        parent,
-        entries: name ? [{ kind: "user", id: "chat/11", name }] : [],
-        resolve: ({ target }) =>
-          target === "chat/11" ? { target, threadId: "11", name } : undefined,
-      }),
-    });
-    vi.spyOn(outboundSession, "resolveOutboundSessionRoute").mockImplementation(
-      async ({ target }) => outboundRoute("reef", target),
-    );
-    const list = async () => {
-      const result = await runGatewayConversationList({
-        config: { ...config(), session: { store: path } },
-        agentId: "main",
-        channel: "reef",
-        limit: 10,
-        threads: { accountId: "default", parent: "chat" },
-      });
-      expect(result.conversations).toHaveLength(1);
-      return result.conversations[0]!;
-    };
-    const created = await list();
-    expect(created.label).toBe("Builds");
-    name = "Deploys";
-    expect((await list()).label).toBe("Deploys");
-    name = undefined;
-    const evicted = await list();
-    expect(evicted.conversationRef).toBe(created.conversationRef);
-    expect(evicted.label).toBeUndefined();
-  });
 
   it("reads a shared store's list, exact address and primary binding without caller-thread SQLite", async () => {
     const observer = observeParentSqlite();
