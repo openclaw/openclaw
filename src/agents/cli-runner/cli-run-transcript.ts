@@ -423,12 +423,12 @@ export async function persistCliAssistantTranscript(params: {
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),
-        ...(!usageOnly && params.yielded && params.stopReason === "stop"
+        ...(!usageOnly && (params.yielded || params.interim) && params.stopReason === "stop"
           ? {
               openclawStreamFallback: {
                 replacementText: params.text,
                 source: "segment",
-                itemId: runParams.runId,
+                itemId: params.interim ? idempotencyKey : runParams.runId,
               },
             }
           : {}),
