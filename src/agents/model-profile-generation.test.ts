@@ -89,8 +89,11 @@ describe("profile generation defaults", () => {
   });
 
   it("finds native reasoning defaults without treating shared prompt profiles as defaults", () => {
-    expect(hasBuiltInReasoningDefault("meta")).toBe(true);
-    expect(hasBuiltInReasoningDefault("unknown")).toBe(false);
+    expect(hasBuiltInReasoningDefault("meta", "muse")).toBe(true);
+    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(false);
+    expect(hasBuiltInReasoningDefault("unknown", "muse")).toBe(false);
+    expect(hasBuiltInReasoningDefault("google", "embedded")).toBe(true);
+    expect(hasBuiltInReasoningDefault("google", "google-gemini-cli")).toBe(false);
     const { resolved } = resolveBuiltInModelProfile({
       providerId: "meta",
       canonicalModelId: "muse-spark-1.3",

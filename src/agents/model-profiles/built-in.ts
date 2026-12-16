@@ -108,10 +108,11 @@ const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
 );
 
-export function hasBuiltInReasoningDefault(provider: string): boolean {
+export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
   return profilesWithReasoningDefault.some(
-    (profile) =>
-      !profile.appliesTo?.providers?.length || profile.appliesTo.providers.includes(provider),
+    ({ appliesTo }) =>
+      (appliesTo?.providers?.includes(provider) ?? true) &&
+      (appliesTo?.runtimes?.includes(runtime) ?? true),
   );
 }
 
