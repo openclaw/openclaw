@@ -337,7 +337,7 @@ openclaw gateway status --deep
 ```
 
 Switching to the fetched commit leaves local branches alone. If a step fails,
-stop there and keep the [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup);
+stop there and keep the [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup);
 switching Git back does not undo a database migration.
 
 ## Alternative: re-run the installer
@@ -390,7 +390,7 @@ Doctor. `openclaw update` skips only installs it verifies as owned by pacman or
 FreeBSD pkg. It does not detect bootc or rpm-ostree images, so update those through
 the image and do not run `openclaw update` on them. After the system replaces the
 package, run `openclaw doctor --fix`. Before staging the new package or image,
-[create a verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup).
+[create a verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
 
 An image-based system swaps the package and reboots, so the Gateway service starts
 with the new release already in place; there is no window to stop it and run Doctor
@@ -421,7 +421,7 @@ inspects unrelated state. If Doctor does not restart the unit, restart it with
 
 Rolling the image back (`bootc rollback`, `rpm-ostree rollback`) swaps the package but
 not migrated state. After a migration, restore a verified backup with its matching
-release; see [Downgrade](/install/updating/rollback-and-recovery#downgrade).
+release; see [Downgrade](/cli/update/repair-and-recovery#downgrade).
 
 A failed unit is silent on a host nobody watches. To be notified, add an
 operator-owned drop-in; `openclaw gateway install --force` never removes it:
@@ -453,7 +453,7 @@ swap with the running Gateway service. When a manual installation is required,
 for example to bypass an older installed updater once, use this procedure for an
 OpenClaw-managed Gateway service. Other pages link here instead of repeating it.
 
-1. Create a [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup).
+1. Create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
 2. Stop the Gateway. Package managers replace files in place, and a running
    Gateway can otherwise try to load core or plugin files mid-swap.
 3. Install the target with the package manager that owns the installation.
