@@ -834,6 +834,8 @@ it("removes only the confirmed absent legacy registry generation", async () => {
 it.each([
   ["automatic", "caller"],
   ["automatic", "deadline"],
+  ["discovered", "caller"],
+  ["discovered", "deadline"],
   ["confirmed", "caller"],
   ["confirmed", "deadline"],
   ["absent", "caller"],
@@ -843,7 +845,10 @@ it.each([
   async (surface, cause) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
-    await registerLegacy();
+    await registerLegacy("shared", "docker", surface !== "discovered");
+    expect(await readSharedWorkspaceMigrations(root)).toHaveLength(
+      surface === "discovered" ? 0 : 1,
+    );
     const caller = new AbortController();
     const deadline = new AbortController();
     const failure = new Error(`${cause} stopped retirement inspection`);
@@ -851,7 +856,7 @@ it.each([
       legacyExists = false;
     }
     const preview =
-      surface === "automatic"
+      surface === "automatic" || surface === "discovered"
         ? undefined
         : await prepareLegacySharedWorkspaceRecreation({
             containerName: "legacy-shared",
@@ -872,8 +877,8 @@ it.each([
       return await execute(engine, args, options);
     });
     try {
-      await expect(
-        surface === "automatic"
+      const operation =
+        surface === "automatic" || surface === "discovered"
           ? assertLegacySharedWorkspaceRetired({
               cfg: resolveSandboxConfigForAgent(config, "private"),
               config,
@@ -883,8 +888,12 @@ it.each([
               assertCurrent: owner.assertCurrent,
               signal: caller.signal,
             })
-          : preview!.run(),
-      ).rejects.toBe(failure);
+          : preview!.run();
+      if (surface === "discovered") {
+        await expect(operation).rejects.toHaveProperty("cause", failure);
+      } else {
+        await expect(operation).rejects.toBe(failure);
+      }
       expect((await readRegistry()).entries).toHaveLength(1);
       expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
       expect(legacyExists).toBe(surface !== "absent");
