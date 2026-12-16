@@ -41,16 +41,12 @@ export default defineControlUiPlugin({
       id: "import-memory",
       placement: "memory",
       label: t("knowledge.scribes.catalog.memory.start"),
-      async run({ host: actionHost, agentId }) {
-        if (!agentId || !actionHost.connection.canWrite) {
+      async run({ host: actionHost }) {
+        if (!actionHost.connection.canWrite) {
           throw new Error(t("knowledge.scribes.needsWrite"));
         }
         const base = createFeatureClient<FullOutputContract>(browserContract, actionHost);
         await importAgentMemories(actionHost, base);
-        actionHost.navigation.openPage({
-          id: "overview",
-          params: { agent: agentId, view: "scribes", scribe: "memory" },
-        });
       },
     });
     const removePage = host.ui.registerPage({

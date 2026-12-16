@@ -74,6 +74,7 @@ function dreamingInput(element: HTMLElement) {
 it("restores Memory Core at the switched revision if any import fails", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
+  let blocked: "paths" | null = null;
   const deferredWrite = configServerTransport(
     async () => ({
       ok: false,
@@ -103,6 +104,9 @@ it("restores Memory Core at the switched revision if any import fails", async ()
       { ...addon("active-memory", false), origin: "bundled" },
     ],
     settingsRequest: async (method, params) => {
+      if (method === "memory.knowledgeImport.check") {
+        return { blocked };
+      }
       if (method === "config.patch") {
         patches.push(params);
         if (patches.length === 1 && !(await save.promise)) {
@@ -139,6 +143,17 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   mountMemoryPage(element);
   await waitText(element, "Switch to Knowledge");
   const button = () => element.querySelector<HTMLButtonElement>(".settings-row button")!;
+  context.runtimeConfig.state.configSnapshot = configSnapshot({
+    gateway: { reload: { mode: "off" } },
+  });
+  button().click();
+  await waitText(element, "needs a restart");
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  blocked = "paths";
+  button().click();
+  await waitText(element, "extra files or folders");
+  expect(patches).toHaveLength(0);
+  blocked = null;
   button().click();
   button().click();
   save.resolve(false);
@@ -170,7 +185,16 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
   });
   expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+  const running = deferred<void>();
+  run.mockReturnValueOnce(running.promise);
+  button().click();
+  await waitForSolid(() => expect(run).toHaveBeenCalledTimes(2));
+  context.settingsAgentSelection.set("main");
   element.configObject = { plugins: { slots } };
+  running.resolve();
+  await waitText(element, "Switching to Knowledge", false);
+  expect(patches).toHaveLength(6);
+  expect(context.navigate).not.toHaveBeenCalled();
   await waitText(element, "Switch to Knowledge", false);
 });
 

@@ -56,10 +56,16 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 turns on Active Memory for the selected agent if available and keeps any
 existing enrollment or opt-out.
 
+The guided switch keeps Memory Core on if changes require a restart, or if
+any agent searches extra paths, conversation transcripts, or notes outside
+the supported file names. This keeps those sources searchable. Profile
+instructions in `USER.md` still load separately at the start of a session.
+
 Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
 runs in a new conversation for each agent, using its default model. Existing
-import conversations keep their model settings. Each agent reads its own notes,
-including daily and reset notes. Saved LanceDB memories are copied directly.
+import conversations keep their model settings. Each agent reads its own
+`MEMORY.md`, daily notes and reset notes. Changing the selected agent while
+the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.
 

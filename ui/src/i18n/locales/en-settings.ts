@@ -2493,6 +2493,14 @@ const enSettings = {
       keep: "See where memories come from. OpenClaw will copy each agent’s saved memories and use each agent’s model to read its notes. Your originals stay in place.",
       pending:
         "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      restart:
+        "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
+      paths:
+        "Memory Core is still on. Knowledge can’t import notes from extra files or folders. Keep Memory Core to search them.",
+      sessions:
+        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
+      notes:
+        "Memory Core is still on. Some notes are outside the long-term and dated notes this import can copy. Keep Memory Core to search them.",
       deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
       incomplete: "The import couldn’t finish. Try again when your agents are available.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",

@@ -36,6 +36,7 @@ import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
+import { pluginPageLocation } from "../../plugins/page-location.ts";
 import {
   resolveConfiguredDreaming,
   resolveDreamingConfigPathSupport,
@@ -686,8 +687,8 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     upgrade = operation;
     setSwitching(true);
     setUpgradeError(undefined);
-    const current = () =>
-      upgrade === operation && application.settingsAgentSelection.state.selectedId === id;
+    const current = () => upgrade === operation;
+    const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
     let failure: string | undefined;
     const patchSettings = async (
       client: GatewayClient,
@@ -721,12 +722,32 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           if (!patch || !snapshot?.hash) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
+          if (asNullableRecord(asNullableRecord(config.gateway)?.reload)?.mode === "off") {
+            failure = t("memoryPage.upgrade.restart");
+            return null;
+          }
+          const { blocked } = await client.request<{
+            blocked: "paths" | "notes" | "sessions" | null;
+          }>("memory.knowledgeImport.check", {});
+          if (blocked !== null) {
+            failure = t(
+              blocked === "paths"
+                ? "memoryPage.upgrade.paths"
+                : blocked === "sessions"
+                  ? "memoryPage.upgrade.sessions"
+                  : "memoryPage.upgrade.notes",
+            );
+            return null;
+          }
           const saved = await patchSettings(client, snapshot.hash, patch.apply);
           return { ...saved, restore: patch.restore };
         },
-        { canDispatch: () => current() && canDispatchPluginMutation(connection) },
+        { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
       );
-      let reason = t("memoryPage.upgrade.deferred");
+      if (!value) {
+        return;
+      }
+      let reason: string | undefined;
       if (value.applied) {
         try {
           await application.plugins.refresh();
@@ -739,13 +760,26 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             signal: operation.signal,
             isCurrent: current,
           });
-          return;
         } catch (error) {
           reason =
             error instanceof Error && error.name === "MemoryImportError"
               ? formatUiError(error)
               : t("memoryPage.upgrade.incomplete");
         }
+      } else {
+        reason = t("memoryPage.upgrade.deferred");
+      }
+      if (!reason) {
+        if (current() && sameAgent() && activeTab(props.admittedRoute.read()) === "overview") {
+          const target = pluginPageLocation(
+            application.gateway.snapshot.hello?.controlUiTabs,
+            "knowledge",
+            { id: "overview", params: { agent: id, view: "scribes", scribe: "memory" } },
+            application.basePath,
+          );
+          application.navigate(target.route, target);
+        }
+        return;
       }
       failure = t("memoryPage.upgrade.importFailed", { reason });
       if (value.hash) {

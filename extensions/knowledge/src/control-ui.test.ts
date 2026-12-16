@@ -144,10 +144,8 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
     }
     throw new Error(method);
   };
-  const openPage = vi.fn();
   const target = Object.assign({}, host, {
     request,
-    navigation: { ...host.navigation, openPage },
     connection: { ...host.connection, canWrite: true },
     sessions: { ...host.sessions, create },
   });
@@ -163,7 +161,6 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
       },
     })),
   );
-  expect(openPage).not.toHaveBeenCalled();
 });
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
