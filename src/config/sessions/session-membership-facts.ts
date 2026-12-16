@@ -1,7 +1,12 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionMemberPermissionLevel } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
-import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  iterateSqliteQuerySync,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -48,7 +53,8 @@ function readSessionMembershipRowsInDatabase(
       let entries = getSessionKysely(database.db)
         .selectFrom("session_nodes")
         .select(["session_key", "entry_json", "updated_at"])
-        .orderBy("session_key");
+        .orderBy("session_key")
+        .limit(SQLITE_BYTE_PAGE_ROWS);
       let members = getSessionKysely(database.db)
         .selectFrom("session_members")
         .select(["session_key", "identity_id", "access"])
@@ -62,24 +68,32 @@ function readSessionMembershipRowsInDatabase(
       const noMembership: readonly string[] = [];
       const noParticipants: SessionParticipantProjection = {};
       const readableKeys: string[] = [];
-      for (const row of executeSqliteQuerySync(database.db, entries).rows) {
-        const entry = parseSessionEntryJson(row, "list");
-        if (!entry) {
-          continue;
+      let after: string | undefined;
+      let count: number;
+      do {
+        count = 0;
+        const page = after === undefined ? entries : entries.where("session_key", ">", after);
+        for (const row of iterateSqliteQuerySync(database.db, page)) {
+          after = row.session_key;
+          count++;
+          const entry = parseSessionEntryJson(row, "list");
+          if (!entry) {
+            continue;
+          }
+          const internal = isInternalSessionEffectsKey(row.session_key);
+          if (!internal) {
+            validateDeliveryCanonicalSessionEntry(row.session_key, entry);
+          }
+          readableKeys.push(row.session_key);
+          facts.set(row.session_key, [
+            row.session_key,
+            internal ? null : (normalizeOptionalString(entry.category) ?? null),
+            noMembership,
+            noParticipants,
+            entry.sessionId,
+          ]);
         }
-        const internal = isInternalSessionEffectsKey(row.session_key);
-        if (!internal) {
-          validateDeliveryCanonicalSessionEntry(row.session_key, entry);
-        }
-        readableKeys.push(row.session_key);
-        facts.set(row.session_key, [
-          row.session_key,
-          internal ? null : (normalizeOptionalString(entry.category) ?? null),
-          noMembership,
-          noParticipants,
-          entry.sessionId,
-        ]);
-      }
+      } while (count === SQLITE_BYTE_PAGE_ROWS);
       const memberships = new Map<string, string[]>();
       const levels = new Map<string, Record<string, SessionMemberPermissionLevel>>();
       for (const row of executeSqliteQuerySync(database.db, members).rows) {

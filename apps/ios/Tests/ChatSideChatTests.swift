@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import Testing
 @testable import OpenClaw
@@ -75,6 +76,28 @@ struct ChatSideChatTests {
     }
 
     @MainActor
+    @Test func `a draft survives reconnect only in the same chat and account`() throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "test-gateway"
+        let owner = GatewaySessionInfo(profileID: "first")
+        app.apply(.connected(owner), to: .operator, route: nil)
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:ink:notes", agentID: "ink")
+        let transcript = try #require(app.operatorDrafts?.openSideChat(target))
+        transcript.receiveHistory([])
+        transcript.draft = "Who?"
+        app.apply(.dropped, to: .operator, route: nil)
+        app.apply(.connected(owner), to: .operator, route: nil)
+        let other = OpenClawChatSessionTarget(sessionKey: "agent:ink:other", agentID: "ink")
+        #expect(app.operatorDrafts?.openSideChat(other).draft == "")
+        let reopened = try #require(app.operatorDrafts?.openSideChat(target))
+        #expect(!reopened.canSend)
+        reopened.receiveHistory([])
+        #expect(reopened.draft == "Who?")
+        app.apply(.connected(GatewaySessionInfo(profileID: "second")), to: .operator, route: nil)
+        #expect(app.operatorDrafts?.openSideChat(target).draft == "")
+    }
+
+    @MainActor
     @Test func `sending waits for Gateway history and a reset removes old answers`() {
         let transcript = ChatSideChatTranscript()
         #expect(!transcript.canSend)
@@ -141,7 +164,7 @@ struct ChatSideChatTests {
             message: nil,
             details: ["code": AnyCodable("SESSION_COMPANION_BUSY")]))
         transcript.receiveHistory([])
-        transcript.refreshFailedQuestion()
+        transcript.refreshHistory()
         let saved = ChatSideChatExchange(question: "When?", answer: "Now", ts: 2)
         #expect(transcript.receiveHistory([saved]) == nil)
         #expect(transcript.failed == nil)
@@ -163,7 +186,7 @@ struct ChatSideChatTests {
         #expect(transcript.failed?.question == previous.question)
         #expect(transcript.canSend)
 
-        transcript.refreshFailedQuestion()
+        transcript.refreshHistory()
         #expect(transcript.history == .loading)
         transcript.history = .failed
         #expect(!transcript.canSend)

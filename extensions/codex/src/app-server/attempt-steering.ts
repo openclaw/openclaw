@@ -94,7 +94,6 @@ export class CodexSteeringAcceptedUnconfirmedError extends Error {
 
 export type CodexSteeringQueueOptions = Pick<
   AgentHarnessQueueMessageOptions,
-  | "currentInboundContext"
   | "debounceMs"
   | "images"
   | "imageOrder"
@@ -106,7 +105,11 @@ export type CodexSteeringQueueOptions = Pick<
   | "onQueueSettled"
   | "userTurnTranscriptRecorder"
   | "waitForTranscriptCommit"
->;
+> & {
+  currentInboundContext?: AgentHarnessQueueMessageOptions["currentInboundContext"] & {
+    refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
+  };
+};
 
 type CodexSteeringCommitItem = Pick<
   CodexSteeringQueueOptions,
@@ -301,6 +304,12 @@ export function createCodexSteeringQueue(params: {
           continue;
         }
         try {
+          if (item.currentInboundContext?.refreshQueuedMessage) {
+            const edit = await item.currentInboundContext.refreshQueuedMessage(item.text);
+            if (edit) {
+              item.text = edit.prompt;
+            }
+          }
           prepared.push(
             Object.assign(item, {
               prepared: await params.prepareMessage(item.text, item, () => {
