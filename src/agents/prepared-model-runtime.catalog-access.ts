@@ -645,6 +645,7 @@ export function createPersistentModelCatalogAccess(
       return catalog;
     })
       .catch((error: unknown) => {
+        assertObservationCurrent();
         attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
         throw error;
       })
