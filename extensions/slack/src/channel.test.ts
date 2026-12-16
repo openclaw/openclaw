@@ -589,6 +589,17 @@ describe("slackPlugin outbound", () => {
     ).toBe(THREAD_TS);
   });
 
+  it("keeps an internal reply identifier out of the Slack session key", async () => {
+    const target="channel:C123";
+    const room=await route({target,replyToId:"msg-internal-1"});
+    expect(room?.sessionKey).toBe("agent:main:slack:channel:c123");
+    expect(room?.threadId).toBeUndefined();
+    const root=await route({target,replyToId:"msg-internal-1",threadId:THREAD_TS});
+    expect(root?.threadId).toBe(THREAD_TS);
+    expect((await route({target,currentSessionKey:"agent:main:slack:channel:c123:thread:internal"}))?.threadId).toBeUndefined();
+    expect((await route({target,currentSessionKey:root?.sessionKey,threadId:null}))?.threadId).toBeUndefined();
+  });
+
   it.each(["channel:C123","team:T123:channel:C123","user:U123"])("preserves the full Slack destination and thread timestamp for %s", async (target) => {
     const reply=threading.operations?.reply;
     const threadId="1712345678.000100";

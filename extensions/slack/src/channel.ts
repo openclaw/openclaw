@@ -443,11 +443,11 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
                 ? `user:${peerId}`
                 : `channel:${peerId}`,
           },
-          replyToId: params.replyToId,
-          threadId: params.threadId,
+          threadId: resolveSlackThreadTsValue(params),
           currentSessionKey: params.currentSessionKey,
-          canRecoverCurrentThread: () =>
-            peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
+          canRecoverCurrentThread: ({currentThreadId}) =>
+            params.threadId !== null && normalizeSlackThreadTsCandidate(currentThreadId) !== undefined &&
+            (peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main"),
         });
       },
       hasStructuredReplyPayload: ({ payload }) => {
