@@ -18,6 +18,7 @@ import {
 import { getMSTeamsTeamDetailsWithReference } from "./sdk-proactive.js";
 import type { MSTeamsApp } from "./sdk.js";
 import { assertMSTeamsSendHandoff, type MSTeamsSendHandoff } from "./send-handoff.js";
+import { resolveMSTeamsSharePointFolder } from "./sharepoint-folder.js";
 import { resolveTeamGroupId } from "./team-identity.js";
 import { buildUserAgent } from "./user-agent.js";
 
@@ -195,18 +196,6 @@ export async function getDriveItemProperties(
     webDavUrl: data.webDavUrl,
     name: data.name,
   };
-}
-
-const DEFAULT_SHAREPOINT_FOLDER = "OpenClawShared";
-
-function resolveMSTeamsSharePointFolder(folder?: string): string {
-  const trimmed = folder?.trim() || DEFAULT_SHAREPOINT_FOLDER;
-  if (trimmed === "." || trimmed === ".." || /[\\/]/.test(trimmed)) {
-    throw new Error(
-      "channels.msteams.sharePointFolder must be a single folder name without path separators",
-    );
-  }
-  return trimmed;
 }
 
 export async function uploadAndShareSharePoint(

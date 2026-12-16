@@ -8,6 +8,7 @@ import {
   MSTEAMS_REQUEST_TIMEOUT_MS,
   resolveMSTeamsSharePointUploadTimeoutMs,
 } from "./request-timeout.js";
+import { MSTEAMS_SHAREPOINT_FOLDER_ERROR } from "./sharepoint-folder.js";
 
 const SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS = resolveMSTeamsSharePointUploadTimeoutMs(0);
 const DEFAULT_BUFFER = Buffer.from("world");
@@ -330,16 +331,71 @@ describe("graph upload helpers", () => {
     expect(url).toContain("/drive/root:/Reports%232026/a.txt:/content");
   });
 
-  it.each(["../secrets", "a/b", "a\\b", ".", ".."])(
-    "rejects folder name %s before any Graph request",
-    async (folderName) => {
-      const fetchFn = createGraphFetch();
-      await expect(runGraphUpload(fetchFn, { folderName })).rejects.toThrow(
-        "channels.msteams.sharePointFolder must be a single folder name without path separators",
-      );
-      expect(fetchFn).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "../secrets",
+    "a/b",
+    "a\\b",
+    ".",
+    "..",
+    "Team:Reports",
+    " Team:Reports ",
+    'Team"Reports',
+    "Team*Reports",
+    "Team<Reports",
+    "Team>Reports",
+    "Team?Reports",
+    "Team|Reports",
+    "Reports.",
+    "Reports. ",
+    "~$Reports",
+    "~Reports",
+    "Team_vti_Reports",
+    "Team_VTI_Reports",
+    ".lock",
+    "CON",
+    "con",
+    "PRN",
+    "Aux",
+    "nul",
+    "COM0",
+    "com9",
+    "LPT0",
+    "Lpt9",
+    "desktop.ini",
+    "Desktop.INI",
+    "forms",
+    "Forms",
+    "\u309BReports",
+    "\u1027Reports",
+  ])("rejects SharePoint-invalid folder name %j before any Graph request", async (folderName) => {
+    const fetchFn = createGraphFetch();
+    await expect(runGraphUpload(fetchFn, { folderName })).rejects.toThrow(
+      MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Team Reports", "Team%20Reports"],
+    ["Équipe Données", "%C3%89quipe%20Donn%C3%A9es"],
+    ["COM10", "COM10"],
+    ["Console", "Console"],
+    ["Contacts", "Contacts"],
+    ["lock", "lock"],
+    ["desktop.ini.bak", "desktop.ini.bak"],
+    ["Forms Archive", "Forms%20Archive"],
+    ["vti_Reports", "vti_Reports"],
+  ])("accepts SharePoint-valid folder name %j", async (folderName, encoded) => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", DEFAULT_UPLOAD_RESULT),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    await runGraphUpload(fetchFn, { folderName });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toContain(`/drive/root:/${encoded}/a.txt:/content`);
+  });
 
   it("uploads with conflictBehavior=rename and resolves the assigned file name by id", async () => {
     const fetchFn = vi.fn(async (url: string) =>

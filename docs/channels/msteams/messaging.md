@@ -148,6 +148,8 @@ If OpenClaw cannot look up the group chat's members, the send fails. It never fa
 
 Files are stored in the `/OpenClawShared/` folder (or `sharePointFolder`) of the SharePoint site's default document library.
 
+`sharePointFolder` must be a single folder name that SharePoint allows. OpenClaw rejects path separators, `" * : < > ? |`, a trailing period, a leading `~`, `_vti_`, and reserved names such as `CON` or `forms`.
+
 ## Formatting
 
 Teams markdown is more limited than Slack or Discord:
