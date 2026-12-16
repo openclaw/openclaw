@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
+import { assertValidCronUpdatePatch } from "../../gateway/server-methods/cron-input-validation.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronJobPatch } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { readJob, withCronGatewayState } from "./ops.gateway.test-support.js";
@@ -219,6 +220,15 @@ it.each(["announce", "none"] as const)(
   "moves inherited failure accounts with a %s report without moving pinned alerts",
   async (mode) => {
     await withCronGatewayState(async (fixture) => {
+      const operatorSource = {
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: "report-move",
+        snapshot: operatorRecoverySnapshotFixture("owner", "device", {
+          sourceIngress: "control-ui",
+        }),
+      } as const;
       const delivery = {
         mode: "announce",
         channel: "slack",
@@ -238,11 +248,27 @@ it.each(["announce", "none"] as const)(
               },
               ...(field === "failureAlert" ? { failureAlert: alert } : {}),
             }),
+            { operatorSource },
           );
+          const update = async (patch: CronJobPatch) => {
+            const currentJob = await readJob(fixture, job.id);
+            if (!currentJob) {
+              throw new Error("Report was not persisted");
+            }
+            const preview = await assertValidCronUpdatePatch({
+              cfg: fixture.cfg,
+              currentJob,
+              patch,
+            });
+            await fixture.cron.update(job.id, patch, {
+              operatorSource,
+              operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
+            });
+          };
           if (mode === "none") {
-            await fixture.cron.update(job.id, { delivery: { mode } });
+            await update({ delivery: { mode } });
           }
-          await fixture.cron.update(job.id, { delivery: { ...target, mode: "announce" } });
+          await update({ delivery: { ...target, mode: "announce" } });
           const stored = await readJob(fixture, job.id);
           if (!stored) {
             throw new Error("Moved report was not persisted");

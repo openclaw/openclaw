@@ -25,7 +25,11 @@ import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
-import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import {
+  resolveCronDeliveryAccountRoute,
+  resolveCronDeliveryPlan,
+  resolveFailureDestination,
+} from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
@@ -40,10 +44,12 @@ import type {
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
+  CronJobPatch,
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
 } from "../types.js";
+import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
@@ -278,6 +284,64 @@ export function resolveFailureAlert(
     includeSkipped: jobConfig?.includeSkipped ?? globalConfig?.includeSkipped ?? false,
     alternateRoute: alternateRoute !== null && !primaryRouteMatches,
   };
+}
+
+export function clearRetargetedCronAccounts(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  previousJob: CronStoredJob,
+  job: CronStoredJob,
+  patch: CronJobPatch,
+): CronJobPatch {
+  const failureAccountRoute = (routeJob: CronStoredJob) =>
+    resolveFailureAlert(state, {
+      ...routeJob,
+      delivery:
+        routeJob.delivery?.mode === "none"
+          ? { ...routeJob.delivery, mode: "announce" }
+          : routeJob.delivery,
+    });
+  let preparedPatch = patch;
+  if (
+    patch.delivery &&
+    clearRetargetedCronDeliveryAccount(
+      job.delivery,
+      patch.delivery,
+      resolveCronDeliveryAccountRoute(previousJob),
+      resolveCronDeliveryAccountRoute(job),
+    )
+  ) {
+    preparedPatch = { ...preparedPatch, delivery: { ...patch.delivery, accountId: null } };
+  }
+  const failureDestination = job.delivery?.failureDestination;
+  if (
+    failureDestination &&
+    clearRetargetedCronDeliveryAccount(
+      failureDestination,
+      patch.delivery?.failureDestination,
+      failureAccountRoute({ ...previousJob, failureAlert: {} }),
+      failureAccountRoute({ ...job, failureAlert: {} }),
+    )
+  ) {
+    failureDestination.accountId = undefined;
+    preparedPatch = {
+      ...preparedPatch,
+      delivery: {
+        ...preparedPatch.delivery,
+        failureDestination: { ...patch.delivery?.failureDestination, accountId: null },
+      },
+    };
+  }
+  if (
+    clearRetargetedCronDeliveryAccount(
+      job.failureAlert,
+      patch.failureAlert,
+      failureAccountRoute(previousJob),
+      failureAccountRoute(job),
+    )
+  ) {
+    preparedPatch = { ...preparedPatch, failureAlert: { ...patch.failureAlert, accountId: null } };
+  }
+  return preparedPatch;
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;

@@ -14,15 +14,13 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../config-revision.js";
-import { resolveCronDeliveryAccountRoute } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
-import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
-import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
-import { resolveFailureAlert } from "./failure-alerts.js";
+import type { CronJobCreate, CronJobPatch } from "../types.js";
+import { clearRetargetedCronAccounts } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -328,63 +326,12 @@ async function updateLoadedJob(params: {
     mutation,
     mutationSnapshot,
     (previousJob, nextJob) => {
-      const failureAccountRoute = (routeJob: CronJob) =>
-        resolveFailureAlert(
-          { deps: state.deps },
-          {
-            ...routeJob,
-            delivery:
-              routeJob.delivery?.mode === "none"
-                ? { ...routeJob.delivery, mode: "announce" }
-                : routeJob.delivery,
-          },
-        );
-      if (
-        patch.delivery &&
-        nextJob.delivery?.accountId &&
-        clearRetargetedCronDeliveryAccount(
-          nextJob.delivery,
-          patch.delivery,
-          resolveCronDeliveryAccountRoute(previousJob),
-          resolveCronDeliveryAccountRoute(nextJob),
-        )
-      ) {
-        mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
-      }
-      const failureDestination = nextJob.delivery?.failureDestination;
-      if (
-        failureDestination &&
-        clearRetargetedCronDeliveryAccount(
-          failureDestination,
-          patch.delivery?.failureDestination,
-          failureAccountRoute({ ...previousJob, failureAlert: {} }),
-          failureAccountRoute({ ...nextJob, failureAlert: {} }),
-        )
-      ) {
-        failureDestination.accountId = undefined;
-        mutation.patch = {
-          ...mutation.patch,
-          delivery: {
-            ...mutation.patch.delivery,
-            failureDestination: { ...patch.delivery?.failureDestination, accountId: null },
-          },
-        };
-      }
-      if (
-        nextJob.failureAlert &&
-        nextJob.failureAlert.accountId &&
-        clearRetargetedCronDeliveryAccount(
-          nextJob.failureAlert,
-          patch.failureAlert,
-          failureAccountRoute(previousJob),
-          failureAccountRoute(nextJob),
-        )
-      ) {
-        mutation.patch = {
-          ...mutation.patch,
-          failureAlert: { ...patch.failureAlert, accountId: null },
-        };
-      }
+      mutation.patch = clearRetargetedCronAccounts(
+        { deps: state.deps },
+        previousJob,
+        nextJob,
+        mutation.patch,
+      );
     },
   );
   const nextJob = plan.job;
