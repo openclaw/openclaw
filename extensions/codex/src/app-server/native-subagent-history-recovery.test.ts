@@ -189,6 +189,58 @@ describe("native child history", () => {
     },
   );
 
+  it.each(["verified", "missing", "other parent", "unreadable"])(
+    "checks succession before using saved results when history is %s",
+    async (scenario) => {
+      const { owner } = recovery(async (method, params) => {
+        if (method === "thread/read") {
+          return {
+            thread: {
+              ...thread,
+              parentThreadId: scenario === "other parent" ? "other" : "parent",
+              historyMode: "paginated",
+            },
+          };
+        }
+        if (method === "thread/turns/list") {
+          if (scenario === "unreadable") {
+            throw new Error("missing headers");
+          }
+          return { data: scenario === "missing" ? [first] : [second, first] };
+        }
+        if ((params as { cursor?: string }).cursor) {
+          throw new Error("missing items");
+        }
+        return { data: [message("part", "unverified")], nextCursor: "tail" };
+      });
+      const recordedCompletion = {
+        childThreadId,
+        status: "succeeded" as const,
+        statusLabel: "recorded_task_result",
+        result: "saved",
+      };
+      const reading = owner.read(assignment, {
+        ...options,
+        restoreParentThreadId: "parent",
+        recordedCompletion,
+      });
+      if (scenario === "verified") {
+        await expect(reading).resolves.toMatchObject({
+          parentThreadId: "parent",
+          nativeTurnId: "second",
+          nativeTurnState: "completed",
+          completion: recordedCompletion,
+        });
+      } else if (scenario === "missing") {
+        expect((await reading).completion).toBeUndefined();
+      } else {
+        await expect(reading).rejects.toThrow(
+          scenario === "unreadable" ? "missing headers" : "missing items",
+        );
+      }
+    },
+  );
+
   it("stops at the predecessor when the requested successor has not appeared", async () => {
     const { owner, request } = recovery(async (method, params) => {
       if (method === "thread/read") {

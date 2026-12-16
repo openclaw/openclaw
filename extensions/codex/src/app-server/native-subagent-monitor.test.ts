@@ -333,18 +333,76 @@ describe("CodexNativeSubagentMonitor", () => {
     }
   });
 
-  it.each(["recovered", "unavailable"])(
-    "preserves the two recovery polls when the final item page is %s",
-    async (outcome) => {
-      vi.useFakeTimers();
+  it.each(["thread/read", "thread/turns/list", "thread/items/list"])(
+    "discards the old turn when a live turn starts during %s",
+    async (blocked) => {
       const { client, runtime, monitor } = createFixture();
+      const reached = createDeferred<void>();
+      const resume = createDeferred<void>();
+      const { thread } = threadRead();
+      client.setThreadRead("child-thread", {
+        thread: { ...thread, historyMode: "paginated", turns: [] },
+      });
+      client.setThreadTurns("child-thread", {
+        data: [{ id: "old", status: "completed", items: [] }],
+      });
+      await registerDetachedChild(client, monitor);
+      const request = client.request.getMockImplementation();
+      if (!request) {
+        throw new Error("missing fixture request");
+      }
+      client.request.mockImplementation(async (method, params, options) => {
+        if (method === blocked) {
+          reached.resolve();
+          await resume.promise;
+        }
+        if (method === "thread/items/list") {
+          return { data: [{ turnId: "old", item: agentMessage("a", "stale", "final_answer") }] };
+        }
+        return request(method, params, options);
+      });
+      const pending = monitor.reconcileChildThread("child-thread");
+      await reached.promise;
       try {
-        const { thread } = threadRead({ status: "completed" });
+        await client.startTurn("new");
+      } finally {
+        resume.resolve();
+      }
+      await expect(pending).resolves.toBe(false);
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      await client.finishTurn("new", agentMessage("b", "fresh", "final_answer"));
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+        expect.objectContaining({ result: "fresh" }),
+      );
+    },
+  );
+
+  it.each([
+    { status: "completed", outcome: "recovered" },
+    { status: "completed", outcome: "unavailable" },
+    { status: "failed", outcome: "recovered" },
+    { status: "failed", outcome: "unavailable" },
+  ] as const)(
+    "preserves both recovery polls for $status when the final page is $outcome",
+    async ({ status, outcome }) => {
+      vi.useFakeTimers();
+      const client = createClient();
+      const runtime = createRuntime();
+      const releaseClient = vi.fn();
+      const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
+        retainClient: () => releaseClient,
+      });
+      try {
+        const { thread } = threadRead({
+          status,
+          threadStatus: status === "failed" ? "systemError" : "idle",
+        });
         client.setThreadRead("child-thread", {
           thread: { ...thread, historyMode: "paginated", turns: [] },
         });
         client.setThreadTurns("child-thread", {
-          data: [{ id: "turn-1", status: "completed", items: [] }],
+          data: [{ id: "turn-1", status, items: [], completedAt: 1_779_000_000 }],
         });
         let ready = false;
         const request = client.request.getMockImplementation();
@@ -370,7 +428,11 @@ describe("CodexNativeSubagentMonitor", () => {
           };
         });
         await registerDetachedChild(client, monitor);
-        await client.notify(nativeCompletionNotification({ result: null }));
+        if (status === "failed") {
+          await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
+        } else {
+          await client.notify(nativeCompletionNotification({ result: null }));
+        }
         await vi.advanceTimersByTimeAsync(2_000);
         expect(client.request).toHaveBeenCalledWith(
           "thread/items/list",
@@ -385,12 +447,15 @@ describe("CodexNativeSubagentMonitor", () => {
           expect.objectContaining(
             ready
               ? { result: "recovered" }
-              : {
-                  statusLabel: "completed_without_final_message",
-                  result: "Subagent completed without a final assistant message.",
-                },
+              : status === "failed"
+                ? { statusLabel: "task_failed", result: "Subagent failed." }
+                : {
+                    statusLabel: "completed_without_final_message",
+                    result: "Subagent completed without a final assistant message.",
+                  },
           ),
         );
+        expect(releaseClient).toHaveBeenCalledTimes(1);
       } finally {
         client.close();
         vi.useRealTimers();

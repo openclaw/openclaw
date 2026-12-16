@@ -164,13 +164,7 @@ export class CodexNativeSubagentHistoryRecovery {
     const threadStatus = isJsonObject(thread.status)
       ? normalizeIdentifier(readString(thread.status, "type"))
       : undefined;
-    const completionTurn = async (turn: CodexTurn | undefined) =>
-      turn &&
-      (turn.status === "completed" ||
-        (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
-        ? history.withItems(thread, turn)
-        : turn;
-    let recovery = readTurnRecovery(undefined, childThreadId);
+    let selected: CodexTurn | undefined;
     let fallbackCompletion: RecoveredCompletion | undefined;
     let threadState: ThreadRecovery["threadState"] =
       threadStatus === "active"
@@ -195,24 +189,20 @@ export class CodexNativeSubagentHistoryRecovery {
       }
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
-      recovery = readTurnRecovery(await completionTurn(turn), childThreadId);
+      selected = turn;
       threadState = turnStatus === "inprogress" ? "active" : turnStatus ? "other" : "unavailable";
     } else if (threadStatus === "active") {
       const turn = rawTurns.at(-1);
       if (normalizeIdentifier(readString(turn, "status")) === "inprogress") {
-        recovery.nativeTurnId = readString(turn, "id");
-        recovery.nativeTurnState = "active";
+        selected = turn;
       }
     } else if (threadStatus !== "systemerror") {
-      recovery = readTurnRecovery(
-        await completionTurn(rawTurns.findLast(isJsonObject)),
-        childThreadId,
-      );
+      selected = rawTurns.findLast(isJsonObject);
     }
     if (
       !unresolvedAssignment &&
       threadStatus === "systemerror" &&
-      (!turnId || (threadState === "unavailable" && !recovery.completion))
+      (!turnId || threadState === "unavailable")
     ) {
       const paginated = thread.historyMode === "paginated";
       const latest = paginated
@@ -226,38 +216,60 @@ export class CodexNativeSubagentHistoryRecovery {
               )
               .catch(() => undefined)
           )?.data?.[0];
-      const candidate =
-        latest?.status === "failed" && !turnId ? await completionTurn(latest) : latest;
-      const latestTurn = isJsonObject(candidate) ? candidate : undefined;
+      const latestTurn = isJsonObject(latest) ? latest : undefined;
       const latestTurnId = readString(latestTurn, "id");
       if (!paginated && latestTurnId && pendingTurnIds.has(latestTurnId)) {
         observedPendingTurns.push({ turnId: latestTurnId, state: readNativeTurnState(latestTurn) });
       }
       const latestTurnStatus = normalizeIdentifier(readString(latestTurn, "status"));
-      const matchesAssignment = !turnId || readString(latestTurn, "id") === turnId;
-      if (latestTurn && matchesAssignment) {
-        if (turnId) {
-          recovery = readTurnRecovery(latestTurn, childThreadId);
-        } else if (latestTurnStatus === "failed") {
-          recovery.completion = readTurnCompletion(latestTurn, childThreadId);
-        }
+      const matchesAssignment = !turnId || latestTurnId === turnId;
+      if (latestTurn && matchesAssignment && (turnId || latestTurnStatus === "failed")) {
+        selected = latestTurn;
       }
       const current = !latestTurn ? this.knownChildren.get(childThreadId)?.assignment : undefined;
       const unresolvedCurrentAssignment =
         current?.runId === assignment.runId &&
         this.children.get(current.runId)?.nativeTurnState !== "completed";
       if (latestTurnStatus === "inprogress" && matchesAssignment) {
-        recovery.nativeTurnId = readString(latestTurn, "id");
-        recovery.nativeTurnState = "active";
+        selected = latestTurn;
         threadState = "active";
       } else if (
-        !recovery.completion &&
-        !recovery.resumable &&
+        !selected &&
         latestTurnStatus !== "inprogress" &&
         (!turnId || (!latestTurn && unresolvedCurrentAssignment))
       ) {
         fallbackCompletion = systemErrorFallbackCompletion(childThreadId);
       }
+    }
+    // Turn identity and succession are known before we load messages. A failed
+    // read must not turn a partial page into a result or erase a verified failure.
+    let missingItems = false;
+    if (
+      thread.historyMode === "paginated" &&
+      selected &&
+      (selected.status === "completed" ||
+        (selected.status === "failed" && !readTurnErrorMessage(selected.error)))
+    ) {
+      try {
+        selected = await history.withItems(thread, selected);
+      } catch (error) {
+        const saved = recordedCompletion && selected.id === assignment.nativeTurnId;
+        if (
+          (!saved && selected.status !== "failed") ||
+          (options.restoreParentThreadId &&
+            options.restoreParentThreadId !== readThreadParentThreadId(thread))
+        ) {
+          throw error;
+        }
+        logRecoveryFailure(childThreadId, error);
+        selected = { ...selected, items: [] };
+        missingItems = true;
+      }
+    }
+    const recovery = readTurnRecovery(selected, childThreadId);
+    if (missingItems) {
+      fallbackCompletion = recovery.completion;
+      recovery.completion = undefined;
     }
     if (recordedCompletion && recovery.completion?.status !== recordedCompletion.status) {
       recovery.completion = recordedCompletion;

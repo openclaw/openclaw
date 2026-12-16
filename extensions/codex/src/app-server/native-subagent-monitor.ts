@@ -1349,13 +1349,18 @@ class Monitor {
     if (!state) {
       return false;
     }
-    const recovery = await this.historyRecovery.read(childState, {
-      resumeInterrupted: !childState.terminal,
-      initialAssignment: childState.recoverInitialAssignment,
-      recordedCompletion: childState.pendingCompletion,
-    });
+    // A live start can bind a new turn to this same child during any page read.
+    const { runId, childThreadId, nativeTurnId } = childState;
+    const recovery = await this.historyRecovery.read(
+      { runId, childThreadId, nativeTurnId },
+      {
+        resumeInterrupted: !childState.terminal,
+        initialAssignment: childState.recoverInitialAssignment,
+        recordedCompletion: childState.pendingCompletion,
+      },
+    );
     const live = !childState.terminal && this.childStates.get(childState.runId) === childState;
-    if (!live || !this.isCurrentParent(state)) {
+    if (!live || childState.nativeTurnId !== nativeTurnId || !this.isCurrentParent(state)) {
       return false;
     }
     if (childState.completionCustody && !childState.completionCustody.isCurrent()) {
