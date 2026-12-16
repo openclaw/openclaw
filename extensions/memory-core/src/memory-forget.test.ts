@@ -441,6 +441,7 @@ describe("memory forget", () => {
     const example = `[main/sessions/main/target#L1] Private ${marker} My correction.`;
     for (const content of [
       `~~~\n${example}\n~~~`,
+      "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",
       `Unrelated example: ${example}`,
       example.replace("/target#", "/other#"),
       `${example} See [main/sessions/main/other#L2].`,
@@ -523,14 +524,16 @@ describe("memory forget", () => {
     const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
     const nested = "  - [main/sessions/main/other#L3] Meeting changed\n    to Thursday at noon.\n";
     const sibling = " - [main/sessions/main/other#L2] Keep this.\n";
-    const result = scrubMemoryContent({
-      content: `- [main/sessions/main/target#L1] Original ${marker}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${sibling}`,
-      sessionIds: new Set(["target"]),
-      agentId: "main",
-      entryKeys: new Set(),
-      corpusSnippets: new Set(),
-    });
-    expect(result.content).toBe(nested + sibling);
+    for (const first of [true, false]) {
+      const result = scrubMemoryContent({
+        content: `- [main/sessions/main/target#L1] Original${first ? " " + marker : ""}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${first ? "" : "  " + marker + "\n"}${sibling}`,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      });
+      expect(result.content).toBe(nested + sibling);
+    }
   });
 
   it("stops a wrapped import before another top-level paragraph or list item", () => {

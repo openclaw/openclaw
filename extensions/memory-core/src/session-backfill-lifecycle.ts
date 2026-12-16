@@ -140,19 +140,19 @@ function hasReleasedQuote(
 function indexCorpusDay(day: string, raw: string) {
   const lines = raw ? raw.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
   const positions = Map.groupBy(lines.keys(), (index) => lines[index]!);
-  let outputs: Map<string, number> | undefined;
+  let outputs: Set<string> | undefined;
   let released: ReleasedQuotes | undefined;
   return {
-    findOutput(output: string) {
+    hasOutput(output: string) {
       if (!outputs) {
-        outputs = new Map();
+        outputs = new Set();
         for (const [line, offsets] of positions) {
-          for (const [occurrence, offset] of offsets.entries()) {
-            outputs.set(corpusOutput(day, line, occurrence), offset + 1);
+          for (const occurrence of offsets.keys()) {
+            outputs.add(corpusOutput(day, line, occurrence));
           }
         }
       }
-      return outputs.get(output);
+      return outputs.has(output);
     },
     hasReleasedQuote(source: string, snippet: string) {
       if (!released) {
@@ -248,10 +248,6 @@ function emptyIfMissing<T>(empty: T) {
     throw error;
   };
 }
-
-export type SessionBackfillCandidate = SessionIngestionCandidate & {
-  existingCorpusLine?: { day: string; output: string; line: number };
-};
 
 export async function openSessionBackfillJournal(workspaceDir: string, agentId: string) {
   const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
@@ -401,7 +397,7 @@ export async function openSessionBackfillJournal(workspaceDir: string, agentId: 
   return {
     async inspect(
       candidate: SessionIngestionCandidate,
-    ): Promise<"applied" | "copy" | "unresolved" | SessionBackfillCandidate["existingCorpusLine"]> {
+    ): Promise<"applied" | "copy" | "unresolved" | undefined> {
       if (prior.applied.has(candidate.hash)) {
         return (prior.rewindFrom.get(candidate.stateKey)?.get(candidate.hash) ?? Infinity) <=
           candidate.contentIndex
@@ -431,10 +427,9 @@ export async function openSessionBackfillJournal(workspaceDir: string, agentId: 
           continue;
         }
         const day = output.slice(0, 10);
-        const line = (await corpusDay(day)).findOutput(output);
-        if (line !== undefined) {
+        if ((await corpusDay(day)).hasOutput(output)) {
           if (prior.owners.get(output)!.every((owner) => owner.hash === candidate.hash)) {
-            return { day, output, line };
+            return undefined;
           }
           disputed = true;
         }
@@ -448,7 +443,7 @@ export async function openSessionBackfillJournal(workspaceDir: string, agentId: 
       ),
     async publish(
       day: string,
-      selected: SessionBackfillCandidate[],
+      selected: SessionIngestionCandidate[],
       positions: SessionIngestionCandidate[],
     ) {
       const { filePath, exists } = await excerptPath(workspaceDir, agentId, day);

@@ -149,15 +149,12 @@ function importSourceSpans(content: string) {
 }
 
 function indexSessionImportItems(
-  content: string,
+  spans: ReturnType<typeof importSourceSpans>,
   lines: readonly string[],
   sources?: SessionImportSources,
 ) {
   const items = new Map<number, ImportItem>();
-  if (!content.includes(IMPORT_PREFIX)) {
-    return items;
-  }
-  const { citations, comments, ranges, code } = importSourceSpans(content);
+  const { citations, comments, ranges, code } = spans;
   let nextImport = lines.length;
   for (let start = lines.length - 1; start >= 0; start--) {
     if (code.has(start)) {
@@ -236,10 +233,17 @@ export function removeSessionImports(
   sources?: SessionImportSources,
   preserve?: (line: string, matchedSource?: string) => boolean,
 ) {
-  const items = indexSessionImportItems(content, lines, sources);
-  const retained = new Map<number, ImportItem>();
-  if (!items.size) {
+  const retained = new Set<number>();
+  if (!content.includes(IMPORT_PREFIX)) {
+    if (preserve && /`{3}|~{3}| {4}|\t/u.test(content)) {
+      return { lines, retained: importSourceSpans(content).code };
+    }
     return { lines, retained };
+  }
+  const spans = importSourceSpans(content);
+  const items = indexSessionImportItems(spans, lines, sources);
+  if (!items.size) {
+    return { lines, retained: spans.code };
   }
   const output: string[] = [];
   let previous: ImportItem | undefined;
@@ -247,6 +251,9 @@ export function removeSessionImports(
   for (let index = 0; index < lines.length;) {
     const item = items.get(index);
     if (!item) {
+      if (spans.code.has(index)) {
+        retained.add(output.length);
+      }
       const line = lines[index++]!;
       if (!/^[ \t]*\r?$/u.test(line)) {
         previous = undefined;
@@ -255,20 +262,23 @@ export function removeSessionImports(
       continue;
     }
     const removed = remove(item, lines[index]!);
-    if (removed) {
-      if (item.boundary && previous && !previous.boundary) {
-        output.splice(previousEnd, 0, sessionImportBoundary(previous.hash));
-        previous.lineCount++;
-        previous.boundary = true;
-      }
-    } else {
-      retained.set(output.length, item);
+    if (removed && item.boundary && previous && !previous.boundary) {
+      output.splice(previousEnd, 0, sessionImportBoundary(previous.hash));
+      previous.boundary = true;
     }
-    for (let offset = 0; offset < item.lineCount; offset++) {
-      const line = lines[index + offset]!;
-      if (!removed || preserve?.(line, item.source)) {
-        output.push(line);
+    let keepUntil = index;
+    for (let i = index; i < index + item.lineCount; i++) {
+      const line = lines[i]!;
+      if (removed) {
+        if (preserve?.(line, item.source)) {
+          keepUntil = spans.citations.get(i)?.end ?? i + 1;
+        } else if (i >= keepUntil || line.includes(IMPORT_PREFIX)) {
+          keepUntil = i;
+          continue;
+        }
       }
+      retained.add(output.length);
+      output.push(line);
     }
     if (!removed) {
       previous = item;

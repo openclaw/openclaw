@@ -100,34 +100,30 @@ export function scrubMemoryContent(params: {
     preserve,
   );
   const originalLength = lines.length;
+  const protectedLine = (index: number) =>
+    retained.has(index + originalLength - lines.length) ||
+    preserve(lines[index]!) ||
+    hasSelectedSessionImport(lines[index]!, params.agentId, params.sessionIds);
   const corpusSnippets = [...params.corpusSnippets];
   let removedEntries = 0;
   let removedLines = sourceLines.length - lines.length;
   for (let index = 0; index < lines.length; index += 1) {
+    if (protectedLine(index)) {
+      continue;
+    }
     const markerKey = PROMOTION_MARKER.exec(lines[index] ?? "")?.[1]?.trim();
     if (markerKey && params.entryKeys.has(markerKey)) {
       const start = index > 0 && LINEAGE_MARKER.test(lines[index - 1] ?? "") ? index - 1 : index;
       let end = index + 1;
-      if (end < lines.length && !PROMOTION_MARKER.test(lines[end]!) && !preserve(lines[end]!)) {
+      if (end < lines.length && !PROMOTION_MARKER.test(lines[end]!) && !protectedLine(end)) {
         end += 1;
-        while (end < lines.length && /^\s+\S/u.test(lines[end]!) && !preserve(lines[end]!)) {
+        while (end < lines.length && /^\s+\S/u.test(lines[end]!) && !protectedLine(end)) {
           end += 1;
         }
       }
       lines.splice(start, end - start);
       removedEntries += 1;
       index = start - 1;
-      continue;
-    }
-    const imported = retained.get(index + originalLength - lines.length);
-    if (imported) {
-      index += imported.lineCount - 1;
-      continue;
-    }
-    if (
-      preserve(lines[index]!) ||
-      hasSelectedSessionImport(lines[index]!, params.agentId, params.sessionIds)
-    ) {
       continue;
     }
     if (
@@ -151,7 +147,7 @@ export function scrubMemoryContent(params: {
     while (end < lines.length) {
       const nextHeading = /^(#{1,6})\s/u.exec(lines[end] ?? "");
       if (
-        preserve(lines[end]!) ||
+        protectedLine(end) ||
         (rowIndent !== undefined && (lines[end] ?? "").search(/\S/u) <= rowIndent) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
         /\bSession ID:/iu.test(lines[end] ?? "")

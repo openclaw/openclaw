@@ -14,7 +14,6 @@ import {
 } from "./session-backfill-drain.js";
 import {
   openSessionBackfillJournal,
-  type SessionBackfillCandidate,
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
@@ -43,7 +42,7 @@ type SessionBackfillScan = {
   fileState: SessionIngestionFileState;
   endIndex: number;
   legacyMatch?: { firstLine: number; count: number };
-  byTime: Map<string, SessionBackfillCandidate>;
+  byTime: Map<string, SessionIngestionCandidate>;
   byLine: Map<string, number>;
 };
 
@@ -123,7 +122,7 @@ async function collectSessionBackfillCandidates(params: {
   timezone?: string;
   drain?: SessionBackfillDrain;
 }) {
-  const candidates = new Map<string, SessionBackfillCandidate>();
+  const candidates = new Map<string, SessionIngestionCandidate>();
   const copies: SessionIngestionCandidate[] = [];
   const scans = new Map<string, SessionBackfillScan>();
   const perFileCap = resolveSessionIngestionFileCap(params.sources.length);
@@ -163,7 +162,7 @@ async function collectSessionBackfillCandidates(params: {
       if (scan.status !== "scanned" || !scan.fileState) {
         continue;
       }
-      const pendingCandidates: SessionBackfillCandidate[] = [];
+      const pendingCandidates: SessionIngestionCandidate[] = [];
       let legacyMatch = scan.legacyMatch;
       let endIndex = scan.fileState.lastContentLine;
       for (const candidate of scan.candidates) {
@@ -177,7 +176,7 @@ async function collectSessionBackfillCandidates(params: {
             count: (legacyMatch?.count ?? 0) + 1,
           };
         } else if (prior !== "applied") {
-          pendingCandidates.push(prior ? { ...candidate, existingCorpusLine: prior } : candidate);
+          pendingCandidates.push(candidate);
         }
       }
       const byLine = new Map(
@@ -211,7 +210,7 @@ async function collectSessionBackfillCandidates(params: {
   const selected = [...candidates.values()]
     .toSorted(compareSessionBackfillCandidates)
     .slice(0, SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP);
-  const byDay = new Map<string, SessionBackfillCandidate[]>();
+  const byDay = new Map<string, SessionIngestionCandidate[]>();
   for (const candidate of selected) {
     const bucket = byDay.get(candidate.day) ?? [];
     bucket.push(candidate);
