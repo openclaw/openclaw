@@ -20,6 +20,7 @@ import {
   assertValidCronFailureAlert,
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
+import { resolveCronStoredDeliveryContext } from "../../cron/delivery-context.js";
 import { resolveCronDeliveryPlan } from "../../cron/delivery-plan.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
@@ -37,7 +38,7 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import {
-  clearRetargetedCronAccounts,
+  prepareCronAccountRetargeting,
   resolveFailureAlert,
 } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
@@ -170,7 +171,17 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
-  clearRetargetedCronAccounts(alertDeps, params.currentJob, nextJob, params.patch);
+  const retargetAccounts = await prepareCronAccountRetargeting(
+    {
+      deps: {
+        ...alertDeps.deps,
+        resolveOriginDeliveryContext: (origin) =>
+          resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin }),
+      },
+    },
+    params.currentJob,
+  );
+  retargetAccounts(params.currentJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

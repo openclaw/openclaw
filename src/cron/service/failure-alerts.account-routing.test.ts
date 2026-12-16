@@ -282,6 +282,81 @@ it.each(["announce", "none"] as const)(
   },
 );
 
+it("uses the remembered alert channel without guessing unknown routes", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const target = { channel: "telegram", to: "telegram:42", accountId: "tg-reports" };
+    for (const channel of ["slack", "telegram", "webchat", undefined]) {
+      fixture.state.deps.resolveOriginDeliveryContext = async () =>
+        channel ? { channel, to: "42" } : undefined;
+      for (const field of ["failureAlert", "failureDestination"] as const) {
+        const alert = { accountId: "alert-bot" };
+        const job = await fixture.cron.add(
+          makeCronJob({
+            id: crypto.randomUUID(),
+            sessionKey: "agent:main:remembered-report",
+            delivery: {
+              mode: "announce",
+              channel: "last",
+              to: "42",
+              ...(field === "failureDestination" ? { failureDestination: alert } : {}),
+            },
+            ...(field === "failureAlert" ? { failureAlert: alert } : {}),
+          }),
+        );
+        await fixture.cron.update(job.id, { delivery: target });
+        const stored = await readJob(fixture, job.id);
+        if (!stored) {
+          throw new Error("Moved report was not persisted");
+        }
+        expect(resolveFailureAlert(fixture.state, stored)).toMatchObject({
+          ...target,
+          accountId: channel === "slack" ? "tg-reports" : "alert-bot",
+        });
+      }
+    }
+  });
+});
+
+it("retargets a declared report without replacing retained alert policy", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const policy = { after: 4, cooldownMs: 60_000, includeSkipped: true, accountId: "slack-alerts" };
+    for (const failureAlert of [
+      policy,
+      { ...policy, channel: "slack", to: "slack:C456" },
+      false,
+    ] as const) {
+      const input = makeCronJob({
+        id: crypto.randomUUID(),
+        declarationKey: crypto.randomUUID(),
+        delivery: { mode: "announce", channel: "slack", to: "slack:C123" },
+        failureAlert,
+      });
+      const job = await fixture.cron.add(input);
+      const next = {
+        ...input,
+        delivery: {
+          mode: "announce" as const,
+          channel: "telegram",
+          to: "telegram:42",
+          accountId: "tg-reports",
+        },
+        failureAlert: { after: 99, accountId: "ignored-declaration-account" },
+      };
+      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: true });
+      const stored = await readJob(fixture, job.id);
+      expect(stored?.failureAlert).toEqual(
+        failureAlert === false
+          ? false
+          : {
+              ...failureAlert,
+              accountId: "channel" in failureAlert ? "slack-alerts" : undefined,
+            },
+      );
+      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: false });
+    }
+  });
+});
+
 it("clears the account when resuming muted reports on another channel", async () => {
   await withCronGatewayState(async (fixture) => {
     const job = await fixture.cron.add(makeCronJob({ delivery: primaryDelivery }));

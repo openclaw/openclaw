@@ -17,10 +17,11 @@ import {
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
+import { findDeclaredCronJob } from "../store/job-mutations.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
-import { clearRetargetedCronAccounts } from "./failure-alerts.js";
+import { prepareCronAccountRetargeting } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -156,7 +157,25 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
+    const declaredJob = state.store && findDeclaredCronJob(state.store, mutation);
+    const retargetAccounts =
+      declaredJob && !opts?.keepDeclarationFor && !declaredJob.pluginCommand && !opts?.pluginCommand
+        ? await prepareCronAccountRetargeting(state, declaredJob)
+        : undefined;
+    const plan = await prepareCronJobMutation(
+      state,
+      source,
+      mutation,
+      mutationSnapshot,
+      (previousJob, nextJob) => {
+        const prepared = retargetAccounts?.(previousJob, nextJob, {
+          delivery: mutation.input.delivery,
+        });
+        if (prepared?.failureAlert && prepared.failureAlert.accountId === null) {
+          mutation.options.clearFailureAlertAccount = true;
+        }
+      },
+    )
       .then((prepared) => {
         if (prepared.job) {
           opts?.validateJob?.(prepared.job);
@@ -320,18 +339,14 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
+  const retargetAccounts = await prepareCronAccountRetargeting(state, job);
   const plan = await prepareCronJobMutation(
     state,
     source,
     mutation,
     mutationSnapshot,
     (previousJob, nextJob) => {
-      mutation.patch = clearRetargetedCronAccounts(
-        { deps: state.deps },
-        previousJob,
-        nextJob,
-        mutation.patch,
-      );
+      mutation.patch = retargetAccounts(previousJob, nextJob, mutation.patch);
     },
   );
   const nextJob = plan.job;

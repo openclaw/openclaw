@@ -74,6 +74,33 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
   return JSON.parse(JSON.stringify(definition));
 }
 
+export function findDeclaredCronJob(
+  previous: CronStoreFile,
+  mutation: Extract<CronJobMutation, { kind: "add" }>,
+): CronStoredJob | undefined {
+  const key = normalizeOptionalString(mutation.input.declarationKey);
+  const options = mutation.options;
+  const matches = key
+    ? previous.jobs.filter((job) => {
+        if (
+          job.declarationKey !== key ||
+          (options.keepDeclarationFor && !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+        ) {
+          return false;
+        }
+        const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
+        if (options.keepDeclarationFor && !visible) {
+          throw new Error("cron declarationKey is unavailable in the current scope; retry");
+        }
+        return visible;
+      })
+    : [];
+  if (matches.length > 1) {
+    throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
+  }
+  return matches[0];
+}
+
 export function planCronJobMutation(
   previous: CronStoreFile,
   mutation: CronJobMutation,
@@ -104,26 +131,7 @@ export function planCronJobMutation(
       if (mutation.input.activationPending && key) {
         throw new TypeError("A script copy cannot replace an existing declaration.");
       }
-      const matches = key
-        ? previous.jobs.filter((job) => {
-            if (
-              job.declarationKey !== key ||
-              (options.keepDeclarationFor &&
-                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
-            ) {
-              return false;
-            }
-            const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
-            if (options.keepDeclarationFor && !visible) {
-              throw new Error("cron declarationKey is unavailable in the current scope; retry");
-            }
-            return visible;
-          })
-        : [];
-      if (matches.length > 1) {
-        throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
-      }
-      previousJob = matches[0];
+      previousJob = findDeclaredCronJob(previous, mutation);
       if (previousJob && options.keepDeclarationFor) {
         plan.job = previousJob;
         plan.created = false;
@@ -182,6 +190,10 @@ export function planCronJobMutation(
           enabledExplicit: options.enabledExplicit === true,
           nowMs: now,
         });
+        if (options.clearFailureAlertAccount && nextJob.failureAlert) {
+          delete nextJob.failureAlert.accountId;
+        }
+        prepareDelivery?.(previousJob, nextJob);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
           job: nextJob,
