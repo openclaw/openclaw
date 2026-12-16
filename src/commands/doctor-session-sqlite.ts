@@ -148,7 +148,11 @@ export async function runDoctorSessionSqlite(
   const cfg = resolveDoctorSessionSqliteConfig(options);
   const configuredAgentIds = new Set(listAgentIds(cfg));
   const pendingPlugins = readDeferredPluginMigrations({ env });
-  const verifyMissingIndex = createMissingSessionIndexVerifier({ cfg, env });
+  const verifyMissingIndex = createMissingSessionIndexVerifier({
+    cfg,
+    env,
+    integrityCheck: options.integrityCheck,
+  });
   const {
     targets: resolvedTargets,
     knownTargets,
