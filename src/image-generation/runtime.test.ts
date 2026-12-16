@@ -352,7 +352,7 @@ describe("image-generation runtime", () => {
         outputFormat,
       });
       expect(result.model).toBe("extended");
-      expect(requests.map(({ model, outputFormat }) => [model, outputFormat])).toEqual([
+      expect(requests.map((req) => [req.model, req.outputFormat])).toEqual([
         ["legacy", undefined],
         ["extended", outputFormat],
       ]);
