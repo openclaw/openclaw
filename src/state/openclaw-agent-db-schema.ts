@@ -175,14 +175,6 @@ function ensureAgentSchema(
       const schemaMigration =
         previousVersion < targetVersion && (previousVersion > 0 || metadata !== null);
       const identityMigration = targetVersion >= 18 && schemaMigration;
-      // Without a requested check, a store recorded as damaged waits for checked Doctor recovery.
-      const quarantined =
-        schemaMigration &&
-        !integrityCheck &&
-        readOpenClawDatabaseQuarantineFailure("agent", pathname, { fresh: true });
-      if (quarantined) {
-        throw quarantined;
-      }
       if (identityMigration && metadata?.schemaVersion !== previousVersion) {
         throw new Error(
           `Agent schema markers disagree for ${pathname}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`,
@@ -509,6 +501,20 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
   const pathname = db.location() ?? resolveOpenClawAgentSqlitePath(databaseOptions);
   if (!options.versionMigrationOnly) {
     revokeSqliteDatabaseAdmissions(db);
+  }
+  const foundVersion = readSqliteUserVersion(db);
+  // Without a requested check, a store recorded as damaged waits for checked Doctor recovery
+  // before any migration write, including text normalization.
+  const quarantined =
+    !options.integrityCheck &&
+    foundVersion > 0 &&
+    foundVersion < OPENCLAW_AGENT_SCHEMA_VERSION &&
+    readOpenClawDatabaseQuarantineFailure("agent", pathname, {
+      env: databaseOptions.env,
+      fresh: true,
+    });
+  if (quarantined) {
+    throw quarantined;
   }
   if (
     getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance &&

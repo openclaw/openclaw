@@ -1071,9 +1071,8 @@ the same concurrency limit. Expiring either wait does not establish corruption.
 
 For an existing SQLite database with the current schema and no pending schema or
 index repair, the startup owner publishes read readiness after checking ownership,
-configuration, and deletion status and preparing credentials and models. Session
-reads can then use the existing read-only workers while full integrity inspection
-continues to block writes. Other databases retain complete preparation before
+configuration, and deletion status and preparing credentials and models. Startup
+runs no integrity inspection, so reads and writes are admitted together. Other databases retain complete preparation before
 serving requests. Shared-state database startup checks are unchanged.
 Reads that require a mutation, such as restoring a cold transcript or reconciling
 abandoned queued inputs, still wait for writable admission.
@@ -1082,10 +1081,9 @@ Each early read observes a committed SQLite snapshot, including committed WAL
 pages, never an incomplete transaction or partially applied schema migration.
 Readers still validate schema, ownership, canonical session rows, file identity,
 and quarantine. Read readiness does not certify unchecked pages elsewhere in the
-database and does not publish an integrity receipt. A failed inspection or retired
-startup owner revokes read readiness. The Gateway clears writable refusal only
-after integrity inspection, session validation, transcript preparation, and temporary
-worker cleanup finish. When early-read admission ends, reads use the ordinary
+database and does not publish an integrity receipt. A retired startup owner revokes
+read readiness. The Gateway clears writable refusal after session validation,
+transcript preparation, and temporary worker cleanup finish. When early-read admission ends, reads use the ordinary
 database admission turn without consulting inspection state.
 
 Operator `send` requests check admission before delivery even when they specify
@@ -1522,11 +1520,9 @@ commit, and rolls back deletion if repair fails. Keep the backup private: it
 contains the original orphan windows and any history they owned. No schema change
 is required, and this repair does not identify the writer that created the orphans.
 
-Fresh agent database admission re-verifies a cached integrity refusal in the
-native verifier process. A clean result clears the old process-local refusal so a repaired database
-does not remain blocked. Healthy admissions do not run this recovery check. This does
-not clear startup ownership refusals or newer-schema errors, and Doctor retains
-its exclusive maintenance requirements.
+Admission does not re-verify a recorded integrity refusal, and waiting does not
+clear it. Stop the Gateway and run a checked `openclaw doctor --fix`, which
+verifies the database and clears the refusal when it is clean.
 
 ### Doctor reports orphan task delivery rows
 
