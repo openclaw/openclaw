@@ -37,6 +37,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import {
   deriveEmbeddedRunTerminalOutcome,
+  promoteAdoptedTurnStagedInputsToUncertain,
   settleAdoptedContinuationTurnOnFinish,
 } from "../../state/continuation-settlement-boot.js";
 import {
@@ -159,6 +160,11 @@ export function runEmbeddedAgent(
               async () => {
                 const activeCtx = getActiveContinuationTurnContext();
                 try {
+                  if (activeCtx) {
+                    promoteAdoptedTurnStagedInputsToUncertain(activeCtx.db, {
+                      turnRunId: activeCtx.turnRunId,
+                    });
+                  }
                   const res = await runEmbeddedAgentForSession(
                     prepared,
                     internalParamsInput.pluginGeneration ? undefined : pluginGeneration,

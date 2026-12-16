@@ -835,4 +835,44 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(capped.capHit).toBe(true);
     expect(capped.scannedRows).toBe(5);
   });
+
+  it("C13_item6_split_not_sent_carry_vs_promoted_uncertain_open_interruption", async () => {
+    const { promoteAdoptedTurnStagedInputsToUncertain } =
+      await import("../../state/continuation-settlement-boot.js");
+    const stateDir = makeTempDir("oc-c13-item6-split-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    openOpenClawStateDatabase({ env });
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    const now = Date.now();
+
+    // Case 6(b-i): Crash while positively not_sent (before promotion) -> boot transfers T0 -> T1 once!
+    seedAdoption(db, "e_not_sent", "r_ns", "T_NS_0", now, "not_sent", 0);
+    db.prepare(
+      `INSERT INTO agent_staged_delivery_inputs(
+        entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at
+      ) VALUES ('e_not_sent', 'T_NS_0', 'main', 'agent:main:main', 'lin-1', '{"text":"carry me"}', ?)`,
+    ).run(now);
+
+    // Case 6(b-ii): Promote not_sent -> uncertain BEFORE provider dispatch, then crash -> boot keeps open interruption, 0 transfers!
+    seedAdoption(db, "e_promoted", "r_pr", "T_PR_0", now, "not_sent", 0);
+    db.prepare(
+      `INSERT INTO agent_staged_delivery_inputs(
+        entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at
+      ) VALUES ('e_promoted', 'T_PR_0', 'main', 'agent:main:main', 'lin-1', '{"text":"possibly issued"}', ?)`,
+    ).run(now);
+    expect(promoteAdoptedTurnStagedInputsToUncertain(db, { turnRunId: "T_PR_0", now })).toBe(1);
+
+    const boot = runAgentContinuationCustodyBoot(db, { currentBootEpoch: 1, now: now + 10 });
+    expect(boot.transferredEntries.map((t) => t.entryId)).toEqual(["e_not_sent"]);
+    expect(boot.reconciledEntries).toContainEqual({
+      entryId: "e_promoted",
+      nextState: "interrupted_open",
+    });
+
+    const prRow = db
+      .prepare(`SELECT dispatch_state, execution_turn_run_id FROM agent_delivery_adoptions WHERE entry_id = 'e_promoted'`)
+      .get() as { dispatch_state: string; execution_turn_run_id: string };
+    expect(prRow.dispatch_state).toBe("interrupted_open");
+    expect(prRow.execution_turn_run_id).toBe("T_PR_0");
+  });
 });

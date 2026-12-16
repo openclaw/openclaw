@@ -66,6 +66,32 @@ export function deriveEmbeddedRunTerminalOutcome(result: {
   return { runTerminal: true, terminalError: false };
 }
 
+export function promoteAdoptedTurnStagedInputsToUncertain(
+  db: DatabaseSync,
+  params: { turnRunId: string; now?: number },
+): number {
+  const now = params.now ?? Date.now();
+  return runSqliteImmediateTransactionSync(db, () => {
+    const fenced = db
+      .prepare(`SELECT 1 FROM agent_fenced_turns WHERE turn_run_id = ?`)
+      .get(params.turnRunId);
+    if (fenced) {
+      throw new Error(`Continuation turn ${params.turnRunId} is fenced before dispatch promotion`);
+    }
+    const res = db
+      .prepare(
+        `UPDATE agent_delivery_adoptions
+         SET dispatch_state = 'uncertain',
+             dispatch_attempt_seq = dispatch_attempt_seq + 1,
+             updated_at = ?
+         WHERE execution_turn_run_id = ?
+           AND dispatch_state = 'not_sent'`,
+      )
+      .run(now, params.turnRunId);
+    return Number(res.changes);
+  });
+}
+
 export function settleAdoptedContinuationTurnOnFinish(
   db: DatabaseSync,
   params: {

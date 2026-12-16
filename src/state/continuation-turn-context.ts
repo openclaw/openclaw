@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   claimContinuationEffectOperation,
@@ -117,37 +118,57 @@ function hasAdoptedEntryOrLiveInventoryWithoutContext(
   if (!hint) {
     return false;
   }
-  const db = tryOpenExistingAgentDb(hint.agentId, hint.env);
-  if (!db) {
-    return false;
-  }
-  if (hint.turnRunId) {
-    const byTurn = db
-      .prepare(`SELECT 1 FROM agent_delivery_adoptions WHERE execution_turn_run_id = ? LIMIT 1`)
-      .get(hint.turnRunId);
-    if (byTurn) {
-      return true;
+  const candidateAgentIds: string[] = [];
+  if (hint.agentId) {
+    candidateAgentIds.push(hint.agentId);
+  } else {
+    const effectiveEnv = hint.env ?? process.env;
+    const samplePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: effectiveEnv });
+    const agentsDir = path.dirname(path.dirname(path.dirname(samplePath)));
+    if (fs.existsSync(agentsDir)) {
+      for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          candidateAgentIds.push(entry.name);
+        }
+      }
     }
-    const inv = db
-      .prepare(
-        `SELECT 1 FROM agent_turn_effect_inventory WHERE turn_run_id = ? AND sealed = 0 LIMIT 1`,
-      )
-      .get(hint.turnRunId);
-    if (inv) {
-      return true;
+    if (candidateAgentIds.length === 0) {
+      candidateAgentIds.push("main");
     }
   }
-  if (hint.agentId && hint.sessionKey) {
-    const bySession = db
-      .prepare(
-        `SELECT 1 FROM agent_delivery_adoptions
-         WHERE agent_id = ? AND session_key = ?
-           AND dispatch_state IN ('not_sent', 'uncertain')
-         LIMIT 1`,
-      )
-      .get(hint.agentId, hint.sessionKey);
-    if (bySession) {
-      return true;
+  for (const agentId of candidateAgentIds) {
+    const db = tryOpenExistingAgentDb(agentId, hint.env);
+    if (!db) {
+      continue;
+    }
+    if (hint.turnRunId) {
+      const byTurn = db
+        .prepare(`SELECT 1 FROM agent_delivery_adoptions WHERE execution_turn_run_id = ? LIMIT 1`)
+        .get(hint.turnRunId);
+      if (byTurn) {
+        return true;
+      }
+      const inv = db
+        .prepare(
+          `SELECT 1 FROM agent_turn_effect_inventory WHERE turn_run_id = ? AND sealed = 0 LIMIT 1`,
+        )
+        .get(hint.turnRunId);
+      if (inv) {
+        return true;
+      }
+    }
+    if (hint.sessionKey) {
+      const bySession = db
+        .prepare(
+          `SELECT 1 FROM agent_delivery_adoptions
+           WHERE agent_id = ? AND session_key = ?
+             AND dispatch_state IN ('not_sent', 'uncertain')
+           LIMIT 1`,
+        )
+        .get(agentId, hint.sessionKey);
+      if (bySession) {
+        return true;
+      }
     }
   }
   return false;

@@ -23,6 +23,7 @@ import {
   stageLateSubagentBracketRunIdsForAgentDb,
   withLateSubagentBracketStateFence,
 } from "../../state/late-subagent-bracket-fence.js";
+import { assertActiveContinuationTurnNotFenced } from "../../state/continuation-turn-context.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -238,6 +239,7 @@ export function appendTranscriptEventInTransaction(
           touchWindow(deferWindowTouch);
           return false;
         }
+        assertActiveContinuationTurnNotFenced();
         cursor.insertEvent ??= createTranscriptEventInserter(database.db, scope.sessionId);
         const insertEvent = cursor.insertEvent;
         if (identity && idempotencyKeyOwner && options.idempotencyKeyMode !== "relocate-owner") {

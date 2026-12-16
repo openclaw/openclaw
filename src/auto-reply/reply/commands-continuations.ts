@@ -19,7 +19,12 @@ function preview(text: string | undefined): string {
   return ` · ${JSON.stringify(clipped)}`;
 }
 
-async function listLiveElections(sessionKey: string, agentId: string): Promise<string> {
+async function listLiveElections(
+  sessionKey: string,
+  agentId: string,
+  callerPrincipalId: string | null,
+  isOperatorAdmin: boolean,
+): Promise<string> {
   const [
     { listContinuationFoldCohorts, listContinuationRecords },
     { decodeDelegateState },
@@ -193,11 +198,21 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
           "Reconcile with /continuations reconcile <id> [id...]; that cancels it without dispatch.",
         ]
       : []),
-    ...(await listPendingBlockedActionsLines(agentId)),
+    ...(await listPendingBlockedActionsLines(
+      agentId,
+      sessionKey,
+      callerPrincipalId,
+      isOperatorAdmin,
+    )),
   ].join("\n");
 }
 
-async function listPendingBlockedActionsLines(agentId: string): Promise<string[]> {
+async function listPendingBlockedActionsLines(
+  agentId: string,
+  sessionKey: string,
+  callerPrincipalId: string | null,
+  isOperatorAdmin: boolean,
+): Promise<string[]> {
   try {
     const [fs, { openOpenClawAgentDatabase }, { resolveOpenClawAgentSqlitePath }] =
       await Promise.all([
@@ -211,16 +226,36 @@ async function listPendingBlockedActionsLines(agentId: string): Promise<string[]
     }
     const db = openOpenClawAgentDatabase({ agentId, env: process.env })
       .db as import("node:sqlite").DatabaseSync;
-    const rows = db
-      .prepare(
-        `SELECT pending_action_id, effect_kind, conflict_scope_key
-         FROM agent_pending_blocked_actions
-         WHERE pending_action_id NOT IN (
-           SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
-         )
-         ORDER BY created_at ASC`,
-      )
-      .all() as Array<{
+    const rows = (
+      isOperatorAdmin
+        ? db
+            .prepare(
+              `SELECT p.pending_action_id, p.effect_kind, p.conflict_scope_key
+               FROM agent_pending_blocked_actions p
+               JOIN agent_delivery_adoptions a ON a.entry_id = p.entry_id
+               WHERE a.session_key = ?
+                 AND p.pending_action_id NOT IN (
+                   SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
+                 )
+               ORDER BY p.created_at ASC`,
+            )
+            .all(sessionKey)
+        : callerPrincipalId
+          ? db
+              .prepare(
+                `SELECT p.pending_action_id, p.effect_kind, p.conflict_scope_key
+                 FROM agent_pending_blocked_actions p
+                 JOIN agent_delivery_adoptions a ON a.entry_id = p.entry_id
+                 WHERE a.session_key = ?
+                   AND a.recovery_principal_id = ?
+                   AND p.pending_action_id NOT IN (
+                     SELECT pending_action_id FROM agent_effect_operations WHERE pending_action_id IS NOT NULL
+                   )
+                 ORDER BY p.created_at ASC`,
+              )
+              .all(sessionKey, callerPrincipalId)
+          : []
+    ) as Array<{
       pending_action_id: string;
       effect_kind: string;
       conflict_scope_key: string;
@@ -232,8 +267,10 @@ async function listPendingBlockedActionsLines(agentId: string): Promise<string[]
       `Pending blocked actions (${rows.length}, payload omitted):`,
       ...rows.map((r) => `• ${r.pending_action_id} · ${r.effect_kind} · ${r.conflict_scope_key}`),
     ];
-  } catch {
-    return [];
+  } catch (err) {
+    return [
+      `⚠️ Pending blocked actions unavailable: ${err instanceof Error ? err.message : String(err)}`,
+    ];
   }
 }
 
@@ -294,20 +331,23 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
       const [action = "list", ...recordIds] = rest.split(/\s+/).filter(Boolean);
       return { action: action.toLowerCase(), recordIds };
     },
-    // Listing only reads; ending an election or disposing an effect is the owner's call.
-    ownerOnly: (_params, match) =>
-      match.action === "cancel" ||
-      match.action === "reconcile" ||
-      match.action === "re-elect" ||
-      match.action === "dispose-op",
+    // Listing only reads; ending an election is the owner's call.
+    // Historical recovery (re-elect / dispose-op) is gated by assertContinuationOwnerAuthorized
+    // against recorded recovery_principal_id (so historical owner A can recover after handover to B).
+    ownerOnly: (_params, match) => match.action === "cancel" || match.action === "reconcile",
   },
   async (params, { action, recordIds }) => {
     const sessionKey = resolveCommandSourceSessionKey(params);
     if (!sessionKey) {
       return commandReply("⚠️ Missing session key.");
     }
+    const callerPrincipalId = params.command.senderId ?? null;
+    // Never derive operator.admin from senderIsOwner (current occupant != historical owner or admin).
+    const isOperatorAdmin = false;
     if (action === "list" && recordIds.length === 0) {
-      return commandReply(await listLiveElections(sessionKey, params.agentId));
+      return commandReply(
+        await listLiveElections(sessionKey, params.agentId, callerPrincipalId, isOperatorAdmin),
+      );
     }
     if (action === "cancel" && recordIds.length > 0) {
       return commandReply(await cancelNamedElections(sessionKey, recordIds));
@@ -335,8 +375,8 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
       const result = reelectInterruptedObligation(db, {
         entryId: recordIds[0]!,
         auth: {
-          callerPrincipalId: params.command.senderId ?? null,
-          isOperatorAdmin: Boolean(params.command.senderIsOwner),
+          callerPrincipalId,
+          isOperatorAdmin,
         },
         now,
       });
@@ -380,8 +420,8 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
         decision,
         forPendingActionId,
         auth: {
-          callerPrincipalId: params.command.senderId ?? null,
-          isOperatorAdmin: Boolean(params.command.senderIsOwner),
+          callerPrincipalId,
+          isOperatorAdmin,
         },
         now: Date.now(),
       });
