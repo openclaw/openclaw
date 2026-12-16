@@ -18,6 +18,7 @@ export type DurableProcessRecord = Pick<
   | "cwd"
   | "startedAt"
   | "startedByRunId"
+  | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
   | "notifyOnExit"

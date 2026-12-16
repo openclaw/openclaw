@@ -121,6 +121,8 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
   if (installation.schemaVersion === schemaVersion) {
     return;
   }
+  // sqlite-allow-raw -- Keep TEMP tracking writes off disk while holding the agent writer.
+  db.exec("PRAGMA temp.journal_mode = MEMORY; PRAGMA temp.cache_size = -16384;");
   installSqliteTempTrackingSchema(db, {
     statusTable: "openclaw_transcript_index_status",
     pendingTable: "openclaw_transcript_index_pending",

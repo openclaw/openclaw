@@ -477,6 +477,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
             }
           : undefined,
       catalogPreviewImage: catalog ? this.history.catalogPreviewImage : undefined,
+      catalogAttachments: catalog ? this.history.catalogAttachments : undefined,
+      onDownloadCatalogAttachment: catalog
+        ? (file) => this.downloadCatalogAttachment(file)
+        : undefined,
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
@@ -505,7 +509,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         state.connected && state.client && !mentionsUnsupported && !sessionParticipationBlocked
           ? {
               client: state.client,
-              ownerKey: JSON.stringify([state.connectionEpoch, selfProfileId]),
+              ownerKey: selfProfileId,
+              connectionEpoch: state.connectionEpoch,
               params: { sessionKey: state.sessionKey, agentId: currentAgentId },
               ...this.sessionMentionInvitationProps(),
             }

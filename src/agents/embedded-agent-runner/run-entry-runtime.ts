@@ -166,6 +166,7 @@ export function createRunEntryCandidatePlanner(params: {
       provider,
       modelId: model,
       wireModelId: row?.id,
+      selectedModel: row,
       modelParams: row?.params,
       runtime,
       policy: resolveProviderModelProfilePolicy({ provider }),

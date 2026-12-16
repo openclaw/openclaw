@@ -192,6 +192,10 @@ export function summarizeClawHubPublicationStatus(
     stallThresholdMinutes,
     stalled,
     counts,
+    allPublished: counts.total > 0 && counts.published === counts.total,
+    outstanding: observations.flatMap(({ name, publication }) =>
+      publication.state === "published" ? [] : [{ name, version: options.version, ...publication }],
+    ),
     pendingNames,
     failedNames: failedNames.toSorted(),
     stalledNames,
@@ -210,6 +214,16 @@ function printHuman(summary: ReturnType<typeof summarizeClawHubPublicationStatus
   console.log(
     `pending stages: staging=${summary.counts.staging} checks=${summary.counts.checks} finalization=${summary.counts.finalization}`,
   );
+  for (const entry of summary.outstanding) {
+    const stage = entry.state === "pending" ? `/${entry.stage}` : "";
+    const attempt = "attemptId" in entry ? entry.attemptId : undefined;
+    console.log(
+      `${entry.name}@${entry.version}: ${entry.state}${stage}; observed attempt=${attempt ?? "unavailable"}`,
+    );
+  }
+  if (summary.counts.pending > 0) {
+    console.log("Wait for public finalization. Repeat this read, not publication.");
+  }
   console.log(`failed packages: ${formatNames(summary.failedNames)}`);
   console.log(
     `stall threshold: ${summary.stallThresholdMinutes} minutes without observed public-state progress`,
