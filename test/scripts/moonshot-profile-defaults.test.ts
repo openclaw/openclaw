@@ -141,7 +141,7 @@ async function expectK3Request(
     { preparedExtraParams },
   );
   expect(wrapStreamFn).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ provider: "moonshot", modelId: "kimi-k3", thinkingLevel: "max" }),
+    expect.objectContaining({ provider: "moonshot", modelId: entry.id, thinkingLevel: "max" }),
   );
 
   const requests: Request[] = [];
@@ -168,20 +168,28 @@ async function expectK3Request(
   expect(request.method).toBe("POST");
   expect(request.url).toBe(`${entry.baseUrl}/chat/completions`);
   const body: unknown = await request.json();
-  expect(body).toMatchObject({ model: "kimi-k3", reasoning_effort: "max" });
+  expect(body).toMatchObject({ model: entry.id, reasoning_effort: "max" });
   expect(body).not.toHaveProperty("thinking");
   expect(body).not.toHaveProperty("reasoningEffort");
   expect(body).not.toHaveProperty("temperature");
   expect(JSON.stringify(body)).not.toMatch(/openclaw\/moonshot-kimi-k3|defaultThinkingLevel/u);
 }
 
-it("publishes the K3 profile as a plain default in all three catalog formats", async () => {
+const installedProfiles = {
+  "kimi-k3": "openclaw/moonshot-kimi-k3",
+  "kimi-k3.1-pro": "openclaw/moonshot-kimi-k3-1-pro",
+  "kimi-k3.1-pro-highspeed": "openclaw/moonshot-kimi-k3-1-pro",
+};
+
+const k3Profiles = Object.entries(installedProfiles);
+it.each(k3Profiles)("publishes %s as plain data in all three catalogs", async (modelId) => {
   await expectPublishedProfileDefaults({
     pluginDir: "moonshot",
     provider: "moonshot",
-    profileFile: "model-profiles/kimi-k3.yml",
-    modelId: "kimi-k3",
-    installedProfiles: { "kimi-k3": "openclaw/moonshot-kimi-k3" },
+    profileFile:
+      modelId === "kimi-k3" ? "model-profiles/kimi-k3.yml" : "model-profiles/kimi-k3-1-pro.yml",
+    modelId,
+    installedProfiles,
     alternate: "low",
     effectiveAlternate: "max",
     expectedDefaults: {
@@ -195,8 +203,10 @@ it("publishes the K3 profile as a plain default in all three catalog formats", a
 });
 
 it.each([
-  ["moonshot", "kimi-k3.1-pro", "openclaw"],
-  ["moonshot", "kimi-k3.1-pro-highspeed", "openclaw"],
+  ["moonshot", "kimi-k3.1-pro", "claude-cli"],
+  ["moonshot", "kimi-k3.1-pro-highspeed", "native-fixture"],
+  ["moonshot", "kimi-k3.1-pro-preview", "openclaw"],
+  ["kimi", "kimi-k3.1-pro", "openclaw"],
   ["moonshot", "kimi-k3-preview", "openclaw"],
   ["moonshot", "KIMI-K3", "openclaw"],
   ["moonshot", "kimi-k2.7-code", "openclaw"],
@@ -210,10 +220,10 @@ it.each([
     wireModelId: modelId,
     runtime,
   });
-  expect(prepared.modelProfile.resolved.profileId).not.toBe("openclaw/moonshot-kimi-k3");
+  expect(Object.values(installedProfiles)).not.toContain(prepared.modelProfile.resolved.profileId);
 });
 
-it("carries the registered K3 default into both regional Chat Completions requests", async () => {
+it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profileId) => {
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const discovery = discoverOpenClawPlugins({
@@ -236,17 +246,17 @@ it("carries the registered K3 default into both regional Chat Completions reques
     expect(record.providerDiscoverySource).toBe(path.join(pluginRoot, "provider-discovery.ts"));
     const defaults = expectDefined(record.manifestModelDefaults, "admitted Moonshot defaults");
     const admitted = expectDefined(
-      defaults.moonshot?.models.find((row) => row.id === "kimi-k3"),
+      defaults.moonshot?.models.find((row) => row.id === modelId),
       "admitted K3",
     );
     const [source] = captureProfileDefaultSources([admitted.compat]);
     expect(source).toEqual({
-      profileId: "openclaw/moonshot-kimi-k3",
+      profileId,
       pluginId: "moonshot",
       providerCatalogEntry: "./provider-discovery.ts",
       packagedProviderCatalogEntry: "./dist/provider-discovery.js",
       provider: "moonshot",
-      model: "kimi-k3",
+      model: modelId,
       scope: "catalog",
       defaultThinkingLevel: "max",
     });
@@ -256,19 +266,21 @@ it("carries the registered K3 default into both regional Chat Completions reques
       throw new Error("Missing registered Moonshot catalog");
     }
     const rows = result.provider.models;
-    expect(rows.filter((row) => hasProfileDefaultOrigin(row.compat))).toMatchObject([
-      { id: "kimi-k3", compat: { defaultThinkingLevel: "max" } },
-    ]);
-    expect(captureProfileDefaultSources(rows.map((row) => row.compat))[0]).toBe(source);
+    expect(rows.filter((row) => hasProfileDefaultOrigin(row.compat))).toMatchObject(
+      k3Profiles.map(([id]) => ({ id, compat: { defaultThinkingLevel: "max" } })),
+    );
+    const findSource = (models: Readonly<typeof rows>) =>
+      captureProfileDefaultSources(models.map((row) => row.compat)).find(
+        (entry) => entry.model === modelId,
+      );
+    expect(findSource(rows)).toBe(source);
     const preparedCatalog = await prepareProviderStaticCatalog({ providers: [provider] });
     const preparedProvider = expectDefined(
       resolvePreparedProviderStaticConfigs(preparedCatalog).moonshot,
       "prepared Moonshot catalog",
     );
     expect(preparedProvider).toStrictEqual(result.provider);
-    expect(captureProfileDefaultSources(preparedProvider.models.map((row) => row.compat))[0]).toBe(
-      source,
-    );
+    expect(findSource(preparedProvider.models)).toBe(source);
     const { default: discoveryProvider } = await loadBundledPluginFacade<{
       default: ProviderPlugin;
     }>({ pluginId: record.id, artifactBasename: "provider-discovery.js" });
@@ -277,12 +289,10 @@ it("carries the registered K3 default into both regional Chat Completions reques
     });
     assert(discoveryResult && "provider" in discoveryResult);
     expect(discoveryResult.provider).toStrictEqual(result.provider);
-    expect(
-      captureProfileDefaultSources(discoveryResult.provider.models.map((row) => row.compat))[0],
-    ).toBe(source);
+    expect(findSource(discoveryResult.provider.models)).toBe(source);
     expect(catalogFetch).not.toHaveBeenCalled();
     const model = expectDefined(
-      rows.find((row) => row.id === "kimi-k3"),
+      rows.find((row) => row.id === modelId),
       "registered K3",
     );
     const preview = "kimi-k3-preview";
@@ -352,7 +362,7 @@ it("carries the registered K3 default into both regional Chat Completions reques
         { preserveBaseCompat: true },
       ),
     );
-    expect(china).toMatchObject({ id: "kimi-k3", api: "openai-completions", baseUrl });
+    expect(china).toMatchObject({ id: modelId, api: "openai-completions", baseUrl });
     for (const entry of [registered, china, accountEntry, liveEntry]) {
       expect(captureProfileDefaultSources([entry.compat])[0]).toBe(source);
       const route = { provider: entry.provider, modelId: model.id, wireModelId: entry.id };
@@ -364,12 +374,9 @@ it("carries the registered K3 default into both regional Chat Completions reques
       };
       const preparedModelProfile = prepareCandidateModelProfile({ ...route, runtime: "openclaw" });
       const { resolved } = preparedModelProfile.modelProfile;
-      expect(resolved.profileId).toBe("openclaw/moonshot-kimi-k3");
+      expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
-      expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
-        "openclaw/base",
-        "openclaw/moonshot-kimi-k3",
-      ]);
+      expect(resolved.ancestry.map((item) => item.profileId)).toEqual(["openclaw/base", profileId]);
       expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("max");
       expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
         profileId: resolved.profileId,
