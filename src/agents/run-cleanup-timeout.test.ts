@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { expectCollected } from "../test-utils/retention.js";
 import { runAgentCleanupStep, createAgentCleanupScope } from "./run-cleanup-timeout.js";
 
 const MAX_DETAILS = 512;
@@ -49,6 +51,21 @@ describe("agent cleanup timeout", () => {
     expect(log.warn).toHaveBeenCalledExactlyOnceWith(
       "agent cleanup timed out: runId=run-1 sessionId=session-1 step=openclaw-trajectory-flush timeoutMs=25000",
     );
+  });
+
+  it("releases an unowned cleanup callback while its timed-out work stays pending", async () => {
+    const scope = new AsyncWorkScope();
+    async function startCleanup() {
+      const cleanup = () => new Promise<never>(() => {});
+      const reference = new WeakRef(cleanup);
+      const result = scope.run(() => runCleanup({ cleanup, timeoutMs: 5 }));
+      await vi.advanceTimersByTimeAsync(5);
+      await result;
+      return reference;
+    }
+    const reference = await startCleanup();
+    await expectCollected(reference);
+    expect(scope.hasPendingWork).toBe(true);
   });
 
   it("keeps truncated cleanup timeout details UTF-16 safe", async () => {

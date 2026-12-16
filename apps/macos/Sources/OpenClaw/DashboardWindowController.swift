@@ -867,11 +867,17 @@ extension DashboardWindowController {
         message: String,
         detail: String? = nil,
         present: Bool = true,
-        preservingPendingCommands: Bool = false)
+        preservingPendingCommands: Bool = false,
+        offersSignIn: Bool = false)
     {
         self.signedOut = nil
         self.showFailureHTML(
-            DashboardFailurePage.html(title: title, message: message, detail: detail, url: nil),
+            DashboardFailurePage.html(
+                title: title,
+                message: message,
+                detail: detail,
+                url: nil,
+                primaryButton: offersSignIn ? DashboardFailurePage.openClawIDSignInAgainButton : nil),
             present: present,
             preservingPendingCommands: preservingPendingCommands)
     }

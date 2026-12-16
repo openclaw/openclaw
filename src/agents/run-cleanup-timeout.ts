@@ -116,6 +116,10 @@ export async function runAgentCleanupStep(params: AgentCleanupStepParams): Promi
 
 type AgentCleanupStepOutcome = "done" | "timeout" | { error: unknown };
 
+function trackCleanupPromise(promise: Promise<AgentCleanupStepOutcome>): void {
+  void trackAsyncWork(() => promise).catch(() => {});
+}
+
 async function settleAgentCleanupStep(
   params: AgentCleanupStepParams,
 ): Promise<AgentCleanupStepOutcome> {
@@ -141,7 +145,7 @@ async function settleAgentCleanupStep(
       );
       return { error };
     });
-  void trackAsyncWork(() => observedCleanupPromise).catch(() => {});
+  trackCleanupPromise(observedCleanupPromise);
   const result = await raceWithTimeout(
     observedCleanupPromise,
     timeoutMs,
