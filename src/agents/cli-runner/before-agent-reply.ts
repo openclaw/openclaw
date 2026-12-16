@@ -10,6 +10,7 @@ import {
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
+import { isIsolatedCliExecution } from "./execution-target.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -19,7 +20,7 @@ export async function runCliBeforeAgentReply(
 ): Promise<EmbeddedAgentRunResult | undefined> {
   const hookStartedAt = Date.now();
   const hookResult =
-    params.isolatedCompletion || params.executionMode === "native-tool" || params.controlOperation
+    isIsolatedCliExecution(params) || params.controlOperation
       ? undefined
       : await runBeforeAgentReplyForTurn({
           runId: params.runId,

@@ -497,6 +497,9 @@ export async function executePluginOwnedProcess(params: {
         : {}),
       timeoutMs: run.timeoutMs,
       ...(run.executionMode ? { executionMode: run.executionMode } : {}),
+      ...(run.nativeToolMaxTurns !== undefined
+        ? { nativeToolMaxTurns: run.nativeToolMaxTurns }
+        : {}),
       ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
       ...(liveSession ? { liveSession } : {}),
       registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {

@@ -15,6 +15,7 @@ describe("registered ClawRouter web search over HTTP", () => {
   let releasePort: () => Promise<void>;
   let eligible = true;
   let nativeSearch = false;
+  let nativeSearchStatus = "completed";
   let routeKind = "native";
   let format = "tavily.search";
   let responseFormat: string | undefined;
@@ -169,7 +170,7 @@ describe("registered ClawRouter web search over HTTP", () => {
                   status: "completed",
                   model: "grok-fixture",
                   output: [
-                    { type: "web_search_call", status: "completed" },
+                    { type: "web_search_call", status: nativeSearchStatus },
                     {
                       type: "message",
                       content: [
@@ -211,6 +212,7 @@ describe("registered ClawRouter web search over HTTP", () => {
     calls.length = 0;
     eligible = true;
     nativeSearch = false;
+    nativeSearchStatus = "completed";
     routeKind = "native";
     format = "tavily.search";
     responseFormat = undefined;
@@ -344,6 +346,10 @@ describe("registered ClawRouter web search over HTTP", () => {
       ),
     ).rejects.toThrow(/no eligible search offer/);
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+    nativeSearchStatus = "failed";
+    await expect(
+      tool().execute({ query: "fixture" }, { modelSelection, nativeSearch: true }),
+    ).rejects.toThrow("did not complete on the selected model");
   });
 
   it("rejects mismatched native formats and methods before dispatch", async () => {

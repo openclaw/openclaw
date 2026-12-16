@@ -569,7 +569,9 @@ describe("plugin-owned CLI execution host boundary", () => {
   it("admits only one tracked native invocation for a delegated operation", async () => {
     const { context } = await createExecution({ nativeTools: ["WebSearch"] });
     context.params.executionMode = "native-tool";
+    context.params.nativeToolMaxTurns = 2;
     const decisions = await runTurn(context, async (execution) => {
+      expect(execution.nativeToolMaxTurns).toBe(2);
       const request = { toolName: "WebSearch", toolInput: { query: "news" } };
       const untracked = await execution.requestToolPermission(request);
       const parallel = await Promise.all(

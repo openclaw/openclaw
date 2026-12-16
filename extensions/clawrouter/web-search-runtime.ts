@@ -186,8 +186,13 @@ export async function searchClawRouter(
         payload?.status !== "completed" ||
         payload.model !== offer.model?.upstream ||
         payload.error != null ||
+        payload.incomplete_details != null ||
         !Array.isArray(payload.output) ||
-        !payload.output.some((item) => asOptionalRecord(item)?.type === "web_search_call")
+        !payload.output.some(
+          (item) =>
+            asOptionalRecord(item)?.type === "web_search_call" &&
+            asOptionalRecord(item)?.status === "completed",
+        )
       ) {
         throw new Error("ClawRouter native search did not complete on the selected model");
       }

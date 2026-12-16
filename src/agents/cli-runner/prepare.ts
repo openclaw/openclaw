@@ -137,6 +137,7 @@ import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { prepareCliContextEngine } from "./context-engine-turn.js";
 import {
+  isIsolatedCliExecution,
   resolveCliExecutionTarget,
   retainCliPluginExecutionConsumer,
   unsupportedIsolatedCompletionError,
@@ -292,12 +293,7 @@ async function prepareCliRunContextWithinReadFence(
       }),
     };
   }
-  if (
-    !params.isolatedCompletion &&
-    !isNativeTool &&
-    !isControlOperation &&
-    !params.sessionManager
-  ) {
+  if (!isIsolatedCliExecution(params) && !isControlOperation && !params.sessionManager) {
     await waitForSessionMaintenance(params.sessionKey ?? params.sessionId);
   }
   const policySessionKey = params.runtimePolicySessionKey ?? params.sessionKey;
@@ -1675,8 +1671,7 @@ async function prepareCliRunContextWithinReadFence(
               buildCurrentTurnInstructions(extraPrompt.turn),
             ]
           : params.runtimeContextFragments,
-        sessionTarget:
-          params.isolatedCompletion || isNativeTool ? undefined : cliHistoryAdmission?.target,
+        sessionTarget: isIsolatedCliExecution(params) ? undefined : cliHistoryAdmission?.target,
         context: [promptBuildHookResult?.appendContext, authorizedPromptBuildResult?.appendContext],
       }));
       params.assertCurrent?.();
