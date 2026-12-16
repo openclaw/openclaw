@@ -109,21 +109,38 @@ export async function prepareDreamingCronRun(
     payload: { kind: "agentTurn", message: DREAMING_TEST_PROMPT },
     ...overrides,
   });
-  const occurrence = await admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" });
+  const occurrence = await admitScheduledOccurrence({
+    cfg: config,
+    job,
+    agentId: "main",
+    trigger: "cron",
+  });
   try {
     const sessionKey = `agent:main:cron:${job.id}`;
     const scheduledExecution = await occurrence.mint({
-      cfg: config, agentId: "main", runId, runSessionKey: sessionKey,
+      cfg: config,
+      agentId: "main",
+      runId,
+      runSessionKey: sessionKey,
     });
     const onAdmitted = vi.fn();
     const admission = prepareCronRunAdmission({
-      cfg: config, agentId: "main", runId, sessionKey, jobId: job.id,
-      deliveryAttemptFence: null, scheduledExecution, onAdmitted,
+      cfg: config,
+      agentId: "main",
+      runId,
+      sessionKey,
+      jobId: job.id,
+      deliveryAttemptFence: null,
+      scheduledExecution,
+      onAdmitted,
     });
     return {
       ...admission,
       onAdmitted,
-      release: () => { admission.close(); occurrence.release(); },
+      release: () => {
+        admission.close();
+        occurrence.release();
+      },
     };
   } catch (error) {
     occurrence.release();

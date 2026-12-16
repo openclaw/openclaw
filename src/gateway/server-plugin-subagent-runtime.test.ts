@@ -1,10 +1,6 @@
-import { withReleasableExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
-import { runBeforeAgentReplyForTurn } from "../plugins/before-agent-reply.js";
-import { initializeGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
-import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
-import { createDreamingHookFixture, prepareDreamingCronRun, DREAMING_TEST_PROMPT } from "../test-utils/dreaming-hook.test-support.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { withReleasableExecutionCapacity } from "../agents/embedded-agent-runner/run/execution-capacity.js";
 import { FailoverError } from "../agents/failover-error.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -23,6 +19,11 @@ import {
   onInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
 } from "../infra/diagnostic-events.js";
+import { runBeforeAgentReplyForTurn } from "../plugins/before-agent-reply.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
 import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
@@ -31,7 +32,13 @@ import type { PluginRuntime } from "../plugins/runtime/types.js";
 import * as commandQueue from "../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import { CommandLane } from "../process/lanes.js";
+import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import {
+  createDreamingHookFixture,
+  prepareDreamingCronRun,
+  DREAMING_TEST_PROMPT,
+} from "../test-utils/dreaming-hook.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./server-methods/types.js";
@@ -138,7 +145,9 @@ describe("plugin background completions", () => {
   it("owns queued Dreaming work through parent Stop without a late fallback", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const parentLane = "dreaming-parent-capacity";
-      const fixture = await createDreamingHookFixture(state.workspaceDir, (request) => createRuntime().complete(request));
+      const fixture = await createDreamingHookFixture(state.workspaceDir, (request) =>
+        createRuntime().complete(request),
+      );
       config = fixture.config;
       setRuntimeConfigSnapshot(config);
       initializeGlobalHookRunner(fixture.registry);
@@ -158,26 +167,51 @@ describe("plugin background completions", () => {
       const blockers = blockSubagentSlots(3);
       const enqueue = commandQueue.enqueueCommandInLane;
       vi.spyOn(commandQueue, "enqueueCommandInLane").mockImplementation((lane, task, options) =>
-        enqueue(lane, task, { ...options, onQueued: () => { options?.onQueued?.(); if (lane === "subagent") queued.resolve(); } }),
+        enqueue(lane, task, {
+          ...options,
+          onQueued: () => {
+            options?.onQueued?.();
+            if (lane === "subagent") queued.resolve();
+          },
+        }),
       );
       const watchdog = createSessionControllerWatchdog({
-        startedAtMs: Date.now(), isCurrent: () => !controller.signal.aborted,
-        readPhase: () => controller.signal.aborted ? "terminal" : "active",
-        requestStop: (effect) => { controller.abort(new Error(effect.reason)); return "settled"; },
+        startedAtMs: Date.now(),
+        isCurrent: () => !controller.signal.aborted,
+        readPhase: () => (controller.signal.aborted ? "terminal" : "active"),
+        requestStop: (effect) => {
+          controller.abort(new Error(effect.reason));
+          return "settled";
+        },
         expireCleanup: () => "settled",
       });
       const pending = withReleasableExecutionCapacity(
         (task) => commandQueue.enqueueCommandInLane(parentLane, task),
-        () => withPluginRuntimePluginScope({ pluginId: "memory-core" }, () => runBeforeAgentReplyForTurn({
-          runId: "dreaming-stop", trigger: "cron", assertCurrent, signal: controller.signal,
-          operationalRunInstance: admission.preparedRunAdmission.operationalRunInstance, watchdog,
-          event: { cleanedBody: DREAMING_TEST_PROMPT },
-          context: { agentId: "main", workspaceDir: state.workspaceDir, sessionId: "dreaming-stop" },
-        })),
+        () =>
+          withPluginRuntimePluginScope({ pluginId: "memory-core" }, () =>
+            runBeforeAgentReplyForTurn({
+              runId: "dreaming-stop",
+              trigger: "cron",
+              assertCurrent,
+              signal: controller.signal,
+              operationalRunInstance: admission.preparedRunAdmission.operationalRunInstance,
+              watchdog,
+              event: { cleanedBody: DREAMING_TEST_PROMPT },
+              context: {
+                agentId: "main",
+                workspaceDir: state.workspaceDir,
+                sessionId: "dreaming-stop",
+              },
+            }),
+          ),
       );
       const settlement = pending.catch((error: unknown) => error);
       try {
-        await awaitGateBeforeSettlement(queued.promise, pending, "diary did not reach the completion queue");
+        await awaitGateBeforeSettlement(
+          queued.promise,
+          pending,
+          "diary did not reach the completion queue",
+        );
         expect(commandQueue.getCommandLaneSnapshot(parentLane).activeCount).toBe(0);
         const now = Date.now();
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -192,9 +226,15 @@ describe("plugin background completions", () => {
         await blockers.settled();
         expect(await fixture.readDreams()).not.toContain("openclaw:dreaming:diary:start");
       } finally {
-        controller.abort(); blockers.release(); finish.resolve();
-        await settlement; await blockers.settled();
-        vi.useRealTimers(); watchdog.close(); admission.release(); resetGlobalHookRunner();
+        controller.abort();
+        blockers.release();
+        finish.resolve();
+        await settlement;
+        await blockers.settled();
+        vi.useRealTimers();
+        watchdog.close();
+        admission.release();
+        resetGlobalHookRunner();
       }
     });
   });
