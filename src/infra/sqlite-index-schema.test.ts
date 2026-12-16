@@ -28,7 +28,7 @@ const CANONICAL_SCHEMA = `
   CREATE TABLE unindexed (id INTEGER PRIMARY KEY);
 `;
 
-import { sqliteSchemaFixture } from "./sqlite-schema-contract.test-support.js";
+import { sqliteSchemaFixture, withSchemaDatabase } from "./sqlite-schema-contract.test-support.js";
 
 const expectedCatalog = sqliteSchemaFixture(CANONICAL_SCHEMA);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -138,8 +138,7 @@ describe("repairCanonicalSqliteIndexes", () => {
   it.each([["agent schema", OPENCLAW_AGENT_SCHEMA_SQL]])(
     "inspects canonical indexes with bounded SQL without rewriting them: %s",
     (_name, schema) => {
-      const db = new DatabaseSync(":memory:");
-      try {
+      withSchemaDatabase(new DatabaseSync(":memory:"), (db) => {
         db.exec(schema);
         const before = db.prepare("PRAGMA schema_version").get();
         const indexes = db
@@ -161,9 +160,7 @@ describe("repairCanonicalSqliteIndexes", () => {
         expect(db.prepare("PRAGMA schema_version").get()).toEqual(before);
         expect(materializedIndexSqlBytes).toBeLessThanOrEqual(indexSqlBytes);
         expect(traced.statements.length).toBeLessThanOrEqual(7);
-      } finally {
-        db.close();
-      }
+      });
     },
   );
 
@@ -173,8 +170,7 @@ describe("repairCanonicalSqliteIndexes", () => {
       "CREATE UNIQUE INDEX idx_records_identity ON records(external_id, tenant_id) WHERE active = 1",
     ],
   ])("repairs same-name %s drift", (_name, driftedSql) => {
-    const db = createDatabase();
-    try {
+    withSchemaDatabase(createDatabase(), (db) => {
       db.exec(`DROP INDEX idx_records_identity; ${driftedSql};`);
 
       expect(
@@ -196,16 +192,13 @@ describe("repairCanonicalSqliteIndexes", () => {
           INSERT INTO records VALUES (2, 'tenant', NULL, 1);
         `),
       ).toThrow(/UNIQUE constraint failed/iu);
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it.each(["quick", "full"] as const)(
     "checks the %s source once and each rebuilt table once without losing rows",
     (check) => {
-      const db = createDatabase();
-      try {
+      withSchemaDatabase(createDatabase(), (db) => {
         db.exec(`
           INSERT INTO records VALUES
             (1, 'Tenant', NULL, 1),
@@ -236,9 +229,7 @@ describe("repairCanonicalSqliteIndexes", () => {
           { id: 1, tenant_id: "Tenant", external_id: null, active: 1 },
           { id: 2, tenant_id: "Other", external_id: "two", active: 0 },
         ]);
-      } finally {
-        db.close();
-      }
+      });
     },
   );
 
@@ -317,8 +308,7 @@ describe("repairCanonicalSqliteIndexes", () => {
   );
 
   it("rolls back without dropping the drifted index when canonical rows conflict", () => {
-    const db = createDatabase();
-    try {
+    withSchemaDatabase(createDatabase(), (db) => {
       db.exec(`
         DROP INDEX idx_records_identity;
         CREATE UNIQUE INDEX idx_records_identity ON records(id);
@@ -344,14 +334,11 @@ describe("repairCanonicalSqliteIndexes", () => {
           .all(),
       ).toEqual([]);
       expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it("refuses physical unique-index damage until explicit Doctor repair", () => {
-    const db = createDatabase();
-    try {
+    withSchemaDatabase(createDatabase(), (db) => {
       db.exec(`
         DROP INDEX idx_records_identity;
         CREATE UNIQUE INDEX idx_records_identity ON records(id);
@@ -402,14 +389,11 @@ describe("repairCanonicalSqliteIndexes", () => {
         ),
       ).toThrow(/integrity_check failed.*openclaw doctor --fix/iu);
       expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).not.toBe("ok");
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it("removes bogus uniqueness from a canonical ordinary index", () => {
-    const db = createDatabase();
-    try {
+    withSchemaDatabase(createDatabase(), (db) => {
       db.exec(`
         DROP INDEX idx_records_active_lookup;
         CREATE UNIQUE INDEX idx_records_active_lookup ON records(active, tenant_id);
@@ -431,14 +415,11 @@ describe("repairCanonicalSqliteIndexes", () => {
           INSERT INTO records VALUES (2, 'Tenant', 'two', 0);
         `),
       ).not.toThrow();
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it("refuses physical ordinary-index damage until explicit Doctor repair", () => {
-    const db = createDatabase();
-    try {
+    withSchemaDatabase(createDatabase(), (db) => {
       db.exec(`
         DROP INDEX idx_records_active_lookup;
         CREATE INDEX idx_records_active_lookup ON records(id);
@@ -478,25 +459,20 @@ describe("repairCanonicalSqliteIndexes", () => {
         repairCanonicalSqliteIndexes(db, "test database", expectedCatalog, { integrity: {} }),
       ).toThrow(/integrity_check failed.*openclaw doctor --fix/iu);
       expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).not.toBe("ok");
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it.each([
     ["records", "idx_records_unexpected_unique"],
     ["unindexed", "idx_records_identity"],
   ])("rejects an unexpected unique index on %s named %s", (table, name) => {
-    const db = createDatabase();
-    try {
+    withSchemaDatabase(createDatabase(), (db) => {
       db.exec(`DROP INDEX IF EXISTS ${name}; CREATE UNIQUE INDEX ${name} ON ${table}(id);`);
 
       expect(() => repairCanonicalSqliteIndexes(db, "test database", expectedCatalog)).toThrow(
         `unexpected unique index ${name}`,
       );
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it.each([
@@ -533,8 +509,7 @@ describe("repairCanonicalSqliteIndexes", () => {
   );
 
   it("defers only indexes whose columns are owned by a pending migration", () => {
-    const db = new DatabaseSync(":memory:");
-    try {
+    withSchemaDatabase(new DatabaseSync(":memory:"), (db) => {
       db.exec(`
         CREATE TABLE records (
           id INTEGER PRIMARY KEY,
@@ -569,16 +544,13 @@ describe("repairCanonicalSqliteIndexes", () => {
           allowMissingColumns: true,
         }),
       ).toEqual(["idx_records_active_lookup", "idx_records_identity"]);
-    } finally {
-      db.close();
-    }
+    });
   });
 
   it.each([false, true])(
     "repairs only the main schema with a temporary same-name index (shadowed pragmas=%s)",
     (shadowedPragmas) => {
-      const db = createDatabase();
-      try {
+      withSchemaDatabase(createDatabase(), (db) => {
         if (shadowedPragmas) {
           db.exec(`
             CREATE TEMP TABLE pragma_index_list (synthetic TEXT);
@@ -608,9 +580,7 @@ describe("repairCanonicalSqliteIndexes", () => {
         ).toEqual({
           sql: "CREATE UNIQUE INDEX idx_records_identity ON temp_records(id)",
         });
-      } finally {
-        db.close();
-      }
+      });
     },
   );
 });

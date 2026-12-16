@@ -23,6 +23,7 @@ import {
   assertSqliteSchemaContains,
   assertSqliteSchemaTablesPresent,
   collectSqliteSchemaIssues,
+  withSchemaDatabase,
 } from "./sqlite-schema-contract.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -116,8 +117,7 @@ it("accepts either reported type of the FTS5 table-name column", () => {
 it("includes virtual column facts when a shared reader reaches a later declared fragment", () => {
   const ordinary = "CREATE TABLE records (id INTEGER PRIMARY KEY);";
   const virtual = "CREATE VIRTUAL TABLE record_search USING fts5(body);";
-  const database = new DatabaseSync(":memory:");
-  try {
+  withSchemaDatabase(new DatabaseSync(":memory:"), (database) => {
     database.exec(ordinary + virtual);
     const readTable = createSqliteTableContractReader(database);
     expect(collectSqliteSchemaIssues(database, ordinary, {}, readTable)).toEqual([]);
@@ -125,9 +125,7 @@ it("includes virtual column facts when a shared reader reaches a later declared 
     expect(readTable("record_search")?.columns).toEqual(
       database.prepare("PRAGMA main.table_xinfo(record_search)").all(),
     );
-  } finally {
-    database.close();
-  }
+  });
 });
 
 it("excludes named expected indexes without accepting unexpected actual uniqueness", () => {
@@ -184,8 +182,7 @@ describe("assertSqliteSchemaContains", () => {
       CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT);
       CREATE VIEW record_values AS SELECT id, value FROM records;
     `;
-    const database = createDatabase(schema);
-    try {
+    withSchemaDatabase(createDatabase(schema), (database) => {
       database.exec("CREATE VIEW unrelated_view AS SELECT * FROM missing_table;");
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       expect(
@@ -198,23 +195,18 @@ describe("assertSqliteSchemaContains", () => {
       expect(collectSqliteSchemaIssues(database, schema)).toMatchObject([
         { code: "missing-or-drifted-view", objectName: "record_values" },
       ]);
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("inspects user table names beginning with sqlite without an underscore", () => {
     const schema = "CREATE TABLE sqlitecompat (id INTEGER PRIMARY KEY, value TEXT);";
-    const database = createDatabase(schema);
-    try {
+    withSchemaDatabase(createDatabase(schema), (database) => {
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec("ALTER TABLE sqlitecompat ADD COLUMN extra TEXT;");
       expect(collectSqliteSchemaIssues(database, schema)).toMatchObject([
         { code: "unexpected-column", objectName: "sqlitecompat.extra" },
       ]);
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("compares the real agent schema with five catalog reads and detects drift", () => {
@@ -222,8 +214,7 @@ describe("assertSqliteSchemaContains", () => {
       new URL("../state/openclaw-agent-schema.sql", import.meta.url),
       "utf8",
     ).replace("session_entry_snapshots_after_insert", "MixedCaseSnapshotInsert");
-    const database = createDatabase(schema);
-    try {
+    withSchemaDatabase(createDatabase(schema), (database) => {
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec("PRAGMA trusted_schema=OFF;");
       const reads = observeMainThreadReads();
@@ -259,9 +250,7 @@ describe("assertSqliteSchemaContains", () => {
       } finally {
         reads.restore();
       }
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it.each([
@@ -279,8 +268,7 @@ describe("assertSqliteSchemaContains", () => {
       CREATE INDEX "expression index" ON "composite records"
         (lower(value) COLLATE NOCASE DESC, record ASC) WHERE value IS NOT NULL;
     `;
-    const database = createDatabase(schema);
-    try {
+    withSchemaDatabase(createDatabase(schema), (database) => {
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec('DROP INDEX "expression index";');
       database.exec(
@@ -297,9 +285,7 @@ describe("assertSqliteSchemaContains", () => {
           message: "missing or drifted index expression index",
         },
       ]);
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it.each(["CREATE TEMP VIEW pragma_index_xinfo AS SELECT 1 AS id;"])(
@@ -313,8 +299,7 @@ describe("assertSqliteSchemaContains", () => {
       CREATE INDEX temp.same_index ON a(temp_col DESC);
       ${fallback}
     `;
-      const database = createDatabase(schema);
-      try {
+      withSchemaDatabase(createDatabase(schema), (database) => {
         expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
         database.exec("DROP INDEX temp.same_index;");
         expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
@@ -324,9 +309,7 @@ describe("assertSqliteSchemaContains", () => {
           objectName: "same_index",
           message: "missing or drifted index same_index",
         });
-      } finally {
-        database.close();
-      }
+      });
     },
   );
 
@@ -386,8 +369,7 @@ describe("assertSqliteSchemaContains", () => {
   });
 
   it("preserves index issue order when a missing index is allowlisted", () => {
-    const database = createDatabase(CANONICAL_SCHEMA);
-    try {
+    withSchemaDatabase(createDatabase(CANONICAL_SCHEMA), (database) => {
       database.exec(`
         CREATE INDEX idx_children_value ON children(value);
         CREATE UNIQUE INDEX idx_children_value_unique ON children(value);
@@ -427,14 +409,11 @@ describe("assertSqliteSchemaContains", () => {
         ]);
         database.exec("DROP INDEX idx_children_parent;");
       }
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("rejects an extra trigger on a canonical table", () => {
-    const database = createDatabase(CANONICAL_SCHEMA);
-    try {
+    withSchemaDatabase(createDatabase(CANONICAL_SCHEMA), (database) => {
       database.exec(`
         CREATE TRIGGER children_delete_parent_after_insert
         AFTER INSERT ON children
@@ -446,9 +425,7 @@ describe("assertSqliteSchemaContains", () => {
       expect(() => assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA)).toThrow(
         "unexpected trigger children_delete_parent_after_insert",
       );
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("accepts only an allowlisted additive-migration default", () => {
@@ -456,8 +433,7 @@ describe("assertSqliteSchemaContains", () => {
       "value TEXT NOT NULL CHECK (length(value) > 0)",
       "value TEXT NOT NULL DEFAULT 'legacy' CHECK (length(value) > 0)",
     );
-    const database = createDatabase(migratedSchema);
-    try {
+    withSchemaDatabase(createDatabase(migratedSchema), (database) => {
       expect(() => assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA)).toThrow(
         "column definitions differ for parents",
       );
@@ -468,9 +444,7 @@ describe("assertSqliteSchemaContains", () => {
           },
         }),
       ).not.toThrow();
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it.each([
@@ -479,8 +453,7 @@ describe("assertSqliteSchemaContains", () => {
     "TEXT CHECK (future_note IS NULL OR future_note IN ('read', 'suggest', 'send'))",
     "TEXT CHECK (future_note IN ('read', 'suggest', 'send'))",
   ])("accepts a compatible future additive %s column only when enabled", (type) => {
-    const database = createDatabase(CANONICAL_SCHEMA);
-    try {
+    withSchemaDatabase(createDatabase(CANONICAL_SCHEMA), (database) => {
       database.exec(`ALTER TABLE compatible_columns ADD COLUMN future_note ${type};`);
 
       expect(() => assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA)).toThrow(
@@ -491,9 +464,7 @@ describe("assertSqliteSchemaContains", () => {
           allowCompatibleAdditiveColumns: true,
         }),
       ).not.toThrow();
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it.each([
@@ -504,16 +475,13 @@ describe("assertSqliteSchemaContains", () => {
     "TEXT REFERENCES parents(id)",
     "TEXT GENERATED ALWAYS AS ('read') VIRTUAL",
   ])("rejects a future additive column declared as %s", (declaration) => {
-    const database = createDatabase(schemaWithFutureColumn(declaration));
-    try {
+    withSchemaDatabase(createDatabase(schemaWithFutureColumn(declaration)), (database) => {
       expect(() =>
         assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA, {
           allowCompatibleAdditiveColumns: true,
         }),
       ).toThrow("column definitions differ for compatible_columns");
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("keeps allowlisted missing additive columns compatible in the upgrade direction", () => {
@@ -521,8 +489,7 @@ describe("assertSqliteSchemaContains", () => {
       "    value TEXT\n  ) STRICT;",
       "    value TEXT,\n    future_note TEXT\n  ) STRICT;",
     );
-    const database = createDatabase(CANONICAL_SCHEMA);
-    try {
+    withSchemaDatabase(createDatabase(CANONICAL_SCHEMA), (database) => {
       expect(() => assertSqliteSchemaContains(database, "test database", futureSchema)).toThrow(
         "column definitions differ for compatible_columns",
       );
@@ -531,9 +498,7 @@ describe("assertSqliteSchemaContains", () => {
           allowedMissingColumns: ["compatible_columns.future_note"],
         }),
       ).not.toThrow();
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("accepts only allowlisted missing lazy-additive tables", () => {
@@ -541,8 +506,7 @@ describe("assertSqliteSchemaContains", () => {
       / {2}CREATE TABLE events \([\s\S]*?\n {2}\);\n/u,
       "",
     );
-    const database = createDatabase(migratedSchema);
-    try {
+    withSchemaDatabase(createDatabase(migratedSchema), (database) => {
       expect(() => assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA)).toThrow(
         "missing table events",
       );
@@ -551,9 +515,7 @@ describe("assertSqliteSchemaContains", () => {
           allowedMissingTables: ["events"],
         }),
       ).not.toThrow();
-    } finally {
-      database.close();
-    }
+    });
   });
 
   it("returns a stable virtual-definition issue", () => {
@@ -600,14 +562,11 @@ describe("assertSqliteSchemaContains", () => {
       issue: { code: "table-options-drift", objectName: "parents" },
     },
   ])("returns a stable issue for drifted $name", ({ schema, issue }) => {
-    const database = createDatabase(schema);
-    try {
+    withSchemaDatabase(createDatabase(schema), (database) => {
       expect(collectSqliteSchemaIssues(database, CANONICAL_SCHEMA)).toContainEqual(
         expect.objectContaining(issue),
       );
-    } finally {
-      database.close();
-    }
+    });
   });
   it.skipIf(typeof DatabaseSync.prototype.setAuthorizer !== "function")(
     "consults a dynamic authorizer after repeated absent-table reads",
@@ -676,8 +635,7 @@ it("reports missing tables in canonical order across a large schema", () => {
     (_, index) => `table_${String(index).padStart(4, "0")}`,
   );
   const schema = names.map((name) => `CREATE TABLE ${name} (id INTEGER PRIMARY KEY);`).join("\n");
-  const database = new DatabaseSync(":memory:");
-  try {
+  withSchemaDatabase(new DatabaseSync(":memory:"), (database) => {
     database.exec(schema);
     database.exec("DROP TABLE table_0001; DROP TABLE table_0501;");
     expect(() => assertSqliteSchemaTablesPresent(database, "large database", schema)).toThrow(
@@ -687,9 +645,7 @@ it("reports missing tables in canonical order across a large schema", () => {
       "CREATE TABLE table_0001 (id INTEGER PRIMARY KEY); CREATE TABLE table_0501 (id INTEGER PRIMARY KEY);",
     );
     expect(() => assertSqliteSchemaTablesPresent(database, "large database", schema)).not.toThrow();
-  } finally {
-    database.close();
-  }
+  });
 });
 
 it("refuses table presence when the authorizer ignores the SELECT", () => {

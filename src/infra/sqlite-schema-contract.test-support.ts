@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { readSqliteSchemaCatalog } from "../../scripts/lib/sqlite-schema-catalog.mts";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import type { SqliteSchemaCatalog, SqliteSchemaSource } from "./sqlite-schema-catalog-types.js";
@@ -8,6 +9,17 @@ import {
 } from "./sqlite-schema-contract.js";
 
 const fixtures = new Map<string, SqliteSchemaCatalog>();
+
+export function withSchemaDatabase(
+  database: DatabaseSync,
+  run: (database: DatabaseSync) => undefined,
+) {
+  try {
+    run(database);
+  } finally {
+    database.close();
+  }
+}
 
 export function sqliteSchemaFixture(source: SqliteSchemaSource): SqliteSchemaCatalog {
   if (typeof source !== "string") {
