@@ -2,6 +2,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { ConfigMachineStateDatabase } from "../../state/config-machine-state-row.js";
 import { decodeDefaultProactiveJobReceipt } from "../proactive-job-receipt.kernel.js";
+import { isJobEnabled } from "../service/jobs-scheduling.js";
 import type { CronJob } from "../types.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 
@@ -17,7 +18,7 @@ export function migrateProactiveChecks(
     if (!job || job.state.proactiveOptInApplied) {
       continue;
     }
-    const wasEnabled = job.enabled;
+    const wasEnabled = isJobEnabled(job);
     job.state.proactiveOptInApplied = true;
     if (wasEnabled) {
       job.enabled = false;
