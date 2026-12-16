@@ -3,15 +3,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRouter } from "@openclaw/uirouter";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished as registerTestCleanup,
-  vi,
-} from "vitest";
+import { describe, expect, it, onTestFinished as registerTestCleanup, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 
 // mock-isolation: Retention fixtures own pane bindings and DOM custody; real tag registration would start domain lifecycles.
@@ -35,40 +27,15 @@ import {
 } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
-import { createStorageMock } from "../../test-helpers/storage.ts";
+import { createChatPageFixture, useChatPageFixture } from "./chat-page-lifecycle.test-support.ts";
 import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-sessions.ts";
-import "./chat-page.tsx";
-import {
-  settleChatPage,
-  setNavigationContext,
-  stubMatchMedia,
-  showSession,
-} from "./chat-page.test-support.ts";
-import { registerChatPane } from "./chat-pane-elements.ts";
+import { settleChatPage, setNavigationContext, showSession } from "./chat-page.test-support.ts";
+import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts";
+import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { routeDraft } from "./route-draft.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
 
-type RenderedPane = HTMLElement & {
-  active: boolean;
-  viewport?: { onOpenSplitView?: () => void };
-  onClosePane?: (paneId: string) => void;
-  hasQueuedMessageEdit?: boolean;
-  draft?: string;
-  focusComposer: boolean;
-  onFaceChange?: (paneId: string, sessionKey: string, face: "chat" | "dashboard") => void;
-  onPaneSessionChange?: (
-    paneId: string,
-    nextSessionKey: string,
-    options?: { replace?: boolean },
-  ) => boolean | void;
-  onSessionDeleted?: (paneId: string, sessionKey: string, replacementSessionKey: string) => void;
-  paneId: string;
-  presentationId: string;
-  presented: boolean;
-  routeFace: "chat" | "dashboard";
-  dashboardExpanded: boolean;
-  sessionKey: string;
-};
+type RenderedPane = ChatPaneElement & ChatPaneProps;
 
 const paneTag = "openclaw-chat-pane";
 const paneIn = (page: HTMLElementTagNameMap["openclaw-chat-page"]) =>
@@ -128,11 +95,8 @@ function expectPresentation(
 }
 
 async function mountRetainedPage(sessionKey: string, ...warmSessionKeys: string[]) {
-  const page = document.createElement("openclaw-chat-page");
-  const navigation = setNavigationContext(page);
-  page.data = { sessionKey };
-  document.body.append(page);
-  await settleChatPage(page);
+  const { page, navigation, mount } = createChatPageFixture(sessionKey);
+  await mount();
   for (const key of warmSessionKeys) {
     await showSession(page, key);
   }
@@ -153,18 +117,7 @@ function navigationIntent(
 }
 
 describe("chat page retained sessions", () => {
-  beforeEach(() => {
-    vi.stubGlobal("localStorage", createStorageMock());
-    vi.stubGlobal("sessionStorage", createStorageMock());
-    localStorage.clear();
-    stubMatchMedia(false);
-  });
-
-  afterEach(() => {
-    document.body.replaceChildren();
-    localStorage.clear();
-    vi.unstubAllGlobals();
-  });
+  useChatPageFixture();
 
   it("keeps inactive native conversations visible and synchronizes routes selected while hidden", async ({
     onTestFinished,
@@ -253,11 +206,8 @@ describe("chat page retained sessions", () => {
       const previousHref = window.location.href;
       registerTestCleanup(() => window.history.replaceState({}, "", previousHref));
       window.history.replaceState({}, "", "/chat/main?draft=What+can+you+do%3F");
-      const page = document.createElement("openclaw-chat-page");
-      const { context, navigate, replace } = setNavigationContext(page);
-      page.data = { sessionKey: routeKey };
-      document.body.append(page);
-      await settleChatPage(page);
+      const { page, navigation } = await mountRetainedPage(routeKey);
+      const { context, navigate, replace } = navigation;
       context.agents.state.agentsList = {
         defaultId: "main",
         mainKey: "main",
@@ -273,7 +223,7 @@ describe("chat page retained sessions", () => {
           },
         },
       } as GatewayHelloOk;
-      const pane = page.querySelector<RenderedPane>("openclaw-chat-pane")!;
+      const pane = paneIn(page);
       const deliveredDraft = vi.fn();
       Object.defineProperty(pane, "draft", { configurable: true, set: deliveredDraft });
       page.data = { sessionKey: routeKey, draft: "What can you do?" };
@@ -439,9 +389,7 @@ describe("chat page retained sessions", () => {
         draft: "What can you do?",
         focusComposer: true,
       };
-      const page = document.createElement("openclaw-chat-page");
-      setNavigationContext(page);
-      page.data = { sessionKey: "main" };
+      const { page, mount } = createChatPageFixture("main");
 
       vi.useFakeTimers();
       try {
@@ -449,8 +397,7 @@ describe("chat page retained sessions", () => {
         await settleChatPage(sourcePage);
         await Promise.resolve();
 
-        document.body.append(page);
-        await settleChatPage(page);
+        await mount();
         const pane = paneIn(page);
         expect(pane.focusComposer).toBe(true);
 
@@ -630,7 +577,6 @@ describe("chat page retained sessions", () => {
     const paneB = expectDefined(paneFor("agent:main:b"), "retained navigation target");
     const commit = vi.fn(() => true);
     try {
-      // The router advances history before a cold route replaces the visible Chat page.
       window.history.pushState(null, "", "/sessions");
       expect(page.presented).toBe(true);
       runSessionNavigationIntent(paneB, {
@@ -666,7 +612,6 @@ describe("chat page retained sessions", () => {
         face: "chat",
         sessionKey: paneB.sessionKey,
         commit: () => {
-          // Route history advances immediately; data is still awaiting its loader.
           history.pushState(null, "", "/chat/pending-b");
           return true;
         },
@@ -780,8 +725,6 @@ describe("chat page retained sessions", () => {
   it.each(["canonical replacement", "explicit command"] as const)(
     "distinguishes an %s from implicit pane recovery",
     async (reason) => {
-      const page = document.createElement("openclaw-chat-page");
-      setNavigationContext(page);
       const key = "agent:main:12345678-90ab-cdef-1234-567890abcdef";
       const route = (title: string) =>
         sessionNavigationTarget({
@@ -791,12 +734,11 @@ describe("chat page retained sessions", () => {
           row: { key, displayName: title },
         }).href;
       window.history.replaceState({}, "", route("Old title"));
-      page.data = { sessionKey: key };
+      const { page, mount } = createChatPageFixture(key);
       patchSettings({
         chatSplitLayout: unknownLayout(key),
       });
-      document.body.append(page);
-      await settleChatPage(page);
+      await mount();
       expectDefined(
         page.querySelector<HTMLElement>("[data-unbound-pane-id]"),
         "[data-unbound-pane-id]",

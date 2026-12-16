@@ -1,4 +1,3 @@
-// Load the existing mocked I/O boundaries at collection, outside command case deadlines.
 import "../../../commands/message.js";
 import "../../../plugins/loader.js";
 import "../../deps.js";

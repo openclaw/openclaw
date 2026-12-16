@@ -99,7 +99,6 @@ it.each(
   expect(quarantines).toHaveLength(1);
   const [quarantinePath] = quarantines;
   expect(fs.readFileSync(quarantinePath!)).toEqual(contents);
-  // A successful WAL-mode open may create a new canonical sidecar.
   if (fs.existsSync(sourcePath)) {
     expect(fs.readFileSync(sourcePath)).not.toEqual(contents);
   }

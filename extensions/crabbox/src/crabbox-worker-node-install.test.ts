@@ -111,7 +111,6 @@ describe.each(["linux", "win32"])("%s bootstrap install settlement", (platform) 
         const [, workerRequest] = await Promise.all([spawned.promise, workerRequested.promise]);
         if (failure === "download") {
           workerRequest.destroy(new Error("synthetic worker download failure"));
-          // The download catch aborts its peer after the response promise rejects.
           await vi.advanceTimersByTimeAsync(0);
         } else if (failure === "timeout") {
           await vi.advanceTimersByTimeAsync(600000);

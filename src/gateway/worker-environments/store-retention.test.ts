@@ -84,7 +84,6 @@ describe("worker environment terminal retention", () => {
     Array.from({ length: count }, (_, index) => `worker-${String(index).padStart(4, "0")}`);
   async function seedTerminalRows(ids: readonly string[], referenced = 0) {
     await seedOrphaned(ids[0]!, DAY_MS);
-    // Offline fixture writes precede a fresh resident inventory admission.
     await store.close();
     const template = sql("SELECT * FROM worker_environments").get()!;
     const columns = Object.keys(template);

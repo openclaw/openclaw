@@ -182,7 +182,6 @@ type Attempt = {
   presented: boolean;
 };
 
-/** Owns stream attachment and the object URLs of the active browser surface. */
 export class BrowserPanelStream {
   private attempt?: Attempt;
   frameRevision = 0;
@@ -235,7 +234,6 @@ export class BrowserPanelStream {
     if (this.attempt && this.current(this.attempt) && this.attempt.targetId === targetId) {
       return this.attempt.live || (await this.attempt.firstFrame);
     }
-    // Only failed attempts back off; navigation and resize close streams on purpose and restart at once.
     if (
       this.unsupported ||
       Date.now() - (this.lastFailures.get(targetId) ?? -Infinity) < RETRY_DELAY_MS
@@ -296,7 +294,6 @@ export class BrowserPanelStream {
           if (!this.current(attempt)) {
             return;
           }
-          // A received frame owns the view even while its image is decoding.
           this.frameRevision += 1;
           attempt.live = true;
           attempt.pendingFrame = frame;
@@ -344,7 +341,6 @@ export class BrowserPanelStream {
     this.lastFailures.set(attempt.targetId, Date.now());
     this.close(false);
     this.recovery = { targetId: attempt.targetId, epoch: attempt.epoch, client: attempt.client };
-    // A received frame invalidates older screenshots even if decoding has not finished.
     this.scheduleRecovery(attempt.live ? 0 : RETRY_DELAY_MS);
   }
 
@@ -363,11 +359,9 @@ export class BrowserPanelStream {
         this.recovery = undefined;
         return;
       }
-      // Capture modes pin their image; flushPendingFrame resumes recovery on exit.
       if (this.host.mode !== "interact") {
         return;
       }
-      // A stalled screenshot must not hold the reconnect deadline.
       this.scheduleRecovery(RETRY_DELAY_MS);
       void this.resume(recovery);
     }, delay);
@@ -377,7 +371,6 @@ export class BrowserPanelStream {
     if (await this.ensure(recovery.targetId, recovery.client, recovery.epoch)) {
       return;
     }
-    // A failed reconnect must not discard a fallback screenshot that is still in flight.
     if (
       this.host.activeTargetId === recovery.targetId &&
       this.host.operations.isLive(recovery.epoch, recovery.client) &&
@@ -433,7 +426,6 @@ export class BrowserPanelStream {
         if (!this.current(attempt)) {
           return;
         }
-        // Capture mode can begin while an image is decoding; keep the newest frame for exit.
         if (this.host.mode !== "interact") {
           attempt.pendingFrame ??= frame;
           URL.revokeObjectURL(objectUrl);
@@ -506,13 +498,11 @@ export class BrowserPanelStream {
     if (!this.resized(attempt)) {
       return;
     }
-    // Coalesce a burst of layout changes into one restart.
     this.resizeTimer ??= setTimeout(() => {
       this.resizeTimer = undefined;
       if (this.attempt !== attempt || !this.current(attempt) || !this.resized(attempt)) {
         return;
       }
-      // Capture modes pin their image; flushPendingFrame restarts the stream on exit.
       if (this.host.mode !== "interact") {
         return;
       }
@@ -531,7 +521,6 @@ export class BrowserPanelStream {
     if (url) {
       this.retiringUrls.add(url);
     }
-    // The previous image must survive until Lit has committed its replacement.
     await this.host.host.updateComplete;
     if (url && this.retiringUrls.delete(url)) {
       URL.revokeObjectURL(url);
@@ -540,7 +529,6 @@ export class BrowserPanelStream {
 
   close(releaseView = true): void {
     if (releaseView) {
-      // Intentional teardown starts a new owner; it must not inherit an orphaned backoff.
       this.lastFailures.clear();
     }
     clearTimeout(this.recoveryTimer);

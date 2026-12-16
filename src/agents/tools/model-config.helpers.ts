@@ -66,7 +66,6 @@ export function hasToolModelConfig(model: ToolModelConfig | undefined): boolean 
   );
 }
 
-/** The configured primary model; undefined when no model is configured. */
 export function resolveDefaultModelRef(cfg?: OpenClawConfig): ModelRef | undefined {
   return cfg ? resolveConfiguredModelRef({ cfg, defaultProvider: DEFAULT_PROVIDER }) : undefined;
 }
@@ -82,10 +81,6 @@ export function hasAuthForProvider(params: {
   if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
     return false;
   }
-  // Env-key resolution is config/workspace aware: plugin-provider env candidates
-  // come from the metadata snapshot resolved for this config. Non-bundled or
-  // config-scoped provider plugins are invisible without it, so a config-blind
-  // lookup would wrongly report "no auth" for env-key providers.
   if (
     !params.runtimeLookup &&
     resolveEnvApiKey(params.provider, undefined, {
@@ -135,7 +130,6 @@ export function hasAuthProfileForProvider(params: {
   });
 }
 
-/** Runtime callers prepare one owner snapshot before synchronous tool selection. */
 export async function prepareToolAuthProfileStore(options?: {
   agentDir?: string;
   authProfileStore?: AuthProfileStore;
@@ -151,15 +145,12 @@ export async function prepareToolAuthProfileStore(options?: {
 }
 
 export function hasProviderAuthForTool(params: Parameters<typeof hasAuthForProvider>[0]): boolean {
-  // Tool preparation excludes plugin auth; agent profiles cannot substitute for its owner.
   if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
     return false;
   }
   const store = params.authStore;
   if (params.capability && store) {
     const binding = resolveProviderEntryApiKeyProfileReference({ ...params, store });
-    // An explicitly selected credential owns the operation; discovery must not
-    // advertise another account when execution would reject this binding.
     if (binding.kind === "profile-incompatible") {
       return false;
     }
@@ -183,8 +174,6 @@ export function hasProviderAuthForTool(params: Parameters<typeof hasAuthForProvi
       allowPluginSyntheticAuth: false,
       runtimeLookup: params.runtimeLookup,
       capability: params.capability,
-      // Without the store, inline provider keys in billing cooldown would
-      // still be advertised as available to model-backed tools.
       store,
     })
   ) {
@@ -232,9 +221,6 @@ function hasAuthProfileTypeForProvider(params: {
   if (store && hasAuthProfileTypeInStore({ ...params, store })) {
     return true;
   }
-  // Codex-harness tool construction can pass a scoped store with external CLI
-  // profiles stripped. Keep that store authoritative, but still honor explicit
-  // includeExternalCli lookups so Codex OAuth-only image routing remains visible.
   if (params.includeExternalCli && params.authStore) {
     const externalStore = overlayExternalCliAuthStoreForProvider({
       provider: params.provider,
@@ -245,7 +231,6 @@ function hasAuthProfileTypeForProvider(params: {
   return false;
 }
 
-/** Returns whether a provider has direct API-key-capable auth for model-backed tools. */
 function hasDirectProviderApiKeyAuthForTool(params: {
   provider: string;
   cfg?: OpenClawConfig;
@@ -264,8 +249,6 @@ function hasDirectProviderApiKeyAuthForTool(params: {
       workspaceDir: params.workspaceDir,
       modelApi: params.modelApi,
       allowPluginSyntheticAuth: false,
-      // Without the store, inline provider keys in billing cooldown would
-      // still be advertised as direct API-key auth for tools.
       store: params.authStore,
     })
   ) {
@@ -317,7 +300,6 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
   return undefined;
 }
 
-/** Resolves the implicit OpenAI image slot without letting OAuth-only auth pick direct OpenAI. */
 export function resolveOpenAiImageMediaCandidate(params: {
   cfg?: OpenClawConfig;
   workspaceDir?: string;
@@ -353,8 +335,6 @@ export function resolveOpenAiImageMediaCandidate(params: {
     };
   }
 
-  // Check canonical subscription auth before resolving plugin capability so a
-  // fresh install cannot route there from bundled-plugin presence alone.
   if (
     !hasAuthProfileTypeForProvider({
       provider: OPENAI_PROVIDER_ID,
@@ -408,8 +388,6 @@ export function buildToolModelConfigFromCandidates(params: {
       continue;
     }
     const provider = trimmed.slice(0, trimmed.indexOf("/")).trim();
-    // Candidate defaults are only surfaced when the provider is configured or
-    // has auth, so tools do not advertise unusable model refs.
     const providerConfigured =
       params.isProviderConfigured?.(provider) ??
       hasProviderAuthForTool({

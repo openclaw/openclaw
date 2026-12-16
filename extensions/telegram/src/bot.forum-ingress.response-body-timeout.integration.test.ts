@@ -1,4 +1,3 @@
-// Real grammY ingress and Bot API sockets: stalled forum metadata must not block delivery.
 import { createServer, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { Bot } from "grammy";
@@ -102,7 +101,6 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       ownerAgentId: "main",
       bot,
       cfg: { messages: { inbound: { debounceMs: 0 } } },
-      mediaMaxBytes: 1,
       opts: {
         token: "123456:integration-token",
         botInfo,
@@ -193,8 +191,6 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       },
     });
     void groupDelivery.catch(() => undefined);
-    // The client must receive headers before the deadline advances: the regression
-    // cleared the deadline after fetch resolved, leaving body consumption unbounded.
     await Promise.race([
       headersReceived,
       groupDelivery.then(() => {

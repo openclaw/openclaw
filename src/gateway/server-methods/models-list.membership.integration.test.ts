@@ -147,7 +147,6 @@ function runMembershipCase(
         patch({ agents: { defaults: { modelPolicy: { allow: refs } } } }, [
           "agents.defaults.modelPolicy.allow",
         ]);
-      // config.patch acknowledges runtime application, so the next read needs no polling.
       const policies: [string[], string[]][] = [
         [[`${provider}/*`], expected],
         [[`${provider}/manual`], ["manual"]],
@@ -227,7 +226,6 @@ it("models.list retains discovery across policy changes and joins an aborted cas
       }
       finished = true;
     })();
-    // Model Vitest abandoning its wrapper while the real case still owns work.
     await setImmediate();
     expect(finished, "test completion must join the live catalog owner").toBe(false);
     release.resolve();

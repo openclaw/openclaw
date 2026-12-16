@@ -272,7 +272,6 @@ describe("HTTP gateway owner profiles", () => {
         return admitted.requestAuth.operatorAccessAuthority.signal;
       });
       const control = new WeakRef({ unowned: true });
-      // Leave the creation job before collecting; dereferencing first would retain the capture.
       await nextTurn();
       forceFullGc();
       expect(control.deref()).toBeUndefined();
@@ -335,7 +334,6 @@ describe("HTTP gateway owner profiles", () => {
         expect(keepAliveSocket.destroyed).toBe(false);
 
         await admitResponse(aliasStreaming, email);
-        // The child keeps its source after the parent releases it and its response disconnects.
         const captured = await prepareGatewayOperatorRunAuthority({
           client: {
             connect: gatewayConnect(["operator.read"], { id: "test", mode: "test" }),

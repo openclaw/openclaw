@@ -63,7 +63,6 @@ vi.mock("../agents/agent-bundle-mcp-tools.js", () => ({
   retireSessionMcpRuntime: runtime.retire,
 }));
 
-// Mirrors materialization: an MCP tool is a bundle-mcp plugin tool with MCP metadata.
 function createMcpTool(toolName: string, name = `granola__${toolName}`): AnyAgentTool {
   const tool = {
     name,
@@ -370,7 +369,6 @@ describe("tools.invoke configured MCP session policy", () => {
       await storeOverrides(undefined);
       const serverRequest = vi.fn(async () => ({ content: [] }));
       runtime.mcpExecute.mockImplementationOnce(async () => {
-        // The policy changes while the runtime waits for its connection or catalog.
         await storeOverrides({ mcpServers: { granola: false } });
         return await withSessionMcpCallerAuthority(serverRequest)();
       });
@@ -393,7 +391,6 @@ describe("tools.invoke configured MCP session policy", () => {
             controller.abort(new Error("client disconnected"));
           }),
       );
-      // Retirement closes the transport, which fails the pending tools/list.
       runtime.retire.mockImplementationOnce(async () => {
         failDiscovery(new Error("connection closed"));
         return true;

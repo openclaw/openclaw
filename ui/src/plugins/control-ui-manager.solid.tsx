@@ -39,7 +39,6 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
   const refreshing = () => retryRevision.read() === connection.read();
   onSettled(() => {
     const stop = connection.subscribe(() => {
-      // Retire at the synchronous owner; reactive cleanup waits for the action.
       reloadLifetime.resolve();
       reloadLifetime = Promise.withResolvers<void>();
     });
@@ -53,13 +52,11 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
     return read?.revision === connection.read() ? read.result.then(() => null) : null;
   });
   const observe = (result: Promise<void>) => {
-    // The surface can disappear before the admitted operation settles.
     void result.catch(() => undefined);
     setOperationRead({ result, revision: context.gateway.connectionRevision });
   };
   const retryCatalog = () => {
     const revision = context.gateway.connectionRevision;
-    // Admit before dispatch: Solid's disabled projection commits on a later flush.
     if (retry.revision === revision) {
       return;
     }
@@ -164,7 +161,6 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
             {(entry) => {
               const title = createMemo(() => {
                 const id = entry().pluginId;
-                // Catalog-wide failures also use "host"; never attribute them to a plugin.
                 if (id === "host") {
                   return id;
                 }

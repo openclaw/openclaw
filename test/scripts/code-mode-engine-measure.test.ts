@@ -58,8 +58,6 @@ const failed: CodeModeWorkerResult = {
   output,
 };
 
-// Execute the probe's committed guest programs, faking only the executor boundary
-// so failures and delayed ownership transfers are deterministic. This is not VM proof.
 function installExecutor(
   parallel: (
     index: number,
@@ -173,7 +171,6 @@ beforeEach(() => {
   vi.spyOn(globalThis, "clearInterval");
 });
 afterEach(() => {
-  // A failing counterfactual must not leave the original probe's ref'ed timers alive.
   for (const result of vi.mocked(globalThis.setInterval).mock.results) {
     if (result.type === "return") {
       globalThis.clearInterval(result.value);

@@ -44,9 +44,7 @@ export async function main(
       let head = "unavailable";
       try {
         head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-      } catch {
-        // Source identity diagnostics cannot change the ratchet verdict.
-      }
+      } catch {}
       reportNativeTypeScriptPhase(trace, "ratchet.start", {
         head,
         base,

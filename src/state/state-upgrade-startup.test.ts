@@ -178,7 +178,6 @@ it.each([false, true])(
         }).readConfigFileSnapshot(),
       });
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
-      // The first runtime store use bootstraps the database after config admission.
       const database = openOpenClawStateDatabase({ env: state.env });
       if (missingVersion) {
         database.db
@@ -355,7 +354,6 @@ it.each([
       } else {
         expect(fs.existsSync(manifestFile)).toBe(false);
       }
-      // Startup reopens the published database in WAL mode before preparing secrets.
       using runtime = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
       runtime.exec("PRAGMA journal_mode = WAL");
       await expect(prepareSharedAuthStoreOwnership(env)).resolves.toEqual({ location: "state-db" });

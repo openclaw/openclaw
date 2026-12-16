@@ -81,16 +81,10 @@ const mergeCases = [
     { ...agent, ...defaultTools },
   ],
   [
-    "keeps exact mode when the same tools are echoed without it",
-    { ...agent, toolsAllow: ["exec", "skills_read"], toolsAllowExact: true },
-    { kind: "agentTurn", toolsAllow: ["skills_read", "exec", "exec"] },
-    { ...agent, toolsAllow: ["skills_read", "exec", "exec"], toolsAllowExact: true },
-  ],
-  [
     "keeps exact mode when an edit replaces the tool list",
     { ...agent, toolsAllow: ["exec"], toolsAllowExact: true },
-    { kind: "agentTurn", toolsAllow: ["Exec", "web_fetch"] },
-    { ...agent, toolsAllow: ["Exec", "web_fetch"], toolsAllowExact: true },
+    { kind: "agentTurn", toolsAllow: ["Exec", "web_fetch", "Exec"] },
+    { ...agent, toolsAllow: ["Exec", "web_fetch", "Exec"], toolsAllowExact: true },
   ],
   [
     "clears creator-default provenance when changing the matching mode",

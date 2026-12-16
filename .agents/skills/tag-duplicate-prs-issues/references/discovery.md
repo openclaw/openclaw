@@ -2,8 +2,7 @@
 
 ## Step 1: Read The Target
 
-Start by reading the target itself.
-Use live GitHub for current target state.
+Read current GitHub state.
 
 For a PR:
 
@@ -17,20 +16,9 @@ For an issue:
 gh issue view <number> --repo openclaw/openclaw --json number,title,state,body,comments,closedAt
 ```
 
-Record:
-
-- target type and number
-- title
-- problem statement
-- proposed intent
-- subsystem
-- whether it is open, closed, or merged
-- whether there is already a likely duplicate thread mentioned by humans
+Record type, number, title, problem, intent, subsystem, state and any duplicate threads people identified.
 
 ## Step 2: Search Broadly With Gitcrawl
-
-Use `gitcrawl` first because it is the local OpenClaw history and clustering source.
-Do not switch to broad live GitHub search unless `gitcrawl` is missing data, stale, or failing.
 
 Start with the target and nearby threads:
 

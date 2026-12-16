@@ -13,7 +13,6 @@ import {
 
 type OpenAIRouteAuthDecision = ReturnType<typeof selectOpenAIModelRouteAuth>;
 
-/** Projects selected or rejected routes after runtime-owned auth has been handled. */
 export function projectOpenAIModelAuth({
   routeAuthDecision,
   routeResolution,

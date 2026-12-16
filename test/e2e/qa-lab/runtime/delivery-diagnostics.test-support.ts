@@ -151,9 +151,7 @@ export function rethrowWithDeliveryDiagnostics(error: unknown, collect: () => ob
       const bytes = Buffer.from(JSON.stringify(collect()));
       diagnostics =
         bytes.length > 4_000 ? `${bytes.subarray(0, 4_000).toString()}…` : bytes.toString();
-    } catch {
-      // A failed diagnostic read must preserve the original assertion and stack.
-    }
+    } catch {}
     error.message += `\nDelivery diagnostics: ${diagnostics}`;
   }
   throw error;

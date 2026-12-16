@@ -463,7 +463,6 @@ describe("public session document", () => {
     expect(transcript).not.toMatch(/<(script|iframe|img)\b/);
     expect(transcript).not.toMatch(/href="(?:javascript:|\/api\/private)/);
     expect(transcript).toContain('<div class="code"><pre><code class="language-html">');
-    // The page's only script is the fixed entry script, whose hash the shared policy carries.
     expect(html.match(/<script\b/g)).toHaveLength(1);
     for (const hash of computeInlineScriptHashes(html)) {
       expect(PUBLIC_SESSION_CONTENT_SECURITY_POLICY).toContain(hash);

@@ -110,17 +110,14 @@ function readGatewayFailingChannels(response: { statusCode: number; body: string
     : undefined;
 }
 
-/** Waits for the unauthenticated HTTP(S) readiness contracts reported by service start. */
 export async function waitForGatewayHttpReadiness(params: {
   attempts: number;
   config?: OpenClawConfig;
-  /** Absolute deadline in the performance.now() clock domain. */
   deadlineAt: number;
   delayMs: number;
   probeTimeoutMs?: number;
   port: number;
   host?: string;
-  /** Software activation may finish while a channel needs operator attention. */
   requireChannelHealth?: boolean;
   signal?: AbortSignal;
   onObservation?: (readiness: GatewayHttpReadiness) => void;
@@ -185,9 +182,6 @@ function isGatewayAuthRejection(reason: string): boolean {
   ) {
     return true;
   }
-  // The restart probe runs against loopback only and only decides restart
-  // liveness, not authorization. Keep this allowlist exact so a local listener
-  // cannot satisfy the health check with broad device/auth-looking text.
   return (
     normalized === "auth required" ||
     normalized === "owner auth required" ||
@@ -211,18 +205,6 @@ function isGatewayAuthRejection(reason: string): boolean {
   );
 }
 
-// Mirrors the canonical auth-rejection classification in
-// packages/gateway-protocol/src/connect-error-details.ts (the `authRejected`
-// predicate used by the Gateway's own auth-failure message owner). The hand
-// copied text allowlist in isGatewayAuthRejection drifts whenever a new auth
-// failure reason is added, so prefer the structured code the Gateway already
-// correlates with each refusal. This is correlation, not authentication: a
-// local listener that echoes a request can return a matching response ID and an
-// AUTH_/DEVICE_AUTH_ detail code, and PendingGatewayRequests.handleResponse
-// constructs and marks that error without authenticating the listener through
-// this marker. The probe treats a correlated structured refusal (the Gateway
-// paired the error with this specific request) as a terminal auth rejection; it
-// does not treat the code as proof of Gateway identity.
 function isGatewayAuthRejectionError(error: unknown): boolean {
   if (!isGatewayProtocolResponseError(error)) {
     return false;
@@ -375,7 +357,6 @@ export async function confirmGatewayReachable(params: {
       if (!probe || (probe.timedOut !== true && probe.ok !== false)) {
         continue;
       }
-      // Retain the explicit timeout marker from older Gateways that also sent ok:false.
       (probe.timedOut === true ? timeouts : errors).push({
         id,
         error: typeof probe.error === "string" && probe.error.trim() ? probe.error : "check failed",
@@ -401,16 +382,12 @@ export async function confirmGatewayReachable(params: {
     ) {
       result.authenticationError = formatGatewayRestartProbeError(reason ?? error);
     }
-    // Updates verify with the previous package, so any protocol change between it and the
-    // restarted Gateway rejects this handshake. HTTP identity is protocol-independent.
     if (
       isGatewayProtocolResponseError(error) &&
       readConnectErrorDetailCode(error.details) === ConnectErrorDetailCodes.PROTOCOL_MISMATCH
     ) {
       result.protocolMismatch = formatGatewayRestartProbeError(error);
     }
-    // A close frame alone cannot prove a Gateway. Preserve the correlated
-    // liveness contract; update verification additionally needs HTTP identity.
     result.reachable =
       result.gatewayVersion === null &&
       isGatewayProtocolResponseError(error) &&
@@ -420,7 +397,6 @@ export async function confirmGatewayReachable(params: {
     const missingScope = isGatewayProtocolResponseError(error)
       ? readMissingScopeError(error)
       : null;
-    // The method refusal is authoritative about read access; hello supplies identity.
     if (
       missingScope?.missingScope === READ_SCOPE &&
       resolveProbeAuthSummary({
@@ -500,9 +476,7 @@ export async function confirmGatewayReachable(params: {
             }));
           }
         }
-      } catch {
-        // Older or non-Gateway HTTP listeners cannot supply candidate identity.
-      }
+      } catch {}
     }
     if (!result.reachable) {
       result.staleConnection = classifyGatewayStaleConnectionError(error);
@@ -553,7 +527,6 @@ export async function inspectGatewayPortHealth(params: {
   config?: OpenClawConfig;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   expectedListenerPid?: number;
-  /** Command-owned cancellation for the in-flight listener probe. */
   signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   params.signal?.throwIfAborted();

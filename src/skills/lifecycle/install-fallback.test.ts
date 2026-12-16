@@ -288,7 +288,6 @@ describe("skills-install fallback edge cases", () => {
   describe("resolveInstallerKindReadiness", () => {
     it("skips missing-Go recipes when neither brew nor a usable apt path exists", async () => {
       await withUid(1000, async () => {
-        // apt-get exists but there is no root, sudo, or brew to run it with.
         mockAvailableBinaries(["apt-get"]);
 
         expect(await resolveInstallerKindReadiness("go")).toEqual({ ready: false, reason: "go" });
@@ -321,7 +320,6 @@ describe("skills-install fallback edge cases", () => {
       expect(await resolveInstallerKindReadiness("brew")).toEqual({ ready: false, reason: "brew" });
       expect(await resolveInstallerKindReadiness("node")).toEqual({ ready: true });
 
-      // On-PATH brew satisfies brew recipes and uv's brew bootstrap.
       mockAvailableBinaries(["brew"]);
       runCommand.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
       expect(await resolveInstallerKindReadiness("uv")).toEqual({ ready: true });

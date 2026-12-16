@@ -88,7 +88,6 @@ describe("createMSTeamsReplyDispatcher", () => {
     onSentMessageIds?: (ids: string[]) => void,
   ) {
     const contextSendActivity = vi.fn(async () => ({ id: "activity-1" }));
-    // Only personal chats support native streams.
     const streamMock = conversationType === "personal" ? createStreamMock() : undefined;
     const dispatcher = createMSTeamsReplyDispatcher({
       cfg: { channels: { msteams: msteamsConfig } },

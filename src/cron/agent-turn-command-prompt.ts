@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
-import { exactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
+import { exactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -26,7 +26,6 @@ function parsePositiveInteger(value: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/** Parses the legacy structured command block used by isolated agent prompts. */
 export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCommandPrompt | null {
   const message = normalizeOptionalString(value);
   if (!message || !COMMAND_MARKER_RE.test(message)) {
@@ -56,8 +55,10 @@ export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCo
     : null;
 }
 
-/** Returns whether an agent-turn cap explicitly permits a shell/process tool. */
-function allowsShell(cap: ToolGrant<readonly string[]> | undefined) {
+function allowsShell(cap: ToolGrant<readonly string[]>) {
+  if (toolGrantNames(cap).some((tool) => tool.trim().length === 0)) {
+    return false;
+  }
   return isRuntimeToolAllowed("exec", cap) || isRuntimeToolAllowed("process", cap);
 }
 
@@ -71,13 +72,9 @@ export function hasCronShellToolAccess(toolsAllow: unknown, exact = false): bool
   if (!toolsAllow.every((tool): tool is string => typeof tool === "string")) {
     return false;
   }
-  if (toolsAllow.some((tool) => tool.trim().length === 0)) {
-    return false;
-  }
   return allowsShell(exact ? exactToolGrant(toolsAllow) : toolsAllow);
 }
 
-/** Classifies only command-like agent turns that need cron operator attention. */
 export function classifyCronAgentTurnShellPrompt(
   payload: UnknownRecord,
   resolvedTools?: ToolGrant<readonly string[]>,

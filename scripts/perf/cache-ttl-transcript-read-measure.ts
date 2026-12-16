@@ -1,9 +1,3 @@
-/**
- * Use a disposable, migrated clone of a synthetic SQLite fixture.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cache-ttl-transcript-read-measure.ts
- *   <seed|measure> <sqlite-path> <workspace> [parent-cache-ttl.ts]
- * Run five serial, counterbalanced A1/A2/B rounds in fresh processes.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session, type HeapProfiler } from "node:inspector/promises";
@@ -156,7 +150,7 @@ async function measure() {
       const digest = hash("sha256", JSON.stringify(history));
       type SettleInput = Parameters<typeof settleEmbeddedAttemptStream>[0];
       // SAFETY: The settlement fixture supplies the fields read by the quiet, non-compacting
-      // path. Transcript operations still run on the actual hydrated SessionManager.
+
       const settlement = {
         attempt: {
           ...route,

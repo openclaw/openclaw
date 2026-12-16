@@ -284,7 +284,6 @@ describe("managed attachment playback", () => {
     const safeFiles = await import("../infra/fs-safe.js");
     const open = safeFiles.openLocalFileSafely;
     resolvePlaybackTranscodeMock.mockImplementation(async (params) => {
-      // HTTP streaming closes its raw handle; only the resolver uses async disposal.
       const openedSources = vi
         .spyOn(safeFiles, "openLocalFileSafely")
         .mockImplementation((...args) => observePlaybackSourceOpen(open(...args)));

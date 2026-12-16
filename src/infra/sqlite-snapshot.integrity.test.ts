@@ -56,8 +56,6 @@ function malformedFullAutoVacuumFixture() {
   const trunk = bytes.readUInt32BE(32);
   expect(trunk).toBeGreaterThan(0);
   expect(bytes.readUInt32BE(36)).toBeGreaterThan(0);
-  // Keep the pointer map and free-page count valid, but corrupt the trunk chain.
-  // FULL commit can discard the entire trailing freelist without traversing it.
   bytes.writeUInt32BE(0, 64);
   bytes.writeUInt32BE(bytes.length / pageSize + 1, (trunk - 1) * pageSize);
   fs.writeFileSync(sourcePath, bytes);
@@ -121,7 +119,6 @@ describe("canonical image integrity", () => {
     expect(indexPage[0]).toBe(0x0a);
     const keyOffset = indexPage.indexOf(Buffer.from("alpha"));
     expect(keyOffset).toBeGreaterThan(0);
-    // Damage only the nonunique index's stored key, not its SQL definition or table.
     indexPage.write("omega", keyOffset, "utf8");
     fs.writeFileSync(sourcePath, bytes);
 
@@ -149,8 +146,6 @@ describe("canonical image integrity", () => {
     async (acquisition) => {
       const { sourcePath, targetPath, directory, options, bytes } =
         malformedFullAutoVacuumFixture();
-      // Keep a read-only native connection alive so WAL/SHM existence selects
-      // online backup rather than the inactive-family raw-copy fallback.
       using liveSource = new (requireNodeSqlite().DatabaseSync)(sourcePath, { readOnly: true });
       liveSource.prepare("PRAGMA schema_version").get();
       await expect(

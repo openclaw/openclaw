@@ -1,4 +1,3 @@
-// Measure worker preparation implied by the real UI E2E shard selection.
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";

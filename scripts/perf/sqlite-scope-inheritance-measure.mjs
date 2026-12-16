@@ -1,7 +1,3 @@
-// Synthetic admission inheritance, using the complete allocation/publication owners.
-// No native database, Gateway throughput, or packaged-RSS claim. Native helpers fail closed.
-// node scripts/perf/sqlite-scope-inheritance-measure.mjs SOURCE_ROOT BASELINE_RECEIPTS [PAIRS]
-// Acceptance: fewer backing stores; no >20% median regression in heap, RSS, or startup.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

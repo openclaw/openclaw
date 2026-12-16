@@ -12,7 +12,6 @@ export type GatewayStatus =
   | "reload-required"
   | "offline";
 
-/** Reconnect backoff has a deadline; socket/handshake work does not. */
 export function isGatewayConnectionAttemptPending(
   snapshot: Pick<ApplicationGatewaySnapshot, "phase" | "reconnectAt">,
 ): boolean {

@@ -13,7 +13,6 @@ import {
 } from "./service.test-support.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-/** A pid that has exited, so isPidDefinitelyDead reports ESRCH for it. */
 async function exitedPid(): Promise<number> {
   const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   const pid = child.pid;

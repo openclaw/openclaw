@@ -1,7 +1,3 @@
-// A scheduled run with no operator source makes its Gateway calls as the system actor. Its
-// creator's live role (scopes and `sessions.others`) must still cap those calls, as it caps the
-// creator's own turns, while the actor stays system. Jobs run through the real cron service,
-// occurrence admission, tool factory, in-process Gateway dispatch and session handlers.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,8 +11,10 @@ import {
 } from "../../agents/tools/gateway-caller-context.js";
 import {
   loadSessionEntry,
+  loadTranscriptEvents,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
 import { resolveCurrentProjectGrant } from "../../gateway/operator-role-policy.js";
@@ -37,6 +35,10 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -62,14 +64,12 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: sessionRunner.runEmbedded,
 }));
 
-// Each in-process Gateway RPC, with the client its dispatch resolves, passed through unchanged.
 const rpcCalls = vi.hoisted(
   (): Array<{ method: string; ok: boolean; error?: string; client?: unknown }> => [],
 );
 vi.mock("../../gateway/server-plugin-in-process-dispatch.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../gateway/server-plugin-in-process-dispatch.js")>();
-  // vi.mock factories are hoisted above static imports.
   const authority = await import("../../gateway/server-plugin-in-process-authority.js");
   return {
     ...actual,
@@ -90,7 +90,6 @@ vi.mock("../../gateway/server-plugin-in-process-dispatch.js", async (importOrigi
   };
 });
 
-// The next profile identity read for this id fails as a transient access check would.
 const failIdentity = vi.hoisted(() => ({ profileId: undefined as string | undefined }));
 // mock-isolation: one injected transient failure; every other identity read stays real.
 vi.mock("../../state/user-profile-list.js", async (importOriginal) => {
@@ -149,8 +148,7 @@ afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
 
-// The member may not see other people's sessions and has no admin; admin has every scope.
-async function prepareConfig(namedRoles = true) {
+async function prepareConfig(namedRoles = true, memberRole: { sandbox?: "required" } = {}) {
   const config = await prepareAuthorityConfig({
     ...(namedRoles
       ? {
@@ -159,6 +157,7 @@ async function prepareConfig(namedRoles = true) {
               default: "member",
               definitions: {
                 member: {
+                  ...memberRole,
                   sessions: { others: "none" },
                   agents: "*",
                   projects: ["member-project"],
@@ -172,7 +171,6 @@ async function prepareConfig(namedRoles = true) {
                   ],
                 },
                 admin: { sessions: { others: "write" }, agents: "*", scopes: ["operator.admin"] },
-                // Roles a member can be changed to after scheduling a job.
                 "other-agent": {
                   sessions: { others: "none" },
                   agents: ["other"],
@@ -190,12 +188,10 @@ async function prepareConfig(namedRoles = true) {
     setUserProfileRole(profileOf(MEMBER_EMAIL), "member");
     setUserProfileRole(profileOf(ADMIN_EMAIL), "admin");
   }
-  // The configured owner's profile row, as a Gateway with a signed-in owner has it.
   ensureGatewayOwnerProfile(null);
   releases.push((await prepareUserProfileCatalog()).release);
   for (const [sessionKey, sessionId, createdActor] of [
     [OTHER_KEY, OTHER_ID, { ...CREATOR, id: profileOf("another@example.test") }],
-    // A cron run session written by an earlier run of the same job.
     [PREVIOUS_RUN_KEY, "previous-run-session", { type: "system" }],
   ] as const) {
     replaceSessionEntrySync(
@@ -214,6 +210,8 @@ async function prepareConfig(namedRoles = true) {
 }
 
 type Creator = "member" | "admin" | "owner" | "removed" | "none" | "channel";
+const CHANNEL_SENDER = "100000000000000002";
+const CHANNEL_IDENTITY = { channelId: "discord", accountId: "default", senderId: CHANNEL_SENDER };
 function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJob {
   const now = Date.now();
   const id =
@@ -237,17 +235,16 @@ function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJo
     payload: { kind: "agentTurn", message: "Tidy my sessions" },
     delivery: { mode: "none" },
     state: {},
-    // No operator source and no source conversation: a key-only link, as agent-created
-    // `main` jobs and detached jobs whose creating turn has no row are stored.
     scheduledToolPolicy: {
       mode: "account",
       ownerSessionKey: sessionTarget === "main" ? SESSION : NO_ROW_KEY,
       ownerAccountId: "default",
     },
-    ...(creator === "none" || creator === "channel"
+    ...(creator === "none"
       ? {}
-      : { createdActor: { ...CREATOR, id }, ownerProfileId: id }),
-    // A Discord sender that is not a Gateway owner and has no linked profile.
+      : creator === "channel"
+        ? { createdActor: { type: "human", source: "channel", id: CHANNEL_SENDER } }
+        : { createdActor: { ...CREATOR, id }, ownerProfileId: id }),
     ...(creator === "channel"
       ? {
           toolsAllowProvenance: {
@@ -257,7 +254,7 @@ function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJo
               version: 1,
               channel: "discord",
               accountId: "default",
-              senderId: "100000000000000002",
+              senderId: CHANNEL_SENDER,
             },
           },
         }
@@ -265,7 +262,6 @@ function job(sessionTarget: "main" | "isolated", creator: Creator): CronStoredJo
   } as CronStoredJob;
 }
 
-// Another person's disabled job on their own session; a run its role hides must not read it.
 function otherJob(): CronStoredJob {
   const now = Date.now();
   return {
@@ -391,6 +387,11 @@ async function observeRun(
           sessionKey: expectDefined(params.sessionKey, "run session key"),
         })?.createdActor?.type,
       ),
+      "run sandbox":
+        loadSessionEntry({
+          agentId: "main",
+          sessionKey: expectDefined(params.sessionKey, "run session key"),
+        })?.sandbox ?? "none",
       "run client": JSON.stringify({
         actor: client?.internal?.operatorRoleActor?.kind ?? null,
         profile: client?.authenticatedUserProfile?.profileId ?? null,
@@ -406,8 +407,9 @@ async function prepareJob(
   creator: Creator,
   roles = true,
   payload?: CronStoredJob["payload"],
+  memberRole?: { sandbox?: "required" },
 ) {
-  const config = await prepareConfig(roles);
+  const config = await prepareConfig(roles, memberRole);
   const fixture = createCronFixture(undefined, config);
   await fixture.context.ensureSessionRowProjection?.();
   const projection = await createSessionRowProjection({ cfg: config });
@@ -428,7 +430,6 @@ async function prepareJob(
   });
   await execution.start();
   releases.push(() => execution.stop());
-  // One forced occurrence through the real cron service.
   return async () => {
     let observed: Observation | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
@@ -473,25 +474,21 @@ const MEMBER_ROW = {
   "automations: get own job": "ok",
   "automations: get another person's job": expect.stringMatching(/^refused/),
   "automations: list": "own job listed",
-  // The run's own session row is stamped with the job's requester (run-session-state.ts).
   "history: current": expect.stringMatching(/^ok/),
   "current session creator": "human",
   "history: a run session the requester did not create": expect.stringMatching(/^refused/),
   "run client": NO_PERSON,
 };
-// Every row the member's role hides is visible to these runs, before and after the fix.
 const UNCAPPED_ROW = {
   "history: another person's session": expect.stringMatching(/^ok/),
   "list: another person's session": "listed",
   "history: a run session the requester did not create": expect.stringMatching(/^ok/),
   "run client": expect.stringContaining('"actor":"system","profile":null,"runAuthority":false'),
 };
-// operator-refusal.ts "automation-owner-removed", from the preflight before occurrence admission.
 const OWNER_REMOVED =
   "I did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
 const admissionFailure = (cause: string) => `Error: ${cause}`;
 
-// The own creator session's list row is recorded, not asserted: see STATUS (creator-read guard).
 it.each(["main", "isolated"] as const)(
   "a member's %s run takes the member's role and stays a system caller",
   async (target) => {
@@ -505,8 +502,8 @@ it.each(["main", "isolated"] as const)(
 it.each([
   { name: "configured owner", creator: "owner", roles: true },
   { name: "admin profile", creator: "admin", roles: true },
+  { name: "member without named roles", creator: "member", roles: false },
   { name: "no creator identity", creator: "none", roles: true },
-  // Admission gives this requester no grant, as before: the run keeps its system calls.
   { name: "channel requester refused by admission", creator: "channel", roles: true },
 ] as const)("a $name job keeps its uncapped system calls", async ({ creator, roles }) => {
   const row = await (await prepareJob("isolated", creator, roles))();
@@ -515,18 +512,18 @@ it.each([
   expect(row.observed).toMatchObject(UNCAPPED_ROW);
 });
 
-it.each(["main", "isolated"] as const)(
-  "preserves a source-less member's %s job for authenticated reauthorization",
-  async (target) => {
-    const row = await (await prepareJob(target, "member", false))();
-    console.log(`ROLE_CEILING_ROW source-less ${target} ${JSON.stringify(row)}`);
-    expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
-    const refusal =
-      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
-    expect(row.lastError).toBe(target === "main" ? admissionFailure(refusal) : refusal);
-    expect(row.history).toContain(refusal);
-  },
-);
+it("a legacy channel creator's job runs with the access that sender gets now", async () => {
+  const run = await prepareJob("isolated", "channel", true, undefined, { sandbox: "required" });
+  linkUserChannelIdentity(profileOf(ADMIN_EMAIL), CHANNEL_IDENTITY);
+  const linked = await run();
+  expect(linked).toMatchObject({ status: "ok", enabled: true });
+  expect(linked.observed).toMatchObject({ "run sandbox": "none" });
+
+  unlinkUserChannelIdentity(profileOf(ADMIN_EMAIL), CHANNEL_IDENTITY);
+  const unlinked = await run();
+  expect(unlinked).toMatchObject({ status: "ok", enabled: true });
+  expect(unlinked.observed).toMatchObject({ "run sandbox": "required" });
+});
 
 it("a demoted creator's next occurrence takes the new role", async () => {
   const run = await prepareJob("main", "admin");
@@ -540,6 +537,15 @@ it("a demoted creator's next occurrence takes the new role", async () => {
     "history: another person's session": expect.stringMatching(/^refused/),
     "list: another person's session": "hidden",
   });
+  const scope = { agentId: "main", sessionKey: MAIN_KEY };
+  const sessionId = expectDefined(loadSessionEntry(scope)?.sessionId, "main session id");
+  const replies = (await loadTranscriptEvents({ ...scope, sessionId }))
+    .map(readTranscriptEventMessage)
+    .filter((message) => message?.model === "automation-result");
+  expect(replies.map((message) => message?.content)).toEqual([
+    [{ type: "text", text: "done" }],
+    [{ type: "text", text: "done" }],
+  ]);
 });
 
 it("a removed creator's occurrence keeps the preflight refusal and the job stays enabled", async () => {
@@ -550,8 +556,6 @@ it("a removed creator's occurrence keeps the preflight refusal and the job stays
   expect(row.history).toContain(OWNER_REMOVED);
 });
 
-// A refusal after the preflight fails that occurrence with its own text; the run never starts
-// uncapped, and the job stays enabled for the next occurrence.
 it.each([
   [
     "other-agent",
@@ -600,7 +604,6 @@ it("a member's main-session script cannot delete another person's session", asyn
   expect(row).toMatchObject({ status: "error", enabled: true, otherSession: "kept" });
 });
 
-// Control: the member's own interactive turn is refused the same read, before and after the fix.
 it("a member's interactive turn cannot read another person's session", async () => {
   const config = await prepareConfig();
   const fixture = createCronFixture(undefined, config);

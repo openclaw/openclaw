@@ -1,4 +1,3 @@
-/** Renders operator control guidance from the configured command and tool capabilities. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   hasNativeApprovalPromptRuntimeCapability,

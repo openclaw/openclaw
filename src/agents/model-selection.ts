@@ -1,6 +1,3 @@
-/**
- * Public model-selection facade for persisted, configured, and allowed refs.
- */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -83,10 +80,8 @@ export {
   prepareCliProviderClassifier,
   type CliProviderClassifier,
 } from "./model-selection-cli.js";
-// Cron imports this narrow owner directly; the public facade must not fork its policy.
 export { getModelRefStatus } from "./model-selection-resolve.js";
 
-/** Explicit session selections win over the last executed model on control/status surfaces. */
 export function resolvePersistedSelectedModelRef(
   params: {
     defaultProvider?: unknown;
@@ -163,11 +158,6 @@ function appendAuthProfileSuffix(modelRef: string, profile: string | undefined):
   return profile ? `${modelRef}@${profile}` : modelRef;
 }
 
-/**
- * Resolve a normalized model string through a pre-built alias index, returning
- * a fully qualified `provider/model` string.  If the value is already qualified
- * or not a known alias, returns it unchanged.
- */
 function resolveModelThroughAliases(value: string, aliasIndex: ModelAliasIndex): string {
   const { model, profile } = splitTrailingAuthProfile(value);
   const aliasMatch = model.includes("/")
@@ -249,7 +239,6 @@ export function resolveConfiguredSubagentSpawnModelSelection(params: {
   return resolveModelThroughAliases(raw, aliasIndex);
 }
 
-/** Default reasoning level when session/directive do not set it: "on" if model supports reasoning, else "off". */
 export function resolveReasoningDefault(params: {
   provider: string;
   model: string;

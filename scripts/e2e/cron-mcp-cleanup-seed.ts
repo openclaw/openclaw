@@ -114,7 +114,6 @@ async function main() {
     "sk-docker-cron-mcp-cleanup-test",
   );
 
-  // Scheduled inference retains a stored account, not the provider-config key.
   await upsertAuthProfileAsync({
     profileId,
     credential: {

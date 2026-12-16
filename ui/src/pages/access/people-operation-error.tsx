@@ -1,7 +1,6 @@
 import { Show } from "solid-js";
 import type { PeopleError } from "./people-error.ts";
 
-/** A single sanitized diagnostic disclosure, placed at the failed operation. */
 export function OperationError(props: { error?: PeopleError | null; page?: boolean }) {
   return (
     <Show when={props.error} keyed>

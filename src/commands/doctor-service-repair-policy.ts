@@ -38,7 +38,6 @@ export function assertDoctorServiceSelection(
   }
 }
 
-/** Missing activation policy belongs to legacy parents, not an explicit denial. */
 export function resolveUpdateParentGatewayActivation(env: NodeJS.ProcessEnv): boolean | undefined {
   const policy = env[UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION_ENV];
   return policy === undefined ? undefined : isTruthyEnvValue(policy);
@@ -74,8 +73,6 @@ export async function shouldManageGatewayService(
   }
   try {
     const { findInstalledSystemdGatewayScope } = await import("../daemon/systemd.js");
-    // Container placement is not ownership; user Doctor can repair only its
-    // installed user unit through a reachable systemd user manager.
     if ((await findInstalledSystemdGatewayScope(env))?.scope !== "user") {
       return false;
     }
@@ -87,12 +84,9 @@ export async function shouldManageGatewayService(
   }
 }
 
-/** The existing updater marker selects internal deferral, not external supervision. */
 export function resolveServiceRepairPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): ServiceRepairPolicy {
-  // Published updaters also inject "external" to reserve Gateway refresh.
-  // Their update marker distinguishes that deferral from external supervision.
   if (isGatewayExternallySupervised(env)) {
     return "external";
   }
@@ -112,7 +106,6 @@ export function isServiceRepairExternallyManaged(
   );
 }
 
-/** Maintenance inspection remains separate from publishing or activating a service. */
 export function isServiceRepairDeferred(
   policy: ServiceRepairPolicy = resolveServiceRepairPolicy(),
 ): boolean {
@@ -127,7 +120,6 @@ export function formatServiceRepairDeferredNote(
     : EXTERNAL_SERVICE_REPAIR_NOTE;
 }
 
-/** Confirms a service repair only when Doctor owns publication and activation. */
 export async function confirmDoctorServiceRepair(
   prompter: DoctorPrompter,
   params: Parameters<DoctorPrompter["confirmRuntimeRepair"]>[0],

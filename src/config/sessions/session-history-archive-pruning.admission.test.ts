@@ -68,7 +68,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // own() and gate() keep failure cleanup here, before mocks and database owners are released.
   releases.splice(0).forEach((release) => release());
   await Promise.allSettled(pending.splice(0));
   vi.restoreAllMocks();

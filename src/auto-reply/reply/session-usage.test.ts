@@ -319,6 +319,20 @@ describe("session actor usage accounting", () => {
       },
     },
     {
+      name: "persists a measured empty last call even when billing is incomplete",
+      seed: { totalTokens: 43_000, totalTokensFresh: true },
+      update: {
+        usage: { usageReport: { state: "unavailable" } },
+        lastCallUsage: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      },
+      expected: {
+        usageReport: { state: "unavailable" },
+        totalTokens: 0,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      },
+    },
+    {
       name: "persists complete zero accounting without a price over a previous snapshot",
       seed: {
         inputTokens: 100,
@@ -555,7 +569,6 @@ describe("session actor usage accounting", () => {
       expect(Reflect.get(storedEntry, field)).toEqual(value);
     }
 
-    // A durable context observation is independent of the quiet turn's billing/model policy.
     await session.update({
       preserveUserFacingSessionModelState: true,
       currentContextSnapshot: { tokens: 40_030 },

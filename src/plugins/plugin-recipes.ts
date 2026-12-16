@@ -21,8 +21,7 @@ export function listPluginRecipes(params: {
   for (const record of iterateActivePluginRecords({
     metadataSnapshot,
     config: params.config,
-    contributes: (candidate) =>
-      Boolean(candidate.recipes?.some(({ kind }) => kind === params.kind)),
+    contributes: (candidate) => Boolean(candidate.recipes?.length),
     enabledByDefault: true,
   })) {
     for (const recipe of record.recipes!) {

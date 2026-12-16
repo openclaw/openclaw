@@ -1,6 +1,3 @@
-/**
- * Tests plugin SDK runtime exports, logging wrappers, and runtime env helpers.
- */
 import { describe, expect, it, vi } from "vitest";
 import { createInfoErrorLogger } from "../../test/helpers/mock-logger.js";
 import type { RuntimeEnv } from "../runtime.js";

@@ -49,7 +49,6 @@ import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan
 import { buildSystemUpdateMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-// Prompt assembly consumes a prepared provider handle; discovery belongs to attempt setup.
 const providerRegistryMocks = vi.hoisted(() => {
   const rejectProviderDiscovery = () => {
     throw new Error("Prompt fixture unexpectedly discovered provider runtime");
@@ -251,7 +250,6 @@ describe("buildAttemptSystemPrompt", () => {
         }
         const reader = databaseClaim.reader;
         vi.spyOn(sessionReader, "getReplyOperationSessionReader").mockReturnValue(reader);
-        // A metadata publication must not send the prompt back to the worker for saved snapshots.
         store.database.db
           .prepare("UPDATE session_nodes SET entry_json = entry_json WHERE session_key = ?")
           .run(store.sessionKey);
@@ -331,7 +329,7 @@ describe("buildAttemptSystemPrompt", () => {
               runId: `prefix-${kind}-run`,
               childSessionKey,
               childAgentId: "main",
-              spawnMode,
+              spawnMode: "session",
               endedAt: 2,
             });
           }
@@ -379,7 +377,8 @@ describe("buildAttemptSystemPrompt", () => {
           } else {
             for (const rule of [
               "## Rules",
-              "Your final reply is the task result.",
+              "When the task is done, your final reply is the task result.",
+              "finish independent work, then stop and say exactly what you need.",
               "Schedule only when tasked and allowed.",
               kind === "leaf"
                 ? "You are a leaf worker and cannot spawn children."
@@ -388,9 +387,12 @@ describe("buildAttemptSystemPrompt", () => {
             ]) {
               expect(system).toContain(rule);
             }
-            expect(system.includes("This session may end once you finish; that is normal.")).toBe(
-              spawnMode === "run",
-            );
+            expect(system).not.toContain("This session may end once you finish");
+            expect(
+              JSON.stringify(payload.messages).includes(
+                "This session may end once you finish; that is normal.",
+              ),
+            ).toBe(spawnMode === "run");
             expect(system).not.toContain("apply only to this turn");
             expect(system).not.toContain("Inspect synthetic inputs.");
             expect(system.match(/(?<!#)# Subagent Context/g)).toHaveLength(1);
@@ -447,7 +449,6 @@ describe("buildAttemptSystemPrompt", () => {
       const renamed = await prepare();
       expect(renamed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
       expect(renamed.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
-      // Permission/tool refresh must not reintroduce a volatile system section.
       const refresh = await watched.prepared.prepareToolPrompt!([watched.read]);
       expect(refresh(watched.prepared.systemPromptText)).not.toContain(groupKey);
       expect(watched.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
@@ -632,7 +633,6 @@ describe("buildAttemptSystemPrompt", () => {
       },
     });
     expect(wake.prepared.systemPromptText).toBe(userTurn.prepared.systemPromptText);
-    // A narrowly scoped run that is not a host wake keeps the minimal prompt.
     const scoped = await preparePermissionPrompt({
       ...ceiling,
       attemptOverrides: { trigger: "user" },
@@ -689,7 +689,6 @@ describe("buildAttemptSystemPrompt", () => {
     attempt.permissionMode = "read-only";
     capabilityToolNames.delete("write");
     await refreshSystemPrompt(intermediatePrompt, [read]);
-    // The delayed hook retained B while the live owner already advanced to C.
     const delayedHookPrompt = prependSystemPromptAdditionAfterCacheBoundary({
       systemPrompt: `Hook prefix\n\n${intermediatePrompt}\n\nHook suffix`,
       systemPromptAddition: "Current runtime addition",
@@ -728,9 +727,6 @@ describe("buildAttemptSystemPrompt", () => {
   });
 
   it("keeps an appended permission notice out of the relocatable region", async () => {
-    // `refreshSystemPrompt` appends its PERMISSION section after the built
-    // prompt. The relocatable region is closed before that, so a transport that
-    // carries the region onto a user turn cannot demote the notice with it.
     const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
     const refreshed = await refreshSystemPrompt(prepared.systemPromptText, [read]);
     expect(refreshed).toContain("<!-- openclaw:attempt:PERMISSION -->");
@@ -835,8 +831,6 @@ describe("buildAttemptSystemPrompt", () => {
 });
 
 describe("embedded session prompt delivery", () => {
-  // Provider prefix caches need one system prompt per session; turn delivery rules
-  // that differ (heartbeats, completions) travel in the turn's runtime context.
   it.each([false, true])(
     "keeps the user turn's system prompt with explicit target=%s",
     async (requireExplicitMessageTarget) => {

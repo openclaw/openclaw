@@ -210,14 +210,12 @@ it("keeps the point-read lane mandatory and out of bulk use", async () => {
   const bulk = pool.run("bulk", {});
   const pointRead = pool.run("point", { pointRead: true });
   await settle();
-  // The point read gets its own lane without a growth admission.
   expect(workers).toHaveLength(2);
   expect(budget.reservePointReadFloor).toHaveBeenCalledOnce();
   workers[1]!.reply();
   await expect(pointRead).resolves.toBe("point");
   const nextBulk = pool.run("next bulk", {});
   await settle();
-  // The idle point-read worker is not bulk capacity while growth is refused.
   expect(workers[1]!.inputs).toHaveLength(1);
   expect(budget.waitStarted).toHaveBeenCalledOnce();
   workers[0]!.reply();
@@ -234,13 +232,11 @@ it("rebinds to the host's current policy after the previous one was replaced", a
   await settle();
   workers.forEach((worker) => worker.reply());
   await Promise.all(runs);
-  // An in-process restart chose standard: the old lean policy no longer applies.
   lean.isCurrent.mockReturnValue(false);
   expect(createMemoryBudget).toHaveBeenCalledOnce();
   createMemoryBudget.mockReturnValue(undefined);
   const next = [pool.run("a", {}), pool.run("b", {})];
   await settle();
-  // The pool asked for the current policy instead of charging the retired ledger.
   expect(createMemoryBudget.mock.calls.length).toBeGreaterThan(1);
   expect(lean.releaseGrowth).not.toHaveBeenCalled();
   expect(lean.admitGrowth).toHaveBeenCalledOnce();

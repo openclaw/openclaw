@@ -1,25 +1,3 @@
-/**
- * Publication recovery through the actual coordinator and placement read worker.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/publication-empty-recovery-measure.ts \
- *   --state-dir "$PWD/.local/publication-probe" --pending 10000 --iterations 2000
- * Repeat with --allocations for a separate main-thread allocation pass, and with
- * --pending 0. Alternate base/candidate order. --owner selects a historical
- * github-publication-coordinator-methods.ts copied beside its original imports.
- * By default, the owner receives the proven-empty startup publication snapshot. Pending
- * workspace results are real synthetic SQLite rows, read through the normal worker.
- * Add --publications 8 to measure nonempty recovery scheduling and real SQLite reads.
- * Its injected processor only returns a synthetic result; --delay-ms 500 adds a
- * fixed external wait (use --iterations 5 --warmup 0 for delayed passes).
- * This does not measure Git/network, authority, or admission. Use --pending 0
- * for scheduling cost; 10000 pending results is a separate backlog-heavy case,
- * not a claim that a 10000-session Gateway has 10000 pending publications.
- * Fixture preparation, warmup and unchanged-state verification are outside timing.
- * --runtime --pending 0 --iterations 1 --warmup 0 measures the real runtime's first
- * empty reconciliation after its personal-publication startup gate. In this mode
- * --owner selects a historical github-publication-runtime.ts with preserved imports.
- * Use fresh processes and Node 26 for exact main/worker allocation counters. Worker
- * heaps are endpoint observations, not continuous peaks; imports and ready are untimed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -321,7 +299,6 @@ try {
   await rm(stateDir, { recursive: true });
 }
 
-/** Offline synthetic requests; the benchmark injects a processor with no effects. */
 async function seedPublicationRequests(database: OpenClawStateDatabase, count: number) {
   if (count === 0) {
     return;

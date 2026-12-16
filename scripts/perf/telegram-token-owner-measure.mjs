@@ -1,11 +1,3 @@
-// Run from the checkout root with synthetic credentials only:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/telegram-token-owner-measure.mjs
-// Repeat with --mode allocation; timing and allocation passes are separate.
-// Save the base account-inspect.ts beside the original (to preserve relative imports),
-// then pass --owner-file extensions/telegram/src/.account-inspect-benchmark-base.ts.
-// Alternate base/candidate launch order. Remove the temporary base file afterward.
-// Measures account inspection used by startup describe/isConfigured and status; not
-// Gateway throughput. Each case cycles through 1, 4, or 16 distinct-token accounts.
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

@@ -466,7 +466,6 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(createdRow()).toBeNull();
 
-    // Shell commits recreate status even when the connection has not changed.
     sidebar.gatewayStatus = { ...gatewayStatus };
     await settleLitElement(sidebar);
     expect(createdRow()).toBeNull();
@@ -550,7 +549,6 @@ describe("sidebar projection memo", () => {
         canDisplay: () => true,
       });
       await settleLitElement(sidebar);
-      // The local accepted title never paints a stand-in row.
       expect(sidebar.textContent).not.toContain("Accepted title");
       publish([created, old]);
       await settleLitElement(sidebar);
@@ -714,7 +712,6 @@ describe("sidebar projection memo", () => {
       row(target.key)?.querySelector(`[data-session-attention="${kind}"]`);
     expect(attention("agent")).not.toBeNull();
     projectRows.mockClear();
-    // Mount readiness advances fake timers; stop before the expiry invalidation turn.
     await advanceSidebarTime(sidebar, expiresAt - Date.now());
     expect(projectRows).not.toHaveBeenCalled();
     expect(attention("agent")).not.toBeNull();

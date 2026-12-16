@@ -1,14 +1,3 @@
-/**
- * Selected-route source projection, including the cost of preparing each request.
- * Synthetic Team-shaped config: 40 plugins, 100 agents, 40 providers with 8 models each.
- * Run on base and candidate with the same file, separately for timing and allocation:
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-source-projection-measure.ts timing
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-source-projection-measure.ts allocation
- * Optional arguments: requests (default 500), reads/request (default 6), and base/compare.
- * The base arm uses the exact pre-cache projectModelProviderConfig composition.
- * The compare arm runs five AB/BA pairs; each arm warms with 100 preparations.
- * Allocation includes collected objects; do not interpret profiled CPU as timing evidence.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

@@ -518,8 +518,6 @@ const MACHINE_RELATED_BLOCK_PATTERN = new RegExp(
 );
 
 function hashChatGptImportContent(content: string): string {
-  // The compiler owns the exact separator and Related block, but not any
-  // suffix bytes after it. Keep those bytes visible to rollback comparisons.
   const importOwnedContent = content.replace(MACHINE_RELATED_BLOCK_PATTERN, "");
   return createHash("sha256").update(importOwnedContent, "utf8").digest("hex");
 }
@@ -533,8 +531,6 @@ async function writeTrackedImportPage(params: {
   record: ChatGptImportRunRecord;
 }): Promise<void> {
   const absolutePath = path.join(params.vaultRoot, params.relativePath);
-  // Hash the exact import-owned bytes before writing. A later compile must not
-  // let a concurrent user save become the recorded rollback baseline.
   const contentHash = hashChatGptImportContent(params.rendered);
   await fs.mkdir(path.dirname(absolutePath), { recursive: true });
   if (!params.existing) {
@@ -761,8 +757,6 @@ async function classifyRecoverySlots(params: {
       params.vaultRoot,
       path.join(params.runRoot.rootDir, slot.contentRelativePath),
     );
-    // Once reported, recovery evidence is operator-owned. Retries must not
-    // reclassify or remove it even if its contents later change.
     if (entry.recoveryPaths?.includes(recoveryPath)) {
       continue;
     }
@@ -911,13 +905,9 @@ export async function rollbackChatGptImportRun(params: {
           );
         }
       }
-      // The store commits path rows before this meta fence. It does not claim
-      // host power-loss ordering beyond process-restart recovery.
       record.rollbackTargetsFinalizedAt = new Date().toISOString();
       await getMemoryWikiImportRunStateStore().write(vaultRoot, record);
     }
-    // Finalization rebuilds derived artifacts without rewriting source pages.
-    // A normal later compile may refresh machine-managed Related blocks.
     const compile = await compileMemoryWikiVault(params.config, {
       sourcePageWrites: "preserve",
     });

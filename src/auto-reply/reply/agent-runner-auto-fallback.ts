@@ -16,7 +16,6 @@ import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import type { FollowupRun } from "./queue.js";
 
-/** Decides whether to retry after rechecking auto-fallback primary probe state. */
 export function resolveRunAfterAutoFallbackPrimaryProbeRecheck(params: {
   run: FollowupRun["run"];
   entry?: SessionEntry;
@@ -85,7 +84,6 @@ export function resolveRunAfterAutoFallbackPrimaryProbeRecheck(params: {
   return fallbackRun;
 }
 
-/** Clears a recovered primary probe without overwriting a newer session selection. */
 export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
   run: FollowupRun["run"];
   provider: string;
@@ -143,8 +141,6 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
       };
     },
   );
-  // Persistence owns selection. A simultaneous cache-only edit may be refreshed
-  // here; it does not need a second generation or snapshot-merge protocol.
   const authoritativeEntry = updatedEntry ?? comparedEntry;
   if (authoritativeEntry) {
     params.activeSessionStore[params.sessionKey] = authoritativeEntry;

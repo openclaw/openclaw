@@ -360,7 +360,6 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
       assignSessionOwner(scope("a"), { owner: { type: "human", id: viewer }, assignedBy: creator });
       const ownerChanged = await read(owned, initialOwned);
       expectDelta(ownerChanged, initialOwned, [1, 0], ["a"]);
-      // Revoke a formerly visible row; current selection must omit it before encoding a delta.
       const beforeRevocation = await read({ ...primary, ownerFirst: false });
       write("b", now - 1, { visibility: "draft" });
       const revoked = await read({ ...primary, ownerFirst: false }, beforeRevocation);

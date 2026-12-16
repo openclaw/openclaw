@@ -19,9 +19,6 @@ export function buildOpenShellPolicyYaml(params: {
   hostIp?: string;
 }): string {
   const hostIp = params.hostIp?.trim();
-  // An explicit override keeps its shipped single-/32 policy; only the default
-  // uses NVIDIA's host_gateway_alias.rs ranges across managed Docker bridges.
-  // Upstream's 172.0.0.0/8 intentionally extends beyond RFC1918.
   const allowedIps = hostIp
     ? [`${hostIp}/32`]
     : ["10.0.0.0/8", "172.0.0.0/8", "192.168.0.0/16", "fc00::/7"];
@@ -121,7 +118,6 @@ export async function cleanupOpenShellWorkspace(params: {
           next_page_token: z.string(),
         })
         .parse(JSON.parse(result.stdout));
-      // Validate the complete inventory before deleting any owned sandbox.
       for (const { name } of page.sandboxes) {
         if (names.has(name) || !ownedNames.has(name)) {
           throw new Error("Unexpected sandbox inventory in OpenShell fixture workspace");
@@ -137,8 +133,6 @@ export async function cleanupOpenShellWorkspace(params: {
   for (const sandboxName of [...ownedNames].filter((name) => presentNames.includes(name))) {
     try {
       await runSandbox(["delete", sandboxName]);
-      // OpenShell acknowledges deletion before its controller removes the
-      // durable row. Observe absence before deleting the workspace; never retry errors.
       while (failures.length === 0 && (await listNames()).includes(sandboxName)) {
         await delay(Math.min(250, remainingMs()));
       }
@@ -224,8 +218,6 @@ while not root.joinpath("ready").exists():
         raise RuntimeError("waiting command did not start")
     time.sleep(0.05)
 root.joinpath("command-release").write_text("command-release")`;
-  // A process that waits for the next turn's write must not retain the runtime lease.
-  // Observe rejection immediately, but join it in finally even if the writer fails.
   const waiting = exec(params.backend, `python3 -c '${waitingScript}'`);
   const settled = Promise.allSettled([waiting]);
   try {
@@ -258,7 +250,6 @@ export async function stressBackend(params: {
   const waves = 8;
   const concurrency = 8;
   for (let wave = 0; wave < waves; wave++) {
-    // Keep all writes under one directory so mirror upload cost stays independent of task count.
     const results = await Promise.allSettled(
       Array.from({ length: concurrency }, async (_, slot) => {
         const id = `${wave}-${slot}`;
@@ -316,7 +307,6 @@ export async function stressBackend(params: {
       Buffer.from(`${wave}-1`),
     );
   }
-  // Read the remote tree without exec preparation: a fresh mirror upload could hide divergence.
   const inventory = await backends[0]!.runShellCommand({
     script: `python3 -c 'import json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)):p.read_text() for p in root.rglob("*") if p.is_file()}))' "$1"`,
     args: [`${backends[0]!.workdir}/stress`],

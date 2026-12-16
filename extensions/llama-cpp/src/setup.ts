@@ -302,8 +302,6 @@ async function resolveEmbeddingOnlyPlan(
 
 export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<ProviderAuthResult> {
   const sourceConfig = input.config;
-  // Setup is a config writer too: rerunning it must not opt existing users into
-  // a different embedding space before the normal update-time Doctor runs.
   const ctx = { ...input, config: preserveLlamaCppEmbeddingModel(sourceConfig) };
   const existing = ctx.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   const managedExisting = existing?.localService ? existing : undefined;
@@ -312,7 +310,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   const defaults = ctx.config.memory?.search;
   const models = listAgentIds(ctx.config).flatMap((agentId) => {
     const override = resolveAgentConfig(ctx.config, agentId)?.memory?.search;
-    // Match core memory config: each agent field overrides the top-level default.
     if (
       !(override?.enabled ?? defaults?.enabled ?? true) ||
       !usesLocalEmbeddings(override, defaults)
@@ -338,7 +335,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     );
     throw new WizardCancelledError("llama.cpp setup cancelled");
   }
-  // Reclaim interrupted staging before free space constrains the recommendation.
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   let asset: LlamaServerAsset;
@@ -349,7 +345,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     if (hardware.accelerator.kind !== "cuda") {
       throw error;
     }
-    // CUDA cannot silently fall back: the download confirmation names the CPU runtime.
     asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "cpu" });
     runtimeNote = error instanceof Error ? error.message : String(error);
   }
@@ -507,8 +502,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       return consent ? plan : undefined;
     }
     const cachedModels = new Map<string, string>();
-    // A cancelled activation may leave a complete download without configured inventory.
-    // Credit only verified artifacts, before charging disk space for a retry.
     for (const recipe of resolveLlamaCppModelCandidates(hardware, asset.backend).recipes) {
       const cached = await resolveCachedArtifact(
         resolveLlamaCppModelSource(recipe.model),
@@ -517,7 +510,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       );
       if (cached) {
         cachedModels.set(recipe.model.id, cached);
-        // Lower cached tiers cannot save more download space than this one.
         break;
       }
     }
@@ -529,7 +521,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     const recommendation = recommendLlamaCppModel(hardware, asset.backend, {
       modelIds: new Set(cachedModels.keys()),
       embedding: cachedEmbedding,
-      // An existing pinned command is validated by the installer; it will not be downloaded again.
       runtime: (await safeStat(resolveManagedLlamaServerPaths(asset).command))?.isFile() === true,
     });
     if (recommendation.kind === "recommended") {
@@ -605,9 +596,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     `${ctx.embeddingOnly && runtimeNote ? `${runtimeNote}\n` : ""}Preparing managed llama.cpp server…`,
   );
   try {
-    // Decide install/reuse before fetching GGUFs, preserving validating self-built
-    // servers on older macOS. prepareManagedLlamaServer revalidates the installed
-    // server after the model downloads; completed installations are not memoized.
     await ensureLlamaServerInstalled({
       asset,
       signal: ctx.signal,
@@ -690,7 +678,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       ...(mediaModels || plan.kind === "chat"
         ? { localService: managedExisting?.localService }
         : {}),
-      // Keep media's one-model residency when later setup replaces its router.
       ...(mediaModels ? { mediaModels: [], modelsMax: 1 } : {}),
       embeddingModelPath,
       asset,
@@ -698,8 +685,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       signal: ctx.signal,
       onProgress: (status) => progress.update(formatDownloadProgress("llama.cpp runtime", status)),
     });
-    // The managed provider's synthetic marker takes precedence over implicit profiles.
-    // Keep stored credentials intact until the candidate is verified and accepted.
     ctx.signal?.throwIfAborted();
     progress.stop("Managed llama.cpp server prepared");
     return buildSetupResult({

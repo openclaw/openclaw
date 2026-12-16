@@ -58,7 +58,6 @@ it("transfers queued input into durable running custody before source adoption",
   const { storePath, replyOperation, followupRun, runId } = fixture.context;
   const sessionKey = fixture.context.sessionKey!;
   const target = { agentId: "main", sessionId: fixture.sessionId, sessionKey, storePath };
-  // A stopped run leaves its writer claim behind; the queued run must take it over.
   await fixture.replace({
     sessionId: fixture.sessionId,
     updatedAt: 1,
@@ -89,8 +88,6 @@ it("transfers queued input into durable running custody before source adoption",
   });
   try {
     await input.admitUserTurn(recorder);
-    // No runtime start or adoption callback has run. The append transaction
-    // must already own recovery once it has consumed the queued row.
     expect((await listSessionPendingInputs(target)).items).toEqual([]);
     const entry = loadSessionEntry(target);
     expect(entry).toMatchObject({
@@ -164,15 +161,11 @@ it("keeps pending input as the sole recovery owner while before_agent_run is pen
     try {
       await input.admitUserTurn(recorder);
 
-      // Raw prompt must not be committed before before_agent_run evaluates, and queued custody stays intact.
       await expect(recorder.persistFallback()).resolves.toBeUndefined();
       expect(recorder.hasPersisted()).toBe(false);
       expect((await listSessionPendingInputs(target)).items).toHaveLength(1);
       expect(await loadTranscriptEvents(target)).toEqual([]);
 
-      // While before_agent_run is pending, lifecycle/writer handoff is also deferred so a crash
-      // in a recorded restart window does not classify the session as an orphaned running turn
-      // alongside the still-queued input.
       const entryWhilePending = loadSessionEntry(target);
       expect(entryWhilePending).toMatchObject({
         status: "done",
@@ -188,8 +181,6 @@ it("keeps pending input as the sole recovery owner while before_agent_run is pen
       expect(restartCheck.orphanedRun).toBeUndefined();
       expect(restartCheck.marker).toBeUndefined();
 
-      // When before_agent_run blocks, persistBlocked commits only the redacted replacement
-      // without starting a running lifecycle.
       const redacted = buildAgentRunBlockedUserMessage(runId, {
         message: "Blocked by security policy.",
         blockedBy: "policy-gate",
@@ -203,7 +194,6 @@ it("keeps pending input as the sole recovery owner while before_agent_run is pen
       expect(JSON.stringify(events)).not.toContain("TOP_SECRET_PROMPT_211446");
       expect(JSON.stringify(events)).toContain("Blocked by security policy.");
 
-      // Settling pending input custody transitions the queued row to cancelled without committing raw content.
       recorder.finishPendingInput?.("cancelled", "failed");
       await recorder.waitForPendingInputSettlement?.();
       expect((await listSessionPendingInputs(target)).items).toEqual([

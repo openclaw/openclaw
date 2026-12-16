@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-// Control UI tests cover cron schedule presentation.
 import type { CronJob } from "../api/types.ts";
 import { i18n } from "../i18n/index.ts";
 import { registerCronEnglish } from "../i18n/locales/en-cron.ts";

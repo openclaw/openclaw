@@ -48,7 +48,6 @@ export function migrationManifest(report: DoctorSessionSqliteReport) {
 }
 
 export function archivedSource(report: DoctorSessionSqliteReport, sourcePath: string) {
-  // The source has moved, but its directory still resolves temporary-root aliases.
   const canonicalSource = path.join(
     canonicalTestPath(path.dirname(sourcePath)),
     path.basename(sourcePath),

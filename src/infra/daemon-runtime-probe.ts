@@ -28,11 +28,8 @@ export async function readRuntimeProbeInfo(runtime: "node" | "bun", standaloneRo
       const { DatabaseSync } = await import("node:sqlite");
       sqliteProbe = probeSqlite(DatabaseSync);
       sqliteVersion = sqliteProbe.version;
-    } catch {
-      // An unavailable built-in is a capability result, not a failed process launch.
-    }
+    } catch {}
   }
-  // Node exposes this configure flag, but @types/node omits it from ProcessConfig.
   const variables:
     | (NodeJS.ProcessConfig["variables"] & {
         readonly node_shared_sqlite?: boolean | string;

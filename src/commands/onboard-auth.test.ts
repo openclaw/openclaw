@@ -1,7 +1,6 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-// Onboard auth tests cover provider auth setup, credential persistence, and auth-profile state.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -94,7 +93,6 @@ describe("writeOAuthCredentials", () => {
     const discovery = vi.spyOn(fsSync, "readdirSync").mockImplementation((...args) => {
       const entries = readdir(...args);
       if (args[0] === path.join(stateDir, "agents")) {
-        // The shared owner must precede siblings even when the filesystem lists it last.
         entries.sort(
           (left, right) =>
             Number(left.name.toString() === "kid") - Number(right.name.toString() === "kid"),

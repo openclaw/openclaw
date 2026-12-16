@@ -50,7 +50,6 @@ it.each([
       ctx.getSessionEventSubscriberConnIds = () => new Set();
       const profile = ensureProfileForEmail("member@example.test");
       const creator = ensureProfileForEmail("creator@example.test");
-      // Creator stamps are immutable: seed the other creator before preparing the invited caller.
       await createOperatorRecoveryFixture({
         stateDir,
         context: ctx,

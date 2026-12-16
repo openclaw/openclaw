@@ -215,7 +215,6 @@ describe("PostgreSQL updater command admission", () => {
           `OPENCLAW_UPDATE_TEST_DSN=${connection}\n`,
         );
       }
-      // An unrelated invalid field remains candidate Doctor's responsibility.
       const raw = JSON.stringify(managedProfile ? { ...config, obsoleteSetting: true } : config);
       await fs.writeFile(env.OPENCLAW_CONFIG_PATH, raw);
       const databasePath = resolveOpenClawStateSqlitePath(env);

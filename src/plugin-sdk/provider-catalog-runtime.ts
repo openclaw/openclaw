@@ -8,7 +8,6 @@ export {
 } from "../plugins/providers.js";
 export { isPluginProvidersLoadInFlight } from "../plugins/providers.runtime.js";
 
-/** Bare provider callbacks retain borrowed resources until their SDK host closes. */
 function resolvePluginProvidersForSdk(params: Parameters<typeof resolvePluginProvidersCore>[0]) {
   using projection = createLegacyPluginSdkProviderProjection();
   const providers = resolvePluginProvidersCore(params, (registry) => {

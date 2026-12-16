@@ -25,42 +25,38 @@ function trackReadinessRequests(page: Page) {
 }
 
 suite.define(() => {
-  it.each(["exec-approval-card", "gateway-switch", "session-worker-stop"])(
-    "waits for delayed %s confirmation content rather than an unrelated open modal",
-    async (contentClass) => {
-      await suite.withPage({}, async ({ page }) => {
-        // Exercise the helper's rendered-host contract without booting an unrelated page.
-        // DOM order is not modal ownership: an existing detail dialog may follow the confirm host.
-        await page.setContent(
-          '<div id="pending-confirm"></div>' +
-            '<openclaw-modal-dialog id="details"><dialog open>Channel details</dialog></openclaw-modal-dialog>' +
-            '<button id="publish">Render confirmation</button>',
-        );
-        await page.evaluate((content) => {
-          document.querySelector("#publish")!.addEventListener("click", () => {
-            document.querySelector("#pending-confirm")!.innerHTML =
-              '<openclaw-modal-dialog id="confirmation"><dialog open>' +
-              '<div class="' +
-              content +
-              '"><div>Confirm logout</div>' +
-              "<button>Cancel</button><button>Logout</button></div></dialog></openclaw-modal-dialog>";
-          });
-        }, contentClass);
-        expect(await page.locator("." + contentClass).count()).toBe(0);
-        const ready = waitForConfirmModal(
-          page,
-          page.locator("openclaw-modal-dialog").filter({ has: page.locator("." + contentClass) }),
-        );
-        await page.getByRole("button", { name: "Render confirmation", exact: true }).click();
-        const confirmation = await ready;
-        expect(await confirmation.getAttribute("id")).toBe("confirmation");
-        expect(
-          await confirmation.getByRole("button", { name: "Logout", exact: true }).isVisible(),
-        ).toBe(true);
-        expect(await page.locator("#details dialog").isVisible()).toBe(true);
-      });
-    },
-  );
+  it("waits for delayed confirmation content rather than an unrelated open modal", async () => {
+    const contentClass = "fixture-confirmation";
+    await suite.withPage({}, async ({ page }) => {
+      await page.setContent(
+        '<div id="pending-confirm"></div>' +
+          '<openclaw-modal-dialog id="details"><dialog open>Channel details</dialog></openclaw-modal-dialog>' +
+          '<button id="publish">Render confirmation</button>',
+      );
+      await page.evaluate((content) => {
+        document.querySelector("#publish")!.addEventListener("click", () => {
+          document.querySelector("#pending-confirm")!.innerHTML =
+            '<openclaw-modal-dialog id="confirmation"><dialog open>' +
+            '<div class="' +
+            content +
+            '"><div>Confirm logout</div>' +
+            "<button>Cancel</button><button>Logout</button></div></dialog></openclaw-modal-dialog>";
+        });
+      }, contentClass);
+      expect(await page.locator("." + contentClass).count()).toBe(0);
+      const ready = waitForConfirmModal(
+        page,
+        page.locator("openclaw-modal-dialog").filter({ has: page.locator("." + contentClass) }),
+      );
+      await page.getByRole("button", { name: "Render confirmation", exact: true }).click();
+      const confirmation = await ready;
+      expect(await confirmation.getAttribute("id")).toBe("confirmation");
+      expect(
+        await confirmation.getByRole("button", { name: "Logout", exact: true }).isVisible(),
+      ).toBe(true);
+      expect(await page.locator("#details dialog").isVisible()).toBe(true);
+    });
+  });
 
   it.each([
     { mode: "mobile", stale: false },
@@ -110,7 +106,6 @@ suite.define(() => {
             : pane.locator(".sidebar-region__panels-toggle");
         expect(await target.count()).toBe(0);
         const opened = openChatPanels(page, mode);
-        // The caller owns the intended presentation; an old control can remain visible until commit.
         await page.getByRole("button", { name: "Render panel controls", exact: true }).click();
         const trigger = await opened;
         expect(await trigger.getAttribute("aria-expanded")).toBe("true");

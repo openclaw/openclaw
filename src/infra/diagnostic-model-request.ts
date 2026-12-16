@@ -22,15 +22,12 @@ type CoreModelRequestStartedMetadata = DiagnosticEventMetadata &
     [CORE_MODEL_REQUEST_LIFECYCLE_METADATA_KEY]?: CoreModelRequestLifecycleProvenance;
   }>;
 
-/** Emits a request attempt from the core boundary that owns provider streaming. */
 export function emitCoreModelRequestStartedDiagnosticEvent(
   event: CoreModelRequestStartedEventInput,
   generation?: CoreModelRequestOwnerGeneration,
   requestTimeoutMs?: number,
   privateData?: DiagnosticEventPrivateData,
 ): void {
-  // Publish the active request's allowance before optional/asynchronous diagnostics.
-  // Retries retain semantic history while their actual request deadlines remain distinct.
   if (generation) {
     activeDiagnosticOwners.get(generation)?.owner.watchdogAttempt?.requestEvent({
       phase: "start",
@@ -60,7 +57,6 @@ type CoreModelRequestEndedEventInput = Extract<
   { type: "model.call.completed" | "model.call.error" }
 >;
 
-/** Emits a terminal owned by the same core model-request generation as its start. */
 export function emitCoreModelRequestEndedDiagnosticEvent(
   event: CoreModelRequestEndedEventInput,
   generation?: CoreModelRequestOwnerGeneration,
@@ -79,7 +75,6 @@ export function emitCoreModelRequestEndedDiagnosticEvent(
   );
 }
 
-/** Returns exact core lifecycle provenance assigned by the dispatcher. */
 export function resolveCoreModelRequestLifecycleDiagnosticMetadata(
   metadata: DiagnosticEventMetadata,
 ): CoreModelRequestLifecycleProvenance | undefined {

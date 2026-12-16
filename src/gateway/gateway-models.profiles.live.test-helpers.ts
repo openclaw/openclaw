@@ -22,7 +22,6 @@ import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
 import type { GatewayClient } from "./client.js";
 
-/** Keeps strict provider proofs scoped to their admitted agent and child runs. */
 export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
   return {
     ...cfg,
@@ -30,8 +29,6 @@ export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
       ...cfg.gateway,
       controlUi: {
         ...cfg.gateway?.controlUi,
-        // Session-observer digests are independent utility-model traffic and can
-        // select the current candidate while a strict wire proof is active.
         sessionObserver: false,
       },
     },
@@ -256,7 +253,6 @@ export function resolveExplicitLiveModelCandidates(params: {
       selector.matchesProvider(model.provider) &&
       selector.matchesModel(model.provider, model.id)
     ) {
-      // Targeted metadata owns an identity even if an earlier selector enumerated it.
       resolved.set(modelKey(model), model);
       continue;
     }
@@ -314,7 +310,6 @@ function summarizeGatewayLiveFailure(error: unknown) {
         allowRateLimit: true,
         allowTimeout: true,
       })?.reason ?? "unclassified",
-    // An explicit status in the received text is evidence, not an inferred HTTP outcome.
     explicitHttpStatus: extractErrorHttpStatus(message)?.code,
   };
 }
@@ -344,8 +339,6 @@ export function formatGatewayLiveFailureDiagnostic(params: {
       ? redacted
       : "omitted";
   };
-  // Secret redaction alone retains arbitrary response bodies and private URLs.
-  // Serialize only closed diagnostic facts; never add error prose or stack traces.
   return JSON.stringify({
     provider: identifier(params.provider, 128),
     model: identifier(params.model, 256),
@@ -405,9 +398,6 @@ export async function waitForGatewayAgentRun(params: {
   allowCompletedWithoutReply?: boolean;
 }): Promise<void> {
   const timeoutMs = params.timeoutMs;
-  // In-process live callers join accepted preparation, execution, and cleanup before
-  // starting the RPC publication clock. Their existing model/test deadline bounds
-  // this join; agent.wait below still proves the canonical terminal status.
   await getRpcSource(params.runId)?.input.settlement.promise;
   const result = await params.client.request(
     "agent.wait",

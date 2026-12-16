@@ -45,7 +45,6 @@ type NativeTextState = {
   lastAssistantText?: string;
 };
 
-/** Native identities keep saved-state recovery and live events on the same projection. */
 export class AgentsApiMessageProjection {
   readonly reply: AgentsApiReply = { assistantUsage: makeAgentsApiZeroUsage() };
   private readonly items = new Map<string, NativeTextState>();
@@ -103,8 +102,6 @@ export class AgentsApiMessageProjection {
   }
 
   recordUsage(model: AgentHarnessAttemptParamsV2["model"], turns: SDKTurn[]): void {
-    // Canonical usage replaces observed usage by admitted turn identity. A failed
-    // or partial REST read cannot discard terminal-event usage for omitted turns.
     const contributions = new Map(this.usageByTurn);
     for (const turn of new Map(turns.map((record) => [record.id, record])).values()) {
       const normalized = normalizeUsage(turn.usage);
@@ -240,8 +237,6 @@ export class AgentsApiMessageProjection {
       return true;
     }
     const previousPresentation = this.presentationEnabled;
-    // Cancellation reconciliation runs only after the stream is retired. It
-    // records canonical facts under the original owner, without reopening output.
     this.presentationEnabled = previousPresentation && options.presentation !== false;
     try {
       let transcriptReady = true;
@@ -256,8 +251,6 @@ export class AgentsApiMessageProjection {
       )) {
         const { item, terminal } = projected;
         transcriptReady = projected.transcriptReady;
-        // Settlement preserves available records even when an earlier native
-        // item is unresolved. Their order is explicitly best effort in that case.
         await this.recordItem(
           turn.id,
           item,
@@ -355,7 +348,6 @@ export class AgentsApiMessageProjection {
     if (this.reply.usage?.total === undefined) {
       return;
     }
-    // Tool termination suppresses another reply, but must retain its billing.
     await this.append({
       ...createAgentHarnessAssistantMessage(this.attribution(), "", {
         aborted: false,
@@ -419,8 +411,6 @@ export class AgentsApiMessageProjection {
     if (!canonical && terminal) {
       state.completionObserved = true;
     }
-    // Saved state has no replay cursor. A recovered partial item stays on
-    // snapshots until its authoritative completion; new items stream normally.
     if (canonical && !terminal) {
       state.recoveredPartial = true;
     }

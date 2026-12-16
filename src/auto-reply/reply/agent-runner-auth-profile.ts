@@ -5,7 +5,6 @@ import {
 } from "../../agents/provider-auth-aliases.js";
 import type { FollowupRun } from "./queue.js";
 
-/** Keeps an auth profile only when the current provider shares the primary auth scope. */
 export function resolveRunAuthProfile(
   run: FollowupRun["run"],
   provider: string,
@@ -30,7 +29,6 @@ export function resolveRunAuthProfile(
   };
 }
 
-/** Applies an auto-fallback probe's pinned auth to its fallback candidate. */
 export function resolveFallbackCandidateRun(
   run: FollowupRun["run"],
   provider: string,

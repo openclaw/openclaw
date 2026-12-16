@@ -7,7 +7,6 @@ export function filterConsolidationCandidates(
   return candidates.filter(isConsolidationCandidateEligible);
 }
 
-/** Explicitly tainted origins must never promote through any durable write path. */
 export function isPromotionOriginBlocked(
   candidate: Pick<PromotionCandidate, "provenance">,
 ): boolean {

@@ -13,8 +13,6 @@ function resolveConversationMemberRoles(
     throw new Error('MS Teams participant role must be "member" or "owner".');
   }
   if (kind === "chat") {
-    // Graph accepts chat additions only as owners; "member" is the public
-    // convenience role and maps to the provider's required representation.
     return ["owner"];
   }
   return normalized === "owner" ? ["owner"] : [];
@@ -45,10 +43,6 @@ export async function addParticipantMSTeams(params: {
   return { added: { userId: params.userId, chatId: conversationId } };
 }
 
-/**
- * Remove a user from a chat or channel via Graph API.
- * Lists members first to resolve the membership ID, then deletes.
- */
 export async function removeParticipantMSTeams(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;

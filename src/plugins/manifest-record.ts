@@ -1,4 +1,3 @@
-// Constructs manifest records without loading plugin runtime modules.
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -117,7 +116,6 @@ function resolvePortablePluginIcons(params: {
   if (
     !isPluginRootPath({
       rootPath: params.rootDir,
-      // Preserve the original spelling for the directory's JavaScript realpath lookup.
       rootRealPath:
         params.rootDir === root?.path
           ? root.realPath
@@ -134,7 +132,6 @@ function resolvePortablePluginIcons(params: {
   } catch {
     return { iconPath, activityIconPath };
   }
-  // Ignore an overflowing directory as a whole; filesystem order never picks winners.
   if (entries.length > MAX_PLUGIN_ACTIVITY_TOOL_ICONS) {
     return { iconPath, activityIconPath };
   }

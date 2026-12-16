@@ -1,5 +1,3 @@
-// Compose Discord's public threading contract with message-tool extraction and
-// the settle-turn source match for a requester that lives in a Discord thread.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ChannelPlugin } from "../../../channels/plugins/types.public.js";
 import {
@@ -15,7 +13,6 @@ import { resolvePrivateCompletionDeliveryResult } from "./subagent-announce-obli
 const THREAD_ID = "1111111111111111111";
 const PARENT_ID = "2222222222222222222";
 
-// Discord thread requesters carry the thread's own channel id as both target and thread.
 const threadOrigin = {
   channel: "discord",
   to: `channel:${THREAD_ID}`,
@@ -23,7 +20,6 @@ const threadOrigin = {
   threadId: THREAD_ID,
 };
 
-// The settle turn runs with the requester's route as its current source.
 const settleTurnContext = {
   currentChannelId: `channel:${THREAD_ID}`,
   currentThreadId: THREAD_ID,

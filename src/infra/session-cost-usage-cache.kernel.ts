@@ -37,7 +37,6 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 const LEGACY_CACHE_SCOPE = "session-cost-usage";
 const LEGACY_CACHE_KEY = "cache";
-// v1 projection partitions (2026.10.10 and earlier) are rebuilt as v2 from transcripts.
 const RETIRED_ROLLUP_SCOPES = [
   "session-cost-usage-rollup-v1",
   "session-cost-usage-rollup-v2",
@@ -51,7 +50,6 @@ export type SessionCostUsageRollupRow = {
   key: string;
   updatedAt: number;
   valueJson: string;
-  /** Actual stored length, carried by database reads for cheap read repair. */
   bodyBytes?: number;
 };
 
@@ -95,7 +93,6 @@ export function readSessionCostUsageRollupRowsInDatabase(
   options?: RollupReadOptions,
 ): Array<SessionCostUsageRollupRow & { blob?: Uint8Array | null }> {
   const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
-  // Bound SQL parameters even when a historical family contains many instances.
   const batches = filePaths ? chunkItems([...new Set(filePaths)], 500) : [undefined];
   const result: Array<SessionCostUsageRollupRow & { blob?: Uint8Array | null }> = [];
   for (const keys of batches) {
@@ -219,8 +216,8 @@ export function writeSessionCostUsageRollupsInDatabase(
     partitions?: UsageCostPartition[];
     removedDates?: string[];
     replacePartitions?: boolean;
-    /** Report rows for the written partitions; without them the source reads as unsummarized. */
     usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+    recount?: true;
   }[],
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
@@ -244,6 +241,7 @@ export function writeSessionCostUsageRollupsInDatabase(
                 removedDates: row.removedDates,
                 replace: row.replacePartitions === true,
                 untimestamped: row.usage.untimestamped,
+                ...(row.recount ? { recount: row.recount } : {}),
               },
             ]
           : [],
@@ -268,7 +266,6 @@ export function writeSessionCostUsageRollupsInDatabase(
           expires_at: null,
           updated_at: row.updatedAt,
         };
-        // Readers pair the report summary with its partition by key and update time.
         return partition.quarters
           ? [
               stored,
@@ -302,7 +299,6 @@ export function writeSessionCostUsageRollupsInDatabase(
   });
 }
 
-/** The refresh lease owns the checkpoint while its body is loaded. */
 export function readSessionCostUsageRollupBodyInDatabase(
   db: EngineConnection,
   key: string,
@@ -332,7 +328,6 @@ export function pruneSessionCostUsageRollupsInDatabase(
         kysely
           .deleteFrom("cache_entries")
           .where("scope", "=", ROLLUP_SCOPE)
-          // Keep indexed key probes and each snapshot's exact comparison together.
           .where(
             "key",
             "in",
@@ -354,7 +349,6 @@ export function pruneSessionCostUsageRollupsInDatabase(
   });
 }
 
-/** The rows Doctor retires: the v0 JSON cache entry and every retired projection scope. */
 function isRetiredSessionCostUsageCacheEntry(
   eb: ExpressionBuilder<AgentCacheDatabase, "cache_entries">,
 ) {
@@ -364,10 +358,8 @@ function isRetiredSessionCostUsageCacheEntry(
   ]);
 }
 
-/** Read-only: whether `retireLegacySessionCostUsageCacheInDatabase` would delete a row. */
 export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConnection): boolean {
   const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
-  // Select the key only: v1 rows carry a multi-megabyte value.
   return (
     executeSqliteQuerySync(
       db,
@@ -380,11 +372,8 @@ export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConne
   );
 }
 
-/** Doctor owns retired scopes; ordinary refreshes only prune observed stale rows. */
 export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    // v1 duplicated a multi-megabyte pricing catalog per row.
-    // Delete by scope so those values are never materialized during cleanup.
     executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<AgentCacheDatabase>(db)

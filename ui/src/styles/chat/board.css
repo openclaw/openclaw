@@ -56,7 +56,6 @@
   text-overflow: ellipsis;
 }
 
-/* Host controls own their space; plugin and iframe content can use every canvas pixel. */
 .chat-dashboard-menu {
   align-self: flex-end;
   flex: 0 0 auto;
@@ -146,11 +145,7 @@
 
 .chat-dashboard-menu__panel .session-menu__icon,
 .chat-dashboard-menu__panel .session-menu__check,
-.chat-dashboard-menu__panel .board-widget__menu-icon {
-  width: 16px;
-  height: 16px;
-}
-
+.chat-dashboard-menu__panel .board-widget__menu-icon,
 .chat-dashboard-menu__panel .oc-menu-item__icon svg,
 .chat-dashboard-menu__panel .session-menu__check svg {
   width: 16px;

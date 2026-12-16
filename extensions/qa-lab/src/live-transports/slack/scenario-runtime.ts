@@ -127,8 +127,6 @@ async function runSlackMessageScenario(
       };
     }
     if (run.captureBeforeReply) {
-      // Native presentation identity belongs to the successful write capture. Resolve it
-      // before shared channel history can evict the earlier message while awaiting the final reply.
       await waitForSlackPreReplyCapture({
         capture: run.captureBeforeReply,
         channelId,
