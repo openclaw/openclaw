@@ -7,8 +7,9 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
+import type { TrajectoryRuntimeWindowFacts } from "./runtime-store.contract.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "./runtime-store.sqlite.js";
-import { createTrajectoryEvent } from "./runtime-store.test-support.js";
+import { createTrajectoryEvent, trajectoryEventBytes } from "./runtime-store.test-support.js";
 import type { TrajectoryEvent } from "./types.js";
 
 const now = Date.parse("2026-07-26T00:00:00Z");
@@ -21,16 +22,18 @@ function fixture(storePath: string) {
       sessionId: string,
       events: TrajectoryEvent[],
       maxRuntimeBytes = 10 * 1024 * 1024,
+      windowFacts?: TrajectoryRuntimeWindowFacts,
     ) => {
       await replaceSessionEntry(
         { storePath, sessionKey: "agent:main:" + sessionId },
         { sessionId, updatedAt: now },
       );
-      await appendTrajectoryLog(
+      return appendTrajectoryLog(
         options,
         {
           sessionId,
           maxRuntimeBytes,
+          windowFacts,
           events: events.map((item) => ({
             ts: item.ts,
             runId: item.runId,
@@ -154,6 +157,34 @@ it.each(["rolling", "deletion"])(
     });
   },
 );
+
+it("charges only the surviving prefix run after a concurrent roll", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
+    const events = ["a", "a", "b", "c"].map((runId, seq) =>
+      createTrajectoryEvent({
+        sessionId: "history",
+        type: "tool.result",
+        runId,
+        seq,
+        ts: new Date(now - 1000 + seq).toISOString(),
+      }),
+    );
+    const initial = events.slice(0, 3);
+    const limit = trajectoryEventBytes(initial);
+    const window = await seed("history", initial, limit);
+    const visit = logs.visitTrajectoryLog;
+    using scan = vi.spyOn(logs, "visitTrajectoryLog");
+    scan.mockImplementationOnce(async (file, onRecord) => {
+      const log = await visit(file, onRecord);
+      await seed("history", events.slice(3), limit, window);
+      return log;
+    });
+    const result = await sweep(trajectoryEventBytes(events.slice(3)));
+    expect(result.deleted).toBe(2);
+    expect(await load("history")).toEqual(events.slice(3));
+  });
+});
 
 it("limits each eviction batch to sixteen whole runs", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -485,13 +485,15 @@ async function maintainLogs(
       registeredThrough = status.registeredThrough;
     }
   }
-  const pending = new Map([...changed].map((id) => [id, new Set<string | null>()] as const));
+  const pending = new Map(
+    [...changed].map((id) => [id, new Map<string | null, number>()] as const),
+  );
   changed.clear();
   let totalBytes = 0;
-  for (const run of runs) {
+  for (const [index, run] of runs.entries()) {
     const seen = pending.get(run.sessionId);
     if (seen) {
-      seen.add(run.runId);
+      seen.set(run.runId, index);
     } else {
       totalBytes += run.logicalBytes;
     }
@@ -501,8 +503,11 @@ async function maintainLogs(
     const current = await scanTrajectoryLog(trajectoryLogPath(database, id), encoding);
     for (const run of current) {
       totalBytes += run.logicalBytes;
-      if (!seen.has(run.runId)) {
+      const index = seen.get(run.runId);
+      if (index === undefined) {
         runs.push(run);
+      } else if (runs[index]!.lastSeq === run.lastSeq) {
+        runs[index] = run;
       }
     }
   }
