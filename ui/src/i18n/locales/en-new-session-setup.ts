@@ -33,6 +33,8 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
+    cloudProfileWorkerInferenceUnsupported:
+      "This cloud device runs models on the worker, which OpenClaw sessions no longer support. Choose another cloud device, or set its inference to Gateway.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:

@@ -26,6 +26,7 @@ export async function preparePlacementReplyMedia(params: {
   const prepared = await prepare?.({
     kind: "attempt",
     attempt: result,
+    workspaceRoot: sandbox.containerWorkdir,
     readWorkspaceFile: (filePath, { maxBytes, signal }) =>
       bridge.readFile({ filePath, cwd: root, maxBytes, signal }),
   });

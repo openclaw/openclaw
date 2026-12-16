@@ -15,7 +15,6 @@ const runtime = nativeRuntime();
 const profile = {
   id: "dedicated",
   providerId: "device",
-  inference: "worker",
   executionModes: ["worker-turn"],
 };
 const catalog = { requiredProfile: profile.id, profiles: [profile], environments: [] };
@@ -347,16 +346,18 @@ it("does not hold an ordinary local start behind unrelated pending inventory", a
     f.gateway.disconnect();
   }
 });
-async function inferenceFixture(reason: "missing-auth" | "auth-failed" = "missing-auth") {
+async function inferenceFixture(
+  reason: "missing-auth" | "auth-failed" | undefined = "missing-auth",
+  agentRuntime: ModelCatalogEntry["agentRuntime"] = runtime,
+) {
   const deviceProfile = { providerId: "device", executionModes: ["remote-exec"] };
   const result = placementFixture(
     {
       id: "gpt-4.1-mini",
       name: "GPT-4.1 mini",
       provider: "openai",
-      available: false,
-      unavailableReason: reason,
-      agentRuntime: runtime,
+      ...(reason ? { available: false, unavailableReason: reason } : { available: true }),
+      agentRuntime,
     },
     {
       methods: ["environments.list", "sessions.create", "sessions.dispatch"],
@@ -392,6 +393,22 @@ describe("worker inference New Session scope", () => {
     place.selectDevice("paired");
     expect(flow.submitBlock()?.gate).toBe("model-unavailable");
   });
+
+  it.each([
+    ["openclaw", "runs models on the worker"],
+    ["external-runtime", undefined],
+  ])(
+    "checks worker-inference profiles against the %s runtime before creating",
+    async (id, reason) => {
+      const { flow, place } = await inferenceFixture(undefined, nativeRuntime(id, "remote-exec"));
+      place.selectCloudProfile("direct");
+      expect(flow.submitBlock()?.reason).toEqual(
+        reason ? expect.stringContaining(reason) : undefined,
+      );
+      place.selectCloudProfile("proxied");
+      expect(flow.submitBlock()).toBeUndefined();
+    },
+  );
 
   it("preserves explicit model/runtime validation instead of discarding a selection", async () => {
     const { flow, place } = await inferenceFixture();

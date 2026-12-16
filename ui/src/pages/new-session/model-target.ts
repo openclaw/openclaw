@@ -434,6 +434,9 @@ export function resolveDraftCloudRuntimeUnsupportedReason(
   if (runtime?.cloudPlacementSupported === false) {
     return t("newSession.cloudRuntimeUnsupported", { runtime: runtime.id });
   }
+  if (runtime?.id === "openclaw" && profile?.inference === "worker") {
+    return t("newSession.cloudProfileWorkerInferenceUnsupported");
+  }
   return runtime &&
     profile &&
     runtime.cloudPlacementExecutionMode &&
