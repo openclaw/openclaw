@@ -207,6 +207,54 @@ it("keeps the same handoff when a bounded branch reload moves past the pinned go
   expect(reload(rewind.slice(2))).not.toContainEqual(goal);
 });
 
+function projectWindow(branch: AgentMessage[], maxEvents: number) {
+  const entries: ContextEntry[] = branch.map((message, seq) => ({
+    type: "message",
+    message,
+    seq,
+    id: `id-${Reflect.get(message, "timestamp")}`,
+    parentId: seq ? `id-${Reflect.get(branch[seq - 1]!, "timestamp")}` : null,
+    timestamp: new Date(clock).toISOString(),
+  }));
+  const context = projectSessionModelContext(
+    {
+      header: { type: "session", id: "cutoff", version: 4 },
+      entries,
+      version: { generation: null, rawSeq: entries.length - 1, updatedAt: clock },
+      readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
+      readModelEntrySizes: (requests) => new Map(requests.map(({ entry }) => [entry, 100])),
+    },
+    { maxBytes: 6400, maxEvents },
+  );
+  return context.events
+    .filter(isIndexedSessionEntry)
+    .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
+}
+
+it.each([true, false])(
+  "keeps the original pointer after the remaining history fits the cap (lookup: %s)",
+  (historyTool) => {
+    const history = [userTurn("old goal"), reply(A, "x".repeat(25000)), ...exchange(A, 1, 20)];
+    const view = (messages: AgentMessage[]) =>
+      selectView({
+        messages,
+        pendingStart: messages.length,
+        route: B,
+        maxBytes: 20000,
+        now: clock,
+        cacheLifetimeMs: lifetime,
+        pointer: () => ({ sessionKey: "agent:main:switch", historyTool }),
+        entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      });
+    const first = view(history)!;
+    const reloaded = projectWindow(
+      [...history, userTurn("switch"), withContextHandoff(reply(B, "answer"), first.record!)],
+      5,
+    );
+    expect(view(reloaded)?.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  },
+);
+
 it.each(["late media", "runtime context"])(
   "does not attach another request's %s to a recovered goal",
   (kind) => {
@@ -236,27 +284,7 @@ it.each(["late media", "runtime context"])(
       userTurn("switch"),
       withContextHandoff(reply(B, "answer"), handoff.record!),
     ];
-    const entries: ContextEntry[] = branch.map((message, seq) => ({
-      type: "message",
-      message,
-      seq,
-      id: `id-${Reflect.get(message, "timestamp")}`,
-      parentId: seq ? `id-${Reflect.get(branch[seq - 1]!, "timestamp")}` : null,
-      timestamp: new Date(clock).toISOString(),
-    }));
-    const context = projectSessionModelContext(
-      {
-        header: { type: "session", id: "cutoff", version: 4 },
-        entries,
-        version: { generation: null, rawSeq: entries.length - 1, updatedAt: clock },
-        readModelEntries: (requests) => new Map(requests.map(({ entry }) => [entry, entry])),
-        readModelEntrySizes: (requests) => new Map(requests.map(({ entry }) => [entry, 100])),
-      },
-      { maxBytes: 6400, maxEvents: 7 },
-    );
-    const messages = context.events
-      .filter(isIndexedSessionEntry)
-      .flatMap((entry) => projectSessionEntryMessage(entry) ?? []);
+    const messages = projectWindow(branch, 7);
     expect(viewOf(messages, B)?.messages.slice(1, 3)).toEqual([caption, attachment]);
   },
 );

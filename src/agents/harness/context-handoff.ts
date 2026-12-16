@@ -13,6 +13,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import {
   isLateMedia,
+  MAX_POINTER_IDS,
   startsHandoffGroup,
   readHandoffAnchor,
   type HandoffAnchor,
@@ -27,7 +28,6 @@ const HANDOFF_CEILING_BYTES = 64_000;
 const HANDOFF_WINDOW_SHARE = 0.08;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
 const TOOL_RESULT_STUB_CHARS = 4_000;
-const MAX_POINTER_IDS = 8;
 
 /** What a request served a switch view records on its replies, as `__openclaw.contextHandoff`. */
 export type ContextHandoffRecord = {
@@ -417,13 +417,15 @@ function selectHandoff<T>(input: {
   const goal = items.findIndex((item) => item.role === "user");
   const { goalEntryIds } = input;
   const available = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
-  const total =
+  const matched =
     input.anchor &&
     goalEntryIds &&
     input.anchor.goalEntryIds.length === goalEntryIds.length &&
     input.anchor.goalEntryIds.every((id, index) => goalEntryIds[index] === id)
-      ? Math.max(input.anchor.total, available)
-      : available;
+      ? input.anchor
+      : undefined;
+  const replay = matched && matched.total > available ? matched : undefined;
+  const total = replay?.total ?? available;
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
   // The widest pointer: nothing included (the count widened to any included number), newest
   // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
@@ -436,8 +438,9 @@ function selectHandoff<T>(input: {
     ) + String(total).length;
   const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
-  const idLimit = fitsPointer && fits(allIds.slice(-MAX_POINTER_IDS)) ? MAX_POINTER_IDS : 0;
-  const pointerIds = idLimit ? allIds.slice(-idLimit) : [];
+  const candidates = replay?.lookupIds ?? allIds.slice(-MAX_POINTER_IDS);
+  const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
+  const pointerIds = idLimit ? candidates : [];
   let bytes = fitsPointer ? input.maxBytes - widest(pointerIds) : -1;
   const take = (item: HandoffItem<T>) => {
     if (item.bytes > bytes) {
@@ -482,21 +485,17 @@ function selectHandoff<T>(input: {
   );
   const omitted = total - included;
   const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
+  const lookupIds =
+    pointer.historyTool && idLimit ? (replay?.lookupIds ?? omittedIds.slice(-idLimit)) : [];
   return {
     values,
     omitted,
     ...(goalEntryIds?.length && goalEntryIds.length === countOf(items[goal]!) && selected.has(goal)
-      ? { anchor: { goalEntryIds, total } }
+      ? { anchor: { goalEntryIds, total, lookupIds } }
       : {}),
     pointer: !fitsPointer
       ? undefined
-      : renderPointer(
-          pointer,
-          included,
-          total,
-          pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
-          Boolean(summary && !keepSummary),
-        ),
+      : renderPointer(pointer, included, total, lookupIds, Boolean(summary && !keepSummary)),
   };
 }
 
@@ -924,10 +923,8 @@ export function selectSwitchView(params: {
       ? readHandoffAnchor(openingReply)
       : undefined;
   // A route that has read this context from its start, or a small history, replays it whole.
-  if (
-    anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes
-  ) {
+  const fitsWhole = bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes;
+  if (anchor === 0 || (fitsWhole && (!activeAnchor || activeAnchor.total <= historyEnd))) {
     return undefined;
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
@@ -1012,6 +1009,9 @@ export function selectSwitchView(params: {
   };
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
+  if (fitsWhole && (!selection.anchor || selection.anchor.total <= historyEnd)) {
+    return undefined;
+  }
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
   return {

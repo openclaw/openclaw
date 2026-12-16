@@ -1,6 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-export type HandoffAnchor = { goalEntryIds: readonly string[]; total: number };
+export const MAX_POINTER_IDS = 8;
+export type HandoffAnchor = {
+  goalEntryIds: readonly string[];
+  total: number;
+  lookupIds?: readonly string[];
+};
 
 export function handoffRecord(message: object) {
   return asOptionalRecord(asOptionalRecord(Reflect.get(message, "__openclaw"))?.contextHandoff);
@@ -19,7 +24,16 @@ export function readHandoffAnchor(message: object): HandoffAnchor | undefined {
     Number.isSafeInteger(total) &&
     total >= ids.length
   ) {
-    return { goalEntryIds: ids, total };
+    const lookupIds = anchor?.lookupIds;
+    return {
+      goalEntryIds: ids,
+      total,
+      ...(Array.isArray(lookupIds) &&
+      lookupIds.length <= MAX_POINTER_IDS &&
+      lookupIds.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+        ? { lookupIds }
+        : {}),
+    };
   }
   return undefined;
 }
