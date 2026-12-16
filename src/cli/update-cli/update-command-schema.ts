@@ -496,12 +496,6 @@ export async function preflightUpdateCommandSchemas(params: {
         target.schemaVersions,
         installedContexts,
       );
-      if (!opts.dryRun && updateInstallKind === "package" && !params.packageAlreadyCurrent) {
-        await assertNodeServiceReleasesUpdateState({
-          env: admission.managedEnv ?? run?.env ?? process.env,
-          timeoutMs: updateStepTimeoutMs,
-        });
-      }
       if (opts.dryRun && updateInstallKind === "git") {
         if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);

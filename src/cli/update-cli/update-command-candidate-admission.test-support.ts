@@ -13,6 +13,8 @@ export function registerCandidateAdmissionTests(f: CandidateAdmissionFixture) {
     expectNoSideEffects,
     serviceStop,
     candidateCheck,
+    nodeServiceCommand,
+    nodeServiceRuntime,
   } = f;
 
   const { prepareCandidateAdmissionFixture, candidateAdmissionVerdict } =
@@ -36,6 +38,24 @@ export function registerCandidateAdmissionTests(f: CandidateAdmissionFixture) {
       failures: expect.arrayContaining([
         expect.objectContaining({ reason: "preflight-node-runtime-incompatible" }),
       ]),
+    });
+    expectNoSideEffects(serviceStop, candidateCheck);
+  });
+
+  it("candidate admission: refuses a live same-state node host before staging", async () => {
+    const { stages } = await prepare();
+    nodeServiceCommand.mockResolvedValueOnce({
+      programArguments: ["node", "openclaw.mjs", "node", "run"],
+      environment: { OPENCLAW_SERVICE_KIND: "node" },
+    });
+    nodeServiceRuntime.mockResolvedValueOnce({ status: "running", pid: 5151 });
+
+    await update();
+
+    expect(stages).toEqual([]);
+    expect(lastWriteJsonCall()).toMatchObject({
+      status: "error",
+      reason: "database-migration-owner-live",
     });
     expectNoSideEffects(serviceStop, candidateCheck);
   });

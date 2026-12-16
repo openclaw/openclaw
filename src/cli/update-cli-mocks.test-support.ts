@@ -80,6 +80,10 @@ const managedUpdateHandoff = vi.hoisted(() => ({
   cancel: vi.fn(),
 }));
 const candidateCheck = vi.hoisted(() => vi.fn());
+const nodeServiceCommand = vi.hoisted(() => vi.fn<() => Promise<unknown>>(async () => null));
+const nodeServiceRuntime = vi.hoisted(() =>
+  vi.fn<() => Promise<unknown>>(async () => ({ status: "stopped" })),
+);
 const retainUpdateRuntime = vi.hoisted(() => vi.fn<RetainUpdateRuntime>());
 const systemdPolicy = vi.hoisted(() =>
   vi.fn<typeof import("../daemon/systemd-maintenance.js").prepareSystemdGatewayMaintenance>(),
@@ -574,8 +578,8 @@ vi.mock("../daemon/node-service.js", async (importOriginal) => {
     ...actual,
     resolveNodeService: () => ({
       ...actual.resolveNodeService(),
-      readCommand: async () => null,
-      readRuntime: async () => ({ status: "stopped" }),
+      readCommand: nodeServiceCommand,
+      readRuntime: nodeServiceRuntime,
     }),
   };
 });
@@ -684,6 +688,8 @@ export {
   commandTransport,
   managedUpdateHandoff,
   candidateCheck,
+  nodeServiceCommand,
+  nodeServiceRuntime,
   retainUpdateRuntime,
   systemdPolicy,
   sourceRuntimeCompletion,
