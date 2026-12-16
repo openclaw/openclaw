@@ -22,8 +22,11 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner } from "../../update/store.js";
+import {
+  isNodeOnlyUpdateInstallation,
+  readNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
+import { hasReleaseUpdateOwner, type Trial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -104,9 +107,17 @@ function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false
   }
 }
 
+export function resolveReleasePackageTag(tag: string | null) {
+  const requested = tag ?? "";
+  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+  return spec === `openclaw@${requested}` ? (tag ?? undefined) : spec;
+}
+
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
+    nodeOnlyTrial?: Trial;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const operatorEnv = resolveServiceRefreshEnv(process.env);
@@ -137,13 +148,14 @@ export async function tryRunReleaseUpdateCommand(
       return legacyRoute(owned);
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
-    if (
-      !resume &&
-      prepared.installKind === "package" &&
-      !owned &&
-      (await isNodeOnlyUpdateInstallation(env))
-    ) {
-      return false;
+    if (!resume && prepared.installKind === "package") {
+      prepared.nodeOnlyTrial =
+        owned && !switching
+          ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
+          : undefined;
+      if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
+        return false;
+      }
     }
     const helper =
       switching &&
@@ -187,9 +199,7 @@ export async function tryRunReleaseUpdateCommand(
         prepared.requestedChannel === "stable" ||
         prepared.requestedChannel === "beta")
     ) {
-      const requested = tagOverride ?? "";
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
-      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+      tag = resolveReleasePackageTag(tagOverride);
     } else if (!switching) {
       const { resolveGitReleaseTag } = await import("../../update/target.js");
       gitTag = resolveGitReleaseTag(opts);

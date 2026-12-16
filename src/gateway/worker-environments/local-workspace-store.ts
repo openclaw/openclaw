@@ -44,6 +44,7 @@ import type {
   LocalWorkspaceBaselineDocument,
   LocalWorkspaceManifestAction,
   LocalWorkspaceManifestMutation,
+  LocalWorkspaceManifestScan,
   LocalWorkspaceManifestValue,
   LocalWorkspaceMutation,
   LocalWorkspacePreparedUpdate,
@@ -147,6 +148,7 @@ export async function hasLocalWorkspaceProjection(id: string, env?: NodeJS.Proce
 }
 
 export type LocalWorkspaceStore = {
+  omissions?: LocalWorkspaceManifestScan["oversizedFiles"];
   signal: AbortSignal;
   workerAuthority: WorktreeWorkerAuthority;
   assertCurrent: () => void;
@@ -237,10 +239,12 @@ export function withLocalWorkspaceStore<T>(
               async () => {
                 const reply = await executeExistingOpenClawStateRead(
                   { path: context.admission.databasePath, env: context.environment },
-                  {
-                    type: params.requireAbsent ? "localWorkspace.exists" : "localWorkspace.get",
-                    input: { id: params.worktreeId },
-                  },
+                  params.requireAbsent
+                    ? { type: "localWorkspace.exists", input: { id: params.worktreeId } }
+                    : {
+                        type: "localWorkspace.get",
+                        input: { id: params.worktreeId, checkLegacy: true },
+                      },
                   { context, current: true, live: true },
                 );
                 assertCurrent();
@@ -271,7 +275,9 @@ export function withLocalWorkspaceStore<T>(
                     );
                   } while (more);
                 };
-                await pruneLegacy();
+                if (reply?.type === "localWorkspace.get" && reply.hasLegacyNodes !== false) {
+                  await pruneLegacy();
+                }
                 let preparationEpoch: number | undefined;
                 const prepare = async (preparations: readonly Uint8Array[]) => {
                   for (const preparation of preparations) {

@@ -85,7 +85,7 @@ function resolveItemsSchema(schema: JsonSchemaObject, index?: number): JsonSchem
   return schema.items && typeof schema.items === "object" ? schema.items : null;
 }
 
-function resolveLookupChildSchema(
+export function resolveLookupChildSchema(
   schema: JsonSchemaObject,
   segment: string,
 ): JsonSchemaObject | null {

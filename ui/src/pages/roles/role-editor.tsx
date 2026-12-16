@@ -84,13 +84,23 @@ export function RoleEditor(props: {
   const context = useApplication();
   const agents = projectAgents(context.agents);
   const agentRows = () => agents.read().agentsList?.agents ?? [];
-  const agentName = (id: string) => {
-    const agent = agentRows().find((row) => row.id === id);
-    return agent?.identity?.name ?? agent?.name ?? id;
-  };
+  const agentNames = createMemo(() => {
+    const names = new Map<string, string>();
+    for (const agent of agentRows()) {
+      if (!names.has(agent.id)) {
+        names.set(agent.id, agent.identity?.name ?? agent.name ?? agent.id);
+      }
+    }
+    return names;
+  });
+  const agentName = (id: string) => agentNames().get(id) ?? id;
   const draft = () => settingsDraftFor(props.roles.drafts.edits, props.name);
   const base = () => settingsDraftFor(props.roles.drafts.bases, props.name);
   const view = () => draft() ?? props.definition;
+  const explicitAgents = createMemo(() => {
+    const selected = view().agents;
+    return selected === "*" ? null : new Set(selected);
+  });
   const edit = (change: (role: RoleDefinition) => void) => {
     const from = base() ?? structuredClone(props.definition);
     const next = structuredClone(view());
@@ -299,7 +309,7 @@ export function RoleEditor(props: {
                 {(agent) => (
                   <label class="roles-check">
                     <Checkbox
-                      checked={view().agents === "*" || view().agents.includes(agent.id)}
+                      checked={explicitAgents()?.has(agent.id) ?? true}
                       disabled={!editable() || view().agents === "*"}
                       onChange={(event) => {
                         const on = event.currentTarget.checked;

@@ -1,8 +1,10 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS = [
+  "authorization",
   "api-key",
   "apikey",
+  "subscription-key",
   "token",
   "secret",
   "password",
@@ -11,9 +13,7 @@ const SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS = [
 
 export function isLikelySensitiveModelProviderHeaderName(value: string): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(value);
-  return (
-    normalized === "authorization" ||
-    normalized === "proxy-authorization" ||
-    SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS.some((fragment) => normalized.includes(fragment))
+  return SENSITIVE_MODEL_PROVIDER_HEADER_NAME_FRAGMENTS.some((fragment) =>
+    normalized.includes(fragment),
   );
 }

@@ -1,11 +1,20 @@
+import assert from "node:assert/strict";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
   type Model,
   type StreamFn,
 } from "@openclaw/llm-core";
+import {
+  CHARS_PER_TOKEN_ESTIMATE,
+  estimateStringTokenPressure,
+} from "@openclaw/normalization-core/cjk-chars";
 import { describe, expect, it, vi } from "vitest";
-import { createFileOps } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
+import { parseCompactionDetails } from "../../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import {
+  createFileOps,
+  mergeSummaryFileOperations,
+} from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -46,12 +55,14 @@ function run(options: {
   messages?: CheckpointMessage[];
   tools?: string[];
   summaryTokenBudget?: number;
+  fileOps?: CompactionPreparation["fileOps"];
 }) {
   return runCheckpointCompaction({
-    preparation:
-      options.summaryTokenBudget === undefined
-        ? preparation
-        : { ...preparation, summaryTokenBudget: options.summaryTokenBudget },
+    preparation: {
+      ...preparation,
+      summaryTokenBudget: options.summaryTokenBudget,
+      fileOps: options.fileOps ?? preparation.fileOps,
+    },
     source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
@@ -61,6 +72,66 @@ function run(options: {
 }
 
 describe("checkpoint compaction", () => {
+  it("replays merged file operations even when successive model replies omit them", async () => {
+    const fileOps = createFileOps();
+    fileOps.edited.add("src/first.ts");
+    fileOps.read.add("docs/reference.md");
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Done: "- Applied the prepared patch." })),
+    );
+    const summaryTokenBudget = 600;
+    const tools = ["sessions_search", "sessions_history"];
+
+    const first = await run({ warm, fileOps, summaryTokenBudget, tools });
+    const firstDetails = parseCompactionDetails(first.details);
+    assert.ok(firstDetails);
+    const nextFileOps = createFileOps();
+    mergeSummaryFileOperations(nextFileOps, firstDetails);
+    nextFileOps.written.add("src/second.ts");
+    const second = await run({
+      warm,
+      fileOps: nextFileOps,
+      previousSummary: first.summary,
+      summaryTokenBudget,
+      tools,
+    });
+
+    expect(first.summary).toContain("<modified-files>\nsrc/first.ts\n</modified-files>");
+    expect(second.details).toMatchObject({
+      readFiles: ["docs/reference.md"],
+      modifiedFiles: ["src/first.ts", "src/second.ts"],
+    });
+    expect(second.summary).toContain("<read-files>\ndocs/reference.md\n</read-files>");
+    expect(second.summary).toContain(
+      "<modified-files>\nsrc/first.ts\nsrc/second.ts\n</modified-files>",
+    );
+    expect(second.summary.split("## Recorded file operations")).toHaveLength(2);
+    expect(second.summary.endsWith("Do not guess.")).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(warm.mock.calls[1]?.[0]).not.toContain("## Recorded file operations");
+    for (const { summary } of [first, second]) {
+      expect(
+        estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
+      ).toBeLessThanOrEqual(summaryTokenBudget);
+    }
+  });
+
+  it("keeps file details when the rendered section would take too much summary budget", async () => {
+    const fileOps = createFileOps();
+    const path = "src/" + "long-file-name-".repeat(35) + ".ts";
+    fileOps.edited.add(path);
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText({})));
+    const summaryTokenBudget = 300;
+
+    const { summary, details } = await run({ warm, fileOps, summaryTokenBudget });
+
+    expect(details).toMatchObject({ modifiedFiles: [path] });
+    expect(summary).not.toContain("## Recorded file operations");
+    expect(
+      estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
+    ).toBeLessThanOrEqual(summaryTokenBudget);
+  });
+
   it("regenerates once with the concrete structural problem", async () => {
     const warm = vi
       .fn<CheckpointRequest>()
@@ -199,6 +270,34 @@ describe("checkpoint compaction", () => {
     expect(summary).toContain(`  > [m:3 User] ${asks[2]!.slice(0, 300)}…\n`);
     expect(summary).not.toContain(asks[2]!.slice(0, 301));
   });
+
+  // The rendered summary reserves a heading and a five-digit omission count outside the reply.
+  const recentMessageOverhead = estimateStringTokenPressure(
+    "## Recent messages (verbatim)\n\n(99999 more messages not quoted.)",
+  );
+  it.each([
+    { summaryTokenBudget: undefined, target: 6_000, limit: 9_000 },
+    { summaryTokenBudget: recentMessageOverhead + 4_500, target: 3_000, limit: 4_500 },
+  ])(
+    "requests $target tokens and accepts a rewrite at exactly $limit tokens",
+    async ({ summaryTokenBudget, target, limit }) => {
+      const atLimit = checkpointText().padEnd(limit * CHARS_PER_TOKEN_ESTIMATE, ".");
+      const overLimit = atLimit + ".";
+      expect(estimateStringTokenPressure(atLimit)).toBe(limit);
+      expect(estimateStringTokenPressure(overLimit)).toBe(limit + 1);
+      const warm = vi
+        .fn<CheckpointRequest>()
+        .mockResolvedValueOnce(reply(overLimit))
+        .mockResolvedValueOnce(reply(atLimit));
+
+      const { summary } = await run({ warm, summaryTokenBudget });
+
+      expect(warm.mock.calls[0]?.[0]).toContain(`Budget: ${target} tokens.`);
+      expect(warm).toHaveBeenCalledTimes(2);
+      expect(summary).toContain(atLimit);
+      expect(summary).not.toContain(overLimit);
+    },
+  );
 
   it("asks for a checkpoint that fits a smaller request and regenerates one that does not", async () => {
     const oversized = checkpointText({ Done: "x".repeat(8_000) });

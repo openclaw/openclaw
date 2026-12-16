@@ -421,7 +421,9 @@ it("treats the global key as the main session under global scope", async () => {
   await settleRoster(sidebar);
 
   expect(find('[data-session-key="global"]')).toBeNull();
-  expect(find('[data-session-key="agent:main:side-quest"]')).toBeNull();
+  expect(
+    find('[data-agent-group="main"] [data-session-key="agent:main:side-quest"]'),
+  ).not.toBeNull();
   expect(find('[data-agent-group="main"] .sidebar-agent-roster__row')).not.toBeNull();
 });
 

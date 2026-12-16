@@ -7,12 +7,11 @@ import type { MeetingSessionRecord } from "../meeting-bot/session-types.js";
 import { createMeetingDurableTranscriptBridge } from "../meeting-bot/transcripts-bridge.runtime.js";
 import * as gatewayWorkAdmission from "../process/gateway-work-admission.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { createTranscriptsStore } from "./capture-operations.js";
 import { activeSessions, prepareTranscriptCaptureDisable } from "./capture-startup.js";
 import { getTranscriptLibrary, listTranscriptLibrary } from "./library.js";
 import type { TranscriptStartRequest } from "./provider-types.js";
 import { useTranscriptStatusFixture } from "./status.producer.test-harness.js";
-import { TranscriptsStore } from "./store.js";
+import { createTranscriptsStore, TranscriptsStore } from "./store.js";
 import { summarizeTranscripts } from "./summary.js";
 import type { TranscriptsSummary } from "./types.js";
 
@@ -416,7 +415,7 @@ describe("live meeting summaries", () => {
   it("refreshes restored browser notes and finalizes the same summary lane", async () => {
     const updates = trackSummaryUpdates();
     const stateDir = tempDirs.make("browser-live-notes-");
-    const store = createTranscriptsStore({ stateDir, logger: console });
+    const store = createTranscriptsStore(stateDir);
     const session: MeetingSessionRecord<"chrome", "agent"> = {
       id: "browser-meeting",
       url: "https://meeting.example/room",

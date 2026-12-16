@@ -44,7 +44,13 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
   ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
   ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
+  ["systems.history", "system", "operator.read", "2026.12"],
   ["talk.dictation.recovery", "talk", "operator.talk", "2026.12"],
   ["sessions.trajectoryArchive.status", "sessions-trajectory-archive", "operator.admin", "2026.12"],
   ["sessions.trajectoryArchive.ack", "sessions-trajectory-archive", "operator.admin", "2026.12"],
+  ["openclaw.setup.welcome", "system-agent", "operator.admin", "2026.12", PROFILE_DEPENDENT],
+  ["openclaw.setup.welcome.start", "system-agent", "operator.write", "2026.12", OWN_SESSION_WRITE],
+  ["templates.scripts.list", "templates", "operator.admin", "2026.12", OBSERVATION],
+  ["templates.scripts.review", "templates", "operator.admin", "2026.12", OBSERVATION],
+  ["templates.scripts.enable", "templates", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

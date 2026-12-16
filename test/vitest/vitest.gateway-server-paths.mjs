@@ -435,6 +435,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/live-events.test.ts",
   "src/gateway/worker-environments/local-workspace-conversion.test.ts",
   "src/gateway/worker-environments/local-workspace-diagnostics.test.ts",
+  "src/gateway/worker-environments/local-workspace-projection.conflict.test.ts",
   "src/gateway/worker-environments/local-workspace-projection.test.ts",
   "src/gateway/worker-environments/local-workspace-store.test.ts",
   "src/gateway/worker-environments/local-workspace-template.test.ts",
@@ -657,7 +658,7 @@ export const gatewayServerSerialTestFiles = [
   "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
 ];
 
-export const gatewayServerBackedHttpTestFiles = [
+const gatewayServerBackedHttpTestFiles = [
   "src/gateway/embeddings-http.test.ts",
   "src/gateway/models-http.test.ts",
   "src/gateway/openai-http.test.ts",
@@ -682,6 +683,7 @@ export const gatewayMethodsIsolatedTestFiles = [
   "src/gateway/server-methods/users-role.worker.test.ts",
   "src/gateway/server-methods/usage.test.ts",
   "src/gateway/server-methods/usage.sessions-usage.test.ts",
+  "src/gateway/server-methods/usage.row-attribution.test.ts",
 ];
 
 export const gatewayMethodsTestInclude = [
@@ -689,6 +691,7 @@ export const gatewayMethodsTestInclude = [
   ...gatewayPluginTestFiles,
 ];
 export const gatewayServerIsolatedTestFiles = [
+  "src/gateway/control-ui-session-pr-prepared-read.retention.test.ts",
   "src/gateway/operator-admission.table.test.ts",
   "src/gateway/cli-context-usage.gateway.integration.test.ts",
   "src/gateway/gateway.prompt-cache.test.ts",
@@ -766,6 +769,19 @@ export const gatewayCoreTestExclude = [
 export const gatewayServerExcludedTestFiles = [
   "src/gateway/gateway.test.ts",
   ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
+
+export const gatewayServerTestInclude = [
+  "src/gateway/**/*server*.test.ts",
+  ...gatewayServerBackedHttpTestFiles,
+];
+
+export const gatewayServerTestExclude = [
+  ...databaseWorkerCoreTestFiles,
+  ...gatewayDatabaseWorkerTestFiles,
+  "src/gateway/server-methods/**/*.test.ts",
+  ...gatewayServerExcludedTestFiles,
+  ...gatewayServerIsolatedTestFiles,
 ];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);

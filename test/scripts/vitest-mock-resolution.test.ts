@@ -9,8 +9,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const nativeRequire = createRequire(import.meta.url);
 
-// Vitest publishes the active mocker. Gate its real resolver to exercise the
-// installed dependency's fetch boundary, rather than emulating its queue.
 // oxlint-disable-next-line eslint/no-underscore-dangle -- Vitest owns this exact published global name.
 declare const __vitest_mocker__: {
   resolveId: (id: string, importer?: string) => Promise<unknown>;

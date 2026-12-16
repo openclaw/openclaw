@@ -287,52 +287,45 @@ it("returns an accepted unchanged patch receipt without publishing a new source"
   expect(loadSessionEntry(f.scope)).toEqual(committed);
 });
 
-it.each([true])(
-  "captures the queued state owner before admission (ambient=%s)",
-  async (ambient) => {
-    const f = fixture();
-    const original = { ...f.scope, env: { ...f.env } };
-    const successor = roots.make("session-patch-successor-");
-    const release = createDeferred();
-    releases.push(() => release.resolve());
-    const blocker = own(
-      runExclusiveSqliteSessionWrite(
-        resolveSqliteScope(original),
-        async () => {
-          await release.promise;
-        },
-        "session.transcript.batch",
-      ),
-    );
-    const scope = ambient ? { agentId: "main", sessionKey: original.sessionKey } : f.scope;
-    const operation = own(
-      patchSessionEntryCore(
-        scope,
-        () => {
-          expect(
-            getOpenClawAgentDatabaseIfOpen({ agentId: "main", path: f.databasePath }),
-          ).toBeUndefined();
-          return { label: "original owner" };
-        },
-        { skipMaintenance: true },
-      ),
-    );
-    if (ambient) {
-      vi.stubEnv("OPENCLAW_STATE_DIR", successor);
-    } else {
-      f.env.OPENCLAW_STATE_DIR = successor;
-    }
-    evictHandle(f.databasePath);
-    release.resolve();
-    await blocker;
-    await expect(operation).resolves.toMatchObject({
-      sessionId: "original",
-      label: "original owner",
-    });
-    expect(loadSessionEntry(original)).toMatchObject({ label: "original owner" });
-    expect(fs.readdirSync(successor)).toEqual([]);
-  },
-);
+it.each([true])("captures the queued state owner before admission (ambient=%s)", async () => {
+  const f = fixture();
+  const original = { ...f.scope, env: { ...f.env } };
+  const successor = roots.make("session-patch-successor-");
+  const release = createDeferred();
+  releases.push(() => release.resolve());
+  const blocker = own(
+    runExclusiveSqliteSessionWrite(
+      resolveSqliteScope(original),
+      async () => {
+        await release.promise;
+      },
+      "session.transcript.batch",
+    ),
+  );
+  const scope = { agentId: "main", sessionKey: original.sessionKey };
+  const operation = own(
+    patchSessionEntryCore(
+      scope,
+      () => {
+        expect(
+          getOpenClawAgentDatabaseIfOpen({ agentId: "main", path: f.databasePath }),
+        ).toBeUndefined();
+        return { label: "original owner" };
+      },
+      { skipMaintenance: true },
+    ),
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", successor);
+  evictHandle(f.databasePath);
+  release.resolve();
+  await blocker;
+  await expect(operation).resolves.toMatchObject({
+    sessionId: "original",
+    label: "original owner",
+  });
+  expect(loadSessionEntry(original)).toMatchObject({ label: "original owner" });
+  expect(fs.readdirSync(successor)).toEqual([]);
+});
 
 it("keeps the physical database owner for logical rows in a shared store", async () => {
   const f = fixture();

@@ -8,7 +8,7 @@ import {
 } from "../../agents/agent-scope.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
@@ -424,9 +424,15 @@ async function resolveReplyFromConfig(
       extractedFileImages = mediaResult?.extractedFileImages;
       enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
+          onPreparedLinks: optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit
+            ? (select) => {
+                selectPreparedLinks = select;
+              }
+            : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,
@@ -860,10 +866,14 @@ async function resolveReplyFromConfig(
       runProvider,
       runModel,
     );
-    const preparedModelProfile = prepareCandidateModelProfile({
+    const preparedModelProfile = prepareProvisionalModelProfile({
+      sessionEntry,
+      config: cfg,
+      agentId,
       provider: runProvider,
       modelId: runModel,
       wireModelId: thinkingModel?.id,
+      selectedModel: thinkingModel,
       modelParams: thinkingModel?.params,
       runtime: runRuntime,
       policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
@@ -951,6 +961,7 @@ async function resolveReplyFromConfig(
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
+        ...(selectPreparedLinks ? { selectPreparedLinks } : {}),
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,

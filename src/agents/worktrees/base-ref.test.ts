@@ -190,6 +190,34 @@ describe("worktree default-base preparation", () => {
     });
   });
 
+  it("negotiates from the cached default when origin has a detached HEAD", async () => {
+    const remote = await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const base = await git(repo, "rev-parse", "origin/main");
+    const advanced = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      base,
+      "-m",
+      "advance",
+    );
+    await git(remote, "update-ref", "--no-deref", "HEAD", base);
+    await git(remote, "update-ref", "refs/heads/main", advanced);
+    const packets = path.join(root, "detached.packets");
+    vi.stubEnv("GIT_TRACE_PACKET", packets);
+    await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
+      commit: advanced,
+      recordRef: "origin/main",
+      fetchSucceeded: true,
+      warning: expect.stringContaining("cached default"),
+    });
+    expect(await fs.readFile(packets, "utf8")).toContain(`have ${base}`);
+  });
+
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);

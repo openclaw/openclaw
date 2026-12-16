@@ -603,6 +603,7 @@ async function evaluateSystemRunPolicyPhase(
     shellCommand: parsed.shellPayload,
     policy,
     segments,
+    segmentSatisfiedBy,
   });
   if (plannedAllowlistArgv === null) {
     return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
@@ -752,6 +753,17 @@ async function executeSystemRunPhase(
       capabilities: ["screenRecording"],
       state: "not-determined",
     });
+    return;
+  }
+
+  if (
+    phase.policy.approvalDecision === "allow-always" &&
+    phase.evaluationPolicySnapshot.allowAlways === false
+  ) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: allow-always is disabled by host policy",
+      "approval-required",
+    );
     return;
   }
 

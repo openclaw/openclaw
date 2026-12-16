@@ -277,6 +277,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.caps).toEqual([
       GATEWAY_CLIENT_CAPS.AGENT_KIND,
       GATEWAY_CLIENT_CAPS.APPROVALS,
+      GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
+      GATEWAY_CLIENT_CAPS.TEMPLATE_SCRIPTS,
       GATEWAY_CLIENT_CAPS.TERMINAL_OFFSET_SEQ,
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
@@ -290,6 +292,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER,
       GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
       GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+      GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
       GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,
       GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS,
       GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -337,8 +340,15 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
   });
 
+  it("keeps compact events but omits inline video in a native dashboard", async () => {
+    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
+    const { connectFrame } = await startConnect(createClient());
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO);
+  });
+
   it.each(["ios", "android"])(
-    "does not offer agent UI commands from native %s",
+    "does not advertise browser-only capabilities from native %s",
     async (platform) => {
       Object.assign(window, {
         __OPENCLAW_NATIVE_EMBED__: { platform, formFactor: "phone" },
@@ -346,6 +356,9 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const { connectFrame } = await startConnect(createClient({ token: "shared-auth-token" }));
 
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+      expect(connectFrame.params.caps).not.toContain(
+        GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
+      );
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_COMMANDS);
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS);
     },

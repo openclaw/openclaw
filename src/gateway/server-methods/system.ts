@@ -8,6 +8,7 @@ import {
   ErrorCodes,
   type SystemInfoResult,
   validateSystemInfoParams,
+  validateSystemsHistoryParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validatePresenceActivityParams } from "../../../packages/gateway-protocol/src/schema/presence.js";
 import {
@@ -170,6 +171,7 @@ async function collectSystemInfo(
     pid: process.pid,
     processInstanceId: getGatewayProcessInstanceId(),
     uptimeMs: Math.round(process.uptime() * 1000),
+    hostUptimeMs: Math.round(os.uptime() * 1000),
     cpuCount,
     ...(cpuModel ? { cpuModel } : {}),
     ...(loadAverage.some((value) => value !== 0) ? { loadAverage } : {}),
@@ -265,6 +267,12 @@ export const systemHandlers: GatewayRequestHandlers = {
       return;
     }
     respond(true, await collectSystemInfo(context, hasGatewayAdminScope(client)), undefined);
+  },
+  "systems.history": ({ params, respond, context }) => {
+    if (!assertValidParams(params, validateSystemsHistoryParams, "systems.history", respond)) {
+      return;
+    }
+    respond(true, context.nodeRegistry.hostStatsHistory.read(params, Date.now()), undefined);
   },
   "system-event": async (options) => {
     const { params, respond, context, client } = options;

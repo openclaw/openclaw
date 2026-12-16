@@ -271,16 +271,26 @@ describe("sessions_send dispatch admission", () => {
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
   });
 
-  it("requires a description only past 280 message characters, before dispatch", async () => {
-    const callGateway = mockAgentGateway(async () => ({ runId }));
-    const tool = createTool({ callGateway });
-    const message = "🦞".repeat(280);
-    await expect(execute(tool, "missing-preview", { message: message + "!" })).rejects.toThrow(
-      /description.*required.*280/,
-    );
-    expect(callGateway).not.toHaveBeenCalled();
-    const result = await execute(tool, "short-enough", { message });
-    expect(result.details).toMatchObject({ status: "accepted" });
+  it("delivers a long message without a description in full", async () => {
+    const message = "🦞".repeat(300) + "\nend of brief";
+    const callGateway = mockAgentGateway(async (request) => {
+      if (!isRecord(request.params)) {
+        throw new Error("Expected Gateway agent parameters");
+      }
+      expect(request.params.inputProvenance).toMatchObject({ kind: "inter_session" });
+      expect(request.params.inputProvenance).not.toHaveProperty("sourceSummary");
+      const dispatched = request.params.message;
+      expect(typeof dispatched).toBe("string");
+      if (typeof dispatched === "string") {
+        expect(stripInterSessionPromptPrefixForDisplay(dispatched)).toBe(message);
+      }
+      return { runId };
+    });
+    const result = await execute(createTool({ callGateway }), "long-without-preview", {
+      message,
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    expect(callGateway).toHaveBeenCalled();
   });
 
   it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(

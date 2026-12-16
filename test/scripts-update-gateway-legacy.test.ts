@@ -15,7 +15,6 @@ afterAll(() => suiteLifetime.cleanup());
 const source = process.cwd();
 const nodeExecPath = requireNodeTool("node");
 const publishedScript = path.join(source, "test/scripts/fixtures/update-gateway-2026.9.4.sh");
-// Exact 3a9d69db306cd7f081e06254cb89c4bcc14a7107 bytes; never patch the running old driver.
 const publishedSha256 = "944d24f53a4f6b4134326d6d3dc5fe135ab5524d7fdccd2af5b85572e00db652";
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" });

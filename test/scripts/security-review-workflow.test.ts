@@ -51,6 +51,7 @@ const reviewPermissions = {
   contents: "read",
   "pull-requests": "write",
   actions: "read",
+  checks: "read",
   issues: "write",
   statuses: "write",
 };
@@ -126,7 +127,6 @@ describe("security review workflow trust boundaries", () => {
       mkdirSync(join(failedSource, ".git"), { recursive: true });
       writeFileSync(join(failedSource, ".git/index.lock"), "failed checkout lock");
       materializeJobSources(workspace, name, "checkout_retry");
-      // A timed-out checkout must not change the scripts selected by recovery.
       writeFileSync(
         join(failedSource, "scripts/github/guard-shared.mjs"),
         'throw new Error("late write from failed checkout");',
@@ -253,7 +253,6 @@ describe("security review workflow trust boundaries", () => {
             );
             continue;
           }
-          // Final enforcement is exercised with preparation outputs below.
           if (step.env?.OPENCLAW_SECURITY_REVIEW_MODE !== "enforce") {
             expect(step.run).toBe(
               `node scripts/github/security-review${name === "resolve" ? "-event" : ""}.mjs`,
@@ -637,6 +636,24 @@ describe("security review workflow trust boundaries", () => {
       "${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}",
     );
     expect(commands[2]?.env).not.toHaveProperty("OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN");
+    const handoff = commands[2]?.env?.OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS;
+    expect(handoff).toBeDefined();
+    const snapshot = JSON.stringify({ head: "a".repeat(40), runs: [] });
+    for (const [outcome, ciObservations, expected] of [
+      ["failure", undefined, "unavailable"],
+      ["failure", "", "unavailable"],
+      ["success", undefined, "unavailable"],
+      ["success", snapshot, snapshot],
+      ["failure", snapshot, snapshot],
+      ["skipped", undefined, ""],
+      ["skipped", snapshot, ""],
+    ] as const) {
+      expect(
+        runInNewContext(handoff!.replace(/^\$\{\{|\}\}$/gu, ""), {
+          steps: { detect: { outcome, outputs: { ci_observations: ciObservations } } },
+        }),
+      ).toBe(expected);
+    }
     for (const completed of ["true", "false", ""]) {
       const command = commands[2]!.run!.replace("${{ steps.detect.outputs.completed }}", completed);
       const result = spawnSync("bash", ["-e", "-c", `node() { echo enforced; }\n${command}`], {
@@ -683,8 +700,6 @@ describe("security review workflow trust boundaries", () => {
       const packages = Object.fromEntries(
         ["yaml", "minimatch", "semver"].map((name) => [name, realpathSync(`node_modules/${name}`)]),
       );
-      // The external installer is replaced; the composite's shell and Node's ESM
-      // resolution run unchanged against the repository's real installed packages.
       writeFileSync(
         join(bin, "npm"),
         `#!${process.execPath}
@@ -807,7 +822,6 @@ const ownerRules = readFileSync(".github/CODEOWNERS", "utf8")
   });
 
 function ownersFor(path: string) {
-  // CODEOWNERS uses gitignore-style patterns with last matching ownership winning.
   return ownerRules.findLast((rule) => rule.matches.ignores(path))?.owners ?? [];
 }
 

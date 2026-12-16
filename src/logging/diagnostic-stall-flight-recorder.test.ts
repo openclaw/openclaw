@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createStallFlightRecorder } from "./diagnostic-stall-flight-recorder.js";
 import { formatStallProfile } from "./diagnostic-stall-profile.js";
 
@@ -427,13 +428,33 @@ it.each(["unsupported", "failed"])("preserves kernel evidence when CPU capture i
   handles[0]!.stop.mockImplementation(() => {
     throw new Error("native capture failed");
   });
-  const result = sampleAt(1_500);
+  const result = (() => {
+    using observer = observeMainThreadFs();
+    const report = sampleAt(1_500, {
+      startedAt: 0,
+      endedAt: 1_500,
+      task: "gateway:rpc:config.patch",
+    });
+    expect(observer.calls()).toEqual({});
+    return report;
+  })();
   expect(result).toContain(evidence);
   expect(result).toContain("windowMs=1500");
   expect(result).toContain("cpuProfile=unavailable");
+  expect(result).toContain('task="gateway:rpc:config.patch"');
   expect(result).not.toContain("intervalMs=");
   expect(Buffer.byteLength(result!)).toBeLessThanOrEqual(2_048);
   expect(sampleAt(3_000, null)).toBeUndefined();
+});
+
+it("omits an unattributed or path-shaped task from a kernel-only profile", () => {
+  const evidence = ' kernel=[{"at":100,"state":"D","wchan":"wait_log_commit","syscall":"74"}]';
+  for (const task of ["unattributed", "gateway:rpc:/private/example.txt"]) {
+    const result = formatStallProfile([], { startedAt: 0, endedAt: 1_500, task }, null, evidence);
+    expect(result).toContain(evidence);
+    expect(result).not.toContain("task=");
+    expect(result).not.toContain("private");
+  }
 });
 
 it.each(["runtime", "profiler", "worker"])(
