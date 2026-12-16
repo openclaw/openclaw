@@ -1607,10 +1607,13 @@ the underlying database error.
 
 ### An agent database reports SQLite corruption
 
-When SQLite reports `SQLITE_CORRUPT` or `SQLITE_NOTADB` for an agent database,
-the Gateway keeps running and does not restart itself. That agent's sessions stay
-unavailable; the database and its sidecars are left unchanged. The Gateway logs
-one `Agent <id> database is corrupt` line with the repair command.
+When SQLite reports `SQLITE_CORRUPT` or `SQLITE_NOTADB` while the Gateway
+starts, inspects, or opens an agent database, the Gateway keeps running and does
+not restart itself. That agent's sessions stay unavailable until restart; the
+Gateway does not repair, move, or restore the database. The Gateway logs one
+`Agent <id> database is corrupt` line with the repair command. Corruption that a
+later read hits on an already open database is returned to that request and is
+not yet reported this way.
 
 For the default agent (and any agent that cannot be isolated), `/readyz` returns
 `503` with `agent-database:<id>` in `failing`. Other agents keep serving, and an
