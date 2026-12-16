@@ -111,6 +111,9 @@ export function finalizeUpdatedJob(params: {
         name: job.name,
         displayName: job.displayName,
         description: job.description,
+        ...(resolveForcePreservedOneShotAtMs(job) !== undefined
+          ? { activeHours: job.activeHours, idleOnly: job.idleOnly }
+          : {}),
       })
   ) {
     delete nextJob.state.restartRetryConsumed;
@@ -183,7 +186,6 @@ export function finalizeUpdatedJob(params: {
       delete nextJob.state.admissionDeferred;
     }
     nextJob.state.scheduleActivatedAtMs = now;
-    delete nextJob.state.restartRetryConsumed;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
@@ -213,6 +215,9 @@ export function finalizeUpdatedJob(params: {
         Object.assign(nextJob.state, { runningAtMs: undefined, runningReceiptId: undefined });
         delete nextJob.state.runningScheduleChangeId;
       }
+    }
+    if (nextJob.state.forcePreservedNextRunAtMs === undefined) {
+      delete nextJob.state.restartRetryConsumed;
     }
     if (
       !isDeepStrictEqual(job.schedule, nextJob.schedule) ||

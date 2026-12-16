@@ -711,13 +711,13 @@ storage effect; it does not move arbitrary database callbacks to a worker.
 Use `wrapNativeSessionDeletionMutation` when adding live-authority or settlement
 hooks to either participant, so the wrapper preserves its worker ownership.
 
-During durable Gateway deletion, direct unbound callbacks run only after the
-worker acknowledges the session commit; their rollback callback is not used.
-Cleanup failures warn without undoing deletion, and a process exit can leave
-cleanup unfinished. Stopped-owner maintenance and process-local incognito
-deletion retain their native transaction contract. Legacy callbacks warn once
-per plugin and callback family and will be **removed in an announced later stable release**. Factory-produced participants and the two harness hooks remain
-supported. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+For durable deletion and context resets, the Gateway runs unbound `commit`
+after worker acknowledgement and skips `rollback`. A cleanup failure emits a
+warning, and a process exit can leave cleanup unfinished. Offline maintenance,
+incognito deletion and incognito resets can still roll back. Each hook warns
+once per plugin per process. Worker adaptation warns separately. Unbound
+callbacks will be **removed in an announced later stable release**.
+Factory-produced participants and both harness hooks remain supported. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
 This migration changes no schema, stored format, retention, or update behavior.
 
 ## Await session upstream links

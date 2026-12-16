@@ -28,14 +28,10 @@ export async function preparePackage(params: {
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
-  const baseEnv = params.env ?? process.env;
   const bun =
     isBunRuntime(params.node) ||
     (params.node === process.execPath && Boolean(process.versions.bun));
-  const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
-  };
+  const env: NodeJS.ProcessEnv = withNodeRuntimePath(params.env ?? process.env, params.node);
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   applyNpmFreshnessBypassEnv(env, new Date(), { npmConfigCwd: params.staging });
   const remaining = () => {

@@ -292,7 +292,7 @@ function* matchBarePassAssignments(text: string): Iterable<RedactMatch> {
   }
 }
 
-const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
+export const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
   source: "bare-pass-assignment",
   exec: matchBarePassAssignments,
 });
