@@ -15,7 +15,12 @@ export type ProfileSource = readonly [
         canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
       }
-    | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
+    | {
+        provider: string;
+        classId: string;
+        fallback: "cacheRetention" | "defaultThinkingLevel";
+        configOnly?: true;
+      }
     | {
         provider: string;
         task: "speech-synthesis";

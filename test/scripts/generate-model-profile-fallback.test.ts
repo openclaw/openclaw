@@ -119,6 +119,20 @@ it.each([
   );
 });
 
+it("generates config-only cache policy without adding a selectable model profile", async () => {
+  put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
+  const outputs = await generateModelProfileModules([
+    [cache[0], cacheSource, { ...cache[2], configOnly: true }],
+  ]);
+  expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
+    'export const FAST_CACHE_RETENTION = "none" as const;',
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+});
+
 it("keeps an unassociated chat profile host-only", async () => {
   const outputs = await generateModelProfileModules([["FAST", cacheSource]]);
   expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(true);
