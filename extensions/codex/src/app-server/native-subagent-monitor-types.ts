@@ -276,6 +276,7 @@ export type ThreadRecovery = {
   parentThreadId?: string;
   awaitingTurn?: "history" | "submission";
   followsTurnId?: string;
+  interruptedTurnIds?: ReadonlySet<string>;
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;

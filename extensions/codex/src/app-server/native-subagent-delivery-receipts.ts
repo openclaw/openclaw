@@ -46,34 +46,40 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
 
 type Receipt = { agentPath: string; result?: string; contextual: boolean };
 type Outcome = {
-  paths: Set<string>;
   result?: string;
   received: boolean;
-  reserved?: boolean;
   receiptResults: Set<string | undefined>;
+};
+type ReceiptPosition = { paths: Set<string>; outcome?: Outcome };
+export type SavedReceiptAssignment = {
+  runId: string;
+  childThreadId: string;
+  agentPaths?: ReadonlySet<string>;
 };
 
 export class CodexNativeSubagentDeliveryReceipts {
   private readonly seen = new Set<string>();
   private readonly pending: Receipt[] = [];
-  private readonly outcomes = new Map<string, Outcome>();
+  private readonly positions = new Map<string, ReceiptPosition>();
 
-  // A late wait carries a worker ID but no turn ID. Leave a position for
-  // earlier results while a live submission registers ahead of history.
-  reserve(assignments: readonly { runId: string; childThreadId: string }[]): void {
-    for (const [runId, outcome] of this.outcomes) {
-      if (outcome.reserved) {
-        this.outcomes.delete(runId);
+  // A late wait identifies the worker, but not its turn. Keep the observed
+  // paths when refreshing an unresolved position and rematch on retirement.
+  reserve(assignments: readonly SavedReceiptAssignment[]): string[] {
+    const previous = new Map(this.positions);
+    for (const [id, position] of previous) {
+      if (!position.outcome) {
+        this.positions.delete(id);
       }
     }
-    for (const { runId, childThreadId } of assignments) {
-      const outcome = this.outcomes.get(runId);
-      this.outcomes.delete(runId);
-      this.outcomes.set(
-        runId,
-        outcome ?? { ...this.getOutcome(runId, [childThreadId]), reserved: true },
-      );
+    for (const { runId, childThreadId, agentPaths } of assignments) {
+      const position = previous.get(runId) ?? { paths: new Set([childThreadId]) };
+      for (const path of agentPaths ?? []) {
+        position.paths.add(path);
+      }
+      this.positions.delete(runId);
+      this.positions.set(runId, position);
     }
+    return this.match();
   }
 
   observe(receipts: CodexNativeSubagentNotification["receipts"], contextual = false): string[] {
@@ -88,74 +94,69 @@ export class CodexNativeSubagentDeliveryReceipts {
   }
 
   record(runId: string, paths: Iterable<string>, result: string): string[] {
-    const outcome = this.getOutcome(runId, paths);
-    outcome.result = receiptResultKey(result);
-    this.outcomes.set(runId, outcome);
-    return this.track(runId, []);
+    return this.track(runId, paths, result);
   }
 
-  track(runId: string, paths: Iterable<string>): string[] {
-    const outcome = this.getOutcome(runId);
-    outcome.reserved = false;
+  track(runId: string, paths: Iterable<string>, result?: string): string[] {
+    const position: ReceiptPosition = this.positions.get(runId) ?? { paths: new Set() };
     for (const path of paths) {
-      outcome.paths.add(path);
+      position.paths.add(path);
     }
-    this.outcomes.set(runId, outcome);
+    const outcome: Outcome = (position.outcome ??= {
+      received: false,
+      receiptResults: new Set<string | undefined>(),
+    });
+    if (result !== undefined) {
+      outcome.result = receiptResultKey(result);
+    }
+    this.positions.set(runId, position);
     const matched = this.match();
     return outcome.received ? [...new Set([...matched, runId])] : matched;
   }
 
   resumeAssignment(runId: string, pendingRunIds: readonly string[]): string[] {
     for (const pendingRunId of pendingRunIds) {
-      this.outcomes.delete(pendingRunId);
+      this.positions.delete(pendingRunId);
     }
     return this.track(runId, []);
   }
 
   addAlias(threadId: string, agentPath: string): string[] {
-    for (const outcome of this.outcomes.values()) {
-      if (outcome.paths.has(threadId)) {
-        outcome.paths.add(agentPath);
+    for (const position of this.positions.values()) {
+      if (position.paths.has(threadId)) {
+        position.paths.add(agentPath);
       }
     }
     return this.match();
-  }
-
-  private getOutcome(runId: string, paths: Iterable<string> = []): Outcome {
-    return (
-      this.outcomes.get(runId) ?? {
-        paths: new Set(paths),
-        received: false,
-        receiptResults: new Set(),
-      }
-    );
   }
 
   private match(): string[] {
     const received: string[] = [];
     for (let index = 0; index < this.pending.length;) {
       const receipt = this.pending[index]!;
-      const matches = [...this.outcomes].filter(([, outcome]) =>
-        outcome.paths.has(receipt.agentPath),
+      const matches = [...this.positions].filter(([, position]) =>
+        position.paths.has(receipt.agentPath),
       );
       const match = matches.find(
-        ([, outcome]) =>
-          outcome.result === undefined ||
+        ([, { outcome }]) =>
+          outcome?.result === undefined ||
           outcome.result === receipt.result ||
           outcome.receiptResults.has(receipt.result),
       );
-      const ambiguous =
-        match &&
-        match[1].result === undefined &&
-        !match[1].receiptResults.has(receipt.result) &&
-        (receipt.contextual || matches.length > 1);
-      if (!match || match[1].reserved || ambiguous) {
+      const outcome = match?.[1].outcome;
+      if (
+        !match ||
+        !outcome ||
+        (outcome.result === undefined &&
+          !outcome.receiptResults.has(receipt.result) &&
+          (receipt.contextual || matches.length > 1))
+      ) {
         index += 1;
         continue;
       }
-      match[1].receiptResults.add(receipt.result);
-      if (!match[1].received) {
-        match[1].received = true;
+      outcome.receiptResults.add(receipt.result);
+      if (!outcome.received) {
+        outcome.received = true;
         received.push(match[0]);
       }
       this.pending.splice(index, 1);

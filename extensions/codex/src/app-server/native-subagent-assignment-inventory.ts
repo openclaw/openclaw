@@ -41,7 +41,8 @@ function findPendingAssignment(
         (entry.runId === assignment.runId &&
           (!recovery ||
             entry.nativeTurnId === assignment.nativeTurnId ||
-            entry.nativeTurnId === recovery.nativeTurnId))),
+            entry.nativeTurnId === recovery.nativeTurnId ||
+            (entry.nativeTurnId && recovery.interruptedTurnIds?.has(entry.nativeTurnId))))),
   );
 }
 
@@ -60,12 +61,16 @@ export class CodexNativeSubagentAssignmentInventory {
       readHistory: (
         assignment: CodexNativeSubagentPendingAssignment,
       ) => Promise<ThreadRecovery | undefined>;
+      order: (
+        state: ParentState,
+        pending?: readonly CodexNativeSubagentPendingAssignment[],
+      ) => ReadonlyMap<string, ChildState>;
       restore: (
         state: ParentState,
         assignment: CodexNativeSubagentPendingAssignment,
         recovery: ThreadRecovery,
         custody: AgentHarnessCompletionCustody,
-        pending: readonly CodexNativeSubagentPendingAssignment[],
+        existing?: ChildState,
       ) => Promise<void>;
       onSettled: (state: ParentState) => void;
     },
@@ -253,7 +258,7 @@ export class CodexNativeSubagentAssignmentInventory {
     const batch = this.restorations.get(state);
     if (batch) {
       this.restorations.delete(state);
-      state.deliveryReceipts.reserve([]);
+      this.dependencies.order(state);
       clearTimeout(batch.timer);
       batch.custody.release();
     }
@@ -326,7 +331,7 @@ export class CodexNativeSubagentAssignmentInventory {
             (!retries ||
               (retries.has(entry.childThreadId) && this.canObserve(state, entry.childThreadId))),
         );
-        state.deliveryReceipts.reserve(queue);
+        this.dependencies.order(state, assignments);
         const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
         const blocked = new Set<string>();
         const defer = (assignment: CodexNativeSubagentPendingAssignment, block = true) => {
@@ -370,6 +375,7 @@ export class CodexNativeSubagentAssignmentInventory {
           if (!active()) {
             return;
           }
+          const registered = this.dependencies.order(state, pending);
           if (retries && !this.canObserve(state, childThreadId)) {
             continue;
           }
@@ -388,6 +394,7 @@ export class CodexNativeSubagentAssignmentInventory {
               (entry) =>
                 entry.childThreadId === childThreadId &&
                 entry.runId !== assignment.runId &&
+                (entry.submission || !surviving) &&
                 entry.nativeTurnId === recovery.nativeTurnId,
             )
           ) {
@@ -407,7 +414,13 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (surviving) {
-            await this.dependencies.restore(state, surviving, recovery, custody, pending);
+            await this.dependencies.restore(
+              state,
+              surviving,
+              recovery,
+              custody,
+              registered.get(surviving.runId),
+            );
             await this.drain(state);
           } else if (
             (recovery.resumable || !recovery.nativeTurnId) &&

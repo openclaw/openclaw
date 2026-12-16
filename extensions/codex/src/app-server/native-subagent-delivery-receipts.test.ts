@@ -63,8 +63,26 @@ describe("native subagent delivery receipts", () => {
       { runId: "gone", childThreadId },
       { runId: "second", childThreadId },
     ]);
-    receipts.reserve([]);
-    expect(receipts.observe(waitReceipt("later", "next"))).toEqual(["second"]);
+    expect(receipts.observe(waitReceipt("later", "next"))).toEqual([]);
+    expect(receipts.reserve([])).toEqual(["second"]);
+  });
+
+  it("preserves an earlier position for a path receipt on a second failed scan", () => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const childThreadId = "child-thread";
+    const order = [
+      { runId: "first", childThreadId },
+      { runId: "second", childThreadId },
+    ];
+    receipts.reserve(order);
+    receipts.track("second", [childThreadId]);
+    receipts.addAlias(childThreadId, "/root/worker");
+    receipts.reserve(order);
+    receipts.record("second", [childThreadId], "same");
+    expect(
+      receipts.observe([{ id: "message", agentPath: "/root/worker", result: "same" }]),
+    ).toEqual([]);
+    expect(receipts.record("first", [childThreadId], "same")).toEqual(["first"]);
   });
 
   it("remembers accepted native renderings", () => {

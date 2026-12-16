@@ -890,6 +890,7 @@ describe("native pending assignment inventory through registered monitor admissi
 
   it.each([
     ["interrupted", "immediate"],
+    ["interrupted", "intermediate"],
     ["completed", "immediate"],
     ["interrupted", "partial"],
     ["interrupted", "metadata"],
@@ -925,7 +926,10 @@ describe("native pending assignment inventory through registered monitor admissi
       const recovered = await f.register(client);
       try {
         await (blocked ? entered.promise : recovered.ready);
-        const surviving = { ...initial, nativeTurnId: "resumed-turn" };
+        const surviving = {
+          ...initial,
+          nativeTurnId: scenario === "intermediate" ? "middle-turn" : "resumed-turn",
+        };
         await f.record(surviving);
         if (scenario === "metadata" || scenario === "partial") {
           client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
@@ -944,7 +948,12 @@ describe("native pending assignment inventory through registered monitor admissi
         client.setThreadReadFactory("child-thread", () =>
           prependHistory(
             finalHistory("resumed-turn", "Resumed result"),
-            threadRead({ turnId: initial.nativeTurnId, status }),
+            scenario === "intermediate"
+              ? prependHistory(
+                  threadRead({ turnId: "middle-turn", status: "interrupted" }),
+                  threadRead({ turnId: initial.nativeTurnId, status }),
+                )
+              : threadRead({ turnId: initial.nativeTurnId, status }),
           ),
         );
         const peer = scenario === "owner" || blocked ? await f.register(client) : undefined;
@@ -1312,9 +1321,80 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["first", "second"])(
-    "keeps a canonicalized assignment in position during the %s read",
-    async (read) => {
+  it.each(["wait", "early receipt", "exact alias"])(
+    "binds an unbound first turn across a %s during backoff",
+    async (scenario) => {
+      const f = await detachedAssignment(false);
+      const [saved] = (await f.assignments()) ?? [];
+      assert(saved && !saved.nativeTurnId);
+      const client = createClient();
+      client.setThreadRead("child-thread", new Error("history not ready"));
+      const parent = await f.register(client);
+      const full = prependHistory(
+        finalHistory("later-turn", "Unrelated result"),
+        finalHistory("child-turn", "First result"),
+      );
+      try {
+        await parent.ready;
+        parent.bindTurn("parent-turn");
+        if (scenario === "wait") {
+          await client.item(
+            collabItem("wait", ["child-thread"], { id: "start", status: "inProgress" }),
+            "parent-turn",
+            "parent-thread",
+            "started",
+          );
+        } else if (scenario === "exact alias") {
+          await f.record({
+            ...saved,
+            nativeTurnId: "child-turn",
+            runId: saved.runId + ":turn:child-turn",
+          });
+        } else {
+          await client.notify({
+            method: "rawResponseItem/completed",
+            params: {
+              threadId: "parent-thread",
+              turnId: "parent-turn",
+              item: {
+                type: "agent_message",
+                author: "child-thread",
+                recipient: "/root",
+                content: [
+                  {
+                    type: "input_text",
+                    text: "Message Type: FINAL_ANSWER\nTask name: /root\nSender: child-thread\nPayload:\nFirst result",
+                  },
+                ],
+              },
+            },
+          });
+        }
+        client.setThreadRead("child-thread", full);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await parent.unregister();
+        const expected = scenario === "early receipt" ? [] : ["First result"];
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(expected);
+        expect(await f.assignments()).toEqual([]);
+        const restart = createClient();
+        restart.setThreadRead("child-thread", full);
+        await f.settle(restart);
+        expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+        restart.close();
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it.each([
+    ["first", false],
+    ["second", false],
+    ["first", true],
+    ["second", true],
+  ] as const)(
+    "keeps a canonicalized assignment in position during the %s read (identical results %s)",
+    async (read, identical) => {
       const f = await fixture();
       const first = {
         runId: "codex-thread:child-thread",
@@ -1331,7 +1411,7 @@ describe("native pending assignment inventory through registered monitor admissi
       };
       await f.record(second);
       const result = prependHistory(
-        finalHistory("second-turn", "Second result"),
+        finalHistory("second-turn", identical ? "First result" : "Second result"),
         finalHistory("first-turn", "First result"),
       );
       const { client, parent, history } = await pauseRecovery(
@@ -1343,6 +1423,21 @@ describe("native pending assignment inventory through registered monitor admissi
         await f.record(canonical);
         history.resolve(result);
         await parent.ready;
+        if (identical) {
+          parent.bindTurn("parent-turn");
+          await client.item(
+            collabItem("wait", ["child-thread"], {
+              id: "late",
+              agentsStates: { "child-thread": { status: "completed", message: "First result" } },
+            }),
+          );
+          await parent.unregister();
+          expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
+            second.runId,
+          ]);
+          expect(await f.assignments()).toEqual([]);
+          return;
+        }
         await parent.unregister();
         expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
           read === "second" ? first.runId : canonical.runId,

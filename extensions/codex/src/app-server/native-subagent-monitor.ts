@@ -33,6 +33,7 @@ import {
   observeCodexNativeSubagentDeliveryReceipts,
   registerCodexNativeSubagentReceiptAlias,
   type CodexNativeSubagentDeliveryReceipts,
+  type SavedReceiptAssignment,
 } from "./native-subagent-delivery-receipts.js";
 import {
   CodexNativeSubagentHistoryRecovery,
@@ -322,35 +323,64 @@ class Monitor {
             initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
           },
         ),
-      restore: async (state, assignment, recovery, custody, pending) => {
-        // Recording a turn can replace its generic ID in storage. Keep the live
-        // child's key in that position for admission and detached delivery.
-        const byTurn = new Map<string, ChildState>();
-        for (const child of this.childStates.values()) {
-          if (
-            child.nativeTurnId &&
-            child.historyOwner &&
-            matchesNativeAssignmentLifecycle(child.historyOwner, assignment.owner)
-          ) {
-            byTurn.set(codexNativeSubagentRunId(child.childThreadId, child.nativeTurnId), child);
+      order: (state, pending) => {
+        // Admission, detached delivery and native receipts all use the same
+        // saved-to-live run identity, even when a concurrent write bound a turn.
+        const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
+          [state.deliveryReceipts, []],
+        ]);
+        for (const known of this.knownChildren.values()) {
+          if (known.parent === state) {
+            trackers.set(known.deliveryReceipts, []);
           }
         }
-        const registered = (entry: typeof assignment) => {
-          const exact = this.childStates.get(entry.runId);
-          if (exact || !entry.nativeTurnId) {
-            return exact;
+        const registered = new Map<string, ChildState>();
+        if (pending && state.historyOwner) {
+          const owner = state.historyOwner;
+          const byTurn = new Map<string, ChildState>();
+          for (const child of this.childStates.values()) {
+            if (
+              child.nativeTurnId &&
+              child.historyOwner &&
+              matchesNativeAssignmentLifecycle(child.historyOwner, owner)
+            ) {
+              byTurn.set(codexNativeSubagentRunId(child.childThreadId, child.nativeTurnId), child);
+            }
           }
-          const child = byTurn.get(
-            codexNativeSubagentRunId(entry.childThreadId, entry.nativeTurnId),
-          );
-          return child?.nativeParentThreadId === entry.nativeParentThreadId &&
-            child.childThreadId === entry.childThreadId &&
-            child.nativeTurnId === entry.nativeTurnId
-            ? child
-            : undefined;
-        };
-        state.restoredRunIds = pending.map((entry) => registered(entry)?.runId ?? entry.runId);
-        const existing = registered(assignment);
+          state.restoredRunIds = [];
+          for (const entry of pending) {
+            if (!matchesNativeAssignmentLifecycle(entry.owner, owner)) {
+              continue;
+            }
+            const { childThreadId, nativeTurnId } = entry;
+            const child =
+              this.childStates.get(entry.runId) ??
+              (nativeTurnId
+                ? byTurn.get(codexNativeSubagentRunId(childThreadId, nativeTurnId))
+                : undefined);
+            if (
+              child?.nativeParentThreadId === entry.nativeParentThreadId &&
+              child.childThreadId === childThreadId
+            ) {
+              registered.set(entry.runId, child);
+            }
+            const runId = registered.get(entry.runId)?.runId ?? entry.runId;
+            state.restoredRunIds.push(runId);
+            const known = this.knownChildren.get(childThreadId);
+            const target = this.resolveChildReceiptOwner(state, childThreadId);
+            trackers.get(target)?.push({
+              runId,
+              childThreadId,
+              agentPaths: known?.parent === state ? known.agentPaths : undefined,
+            });
+          }
+        }
+        for (const [tracker, positions] of trackers) {
+          this.completionDelivery.applyReceipts(state, tracker.reserve(positions));
+        }
+        return registered;
+      },
+      restore: async (state, assignment, recovery, custody, existing) => {
         if (existing) {
           const original = this.parentStates.get(existing.parentThreadId);
           if (
@@ -362,10 +392,18 @@ class Monitor {
           ) {
             original.assignmentStore = state.assignmentStore;
           }
-          return;
+          if (
+            original !== state ||
+            existing.nativeTurnId ||
+            existing.terminal ||
+            existing.subscriptionClosed ||
+            !recovery.nativeTurnId
+          ) {
+            return;
+          }
         }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
-        const order = state.restoredRunIds;
+        const order = state.restoredRunIds ?? [];
         // A consumed successor is absent from storage but still owns the next
         // follow-up. Only advance past it with positive evidence from history.
         const currentIndex = current ? order.indexOf(current.runId) : -1;
@@ -376,21 +414,23 @@ class Monitor {
               current.nativeTurnId &&
               current.nativeTurnId !== recovery.nativeTurnId &&
               current.nativeTurnId !== recovery.followsTurnId));
-        const child = this.registerChildThread(
-          state,
-          {
-            runId: assignment.runId,
-            childThreadId: assignment.childThreadId,
-            nativeTurnId: assignment.nativeTurnId,
-          },
-          {
-            admitAssignment: historical ? undefined : true,
-            completionCustody: custody,
-            historyOwner: assignment.owner,
-            nativeParentThreadId: assignment.nativeParentThreadId,
-            ...(recovery.agentPath ? { agentPath: recovery.agentPath } : {}),
-          },
-        );
+        const child =
+          existing ??
+          this.registerChildThread(
+            state,
+            {
+              runId: assignment.runId,
+              childThreadId: assignment.childThreadId,
+              nativeTurnId: assignment.nativeTurnId,
+            },
+            {
+              admitAssignment: historical ? undefined : true,
+              completionCustody: custody,
+              historyOwner: assignment.owner,
+              nativeParentThreadId: assignment.nativeParentThreadId,
+              ...(recovery.agentPath ? { agentPath: recovery.agentPath } : {}),
+            },
+          );
         if (!child) {
           return;
         }
@@ -1666,6 +1706,16 @@ class Monitor {
     }
     const claimDirectChild = options.directOwner?.claimDirectChild;
     if (claimDirectChild && this.recovery.isTerminalThread(childThreadId)) {
+      return undefined;
+    }
+    // A wait can report a worker during a failed inventory read. Its receipt
+    // is still observed by the parent, but it cannot identify the first turn.
+    if (
+      !preparedAssignment &&
+      !this.knownChildren.has(childThreadId) &&
+      this.assignments.hasRestoration(state) &&
+      state.restoredRunIds?.includes(codexNativeSubagentRunId(childThreadId))
+    ) {
       return undefined;
     }
     if (!preparedAssignment && !this.prepareReceiverChild(state, childThreadId)) {
