@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import JSON5 from "json5";
 import { format } from "oxfmt";
@@ -125,10 +125,11 @@ for (const [name, exportName, sourcePath] of [
   }
 }
 
+const deepSeekManifestPath = "../extensions/deepseek/openclaw.plugin.json";
 const manifestDefaultSources = [
   {
     profilePath: "../extensions/deepseek/model-profiles/v4-flash.yml",
-    manifestPath: "../extensions/deepseek/openclaw.plugin.json",
+    manifestPath: deepSeekManifestPath,
     provider: "deepseek",
     model: "deepseek-v4-flash",
     pluginDefaultsPath: "../extensions/deepseek/model-profiles/defaults.generated.ts",
@@ -164,6 +165,48 @@ const manifestDefaultsTarget = new URL(
   "../src/plugins/provider-manifest-defaults.generated.ts",
   import.meta.url,
 );
+// Installed plugins read the manifest before provider discovery, without the bundled binding.
+const deepSeekTarget = new URL(deepSeekManifestPath, import.meta.url);
+const deepSeek = JSON.parse(readFileSync(deepSeekTarget, "utf8"));
+const flashRows = deepSeek.modelCatalog.providers.deepseek.models.filter(
+  (row) => row.id === "deepseek-v4-flash",
+);
+const isFlash = (entry) =>
+  entry.pluginId === "deepseek" &&
+  entry.provider === "deepseek" &&
+  entry.model === "deepseek-v4-flash";
+const flashDefault = manifestDefaults.find(isFlash);
+if (flashDefault) {
+  if (flashRows.length !== 1) {
+    throw new Error("Expected exactly one DeepSeek V4 Flash manifest row.");
+  }
+  const [flash] = flashRows;
+  if (flash.compat?.defaultThinkingLevel !== flashDefault.defaultThinkingLevel) {
+    if (process.argv.includes("--check")) {
+      console.error(
+        "Regenerate DeepSeek manifest with node scripts/generate-model-profile-base.mjs.",
+      );
+      process.exitCode = 1;
+    } else {
+      flash.compat = { ...flash.compat, defaultThinkingLevel: flashDefault.defaultThinkingLevel };
+      writeFileSync(
+        deepSeekTarget,
+        await formatDefaultTable(deepSeekTarget, JSON.stringify(deepSeek, null, 2)),
+      );
+    }
+  }
+} else if (existsSync(manifestDefaultsTarget)) {
+  const previous = readFileSync(manifestDefaultsTarget, "utf8");
+  const retired = JSON5.parse(
+    previous.slice(previous.indexOf("["), previous.lastIndexOf("]") + 1),
+  ).find(isFlash);
+  if (
+    retired &&
+    flashRows.some((row) => row.compat?.defaultThinkingLevel === retired.defaultThinkingLevel)
+  ) {
+    throw new Error("Remove the obsolete DeepSeek V4 Flash manifest default before regenerating.");
+  }
+}
 const manifestDefaultsGenerated = await formatDefaultTable(
   manifestDefaultsTarget,
   [
