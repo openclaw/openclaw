@@ -1,7 +1,17 @@
 import { expect, it, onTestFinished } from "vitest";
-import { classifyFailoverReason } from "../../agents/failover/classify.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { coerceToFailoverError } from "../../agents/failover-error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  FailoverError,
+  MODEL_CHAT_UNSUPPORTED_TEXT,
+} from "../../agents/failover/error.js";
+import { appendFailedCandidateAttempt } from "../../agents/model-fallback-attempt.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+} from "../../agents/model-fallback.types.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
@@ -125,12 +135,18 @@ function fallbackPayload(
 
 const selected = { provider: "openai", model: "primary-model" };
 const unconfirmed = "OpenClaw couldn’t confirm a usable reply from openai/primary-model.";
-const overload = {
-  ...selected,
-  error: "529 Overloaded",
-  status: 529,
-  reason: classifyFailoverReason("529 Overloaded") ?? "unknown",
-} as const;
+function recordSelectedAttempt(error: Error) {
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: selected,
+    error: coerceToFailoverError(error, selected) ?? error,
+  });
+  const attempt = attempts[0]!;
+  return { ...attempt, reason: attempt.reason ?? "unknown" } as const;
+}
+
+const overload = recordSelectedAttempt(Object.assign(new Error("529 Overloaded"), { status: 529 }));
 const skipped = {
   ...selected,
   reason: "rate_limit",
@@ -148,11 +164,40 @@ it.each([
   {
     label: "local overload cooldown",
     attempts: [
-      {
-        ...overload,
-        error: "Auth profile is temporarily unavailable",
-        code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-      },
+      recordSelectedAttempt(
+        new FailoverError("Auth profile is temporarily unavailable", {
+          ...selected,
+          reason: "overloaded",
+          code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+          status: 503,
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "CLI host memory refusal without provider response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Host memory is too low for another CLI live session.", {
+          ...selected,
+          reason: "overloaded",
+          code: CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "CLI session capacity refusal without provider response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Too many CLI live sessions are active.", {
+          ...selected,
+          reason: "overloaded",
+          code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+        }),
+      ),
     ],
     summary: unconfirmed,
   },
@@ -163,8 +208,41 @@ it.each([
     summary: unconfirmed,
   },
   {
-    label: "unusable response",
-    attempts: [{ ...selected, reason: "empty_response", error: "Provider returned no content" }],
+    label: "local format refusal without provider response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError(MODEL_CHAT_UNSUPPORTED_TEXT, {
+          ...selected,
+          reason: "format",
+          code: "model_chat_unsupported",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "CLI empty output without provider diagnostic",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("CLI backend returned an empty response.", {
+          ...selected,
+          reason: "empty_response",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "confirmed unusable response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Invalid provider response format", {
+          ...selected,
+          reason: "format",
+          rawError: "400 Invalid provider response format",
+        }),
+      ),
+    ],
     summary: "openai/primary-model responded without a usable reply.",
   },
 ] as const)("reports missing backup output after $label", ({ attempts, summary }) => {

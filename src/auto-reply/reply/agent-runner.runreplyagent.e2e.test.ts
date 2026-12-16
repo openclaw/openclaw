@@ -9,7 +9,13 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { coerceToFailoverError } from "../../agents/failover-error.js";
+import {
+  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  FailoverError,
+} from "../../agents/failover/error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
   runFallbackModelAttempt,
@@ -3416,7 +3422,14 @@ describe("runReplyAgent typing", () => {
       payload: undefined,
       opts: undefined,
       streamed: false,
-      overloaded: true,
+      selectedFailure: "providerOverload" as const,
+    },
+    {
+      label: "no payloads after local CLI host memory refusal",
+      payload: undefined,
+      opts: undefined,
+      streamed: false,
+      selectedFailure: "localMemory" as const,
     },
     {
       label: "NO_REPLY",
@@ -3469,23 +3482,32 @@ describe("runReplyAgent typing", () => {
         },
       };
     });
+    let attempts: FallbackAttempt[] | undefined;
+    if (testCase.selectedFailure) {
+      const candidate = { provider: "lmstudio", model: "gemma-4-e4b-it" };
+      const failure =
+        testCase.selectedFailure === "providerOverload"
+          ? Object.assign(new Error("529 Overloaded"), { status: 529 })
+          : new FailoverError("Host memory is too low for another CLI live session.", {
+              ...candidate,
+              reason: "overloaded",
+              code: CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+            });
+      const { appendFailedCandidateAttempt } = await vi.importActual<
+        typeof import("../../agents/model-fallback-attempt.js")
+      >("../../agents/model-fallback-attempt.js");
+      attempts = [];
+      appendFailedCandidateAttempt({
+        attempts,
+        candidate,
+        error: expectDefined(coerceToFailoverError(failure, candidate), "classified failure"),
+      });
+    }
     const fallbackSpy = testCase.persisted
       ? undefined
-      : vi.spyOn(modelFallbackModule, "runWithModelFallback").mockImplementationOnce(
-          makeCompletedFallbackRunner({
-            attempts: testCase.overloaded
-              ? [
-                  {
-                    provider: "lmstudio",
-                    model: "gemma-4-e4b-it",
-                    error: "529 Overloaded",
-                    status: 529,
-                    reason: "overloaded",
-                  },
-                ]
-              : undefined,
-          }),
-        );
+      : vi
+          .spyOn(modelFallbackModule, "runWithModelFallback")
+          .mockImplementationOnce(makeCompletedFallbackRunner({ attempts }));
 
     try {
       const { run } = createMinimalRun({
@@ -3513,7 +3535,7 @@ describe("runReplyAgent typing", () => {
       } else {
         expect(payload?.isError).toBe(true);
         expect(payload?.text).toContain(
-          testCase.overloaded
+          testCase.selectedFailure === "providerOverload"
             ? "The provider reported that lmstudio/gemma-4-e4b-it was too busy to respond."
             : "a usable reply from lmstudio/gemma-4-e4b-it",
         );
