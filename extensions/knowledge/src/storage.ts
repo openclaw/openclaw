@@ -119,7 +119,7 @@ export class KnowledgeStorage extends StorageConversations {
       return vault.evidenceRead(input, withdrawn);
     });
   }
-  async search(input: SearchInput, access: VaultAccess) {
+  async search(input: SearchInput, access: VaultAccess, minScore?: number) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       access.assertCurrent();
@@ -131,6 +131,7 @@ export class KnowledgeStorage extends StorageConversations {
           this.retrievalBinding(access),
           this.config.vaultId,
           withdrawnIds(db, this.retrievalBinding(access)),
+          minScore,
         ),
       );
     });

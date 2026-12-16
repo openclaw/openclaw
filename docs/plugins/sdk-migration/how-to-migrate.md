@@ -647,6 +647,10 @@ release after stable deprecation. Bundled harnesses use the asynchronous factory
 
 ## Prepare session catalog identities
 
+This section covers bundled integrations using the private-local transcript helpers.
+For raw events in an external plugin, await `loadTranscriptEvents` from
+`openclaw/plugin-sdk/session-store-runtime`.
+
 Await `readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })`
 from `openclaw/plugin-sdk/session-transcript-runtime` when deriving a catalog title.
 It preserves metadata precedence and reads the bounded first-message fallback through
@@ -895,9 +899,14 @@ compatibility route never retries a failed worker mutation.
 
 ## Await locked transcript preparation
 
-Replace `withSessionTranscriptWriteLock` with `withSessionTranscriptWrite` from
-`openclaw/plugin-sdk/session-transcript-runtime`. Pass message preparation and
-the host's prepared source authority in `preparation`.
+The write scope below is for bundled integrations. External plugins can use
+[background session notices](/plugins/sdk-runtime#background-session-notices)
+to post a notice through the host.
+
+In bundled code, replace `withSessionTranscriptWriteLock` with
+`withSessionTranscriptWrite` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. Pass message preparation
+and the host's prepared source authority in `preparation`.
 
 The legacy form runs opaque preparation inside the native transaction:
 

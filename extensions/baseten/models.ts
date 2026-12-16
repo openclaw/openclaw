@@ -14,7 +14,9 @@ import {
   filterStringEntries,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { BASETEN_GLM_52_DEFAULT_THINKING_LEVEL } from "./model-profiles/glm-5-2.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { BASETEN_GLM_52_MODEL_IDS } from "./provider-policy-api.js";
 
 const declaredCatalog = manifest.modelCatalog.providers.baseten;
 export const BASETEN_DECISION_MODEL_IDS = new Set(
@@ -34,14 +36,22 @@ const BASETEN_MODEL_COMPAT = new Map(
 );
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 
-const CHAT_TEMPLATE_THINKING_MODEL_IDS = new Set([
+const BINARY_TEMPLATE_MODEL_IDS = new Set([
   "zai-org/glm-4.7",
-  "zai-org/glm-5.2",
-  "zai-org/glm-5.2-fast",
   "moonshotai/kimi-k2.6",
   "moonshotai/kimi-k2.7-code",
   "nvidia/nvidia-nemotron-3-ultra-550b-a55b",
 ]);
+
+const GLM_52_IDS = new Set(BASETEN_GLM_52_MODEL_IDS.map((id) => id.toLowerCase()));
+const BINARY_PROFILE = {
+  levels: [{ id: "off" }, { id: "low", label: "on" }],
+  defaultLevel: "off",
+} as const;
+const GLM_52_PROFILE = {
+  levels: [{ id: "off" }, { id: "high" }, { id: "max" }],
+  defaultLevel: BASETEN_GLM_52_DEFAULT_THINKING_LEVEL,
+} as const;
 
 const BASE_COMPAT: ModelCompatConfig = {
   supportsStore: false,
@@ -58,8 +68,16 @@ export const BASETEN_DEFAULT_MODEL_ID = BASETEN_MANIFEST_CATALOG.defaultModel;
 export const BASETEN_DEFAULT_MODEL_REF = readManifestProviderDefaultModelRef(manifest, "baseten")!;
 export const BASETEN_MODEL_CATALOG = BASETEN_MANIFEST_CATALOG.models;
 
+export function basetenChatTemplateProfile(modelId: string) {
+  const id = modelId.trim().toLowerCase();
+  if (GLM_52_IDS.has(id)) {
+    return GLM_52_PROFILE;
+  }
+  return BINARY_TEMPLATE_MODEL_IDS.has(id) ? BINARY_PROFILE : undefined;
+}
+
 export function usesBasetenChatTemplateThinking(modelId: string): boolean {
-  return CHAT_TEMPLATE_THINKING_MODEL_IDS.has(modelId.trim().toLowerCase());
+  return basetenChatTemplateProfile(modelId) !== undefined;
 }
 
 export function buildBasetenModelCompat(modelId: string): ModelCompatConfig {

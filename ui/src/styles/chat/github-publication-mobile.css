@@ -123,14 +123,14 @@
 
 .github-publication-mobile__accounts-panel {
   min-width: min(260px, calc(100vw - 32px));
-}
 
-.github-publication-mobile__accounts-panel .oc-menu-item {
-  min-height: 64px;
-}
+  .oc-menu-item {
+    min-height: 64px;
+  }
 
-.github-publication-mobile__accounts-panel .oc-menu-item__check {
-  display: none;
+  .oc-menu-item__check {
+    display: none;
+  }
 }
 
 .github-publication-mobile__choice {
@@ -273,15 +273,15 @@
   gap: 8px;
   min-height: 32px;
   margin-bottom: 8px;
-}
 
-.github-publication-mobile__heading h3 {
-  margin-bottom: 0;
-}
+  & h3 {
+    margin-bottom: 0;
+  }
 
-.github-publication-mobile__heading .chat-pr__publication-refresh {
-  width: 32px;
-  height: 32px;
-  min-width: 32px;
-  min-height: 32px;
+  .chat-pr__publication-refresh {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+  }
 }

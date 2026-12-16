@@ -2180,7 +2180,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       docker_seed_lanes: "${{ steps.manifest.outputs.docker_seed_lanes }}",
       run_docker_seed_e2e: "${{ steps.manifest.outputs.run_docker_seed_e2e }}",
     });
-    expect(job.if).toBe("needs.preflight.outputs.run_docker_seed_e2e == 'true'");
+    expect(job.if).toBe(
+      "needs.preflight.outputs.run_docker_seed_e2e == 'true' && needs.preflight.outputs.share_docker_package != 'true'",
+    );
     expect(job.needs).toEqual(["preflight"]);
     expect(job["timeout-minutes"]).toBe(115);
     expect(job.permissions).toEqual({ contents: "read" });
@@ -2209,8 +2211,14 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const prepare = job.steps.find((step: WorkflowStep) =>
       step.run?.includes("scripts/package-openclaw-for-docker.mjs"),
     ) as WorkflowStep;
+    const noSharedPackage = { shared_package: { outputs: {} } };
     for (const eventName of ["push", "pull_request"] as const) {
-      expect(evaluateWorkflowExpression("${{ " + prepare.if + " }}", { eventName })).toBe(true);
+      expect(
+        evaluateWorkflowExpression("${{ " + prepare.if + " }}", {
+          eventName,
+          steps: noSharedPackage,
+        }),
+      ).toBe(true);
     }
     for (const releaseGate of [false, true]) {
       for (const qualification of [false, true]) {
@@ -2219,6 +2227,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
             eventName: "workflow_dispatch",
             releaseGate,
             preflightOutputs: { ci_qualification: String(qualification) },
+            steps: noSharedPackage,
           }),
         ).toBe(releaseGate && !qualification);
       }
@@ -2228,6 +2237,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       repository: "openclaw/openclaw",
       runAttempt: 1,
       dispatchId: "full-release-validation-1-1-ci",
+      steps: noSharedPackage,
     } as const;
     expect(evaluateWorkflowExpression("${{ " + prepare.if + " }}", releaseChild)).toBe(true);
     expect(evaluateWorkflowExpression(job["runs-on"], releaseChild)).toBe(

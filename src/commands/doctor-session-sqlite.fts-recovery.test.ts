@@ -49,7 +49,10 @@ it.each(["fix", "recover"])(
       expect(report.totals.issues).toBe(0);
       expect(report.targets[0]?.corruptRecovery).toBeUndefined();
     } else {
-      const report = await migrateLegacyMediaPersistence({ env: store.env });
+      const report = await migrateLegacyMediaPersistence({
+        env: store.env,
+        integrityCheck: "quick",
+      });
       expect(report.warnings).toEqual([]);
       expect(
         report.changes.some((line) => line.includes("Rebuilt corrupt agent main SQLite indexes")),
