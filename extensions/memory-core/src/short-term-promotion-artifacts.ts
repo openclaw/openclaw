@@ -16,10 +16,7 @@ import {
   resolveLockPath,
   withMemoryWorkspaceLock,
 } from "./memory-workspace-lock.js";
-import {
-  filterLiveShortTermRecallEntries,
-  resolveShortTermSourcePathCandidates,
-} from "./short-term-promotion-record.js";
+import { filterLiveShortTermRecallEntries } from "./short-term-promotion-record.js";
 import {
   readPhaseSignalStore,
   readShortTermStore,
@@ -40,6 +37,7 @@ import {
   enforceShortTermRecallStoreRetention,
   normalizeIsoDay,
   normalizeShortTermRecallStore,
+  resolveShortTermSourcePathCandidates,
 } from "./short-term-promotion-utils.js";
 
 export { resolveStorePath as resolveShortTermRecallStorePath } from "./short-term-promotion-store.js";
@@ -135,7 +133,7 @@ export async function auditShortTermPromotionArtifacts(params: {
         fixable: true,
       });
     }
-    const overflowCount = enforceShortTermRecallStoreRetention({
+    const overflowCount = await enforceShortTermRecallStoreRetention(workspaceDir, {
       ...store,
       entries: { ...store.entries },
     });
@@ -211,7 +209,7 @@ export async function repairShortTermPromotionArtifacts(params: {
       for (const key of danglingEntryKeys) {
         delete store.entries[key];
       }
-      removedOverflowEntries = enforceShortTermRecallStoreRetention(store);
+      removedOverflowEntries = await enforceShortTermRecallStoreRetention(workspaceDir, store);
       if (removedInvalidEntries > 0 || before !== JSON.stringify(store.entries)) {
         if (removedDanglingEntries > 0) {
           await pruneShortTermStore(workspaceDir, danglingEntryKeys);

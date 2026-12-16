@@ -414,6 +414,7 @@ describe("short-term promotion", () => {
   });
 
   it("caps short-term recall store entries and snippets during normal recording", async (workspaceDir) => {
+    await writeDailyMemoryNote(workspaceDir, "2026-04-03", ["Bounded recall source."]);
     const maxEntries = testing.SHORT_TERM_RECALL_MAX_ENTRIES;
     const maxStored = maxEntries + maxEntries / 4;
     const maxSnippetChars = testing.SHORT_TERM_RECALL_MAX_SNIPPET_CHARS;

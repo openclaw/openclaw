@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { readStore } from "./short-term-promotion-store.js";
+import { filterLiveShortTermRecallEntries } from "./short-term-promotion-record.js";
+import { readStore, writeStore } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry, ShortTermRecallStore } from "./short-term-promotion-types.js";
 import {
   DEFAULT_PROMOTION_MIN_RECALL_COUNT,
@@ -86,6 +87,15 @@ function staged(count: number, prefix = "staged"): ShortTermRecallEntry[] {
   return Array.from({ length: count }, (_, index) => stagedEntry(`${prefix}-${index}`));
 }
 
+async function workspaceWithNote(prefix: string, notePath = "memory/2026-10-01.md") {
+  const workspaceDir = await createTempWorkspace(prefix);
+  await fs.mkdir(path.dirname(path.join(workspaceDir, notePath)), { recursive: true });
+  await fs.writeFile(path.join(workspaceDir, notePath), "Recalled claim.\n", "utf8");
+  return workspaceDir;
+}
+
+const unreadableDirectoriesDenyAccess = process.getuid?.() !== 0;
+
 describe("short-term recall retention", () => {
   it("promotes a recalled memory after nightly staging overflows the store", async () => {
     const workspaceDir = await createTempWorkspace("recall-retention-flow-");
@@ -145,18 +155,20 @@ describe("short-term recall retention", () => {
     expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(snippet);
   });
 
-  it("does not protect promoted rows or rows without interactive query provenance", () => {
+  it("does not protect promoted rows or rows without interactive query provenance", async () => {
+    const workspaceDir = await workspaceWithNote("recall-retention-eligible-");
     const store = buildStore([
       ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
       recalledEntry("promoted", { promotedAt: RECALLED_AT }),
       recalledEntry("no-provenance", { userQueryHashes: undefined }),
     ]);
-    expect(enforceShortTermRecallStoreRetention(store)).toBe(2);
+    expect(await enforceShortTermRecallStoreRetention(workspaceDir, store)).toBe(2);
     expect(store.entries["promoted"]).toBeUndefined();
     expect(store.entries["no-provenance"]).toBeUndefined();
   });
 
-  it("keeps every row the newest window holds, including grounded rows without queries", () => {
+  it("keeps every row the newest window holds, including grounded rows without queries", async () => {
+    const workspaceDir = await workspaceWithNote("recall-retention-window-");
     const store = buildStore([
       ...staged(SHORT_TERM_RECALL_MAX_ENTRIES - 1),
       recalledEntry("grounded", {
@@ -167,12 +179,13 @@ describe("short-term recall retention", () => {
       }),
       recalledEntry("once", { recallCount: 1, userQueryHashes: ["q-once"] }),
     ]);
-    expect(enforceShortTermRecallStoreRetention(store)).toBe(0);
+    expect(await enforceShortTermRecallStoreRetention(workspaceDir, store)).toBe(0);
     expect(store.entries["grounded"]).toBeDefined();
     expect(store.entries["once"]).toBeDefined();
   });
 
-  it("keeps a lone recalled row from 62 days ago ahead of newer staging", () => {
+  it("keeps a lone recalled row from 62 days ago ahead of newer staging", async () => {
+    const workspaceDir = await workspaceWithNote("recall-retention-old-");
     const store = buildStore([
       ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
       recalledEntry("old", {
@@ -181,11 +194,12 @@ describe("short-term recall retention", () => {
         lastRecalledAt: OLD_RECALL_AT,
       }),
     ]);
-    expect(enforceShortTermRecallStoreRetention(store)).toBe(0);
+    expect(await enforceShortTermRecallStoreRetention(workspaceDir, store)).toBe(0);
     expect(store.entries["old"]).toBeDefined();
   });
 
-  it("keeps a fresh recalled row when older rows with more recalls fill the protected slots", () => {
+  it("keeps a fresh recalled row when older rows with more recalls fill the protected slots", async () => {
+    const workspaceDir = await workspaceWithNote("recall-retention-fresh-");
     const store = buildStore([
       ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
       ...Array.from({ length: MAX_PROTECTED_RECALL_ENTRIES }, (_, index) =>
@@ -193,7 +207,56 @@ describe("short-term recall retention", () => {
       ),
       recalledEntry("fresh", { recallCount: 5 }),
     ]);
-    expect(enforceShortTermRecallStoreRetention(store)).toBe(1);
+    expect(await enforceShortTermRecallStoreRetention(workspaceDir, store)).toBe(1);
     expect(store.entries["fresh"]).toBeDefined();
   });
+
+  it("keeps an older live recalled row when newer recalls of a removed note would fill the protected slots", async () => {
+    const workspaceDir = await workspaceWithNote(
+      "recall-retention-removed-",
+      "memory/2026-09-20.md",
+    );
+    await writeStore(
+      workspaceDir,
+      buildStore([
+        ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
+        ...Array.from({ length: MAX_PROTECTED_RECALL_ENTRIES }, (_, index) =>
+          recalledEntry(`removed-${index}`, { path: "memory/2026-09-30.md" }),
+        ),
+        recalledEntry("live", { path: "memory/2026-09-20.md", lastRecalledAt: OLD_RECALL_AT }),
+      ]),
+    );
+    const store = await readStore(workspaceDir, STAGED_AT);
+    expect(store.entries["live"]).toBeDefined();
+    expect(store.entries["removed-0"]).toBeUndefined();
+  });
+
+  it.runIf(unreadableDirectoriesDenyAccess)(
+    "does not keep an unreadable recalled row past the window, so the phases' source check still runs",
+    async () => {
+      const workspaceDir = await workspaceWithNote("recall-retention-unreadable-");
+      const lockedDir = path.join(workspaceDir, "memory", "locked");
+      await fs.mkdir(lockedDir);
+      await fs.writeFile(path.join(lockedDir, "2026-10-01.md"), "Locked claim.\n", "utf8");
+      await fs.chmod(lockedDir, 0o000);
+      try {
+        await writeStore(
+          workspaceDir,
+          buildStore([
+            ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
+            recalledEntry("locked", { path: "memory/locked/2026-10-01.md" }),
+            recalledEntry("live", { lastRecalledAt: OLD_RECALL_AT }),
+          ]),
+        );
+        const store = await readStore(workspaceDir, STAGED_AT);
+        expect(store.entries["locked"]).toBeUndefined();
+        expect(store.entries["live"]).toBeDefined();
+        await expect(
+          filterLiveShortTermRecallEntries({ workspaceDir, entries: Object.values(store.entries) }),
+        ).resolves.toContainEqual(expect.objectContaining({ key: "live" }));
+      } finally {
+        await fs.chmod(lockedDir, 0o755);
+      }
+    },
+  );
 });

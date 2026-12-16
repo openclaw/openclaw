@@ -38,7 +38,6 @@ import {
   buildPromotionRecallAnnotations,
   groupPromotionCandidatesByProjectKey,
 } from "./short-term-promotion-metadata.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
 import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
 import { readStore, writeStore } from "./short-term-promotion-store.js";
 import type {
@@ -53,6 +52,7 @@ import {
   isContaminatedDreamingSnippet,
   isPromotionOriginBlocked,
   resolvePromotionThresholds,
+  resolveShortTermSourcePathCandidates,
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";

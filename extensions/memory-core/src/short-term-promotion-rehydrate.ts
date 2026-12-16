@@ -1,10 +1,10 @@
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readWorkspaceText } from "./memory-workspace-files.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
 import type { PromotionCandidate } from "./short-term-promotion-types.js";
 import {
   isGenericDailyHeading,
   normalizeSnippet,
+  resolveShortTermSourcePathCandidates,
   SHORT_TERM_BASENAME_RE,
 } from "./short-term-promotion-utils.js";
 
