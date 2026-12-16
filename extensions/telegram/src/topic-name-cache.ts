@@ -13,9 +13,11 @@ const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
 const TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheState");
 const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
+export type TelegramTopicNameSource = "automatic" | "explicit" | "quoted";
+
 type TopicEntry = {
   name?: string;
-  implicitName?: boolean;
+  nameSource?: TelegramTopicNameSource;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -158,10 +160,11 @@ export async function updateTopicMetadata(
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
+  // A historical creation can fill a gap. Only a live event can supersede that hint.
+  const applyTitle = patch.name !== undefined &&
+    (source !== "creation" || existing?.name === undefined ||
+      (existing.nameSource === "quoted" && patch.nameSource !== "quoted"));
   const changes = {
-    ...(patch.name !== undefined && (source !== "creation" || existing?.name === undefined)
-      ? { name: patch.name, implicitName: patch.implicitName ?? false }
-      : {}),
     ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
     ...(patch.iconCustomEmojiId !== undefined
       ? { iconCustomEmojiId: patch.iconCustomEmojiId }
@@ -171,6 +174,7 @@ export async function updateTopicMetadata(
   };
   const merged: TopicEntry = {
     ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
+    ...(applyTitle ? { name: patch.name, nameSource: patch.nameSource ?? "explicit" } : {}),
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {

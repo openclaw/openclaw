@@ -345,7 +345,7 @@ export const dispatchTelegramMessage = async (
           entry?.topicNameSource !== "explicit" &&
           intent !== "explicit" &&
           (intent === "automatic" ||
-            topicNameBeforeLabel === "New Thread" ||
+            (topicNameBeforeLabel === "New Thread" && entry?.topicNameSource !== "quoted") ||
             (!intent && !topicNameBeforeLabel && !entry?.systemSent));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
@@ -558,8 +558,8 @@ export const dispatchTelegramMessage = async (
         if (
           current?.label?.trim() ||
           current?.topicNameSource === "explicit" ||
-          observed?.implicitName === false ||
-          (observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
+          observed?.nameSource === "explicit" ||
+          (observed?.nameSource !== "quoted" && observed?.name !== undefined && observed.name !== topicNameBeforeLabel)
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;

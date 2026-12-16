@@ -372,10 +372,16 @@ export async function buildTelegramInboundContextPayload(
     agentId: route.agentId,
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
-  const previousTimestamp = await sessionRuntime.readSessionUpdatedAtAsync({
-    storePath,
-    sessionKey: route.sessionKey,
-  });
+  const scope = { storePath, sessionKey: route.sessionKey };
+  // Quoting the original creation after cache eviction must not replace a saved rename
+  // in the prompt or session. Read the title and timestamp together only on this path.
+  const quoted = topicNameSource === "quoted";
+  const prior = quoted
+    ? await sessionRuntime.getSessionEntryAsync({ ...scope, readConsistency: "latest" })
+    : undefined;
+  const previousTimestamp = quoted
+    ? prior?.updatedAt
+    : await sessionRuntime.readSessionUpdatedAtAsync(scope);
   const ambientTranscriptWatermarkKey =
     isGroup && historyKey
       ? sessionRuntime.resolveAmbientTranscriptWatermarkKey({
@@ -671,7 +677,7 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
-      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
+      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? prior?.topicName ?? topicName : undefined,
       ThreadLabelSource: !isGroup && threadSpec.scope === "dm" ? topicNameSource : undefined,
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);

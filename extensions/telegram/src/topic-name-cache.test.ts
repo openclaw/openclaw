@@ -159,7 +159,7 @@ describe("topic-name-cache", () => {
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
     const reopened = await getTopicMetadata(42, 7, scope);
-    expect(reopened).toMatchObject({ name: "Chosen", implicitName: false });
+    expect(reopened).toMatchObject({ name: "Chosen", nameSource: "explicit" });
     expect(reopened).not.toHaveProperty("iconCustomEmojiId");
   });
 
