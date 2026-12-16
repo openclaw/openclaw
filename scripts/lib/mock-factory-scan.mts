@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import * as ts from "typescript/ast";
 
 type ModuleResolver = (specifier: string) => string[];
+type ReadBindingWrites = () => ReadonlyMap<ts.Node, readonly ts.Node[]>;
 export type ClosedMockFactory = { line: number; specifier: string; fingerprint: string };
 
 function unwrap(expression: ts.Expression): ts.Expression {
@@ -246,7 +247,7 @@ function isolationException(source: ts.SourceFile, call: ts.Node) {
 
 function factoryFunction(
   expression: ts.Expression,
-  writes: ReadonlyMap<ts.Node, readonly ts.Node[]>,
+  readWrites: ReadBindingWrites,
   seen = new Set<ts.Node>(),
 ): ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined {
   const node = unwrap(expression);
@@ -257,7 +258,7 @@ function factoryFunction(
     return undefined;
   }
   const declaration = binding(node.text, node);
-  if (!declaration || seen.has(declaration) || writes.has(declaration)) {
+  if (!declaration || seen.has(declaration) || readWrites().has(declaration)) {
     return undefined;
   }
   seen.add(declaration);
@@ -270,15 +271,12 @@ function factoryFunction(
     (declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
     declaration.initializer
   ) {
-    return factoryFunction(declaration.initializer, writes, seen);
+    return factoryFunction(declaration.initializer, readWrites, seen);
   }
   return undefined;
 }
 
-function factoryIdentityNodes(
-  factory: ts.Expression,
-  writes: ReadonlyMap<ts.Node, readonly ts.Node[]>,
-) {
+function factoryIdentityNodes(factory: ts.Expression, readWrites: ReadBindingWrites) {
   const nodes: ts.Node[] = [factory];
   const seen = new Set<ts.Node>();
   const visit = (expression: ts.Expression) => {
@@ -291,7 +289,7 @@ function factoryIdentityNodes(
       return;
     }
     seen.add(declaration);
-    const assignments = writes.get(declaration) ?? [];
+    const assignments = readWrites().get(declaration) ?? [];
     nodes.push(declaration, ...assignments);
     if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
       visit(declaration.initializer);
@@ -315,18 +313,15 @@ function preservesRealModule(
   targets: string[],
   resolve: ModuleResolver,
   viNames: Set<string>,
-  writes: ReadonlyMap<ts.Node, readonly ts.Node[]>,
+  readWrites: ReadBindingWrites,
 ) {
-  const fn = factoryFunction(factory, writes);
+  const fn = factoryFunction(factory, readWrites);
   if (!fn?.body) {
     return false;
   }
   const parameter = fn.parameters[0];
   const importOriginal =
-    parameter &&
-    ts.isIdentifier(parameter.name) &&
-    !parameter.dotDotDotToken &&
-    !writes.has(parameter)
+    parameter && ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken
       ? parameter
       : undefined;
   const sameModule = (node: ts.Expression | undefined) => {
@@ -370,7 +365,8 @@ function preservesRealModule(
       return (
         importOriginal !== undefined &&
         binding(callee.text, callee) === importOriginal &&
-        node.arguments.length === 0
+        node.arguments.length === 0 &&
+        !readWrites().has(importOriginal)
       );
     }
     return (
@@ -443,6 +439,7 @@ export function scanClosedMockFactories(
   resolve: ModuleResolver,
 ): ClosedMockFactory[] {
   let writes: ReturnType<typeof collectBindingWrites> | undefined;
+  const readWrites = () => (writes ??= collectBindingWrites(source));
   const viNames = new Set(["vi", "vitest"]);
   for (const statement of source.statements) {
     if (
@@ -479,15 +476,9 @@ export function scanClosedMockFactories(
         !ts.isObjectLiteralExpression(unwrap(factory)) &&
         targets.length > 0 &&
         !isolationException(source, node) &&
-        !preservesRealModule(
-          factory,
-          targets,
-          resolve,
-          viNames,
-          (writes ??= collectBindingWrites(source)),
-        )
+        !preservesRealModule(factory, targets, resolve, viNames, readWrites)
       ) {
-        const nodes = factoryIdentityNodes(factory, writes);
+        const nodes = factoryIdentityNodes(factory, readWrites);
         const hash = createHash("sha256");
         for (const identityNode of nodes) {
           const scanner = ts.createScanner(

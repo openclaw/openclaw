@@ -62,7 +62,7 @@ describe("first-party mock export ratchet", () => {
     });
   });
 
-  it("collects whole-file writes only once when a mock needs binding analysis", () => {
+  it("collects whole-file writes only once when a mock reads binding history", () => {
     using parser = createNativeTypeScriptParser();
     const sources = parser.parseSourceFiles([
       {
@@ -77,16 +77,38 @@ describe("first-party mock export ratchet", () => {
       },
       {
         fileName: "checked.ts",
-        text: 'vi.mock("./value.js", () => ({})); vi.doMock("./value.js", () => ({}));',
+        text: [
+          'vi.mock("./value.js", () => ({}));',
+          'vi.doMock("./value.js", unused => ({}));',
+        ].join("\n"),
+      },
+      {
+        fileName: "named.ts",
+        text: 'const factory = () => ({}); vi.mock("./value.js", factory); vi.doMock("./value.js", factory);',
+      },
+      {
+        fileName: "original.ts",
+        text: 'vi.mock("./value.js", async original => ({...await original()})); vi.doMock("./value.js", original => original());',
+      },
+      {
+        fileName: "actual.ts",
+        text: 'vi.mock("./value.js", async () => ({...await vi.importActual("./value.js")}));',
       },
     ]);
+    const expected = [
+      { findings: 0, traversals: 1 },
+      { findings: 2, traversals: 1 },
+      { findings: 2, traversals: 2 },
+      { findings: 0, traversals: 2 },
+      { findings: 0, traversals: 2 },
+    ];
     for (const [index, source] of sources.entries()) {
       const traversal = vi.spyOn(source, "forEachChild");
       const findings = scanClosedMockFactories(source, (specifier) =>
         specifier.startsWith(".") ? [specifier] : [],
       );
-      expect(findings).toHaveLength(index === 0 ? 0 : 2);
-      expect(traversal).toHaveBeenCalledTimes(index === 0 ? 1 : 2);
+      expect(findings).toHaveLength(expected[index]!.findings);
+      expect(traversal).toHaveBeenCalledTimes(expected[index]!.traversals);
     }
   });
 
