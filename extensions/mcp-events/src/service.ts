@@ -42,6 +42,38 @@ function readRoutingFailure(error: unknown): SubscriptionBinding["lastErrorDetai
   return detail;
 }
 
+/** Raised when the event type a binding names is hidden because its annotation is invalid. */
+class RoutingSchemaError extends Error {
+  readonly kind = "invalid_routing_schema";
+  constructor(
+    readonly argument: string,
+    readonly header: string | undefined,
+  ) {
+    super("MCP event type has an invalid x-mcp-header annotation");
+  }
+}
+
+/** The entry the request owner adds to `events/list` for an event type it left out, if it names `name`. */
+function readExcludedEventType(
+  list: unknown,
+  name: string,
+): { argument: string; header?: string } | undefined {
+  const entries = record(list)?.excludedEventTypes;
+  if (!Array.isArray(entries)) {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const excluded = record(entry);
+    if (excluded?.name === name && typeof excluded.argument === "string") {
+      return {
+        argument: excluded.argument.slice(0, 128),
+        ...(typeof excluded.header === "string" ? { header: excluded.header.slice(0, 64) } : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
 type LiveBinding = SourceBinding & {
   /** Set after HeaderMismatch so the next attempt re-reads the event type before it subscribes. */
   staleDefinition?: boolean;
@@ -315,11 +347,12 @@ export class McpEventsService {
   ) {
     let cursor: string | undefined;
     const seen = new Set<string>();
+    let excluded: ReturnType<typeof readExcludedEventType>;
     for (let page = 0; page < 100; page++) {
-      const catalog = parseEventCatalog(
-        await source.request("events/list", cursor ? { cursor } : {}, this.signal),
-      );
+      const list = await source.request("events/list", cursor ? { cursor } : {}, this.signal);
+      const catalog = parseEventCatalog(list);
       source.assertCurrent();
+      excluded ??= readExcludedEventType(list, name);
       const definition = catalog.events.find((event) => event.name === name);
       if (definition) {
         if (validateJsonSchemaValue({ schema: definition.inputSchema, value: args }).ok) {
@@ -335,6 +368,11 @@ export class McpEventsService {
       }
       seen.add(catalog.nextCursor);
       cursor = catalog.nextCursor;
+    }
+    if (excluded) {
+      // The server's event type is present but its x-mcp-header annotation breaks the transport
+      // rules, so the catalog left it out. Say which annotation to correct, never a value.
+      throw new RoutingSchemaError(excluded.argument, excluded.header);
     }
     throw new Error("MCP event or subscription arguments are unavailable");
   }

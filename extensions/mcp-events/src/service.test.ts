@@ -101,6 +101,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
   let deps: McpEventsDependencies;
   let payloadSchema: typeof definition.payloadSchema;
   const listEvents = vi.fn(() => [{ ...definition, payloadSchema }]);
+  let excludedEventTypes: unknown;
   let subscribed: Array<Record<string, unknown>>;
   let unsubscribed: Array<Record<string, unknown>>;
   let requestSchemas: unknown[];
@@ -259,7 +260,10 @@ describe("MCP Events callback and subscription lifecycle", () => {
               return { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
             }
             if (method === "events/list") {
-              return { events: listEvents() };
+              return {
+                events: listEvents(),
+                ...(excludedEventTypes ? { excludedEventTypes } : {}),
+              };
             }
             subscribed.push(params);
             requestSchemas.push(inputSchema);
@@ -741,6 +745,48 @@ describe("MCP Events callback and subscription lifecycle", () => {
         });
       },
     );
+
+    it("reports which annotation to correct when renewal finds its event type hidden by the catalog, and clears it on recovery", async () => {
+      await current!.start();
+      expect(diagnostics()).toMatchObject([{ status: "active" }]);
+      const lease = await bindings().lookup(bindingId);
+      const subscribes = subscribed.length;
+      listEvents.mockImplementationOnce(() => []);
+      excludedEventTypes = [
+        { name: "other.type", argument: "elsewhere", header: "Elsewhere" },
+        { name: definition.name, argument: "ratio", header: "Ratio" },
+      ];
+      await runSchedule("refresh:" + bindingId, true);
+      excludedEventTypes = undefined;
+      expect(subscribed).toHaveLength(subscribes);
+      expect(diagnostics()).toMatchObject([
+        {
+          status: "active",
+          lastError: "subscribe_failed",
+          lastErrorDetail: { reason: "invalid_routing_schema", argument: "ratio", header: "Ratio" },
+        },
+      ]);
+      expect(JSON.stringify(diagnostics())).not.toContain("elsewhere");
+      expect(await bindings().lookup(bindingId)).toMatchObject({
+        status: "active",
+        refreshBefore: lease?.refreshBefore,
+      });
+      await runSchedule("refresh:" + bindingId, true);
+      expect(diagnostics()[0]).toMatchObject({ status: "active" });
+      expect(diagnostics()[0]).toMatchObject({
+        lastError: undefined,
+        lastErrorDetail: undefined,
+      });
+    });
+
+    it("reports plain subscribe_failed when the event type is missing for another reason", async () => {
+      await current!.start();
+      listEvents.mockImplementationOnce(() => []);
+      await runSchedule("refresh:" + bindingId, true);
+      expect(diagnostics()).toMatchObject([
+        { lastError: "subscribe_failed", lastErrorDetail: undefined },
+      ]);
+    });
 
     it("keeps reporting subscribe_failed, without detail, for other failures", async () => {
       failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));

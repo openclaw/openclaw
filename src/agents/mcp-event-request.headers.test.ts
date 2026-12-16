@@ -416,7 +416,10 @@ it("keeps an event type with an x-mcp-header map key in the events/list result",
     method: "events/list",
     assertCurrent: () => {},
   });
-  expect(result).toEqual({ events: [mapKeyed] });
+  expect(result).toEqual({
+    events: [mapKeyed],
+    excludedEventTypes: [{ name: "hidden.event", argument: "(root)", header: "Hidden" }],
+  });
 });
 
 it("leaves an event type with a forbidden annotation out of the events/list result and warns", async () => {
@@ -447,7 +450,12 @@ it("leaves an event type with a forbidden annotation out of the events/list resu
     method: "events/list",
     assertCurrent: () => {},
   });
-  expect(result).toEqual({ events: [valid], nextCursor: "next" });
+  // The excluded entry names the property path and header so a binding to that type can say what to fix.
+  expect(result).toEqual({
+    events: [valid],
+    nextCursor: "next",
+    excludedEventTypes: [{ name: "score.changed", argument: "score", header: "Score" }],
+  });
   expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('"score.changed"'));
 });
 
@@ -473,4 +481,67 @@ it("surfaces HeaderMismatch with its JSON-RPC code so a caller can re-list the e
       assertCurrent: () => {},
     }),
   ).rejects.toMatchObject({ code: -32020 });
+});
+
+// A property name that Object.prototype also carries must read as absent when the JSON
+// arguments do not have it, and as present when they do.
+const prototypeNames = ["toString", "constructor", "__proto__"] as const;
+function schemaWithProperty(name: string, type: string) {
+  // A computed key defines an own property, including for "__proto__".
+  return { type: "object", properties: { [name]: { type, "x-mcp-header": "Label" } } };
+}
+
+it.each(prototypeNames)(
+  "sends no header and does not refuse subscribe when an optional argument named %s is omitted",
+  async (name) => {
+    for (const type of ["string", "integer", "boolean"]) {
+      const headers = await send(
+        "events/subscribe",
+        { name: "incident.created", arguments: {} },
+        schemaWithProperty(name, type),
+      );
+      expect(headers["mcp-name"]).toBe("incident.created");
+      expect(headers).not.toHaveProperty("mcp-param-label");
+    }
+  },
+);
+
+it.each(prototypeNames)(
+  "encodes an argument named %s that the JSON arguments carry",
+  async (name) => {
+    const supplied: Record<string, unknown> = JSON.parse('{"' + name + '":"present"}');
+    const headers = await send(
+      "events/subscribe",
+      { name: "incident.created", arguments: supplied },
+      schemaWithProperty(name, "string"),
+    );
+    expect(headers["mcp-param-label"]).toBe("present");
+  },
+);
+
+it("reads only own properties at every level of a nested path", async () => {
+  const nested = {
+    type: "object",
+    properties: {
+      constructor: {
+        type: "object",
+        properties: { toString: { type: "string", "x-mcp-header": "Deep" } },
+      },
+    },
+  };
+  const omitted = await send(
+    "events/subscribe",
+    { name: "incident.created", arguments: {} },
+    nested,
+  );
+  expect(omitted).not.toHaveProperty("mcp-param-deep");
+  const present = await send(
+    "events/subscribe",
+    {
+      name: "incident.created",
+      arguments: JSON.parse('{"constructor":{"toString":"deep-value"}}'),
+    },
+    nested,
+  );
+  expect(present["mcp-param-deep"]).toBe("deep-value");
 });

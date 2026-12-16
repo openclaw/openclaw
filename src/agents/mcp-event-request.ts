@@ -64,7 +64,7 @@ const MCP_SUBSCHEMA_MAP_KEYWORDS = [
   "dependencies",
 ];
 
-type McpRoutingFault = { reason: string; path: string[] };
+type McpRoutingFault = { reason: string; path: string[]; header?: string };
 
 /** What a caller across the plugin boundary can test structurally: `kind`, never the argument value. */
 class McpEventRoutingError extends Error {
@@ -105,20 +105,25 @@ function readMcpParamDeclarations(inputSchema: unknown): {
     }
     if (Object.hasOwn(node, "x-mcp-header")) {
       const name = node["x-mcp-header"];
+      // The header name is reported only when it is a token, so a fault never echoes arbitrary server text.
+      const header =
+        typeof name === "string" && MCP_HEADER_TOKEN.test(name) ? name.slice(0, 64) : undefined;
       if (!reachable || path.length === 0) {
         faults.push({
           reason: "x-mcp-header is only allowed on properties reached through properties",
           path,
+          header,
         });
       } else if (typeof name !== "string" || !MCP_HEADER_TOKEN.test(name)) {
-        faults.push({ reason: "x-mcp-header must be an RFC 9110 token", path });
+        faults.push({ reason: "x-mcp-header must be an RFC 9110 token", path, header });
       } else if (!isMcpParamType(node.type)) {
         faults.push({
           reason: "x-mcp-header is only allowed on string, integer or boolean properties",
           path,
+          header,
         });
       } else if (seen.has(name.toLowerCase())) {
-        faults.push({ reason: "x-mcp-header names must be unique ignoring case", path });
+        faults.push({ reason: "x-mcp-header names must be unique ignoring case", path, header });
       } else {
         seen.add(name.toLowerCase());
         declarations.push({ path, headerName: name, type: node.type });
@@ -149,6 +154,13 @@ function readMcpParamDeclarations(inputSchema: unknown): {
 }
 
 /**
+ * An event type left out of an `events/list` result, with the property path and header name of
+ * its first invalid annotation. It lets the caller that holds a binding for that type say which
+ * server-side annotation to correct, as the type is no longer in `events`.
+ */
+type McpExcludedEventType = { name: string; argument: string; header?: string };
+
+/**
  * SEP-3415: a client MUST exclude an event type whose `x-mcp-header` annotations break the
  * transport's constraints from the `events/list` result, and SHOULD log a warning. This applies
  * the same scan that governs the request headers, so the catalog never offers an event type that
@@ -158,12 +170,14 @@ function omitMcpEventTypesWithInvalidHeaders(list: unknown): unknown {
   if (!isRecord(list) || !Array.isArray(list.events)) {
     return list;
   }
+  const excluded: McpExcludedEventType[] = [];
   const events = list.events.filter((event: unknown) => {
     if (!isRecord(event)) {
       return true;
     }
     const { faults } = readMcpParamDeclarations(event.inputSchema);
-    if (faults.length === 0) {
+    const fault = faults[0];
+    if (!fault) {
       return true;
     }
     const name = typeof event.name === "string" ? event.name.slice(0, 64) : "(unnamed)";
@@ -171,11 +185,20 @@ function omitMcpEventTypesWithInvalidHeaders(list: unknown): unknown {
       "Ignoring MCP event type " +
         JSON.stringify(name) +
         ": inputSchema is invalid: " +
-        faults[0]?.reason,
+        fault.reason,
     );
+    if (typeof event.name === "string" && event.name.length <= 256 && excluded.length < 100) {
+      excluded.push({
+        name: event.name,
+        argument: describeMcpPath(fault.path),
+        ...(fault.header ? { header: fault.header } : {}),
+      });
+    }
     return false;
   });
-  return events.length === list.events.length ? list : { ...list, events };
+  return events.length === list.events.length
+    ? list
+    : { ...list, events, excludedEventTypes: excluded };
 }
 
 /** Streamable HTTP value conversion: a string as is, an integer in the JS safe range as decimal, a boolean as true or false. */
@@ -224,7 +247,8 @@ function buildMcpEventRoutingHeaders(
   for (const { path, headerName, type } of declarations) {
     let value: unknown = requestParams?.arguments;
     for (const key of path) {
-      value = isRecord(value) ? value[key] : undefined;
+      // Only properties the JSON body carries count, never ones inherited from Object.prototype.
+      value = isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
     }
     if (value === undefined || value === null) {
       continue;
