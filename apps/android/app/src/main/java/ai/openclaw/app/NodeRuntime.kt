@@ -7927,10 +7927,9 @@ class NodeRuntime internal constructor(
         _nodesDevicesNoticeText.value = null
         // A pending command stays usable during a short read. A previous grant must
         // never advance setup while this check is still waiting for the Gateway.
-        when (_nodeCapabilityApproval.value) {
-          GatewayNodeCapabilityApproval.Approved, GatewayNodeCapabilityApproval.Unsupported ->
-            _nodeCapabilityApproval.value = GatewayNodeCapabilityApproval.Loading
-          else -> Unit
+        val approval = _nodeCapabilityApproval.value
+        if (approval == GatewayNodeCapabilityApproval.Approved || approval == GatewayNodeCapabilityApproval.Unsupported) {
+          _nodeCapabilityApproval.value = GatewayNodeCapabilityApproval.Loading
         }
       }
     if (!refreshStarted) return

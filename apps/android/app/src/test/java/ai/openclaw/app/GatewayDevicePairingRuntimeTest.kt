@@ -47,9 +47,11 @@ class GatewayDevicePairingRuntimeTest {
       val gateway = createGateway()
       val runtime = gateway.runtime
       val self = readField<DeviceIdentityStore>(runtime, "identityStore").loadOrCreate().deviceId
+
       fun snapshot(state: String) = """{"nodes":[{"nodeId":"$self","connected":true,"approvalState":"$state","pendingRequestId":"request-1"}]}"""
 
       gateway.controlRuntimeTime()
+
       fun pendingResponse() {
         gateway.respond = { if (it.method == "node.list") snapshot("pending-approval") else null }
       }
@@ -59,11 +61,18 @@ class GatewayDevicePairingRuntimeTest {
         gateway.request("node.list")
         gateway.await { job.isCompleted }
       }
+
       pendingResponse()
       refresh()
       val exact = GatewayNodeCapabilityApproval.PendingApproval("request-1")
-      val pending = GatewayNodeCapabilityApproval.PendingApproval(null)
       assertEquals(exact, runtime.nodeCapabilityApproval.value)
+
+      fun assertPendingWithoutRequestId() {
+        val pending = GatewayNodeCapabilityApproval.PendingApproval(null)
+        val nodes = runtime.nodesDevicesSummary.value.nodes
+        assertEquals(pending, runtime.nodeCapabilityApproval.value)
+        assertEquals(pending, nodes.single().approvalState)
+      }
 
       // A stalled poll must neither hide a fresh ID nor extend it past the original deadline.
       val release = CompletableDeferred<Unit>()
@@ -82,8 +91,7 @@ class GatewayDevicePairingRuntimeTest {
         gateway.clock.advanceTimeBy(1_000)
         gateway.clock.runCurrent()
         assertTrue(runtime.nodesDevicesRefreshing.value)
-        assertEquals(pending, runtime.nodeCapabilityApproval.value)
-        assertEquals(pending, runtime.nodesDevicesSummary.value.nodes.single().approvalState)
+        assertPendingWithoutRequestId()
       } finally {
         release.complete(Unit)
       }
@@ -95,8 +103,7 @@ class GatewayDevicePairingRuntimeTest {
       gateway.respond = reject
       repeat(2) {
         refresh()
-        assertEquals(pending, runtime.nodeCapabilityApproval.value)
-        assertEquals(pending, runtime.nodesDevicesSummary.value.nodes.single().approvalState)
+        assertPendingWithoutRequestId()
       }
 
       gateway.respond = { if (it.method == "node.list") snapshot("approved") else null }
