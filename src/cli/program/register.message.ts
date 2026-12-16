@@ -179,7 +179,10 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       },
     };
   };
-  const channel = typeof args.channel === "string" ? normalizeMessageChannel(args.channel) : resolveMessageSecretScope(args).channel;
+  const channel =
+    typeof args.channel === "string"
+      ? normalizeMessageChannel(args.channel)
+      : resolveMessageSecretScope(args).channel;
   const plugin = channel && getChannelPlugin(channel);
   if (channel && plugin) {
     return adapt(plugin.id, plugin);
@@ -191,7 +194,9 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       import("../../plugins/loader.js"),
       import("../../infra/outbound/channel-selection.js"),
     ]);
-  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config,channel));
+  const inspection = await acquirePluginRegistryForInspection(
+    messageRegistryOptions(config, channel),
+  );
   try {
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
       const selected = await resolveMessageChannelSelection({
@@ -200,7 +205,7 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
         accountResolution: "read_only",
         allowBootstrap: false,
       });
-      return adapt(selected.channel,selected.plugin);
+      return adapt(selected.channel, selected.plugin);
     });
   } finally {
     await inspection.release();
