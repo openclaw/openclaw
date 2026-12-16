@@ -1,11 +1,46 @@
 # ARM64 installed-package first turn
 
-This branch runs one **pre-chat native-report diagnostic** from the signed
-`de785f3ebe29c800061fbbd5d81575eb1aa6f41d` fixture and its unchanged package
-artifact `17019052586`. The workflow passes `--prechat-report`; without that
+This branch runs one **fifth-fix pre-chat script diagnostic** using the signed
+`c4da6fe3193cc18fb60bffea048782d29f6886f5` partial collector and package artifact
+`17027566968`, copied exactly from the sealed `41a34cb0143b9868ba5eb9017a570f1bad8a04aa` candidate.
+The package source is `96f801ec04d9ee392a91c74a353da2f2f5f9d321`; no package is rebuilt. The workflow passes `--prechat-report`; without that
 argument, the original first-chat, picker and soak route below remains available.
 This diagnostic stops after readiness, the normal authenticated control
 connection and one report. It never calls `chat.send` and is not an acceptance run.
+
+The new columns are `scriptEnum` and `scriptMatchEnum`: 0 means unknown, 1
+means one eligible physical-script candidate, and 2 means ambiguous. The frozen
+`worker-script-map.json` lists public paths for the enums. Only included, clean
+isolate rows receive this classification; omitted workers stay unattributed.
+
+The generator executes the exact hash-verified public `runtime-process-manifest.ts`
+and `worker-diagnostic-script.ts` from the package commit. Its only adaptations
+resolve the in-memory manifest import and select the Linux branch during local
+preparation. Qualified plugin suffixes, explicit aliases, sealed basenames and
+15-character fallback names use the original naming function. Physical path
+collisions stay ambiguous. This is a source-qualified inference from a native
+worker name, not an observed raw worker URL. Arbitrary explicit name overrides
+cannot establish a script. The inspected bundled `memory-files` override at
+`extensions/memory-core/src/memory/local-file-watcher.ts:54` remains unknown.
+
+Before Gateway launch, preparation verifies that eligible paths resolve to
+regular files inside the installed package and records their enum, size and
+SHA-256. A unique name whose candidate is absent remains unknown. Ambiguous
+names are never narrowed merely because a candidate is absent. The main launcher
+and unique `shared-worker-h` candidate must exist or preparation fails.
+Regenerate with exact Node 24.22.1 in a checkout containing the frozen Git objects:
+
+```sh
+node scripts/fixtures/arm64-package-first-turn/generate-worker-script-map.mjs \
+  scripts/fixtures/arm64-package-first-turn/worker-script-map.json
+```
+
+No diagnostics RPC is sent. At this source, `diagnostics.lanes` reports aggregated
+script counts without thread IDs. `diagnostics.stability` exposes cached memory
+samples with thread IDs, but drops the event uptime; wall-clock timestamps and
+sample age at publication cannot establish the required bounded monotonic age
+at this request. The default-enabled recorder is left unchanged. No background
+instrumentation, GC, full heap snapshot or first-chat control is added.
 
 The host binds the admitted Gateway's host PID, namespace PID and birth tick,
 service cgroup, singleton affinity and unique listening socket. It opens a pidfd,
@@ -142,8 +177,8 @@ Only the external fixtures are bundled using installed esbuild 0.28.2 and
 ws 8.23.0. No bundled dependency source is committed.
 
 This run qualifies the exact merged package source
-`4910d1510d1a4c15e14460db1062933ba435b2ba` after
-[#224975](https://github.com/openclaw/openclaw/pull/224975). All four required
+`96f801ec04d9ee392a91c74a353da2f2f5f9d321` after
+[#225090](https://github.com/openclaw/openclaw/pull/225090). All five required
 fix commits are recorded in `candidate.json`. The default original-order fixture
 derives from signed `8169859dc6d500c3a05ca4c8c7ef92c851f16205`; the optional
 diagnostic takes the separate pre-chat path above. Intervening changes beyond the earlier

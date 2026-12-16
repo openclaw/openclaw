@@ -13,21 +13,7 @@ TIMEOUT_SECONDS = 10
 NODE_OPTIONS = '--report-exclude-env --report-exclude-network'
 HEAP_KEYS = ('totalCommittedMemory', 'usedMemory', 'totalMemory', 'memoryLimit',
              'externalMemory', 'mallocedMemory')
-# Names come from worker-diagnostic-script.ts at the pinned package source.
-# Node threadId is an isolate identity, never an OS TID. Unknown names stay 0.
-ROLE_NAMES = ('main', 'postgres-bridge', 'client-cred', 'stall-observer',
-              'dir-watch-host', 'dir-watch-par', 'skills-discover', 'gw-state-own-hb',
-              'handoff-pg', 'handoff-runtime', 'node-ws-git', 'node-ws-manif',
-              'agent-execution', 'agent-schema', 'state-owner', 'state-lease-hb',
-              'state-ownership', 'state-read', 'pkg-activation', 'pkg-integrity',
-              'model-cat-creds', 'model-cat-read', 'cron-read-only', 'realtime-audio',
-              'realtime-socket', 'sess-tx-archive', 'sess-tx-reports', 'sess-transcript',
-              'sess-tx-facts', 'sess-tx-pub', 'sess-tx-recon', 'sqlite-ro-loc',
-              'sqlite-ro-res', 'codex-stdio', 'update-cand-pg', 'native-worker',
-              'ws-quiesce-get', 'ws-quiesce-free', 'ws-quiesce-keep', 'logbook-store',
-              'team-reports', 'workboard-store', 'sqlite-store')
-ROLES = {'Worker thread subreport [' + name + ']': i + 1
-         for i, name in enumerate(ROLE_NAMES) if name != 'main'}
+from worker_script_map import SCRIPT_MAP_SHA256, classify_script
 
 
 class Stage(IntEnum):
@@ -100,7 +86,7 @@ def integer(value, minimum=0):
     return value
 
 
-def sanitize_report(report, namespace_pid, *, allow_worker_omissions=False):
+def sanitize_report(report, namespace_pid, *, allow_worker_omissions=False, installed_scripts=None):
     rows, seen, omissions = [], set(), {Reason.ENVIRONMENT: 0, Reason.NETWORK: 0}
     omitted = 0
 
@@ -121,7 +107,6 @@ def sanitize_report(report, namespace_pid, *, allow_worker_omissions=False):
         if parent == -1 and (header['event'] != 'SIGWINCH' or header['trigger'] != 'Signal'):
             raise CaptureError(Reason.TRIGGER)
         seen.add(tid)
-        role = 1 if parent == -1 else ROLES.get(header.get('event'), 0)
         numbers = [integer(node['javascriptHeap'][k]) for k in HEAP_KEYS]
         privacy = ([Reason.ENVIRONMENT] if 'environmentVariables' in node else []) + (
             [Reason.NETWORK] if 'networkInterfaces' in header else [])
@@ -134,7 +119,8 @@ def sanitize_report(report, namespace_pid, *, allow_worker_omissions=False):
             for reason in privacy:
                 omissions[reason] += 1
         else:
-            rows.append([tid, parent, role, *numbers])
+            role, script, match = classify_script(header.get('event'), parent == -1, installed_scripts)
+            rows.append([tid, parent, role, *numbers, script, match])
         workers = node['workers']
         if type(workers) is not list:
             raise CaptureError(Reason.WORKERS)
@@ -145,8 +131,11 @@ def sanitize_report(report, namespace_pid, *, allow_worker_omissions=False):
         visit(report, -1, 0)
     except (KeyError, TypeError, AttributeError):
         raise CaptureError(Reason.SHAPE) from None
-    return {'rows': rows, 'columns': ['threadId', 'parentThreadId', 'roleEnum', *HEAP_KEYS],
+    return {'rows': rows, 'columns': ['threadId', 'parentThreadId', 'roleEnum', *HEAP_KEYS, 'scriptEnum', 'scriptMatchEnum'],
             'observedCommittedBytes': sum(row[3] for row in rows),
+            'scriptMapSha256': SCRIPT_MAP_SHA256,
+            'directScriptObservation': False,
+            'scriptMatchCounts': [sum(row[-1] == kind for row in rows) for kind in range(3)],
             'unknownRoles': sum(row[2] == 0 for row in rows), 'isolateCount': len(rows),
             'reportedIsolateCount': len(seen), 'omittedIsolates': omitted,
             'coverage': 'partial' if omitted else 'full',
@@ -221,10 +210,11 @@ def pss(pid):
 
 
 class Capture:
-    def __init__(self, private, service, gateway, controller, cpu, *, network_none=False):
+    def __init__(self, private, service, gateway, controller, cpu, *, network_none=False, installed_scripts=None):
         self.private, self.service = private, service
         self.gateway, self.controller, self.cpu = gateway, controller, cpu
         self.network_none = network_none is True
+        self.installed_scripts = installed_scripts
         self.fd = None
         self.started = None
         self.stage = Stage.PENDING
@@ -294,7 +284,8 @@ class Capture:
         except (FileNotFoundError, json.JSONDecodeError):
             return False
         self.stage = Stage.SANITIZE
-        numeric = sanitize_report(report, self.gateway[1], allow_worker_omissions=self.network_none)
+        numeric = sanitize_report(report, self.gateway[1], allow_worker_omissions=self.network_none,
+                                  installed_scripts=self.installed_scripts)
         self.stage = Stage.AFTER_BINDING
         self.bound()
         self.stage = Stage.AFTER_MEMORY

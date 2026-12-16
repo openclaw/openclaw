@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import prechat_report as report
+from worker_script_map import SCRIPT_MAP, classify_script
 from evaluate_test import complete_receipt
 
 
@@ -28,6 +29,37 @@ def groups():
 
 
 class ReportTests(unittest.TestCase):
+    def test_frozen_truncated_script_name_and_collision(self):
+        scripts = {row['id']: row['path'] for row in SCRIPT_MAP['scripts']}
+        role, script, match = classify_script('Worker thread subreport [shared-worker-h]')
+        self.assertEqual(match, 1)
+        self.assertEqual(scripts[script], 'dist/infra/shared-worker-host.worker.js')
+        self.assertGreater(role, 43)
+        role, script, match = classify_script('Worker thread subreport [native-worker]')
+        self.assertEqual((role, script, match), (36, 0, 2))
+        self.assertEqual(classify_script('Worker thread subreport [nonpublic-value]'), (0, 0, 0))
+        self.assertEqual(classify_script([]), (0, 0, 0))
+        self.assertEqual(classify_script('Worker thread subreport [memory-files]'), (0, 0, 0))
+        self.assertEqual(classify_script('Worker thread subreport [shared-worker-h]', installed_scripts=set()),
+                         (131, 0, 0))
+        # A colliding name never becomes unique just because one candidate is absent.
+        self.assertEqual(classify_script('Worker thread subreport [native-worker]', installed_scripts={131}),
+                         (36, 0, 2))
+
+    def test_script_mapping_only_enriches_included_rows(self):
+        child = node(1)
+        child['header']['event'] = 'Worker thread subreport [shared-worker-h]'
+        root = node(children=[child])
+        value = report.sanitize_report(root, 42, allow_worker_omissions=True)
+        self.assertEqual(value['rows'][1][-1], 1)
+        self.assertEqual(value['scriptMatchCounts'], [0, 2, 0])
+        child['environmentVariables'] = {'nonpublic-value': 'never-export'}
+        value = report.sanitize_report(root, 42, allow_worker_omissions=True)
+        self.assertEqual(len(value['rows']), 1)
+        self.assertEqual(value['scriptMatchCounts'], [0, 1, 0])
+        self.assertNotIn('shared-worker-h', json.dumps(value))
+        self.assertNotIn('nonpublic-value', json.dumps(value))
+
     def test_term_enters_finally_in_owned_child(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as root:
             marker = Path(root) / 'finally'

@@ -1,0 +1,2095 @@
+{
+  "schema": 1,
+  "sourceCommit": "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
+  "sourceSha256": {
+    "src/infra/runtime-process-manifest.ts": "ee6a8cae93b9e96cf8b56db963bb41a9111d7e7add994f23c8bd644a2fb63273",
+    "src/infra/worker-diagnostic-script.ts": "b7967b1347bc34aca6e8b306678384c282a4809b2c15db0ca44662ccc19f778e",
+    "extensions/memory-core/src/memory/local-file-watcher.ts": "f8884eb601057be6a86063d74f6613b05f2e424feb110ce92831c142face8ea5"
+  },
+  "scripts": [
+    {
+      "id": 1,
+      "path": "openclaw.mjs"
+    },
+    {
+      "id": 2,
+      "path": "dist/agents/auth-profiles/inline-usage.worker.js"
+    },
+    {
+      "id": 3,
+      "path": "dist/agents/code-mode-node.worker.js"
+    },
+    {
+      "id": 4,
+      "path": "dist/agents/embedded-agent-runner/provider-prompt-state.worker.js"
+    },
+    {
+      "id": 5,
+      "path": "dist/agents/github-exec-launcher.js"
+    },
+    {
+      "id": 6,
+      "path": "dist/agents/harness/context-engine-turn-outbox.worker.js"
+    },
+    {
+      "id": 7,
+      "path": "dist/agents/harness/native-hook-relay-client.worker.js"
+    },
+    {
+      "id": 8,
+      "path": "dist/agents/identity-avatar-file.worker.js"
+    },
+    {
+      "id": 9,
+      "path": "dist/agents/identity-file.worker.js"
+    },
+    {
+      "id": 10,
+      "path": "dist/agents/plugin-model-catalog-read.worker.js"
+    },
+    {
+      "id": 11,
+      "path": "dist/agents/plugin-model-catalog.worker.js"
+    },
+    {
+      "id": 12,
+      "path": "dist/agents/prepared-model-catalog.worker.js"
+    },
+    {
+      "id": 13,
+      "path": "dist/agents/sessions/session-manager-metadata.worker.js"
+    },
+    {
+      "id": 14,
+      "path": "dist/agents/sessions/tools/file-tool-planning.worker.js"
+    },
+    {
+      "id": 15,
+      "path": "dist/agents/sessions/tools/read-file.worker.js"
+    },
+    {
+      "id": 16,
+      "path": "dist/agents/shell-snapshot-env.worker.js"
+    },
+    {
+      "id": 17,
+      "path": "dist/agents/workspace-memory.worker.js"
+    },
+    {
+      "id": 18,
+      "path": "dist/agents/workspace-skills.worker.js"
+    },
+    {
+      "id": 19,
+      "path": "dist/agents/worktrees/git-pack-cleanup.worker.js"
+    },
+    {
+      "id": 20,
+      "path": "dist/agents/worktrees/retired-worktree-cleanup.worker.js"
+    },
+    {
+      "id": 21,
+      "path": "dist/boards/sqlite-board-store.worker.js"
+    },
+    {
+      "id": 22,
+      "path": "dist/canvas/widget-script-syntax.worker.js"
+    },
+    {
+      "id": 23,
+      "path": "dist/cli/gateway-cli/shutdown-hard-exit.worker.js"
+    },
+    {
+      "id": 24,
+      "path": "dist/cli/update-cli/update-command-native-gate.worker.js"
+    },
+    {
+      "id": 25,
+      "path": "dist/commands/doctor-database-engine-inspection.worker.js"
+    },
+    {
+      "id": 26,
+      "path": "dist/commands/doctor-db-bloat.worker.js"
+    },
+    {
+      "id": 27,
+      "path": "dist/commands/doctor-lint.worker.js"
+    },
+    {
+      "id": 28,
+      "path": "dist/commands/doctor.worker.js"
+    },
+    {
+      "id": 29,
+      "path": "dist/config/sessions/disk-budget.worker.js"
+    },
+    {
+      "id": 30,
+      "path": "dist/config/sessions/goals-operations.worker.js"
+    },
+    {
+      "id": 31,
+      "path": "dist/config/sessions/session-accessor.sqlite-archive.worker.js"
+    },
+    {
+      "id": 32,
+      "path": "dist/config/sessions/session-accessor.sqlite-transcript-reports.worker.js"
+    },
+    {
+      "id": 33,
+      "path": "dist/config/sessions/session-fork-domain.worker.js"
+    },
+    {
+      "id": 34,
+      "path": "dist/config/sessions/session-lifecycle-projection.worker.js"
+    },
+    {
+      "id": 35,
+      "path": "dist/config/sessions/session-message-rewrite.worker.js"
+    },
+    {
+      "id": 36,
+      "path": "dist/config/sessions/session-sharing-store.worker.js"
+    },
+    {
+      "id": 37,
+      "path": "dist/config/sessions/session-transcript-active-facts-backfill.worker.js"
+    },
+    {
+      "id": 38,
+      "path": "dist/config/sessions/session-transcript-projection-publication.worker.js"
+    },
+    {
+      "id": 39,
+      "path": "dist/config/sessions/session-transcript-reconcile.worker.js"
+    },
+    {
+      "id": 40,
+      "path": "dist/config/sessions/session-transcript.worker.js"
+    },
+    {
+      "id": 41,
+      "path": "dist/cron/store/read-only.worker.js"
+    },
+    {
+      "id": 42,
+      "path": "dist/daemon/launchd-operator-disable.worker.js"
+    },
+    {
+      "id": 43,
+      "path": "dist/extensions/browser/native-host-entry.js"
+    },
+    {
+      "id": 44,
+      "path": "dist/extensions/browser/profile-filesystem.worker.js"
+    },
+    {
+      "id": 45,
+      "path": "dist/extensions/browser/relay-daemon-entry.js"
+    },
+    {
+      "id": 46,
+      "path": "dist/extensions/browser/setup-entry.js"
+    },
+    {
+      "id": 47,
+      "path": "dist/extensions/code-mode-quickjs/src/code-mode.worker.js"
+    },
+    {
+      "id": 48,
+      "path": "dist/extensions/codex/catalog-page.worker.js"
+    },
+    {
+      "id": 49,
+      "path": "dist/extensions/codex/session-history.worker.js"
+    },
+    {
+      "id": 50,
+      "path": "dist/extensions/codex/stdio.worker.js"
+    },
+    {
+      "id": 51,
+      "path": "dist/extensions/discord/src/voice/audio-worker.runtime.js"
+    },
+    {
+      "id": 52,
+      "path": "dist/extensions/document-extract/document-extractor.worker.js"
+    },
+    {
+      "id": 53,
+      "path": "dist/extensions/file-transfer/src/node-host/dir-fetch-archive.worker.js"
+    },
+    {
+      "id": 54,
+      "path": "dist/extensions/file-transfer/src/node-host/dir-list.worker.js"
+    },
+    {
+      "id": 55,
+      "path": "dist/extensions/imessage/src/chat-db.worker.js"
+    },
+    {
+      "id": 56,
+      "path": "dist/extensions/knowledge/src/registry-worker.js"
+    },
+    {
+      "id": 57,
+      "path": "dist/extensions/knowledge/src/storage-worker.js"
+    },
+    {
+      "id": 58,
+      "path": "dist/extensions/logbook/src/store.worker.js"
+    },
+    {
+      "id": 59,
+      "path": "dist/extensions/memory-core/memory-entry-origins.worker.js"
+    },
+    {
+      "id": 60,
+      "path": "dist/extensions/memory-core/memory-index.worker.js"
+    },
+    {
+      "id": 61,
+      "path": "dist/extensions/memory-core/memory-publication.worker.js"
+    },
+    {
+      "id": 62,
+      "path": "dist/extensions/memory-core/memory-search.worker.js"
+    },
+    {
+      "id": 63,
+      "path": "dist/extensions/memory-core/standing-intents.worker.js"
+    },
+    {
+      "id": 64,
+      "path": "dist/extensions/memory-lancedb/memory-stats.worker.js"
+    },
+    {
+      "id": 65,
+      "path": "dist/extensions/memory-wiki/src/query-reader.worker.js"
+    },
+    {
+      "id": 66,
+      "path": "dist/extensions/mxc/mxc-spawn-launcher.mjs"
+    },
+    {
+      "id": 67,
+      "path": "dist/extensions/onepassword/onepassword-secret-ref-resolver.js"
+    },
+    {
+      "id": 68,
+      "path": "dist/extensions/onnx/src/inference.worker.js"
+    },
+    {
+      "id": 69,
+      "path": "dist/extensions/openai/realtime-quicksilver-audio.worker.js"
+    },
+    {
+      "id": 70,
+      "path": "dist/extensions/openai/realtime-quicksilver-socket.worker.js"
+    },
+    {
+      "id": 71,
+      "path": "dist/extensions/qa-lab/src/execution-identity-storage-inspection.worker.js"
+    },
+    {
+      "id": 72,
+      "path": "dist/extensions/team-reports/src/run.worker.js"
+    },
+    {
+      "id": 73,
+      "path": "dist/extensions/team-reports/src/store.worker.js"
+    },
+    {
+      "id": 74,
+      "path": "dist/extensions/telegram/src/widgets/widget-check.worker.js"
+    },
+    {
+      "id": 75,
+      "path": "dist/extensions/vault/vault-secret-ref-resolver.js"
+    },
+    {
+      "id": 76,
+      "path": "dist/extensions/web-readability/web-content-extractor.worker.js"
+    },
+    {
+      "id": 77,
+      "path": "dist/extensions/workboard/src/sqlite-store.worker.js"
+    },
+    {
+      "id": 78,
+      "path": "dist/gateway/control-ui-file.worker.js"
+    },
+    {
+      "id": 79,
+      "path": "dist/gateway/control-ui-public-session-card.worker.js"
+    },
+    {
+      "id": 80,
+      "path": "dist/gateway/cron-stream-matcher.worker.js"
+    },
+    {
+      "id": 81,
+      "path": "dist/gateway/desktop/computer.worker.js"
+    },
+    {
+      "id": 82,
+      "path": "dist/gateway/openclaw-id/tunnel-child/entry.js"
+    },
+    {
+      "id": 83,
+      "path": "dist/gateway/repository-publication-restore.generated.worker.js"
+    },
+    {
+      "id": 84,
+      "path": "dist/gateway/system-ca-warmup.worker.js"
+    },
+    {
+      "id": 85,
+      "path": "dist/gateway/worker-environments/node-bootstrap-artifact.worker.js"
+    },
+    {
+      "id": 86,
+      "path": "dist/gateway/worker-environments/transcript-commit.worker.js"
+    },
+    {
+      "id": 87,
+      "path": "dist/gateway/worker-environments/workspace-quiescence-acquire.generated.worker.js"
+    },
+    {
+      "id": 88,
+      "path": "dist/gateway/worker-environments/workspace-quiescence-release.generated.worker.js"
+    },
+    {
+      "id": 89,
+      "path": "dist/gateway/worker-environments/workspace-quiescence-renew.generated.worker.js"
+    },
+    {
+      "id": 90,
+      "path": "dist/infra/backup-database-discovery.worker.js"
+    },
+    {
+      "id": 91,
+      "path": "dist/infra/backup-gzip.worker.js"
+    },
+    {
+      "id": 92,
+      "path": "dist/infra/bun-sqlite-close-probe.worker.js"
+    },
+    {
+      "id": 93,
+      "path": "dist/infra/bun-sqlite-library.js"
+    },
+    {
+      "id": 94,
+      "path": "dist/infra/client-credential.worker.js"
+    },
+    {
+      "id": 95,
+      "path": "dist/infra/container-env-file.resource.js"
+    },
+    {
+      "id": 96,
+      "path": "dist/infra/daemon-runtime-probe.entry.js"
+    },
+    {
+      "id": 97,
+      "path": "dist/infra/database-engine/port-command.entry.worker.js"
+    },
+    {
+      "id": 98,
+      "path": "dist/infra/database-engine/sqlite-vector.child.js"
+    },
+    {
+      "id": 99,
+      "path": "dist/infra/directory-watch-host.worker.js"
+    },
+    {
+      "id": 100,
+      "path": "dist/infra/directory-watch-parent.worker.js"
+    },
+    {
+      "id": 101,
+      "path": "dist/infra/exec-realpath.worker.js"
+    },
+    {
+      "id": 102,
+      "path": "dist/infra/fs-safe-copy.worker.js"
+    },
+    {
+      "id": 103,
+      "path": "dist/infra/gateway-state-owner-heartbeat.worker.js"
+    },
+    {
+      "id": 104,
+      "path": "dist/infra/git-operation.worker.js"
+    },
+    {
+      "id": 105,
+      "path": "dist/infra/package-local-overrides.worker.js"
+    },
+    {
+      "id": 106,
+      "path": "dist/infra/package-update-integrity-hasher.worker.js"
+    },
+    {
+      "id": 107,
+      "path": "dist/infra/postgres-sync/bridge.worker.js"
+    },
+    {
+      "id": 108,
+      "path": "dist/infra/runtime-worker-loader.js"
+    },
+    {
+      "id": 109,
+      "path": "dist/infra/secret-file-read.worker.js"
+    },
+    {
+      "id": 110,
+      "path": "dist/infra/session-cost-usage-overview-report.worker.js"
+    },
+    {
+      "id": 111,
+      "path": "dist/infra/shared-worker-host.worker.js"
+    },
+    {
+      "id": 112,
+      "path": "dist/infra/sqlite-header-probe.worker.js"
+    },
+    {
+      "id": 113,
+      "path": "dist/infra/sqlite-integrity.worker.js"
+    },
+    {
+      "id": 114,
+      "path": "dist/infra/sqlite-readonly-location.worker.js"
+    },
+    {
+      "id": 115,
+      "path": "dist/infra/sqlite-readonly-native-resource.js"
+    },
+    {
+      "id": 116,
+      "path": "dist/infra/sqlite-snapshot-staging.worker.js"
+    },
+    {
+      "id": 117,
+      "path": "dist/infra/sqlite-source-revision.worker.js"
+    },
+    {
+      "id": 118,
+      "path": "dist/infra/sqlite-store.worker.js"
+    },
+    {
+      "id": 119,
+      "path": "dist/infra/sqlite-writer-admission.worker.js"
+    },
+    {
+      "id": 120,
+      "path": "dist/infra/state-migrations.snapshot.worker.js"
+    },
+    {
+      "id": 121,
+      "path": "dist/infra/tailscale-route-owner.worker.js"
+    },
+    {
+      "id": 122,
+      "path": "dist/infra/update-automatic-cleanup.worker.js"
+    },
+    {
+      "id": 123,
+      "path": "dist/infra/update-candidate-state.postgres.worker.js"
+    },
+    {
+      "id": 124,
+      "path": "dist/infra/update-candidate-state.worker.js"
+    },
+    {
+      "id": 125,
+      "path": "dist/infra/update-config-projection.worker.js"
+    },
+    {
+      "id": 126,
+      "path": "dist/infra/update-immutable-build.worker.js"
+    },
+    {
+      "id": 127,
+      "path": "dist/infra/update-managed-service-handoff-engine.worker.js"
+    },
+    {
+      "id": 128,
+      "path": "dist/infra/update-migrated-finalize.worker.js"
+    },
+    {
+      "id": 129,
+      "path": "dist/infra/update-repair.worker.js"
+    },
+    {
+      "id": 130,
+      "path": "dist/infra/update-state-sizes.entry.js"
+    },
+    {
+      "id": 131,
+      "path": "dist/infra/worker-native-lifecycle.worker.js"
+    },
+    {
+      "id": 132,
+      "path": "dist/logging/diagnostic-stall-observer.worker.js"
+    },
+    {
+      "id": 133,
+      "path": "dist/logging/logger-file.worker.js"
+    },
+    {
+      "id": 134,
+      "path": "dist/managed-handoff-postgres-bridge.worker.mjs"
+    },
+    {
+      "id": 135,
+      "path": "dist/managed-handoff-runtime.mjs"
+    },
+    {
+      "id": 136,
+      "path": "dist/mcp/loopback-stdio-bridge.js"
+    },
+    {
+      "id": 137,
+      "path": "dist/mcp/openclaw-tools-serve.js"
+    },
+    {
+      "id": 138,
+      "path": "dist/mcp/plugin-tools-serve.js"
+    },
+    {
+      "id": 139,
+      "path": "dist/media/attachment-processor.worker.js"
+    },
+    {
+      "id": 140,
+      "path": "dist/media/image-processor.worker.js"
+    },
+    {
+      "id": 141,
+      "path": "dist/node-host/node-worker-publication-snapshot.generated.worker.js"
+    },
+    {
+      "id": 142,
+      "path": "dist/node-host/node-worker-workspace-git-history.generated.worker.js"
+    },
+    {
+      "id": 143,
+      "path": "dist/node-host/node-worker-workspace-manifest.generated.worker.js"
+    },
+    {
+      "id": 144,
+      "path": "dist/package-update-activation-recovery.mjs"
+    },
+    {
+      "id": 145,
+      "path": "dist/plugin-metadata-readers.runtime.js"
+    },
+    {
+      "id": 146,
+      "path": "dist/plugins/plugin-capture-native-resource.js"
+    },
+    {
+      "id": 147,
+      "path": "dist/plugins/plugin-generation-preparation.worker.js"
+    },
+    {
+      "id": 148,
+      "path": "dist/process/spawn-broker/worker.js"
+    },
+    {
+      "id": 149,
+      "path": "dist/process/supervisor/service-child-group-anchor.js"
+    },
+    {
+      "id": 150,
+      "path": "dist/process/supervisor/service-child-relay.js"
+    },
+    {
+      "id": 151,
+      "path": "dist/process/supervisor/service-child-windows-job-anchor.js"
+    },
+    {
+      "id": 152,
+      "path": "dist/process/terminal-pty-worker.js"
+    },
+    {
+      "id": 153,
+      "path": "dist/secrets/egress-proxy/proxy.worker.js"
+    },
+    {
+      "id": 154,
+      "path": "dist/session-cards/progress-card-store.worker.js"
+    },
+    {
+      "id": 155,
+      "path": "dist/skills/runtime/discovery.worker.js"
+    },
+    {
+      "id": 156,
+      "path": "dist/snapshot/database-backup.worker.js"
+    },
+    {
+      "id": 157,
+      "path": "dist/state/openclaw-agent-execution.worker.js"
+    },
+    {
+      "id": 158,
+      "path": "dist/state/openclaw-agent-schema-inspection.worker.js"
+    },
+    {
+      "id": 159,
+      "path": "dist/state/openclaw-database-verify.worker.js"
+    },
+    {
+      "id": 160,
+      "path": "dist/state/openclaw-state-lease-heartbeat.worker.js"
+    },
+    {
+      "id": 161,
+      "path": "dist/state/openclaw-state-ownership.worker.js"
+    },
+    {
+      "id": 162,
+      "path": "dist/state/openclaw-state-read.worker.js"
+    },
+    {
+      "id": 163,
+      "path": "dist/state/openclaw-state.worker.js"
+    },
+    {
+      "id": 164,
+      "path": "dist/telegram-ingress-worker.runtime.js"
+    },
+    {
+      "id": 165,
+      "path": "dist/tts/tts-settings-write.worker.js"
+    },
+    {
+      "id": 166,
+      "path": "dist/worker/client-credential.worker.mjs"
+    },
+    {
+      "id": 167,
+      "path": "dist/worker/code-mode-node.worker.mjs"
+    },
+    {
+      "id": 168,
+      "path": "dist/worker/code-mode-quickjs.worker.mjs"
+    },
+    {
+      "id": 169,
+      "path": "dist/worker/file-log.worker.mjs"
+    },
+    {
+      "id": 170,
+      "path": "dist/worker/file-tool-planning.worker.mjs"
+    },
+    {
+      "id": 171,
+      "path": "dist/worker/file-tool-read.worker.mjs"
+    },
+    {
+      "id": 172,
+      "path": "dist/worker/fs-safe-copy.worker.mjs"
+    },
+    {
+      "id": 173,
+      "path": "dist/worker/gateway-state-owner-heartbeat.worker.mjs"
+    },
+    {
+      "id": 174,
+      "path": "dist/worker/image-processor.worker.mjs"
+    },
+    {
+      "id": 175,
+      "path": "dist/worker/openclaw-state-read.worker.mjs"
+    },
+    {
+      "id": 176,
+      "path": "dist/worker/session-transcript.worker.mjs"
+    },
+    {
+      "id": 177,
+      "path": "dist/worker/sqlite-source-revision.worker.mjs"
+    },
+    {
+      "id": 178,
+      "path": "dist/worker/sqlite-store.worker.mjs"
+    },
+    {
+      "id": 179,
+      "path": "dist/worker/worker-native-lifecycle.worker.mjs"
+    },
+    {
+      "id": 180,
+      "path": "dist/worker/worker.mjs"
+    },
+    {
+      "id": 181,
+      "path": "node_modules/@openclaw/browser-plugin/dist/native-host-entry.js"
+    },
+    {
+      "id": 182,
+      "path": "node_modules/@openclaw/browser-plugin/dist/profile-filesystem.worker.js"
+    },
+    {
+      "id": 183,
+      "path": "node_modules/@openclaw/browser-plugin/dist/relay-daemon-entry.js"
+    },
+    {
+      "id": 184,
+      "path": "node_modules/@openclaw/browser-plugin/dist/setup-entry.js"
+    },
+    {
+      "id": 185,
+      "path": "node_modules/@openclaw/code-mode-quickjs/dist/src/code-mode.worker.js"
+    },
+    {
+      "id": 186,
+      "path": "node_modules/@openclaw/codex/dist/catalog-page.worker.js"
+    },
+    {
+      "id": 187,
+      "path": "node_modules/@openclaw/codex/dist/session-history.worker.js"
+    },
+    {
+      "id": 188,
+      "path": "node_modules/@openclaw/codex/dist/stdio.worker.js"
+    },
+    {
+      "id": 189,
+      "path": "node_modules/@openclaw/discord/dist/src/voice/audio-worker.runtime.js"
+    },
+    {
+      "id": 190,
+      "path": "node_modules/@openclaw/document-extract-plugin/dist/document-extractor.worker.js"
+    },
+    {
+      "id": 191,
+      "path": "node_modules/@openclaw/file-transfer/dist/src/node-host/dir-fetch-archive.worker.js"
+    },
+    {
+      "id": 192,
+      "path": "node_modules/@openclaw/file-transfer/dist/src/node-host/dir-list.worker.js"
+    },
+    {
+      "id": 193,
+      "path": "node_modules/@openclaw/imessage/dist/src/chat-db.worker.js"
+    },
+    {
+      "id": 194,
+      "path": "node_modules/@openclaw/knowledge/dist/src/registry-worker.js"
+    },
+    {
+      "id": 195,
+      "path": "node_modules/@openclaw/knowledge/dist/src/storage-worker.js"
+    },
+    {
+      "id": 196,
+      "path": "node_modules/@openclaw/logbook/dist/src/store.worker.js"
+    },
+    {
+      "id": 197,
+      "path": "node_modules/@openclaw/memory-core/dist/src/memory-entry-origins.worker.js"
+    },
+    {
+      "id": 198,
+      "path": "node_modules/@openclaw/memory-core/dist/src/memory/manager-index.worker.js"
+    },
+    {
+      "id": 199,
+      "path": "node_modules/@openclaw/memory-core/dist/src/memory/manager-publication.worker.js"
+    },
+    {
+      "id": 200,
+      "path": "node_modules/@openclaw/memory-core/dist/src/memory/manager-search.worker.js"
+    },
+    {
+      "id": 201,
+      "path": "node_modules/@openclaw/memory-core/dist/src/standing-intents.worker.js"
+    },
+    {
+      "id": 202,
+      "path": "node_modules/@openclaw/memory-lancedb/dist/memory-stats.worker.js"
+    },
+    {
+      "id": 203,
+      "path": "node_modules/@openclaw/memory-wiki/dist/src/query-reader.worker.js"
+    },
+    {
+      "id": 204,
+      "path": "node_modules/@openclaw/mxc-sandbox/dist/mxc-spawn-launcher.mjs"
+    },
+    {
+      "id": 205,
+      "path": "node_modules/@openclaw/onepassword/dist/onepassword-secret-ref-resolver.js"
+    },
+    {
+      "id": 206,
+      "path": "node_modules/@openclaw/onnx/dist/src/inference.worker.js"
+    },
+    {
+      "id": 207,
+      "path": "node_modules/@openclaw/openai-provider/dist/realtime-quicksilver-audio.worker.js"
+    },
+    {
+      "id": 208,
+      "path": "node_modules/@openclaw/openai-provider/dist/realtime-quicksilver-socket.worker.js"
+    },
+    {
+      "id": 209,
+      "path": "node_modules/@openclaw/qa-lab/dist/src/execution-identity-storage-inspection.worker.js"
+    },
+    {
+      "id": 210,
+      "path": "node_modules/@openclaw/team-reports/dist/src/run.worker.js"
+    },
+    {
+      "id": 211,
+      "path": "node_modules/@openclaw/team-reports/dist/src/store.worker.js"
+    },
+    {
+      "id": 212,
+      "path": "node_modules/@openclaw/telegram/dist/src/telegram-ingress-worker.runtime.js"
+    },
+    {
+      "id": 213,
+      "path": "node_modules/@openclaw/telegram/dist/src/widgets/widget-check.worker.js"
+    },
+    {
+      "id": 214,
+      "path": "node_modules/@openclaw/vault/dist/vault-secret-ref-resolver.js"
+    },
+    {
+      "id": 215,
+      "path": "node_modules/@openclaw/web-readability-plugin/dist/web-content-extractor.worker.js"
+    },
+    {
+      "id": 216,
+      "path": "node_modules/@openclaw/workboard/dist/src/sqlite-store.worker.js"
+    }
+  ],
+  "roles": [
+    {
+      "role": 1,
+      "name": "main",
+      "scripts": [
+        1
+      ]
+    },
+    {
+      "role": 2,
+      "name": "postgres-bridge",
+      "scripts": [
+        107
+      ]
+    },
+    {
+      "role": 3,
+      "name": "client-cred",
+      "scripts": [
+        94,
+        166
+      ]
+    },
+    {
+      "role": 4,
+      "name": "stall-observer",
+      "scripts": [
+        132
+      ]
+    },
+    {
+      "role": 5,
+      "name": "dir-watch-host",
+      "scripts": [
+        99
+      ]
+    },
+    {
+      "role": 6,
+      "name": "dir-watch-par",
+      "scripts": [
+        100
+      ]
+    },
+    {
+      "role": 7,
+      "name": "skills-discover",
+      "scripts": [
+        155
+      ]
+    },
+    {
+      "role": 8,
+      "name": "gw-state-own-hb",
+      "scripts": [
+        103,
+        173
+      ]
+    },
+    {
+      "role": 9,
+      "name": "handoff-pg",
+      "scripts": [
+        134
+      ]
+    },
+    {
+      "role": 10,
+      "name": "handoff-runtime",
+      "scripts": [
+        135
+      ]
+    },
+    {
+      "role": 11,
+      "name": "node-ws-git",
+      "scripts": [
+        142
+      ]
+    },
+    {
+      "role": 12,
+      "name": "node-ws-manif",
+      "scripts": [
+        143
+      ]
+    },
+    {
+      "role": 13,
+      "name": "agent-execution",
+      "scripts": [
+        157
+      ]
+    },
+    {
+      "role": 14,
+      "name": "agent-schema",
+      "scripts": [
+        158
+      ]
+    },
+    {
+      "role": 15,
+      "name": "state-owner",
+      "scripts": [
+        163
+      ]
+    },
+    {
+      "role": 16,
+      "name": "state-lease-hb",
+      "scripts": [
+        160
+      ]
+    },
+    {
+      "role": 17,
+      "name": "state-ownership",
+      "scripts": [
+        161
+      ]
+    },
+    {
+      "role": 18,
+      "name": "state-read",
+      "scripts": [
+        162,
+        175
+      ]
+    },
+    {
+      "role": 19,
+      "name": "pkg-activation",
+      "scripts": [
+        144
+      ]
+    },
+    {
+      "role": 20,
+      "name": "pkg-integrity",
+      "scripts": [
+        106
+      ]
+    },
+    {
+      "role": 21,
+      "name": "model-cat-creds",
+      "scripts": [
+        11
+      ]
+    },
+    {
+      "role": 22,
+      "name": "model-cat-read",
+      "scripts": [
+        10
+      ]
+    },
+    {
+      "role": 23,
+      "name": "cron-read-only",
+      "scripts": [
+        41
+      ]
+    },
+    {
+      "role": 24,
+      "name": "realtime-audio",
+      "scripts": [
+        69,
+        207
+      ]
+    },
+    {
+      "role": 25,
+      "name": "realtime-socket",
+      "scripts": [
+        70,
+        208
+      ]
+    },
+    {
+      "role": 26,
+      "name": "sess-tx-archive",
+      "scripts": [
+        31
+      ]
+    },
+    {
+      "role": 27,
+      "name": "sess-tx-reports",
+      "scripts": [
+        32
+      ]
+    },
+    {
+      "role": 28,
+      "name": "sess-transcript",
+      "scripts": [
+        40,
+        176
+      ]
+    },
+    {
+      "role": 29,
+      "name": "sess-tx-facts",
+      "scripts": [
+        37
+      ]
+    },
+    {
+      "role": 30,
+      "name": "sess-tx-pub",
+      "scripts": [
+        38
+      ]
+    },
+    {
+      "role": 31,
+      "name": "sess-tx-recon",
+      "scripts": [
+        39
+      ]
+    },
+    {
+      "role": 32,
+      "name": "sqlite-ro-loc",
+      "scripts": [
+        114
+      ]
+    },
+    {
+      "role": 33,
+      "name": "sqlite-ro-res",
+      "scripts": [
+        115
+      ]
+    },
+    {
+      "role": 34,
+      "name": "codex-stdio",
+      "scripts": [
+        50,
+        188
+      ]
+    },
+    {
+      "role": 35,
+      "name": "update-cand-pg",
+      "scripts": [
+        123
+      ]
+    },
+    {
+      "role": 36,
+      "name": "native-worker",
+      "scripts": [
+        131,
+        179
+      ]
+    },
+    {
+      "role": 37,
+      "name": "ws-quiesce-get",
+      "scripts": [
+        87
+      ]
+    },
+    {
+      "role": 38,
+      "name": "ws-quiesce-free",
+      "scripts": [
+        88
+      ]
+    },
+    {
+      "role": 39,
+      "name": "ws-quiesce-keep",
+      "scripts": [
+        89
+      ]
+    },
+    {
+      "role": 40,
+      "name": "logbook-store",
+      "scripts": [
+        58,
+        196
+      ]
+    },
+    {
+      "role": 41,
+      "name": "team-reports",
+      "scripts": [
+        73,
+        211
+      ]
+    },
+    {
+      "role": 42,
+      "name": "workboard-store",
+      "scripts": [
+        77,
+        216
+      ]
+    },
+    {
+      "role": 43,
+      "name": "sqlite-store",
+      "scripts": [
+        118,
+        178
+      ]
+    },
+    {
+      "role": 44,
+      "name": "attachment-proc",
+      "scripts": [
+        139
+      ]
+    },
+    {
+      "role": 45,
+      "name": "audio-worker.ru",
+      "scripts": [
+        51,
+        189
+      ]
+    },
+    {
+      "role": 46,
+      "name": "backup-database",
+      "scripts": [
+        90
+      ]
+    },
+    {
+      "role": 47,
+      "name": "backup-gzip",
+      "scripts": [
+        91
+      ]
+    },
+    {
+      "role": 48,
+      "name": "bun-sqlite-clos",
+      "scripts": [
+        92
+      ]
+    },
+    {
+      "role": 49,
+      "name": "bun-sqlite-libr",
+      "scripts": [
+        93
+      ]
+    },
+    {
+      "role": 50,
+      "name": "catalog-page",
+      "scripts": [
+        48,
+        186
+      ]
+    },
+    {
+      "role": 51,
+      "name": "chat-db",
+      "scripts": [
+        55,
+        193
+      ]
+    },
+    {
+      "role": 52,
+      "name": "code-mode",
+      "scripts": [
+        47,
+        185
+      ]
+    },
+    {
+      "role": 53,
+      "name": "code-mode-node",
+      "scripts": [
+        3,
+        167
+      ]
+    },
+    {
+      "role": 54,
+      "name": "computer",
+      "scripts": [
+        81
+      ]
+    },
+    {
+      "role": 55,
+      "name": "container-env-f",
+      "scripts": [
+        95
+      ]
+    },
+    {
+      "role": 56,
+      "name": "context-engine-",
+      "scripts": [
+        6
+      ]
+    },
+    {
+      "role": 57,
+      "name": "control-ui-file",
+      "scripts": [
+        78
+      ]
+    },
+    {
+      "role": 58,
+      "name": "control-ui-publ",
+      "scripts": [
+        79
+      ]
+    },
+    {
+      "role": 59,
+      "name": "cron-stream-mat",
+      "scripts": [
+        80
+      ]
+    },
+    {
+      "role": 60,
+      "name": "daemon-runtime-",
+      "scripts": [
+        96
+      ]
+    },
+    {
+      "role": 61,
+      "name": "database-backup",
+      "scripts": [
+        156
+      ]
+    },
+    {
+      "role": 62,
+      "name": "dir-fetch-archi",
+      "scripts": [
+        53,
+        191
+      ]
+    },
+    {
+      "role": 63,
+      "name": "dir-list",
+      "scripts": [
+        54,
+        192
+      ]
+    },
+    {
+      "role": 64,
+      "name": "disk-budget",
+      "scripts": [
+        29
+      ]
+    },
+    {
+      "role": 65,
+      "name": "doctor",
+      "scripts": [
+        28
+      ]
+    },
+    {
+      "role": 66,
+      "name": "doctor-database",
+      "scripts": [
+        25
+      ]
+    },
+    {
+      "role": 67,
+      "name": "doctor-db-bloat",
+      "scripts": [
+        26
+      ]
+    },
+    {
+      "role": 68,
+      "name": "doctor-lint",
+      "scripts": [
+        27
+      ]
+    },
+    {
+      "role": 69,
+      "name": "document-extrac",
+      "scripts": [
+        52,
+        190
+      ]
+    },
+    {
+      "role": 70,
+      "name": "entry",
+      "scripts": [
+        82
+      ]
+    },
+    {
+      "role": 71,
+      "name": "exec-realpath",
+      "scripts": [
+        101
+      ]
+    },
+    {
+      "role": 72,
+      "name": "execution-ident",
+      "scripts": [
+        71,
+        209
+      ]
+    },
+    {
+      "role": 73,
+      "name": "file-tool-plann",
+      "scripts": [
+        14,
+        170
+      ]
+    },
+    {
+      "role": 74,
+      "name": "fs-safe-copy",
+      "scripts": [
+        102,
+        172
+      ]
+    },
+    {
+      "role": 75,
+      "name": "git-operation",
+      "scripts": [
+        104
+      ]
+    },
+    {
+      "role": 76,
+      "name": "git-pack-cleanu",
+      "scripts": [
+        19
+      ]
+    },
+    {
+      "role": 77,
+      "name": "github-exec-lau",
+      "scripts": [
+        5
+      ]
+    },
+    {
+      "role": 78,
+      "name": "goals-operation",
+      "scripts": [
+        30
+      ]
+    },
+    {
+      "role": 79,
+      "name": "identity-avatar",
+      "scripts": [
+        8
+      ]
+    },
+    {
+      "role": 80,
+      "name": "identity-file",
+      "scripts": [
+        9
+      ]
+    },
+    {
+      "role": 81,
+      "name": "image-processor",
+      "scripts": [
+        140,
+        174
+      ]
+    },
+    {
+      "role": 82,
+      "name": "inference",
+      "scripts": [
+        68,
+        206
+      ]
+    },
+    {
+      "role": 83,
+      "name": "inline-usage",
+      "scripts": [
+        2
+      ]
+    },
+    {
+      "role": 84,
+      "name": "launchd-operato",
+      "scripts": [
+        42
+      ]
+    },
+    {
+      "role": 85,
+      "name": "logger-file",
+      "scripts": [
+        133,
+        169
+      ]
+    },
+    {
+      "role": 86,
+      "name": "loopback-stdio-",
+      "scripts": [
+        136
+      ]
+    },
+    {
+      "role": 87,
+      "name": "memory-entry-or",
+      "scripts": [
+        59,
+        197
+      ]
+    },
+    {
+      "role": 88,
+      "name": "memory-index",
+      "scripts": [
+        60,
+        198
+      ]
+    },
+    {
+      "role": 89,
+      "name": "memory-publicat",
+      "scripts": [
+        61,
+        199
+      ]
+    },
+    {
+      "role": 90,
+      "name": "memory-search",
+      "scripts": [
+        62,
+        200
+      ]
+    },
+    {
+      "role": 91,
+      "name": "memory-stats",
+      "scripts": [
+        64,
+        202
+      ]
+    },
+    {
+      "role": 92,
+      "name": "mxc-spawn-launc",
+      "scripts": [
+        66,
+        204
+      ]
+    },
+    {
+      "role": 93,
+      "name": "native-hook-rel",
+      "scripts": [
+        7
+      ]
+    },
+    {
+      "role": 94,
+      "name": "native-host-ent",
+      "scripts": [
+        43,
+        181
+      ]
+    },
+    {
+      "role": 95,
+      "name": "node-bootstrap-",
+      "scripts": [
+        85
+      ]
+    },
+    {
+      "role": 96,
+      "name": "node-worker-pub",
+      "scripts": [
+        141
+      ]
+    },
+    {
+      "role": 97,
+      "name": "onepassword-sec",
+      "scripts": [
+        67,
+        205
+      ]
+    },
+    {
+      "role": 98,
+      "name": "openclaw-databa",
+      "scripts": [
+        159
+      ]
+    },
+    {
+      "role": 99,
+      "name": "openclaw-tools-",
+      "scripts": [
+        137
+      ]
+    },
+    {
+      "role": 100,
+      "name": "package-local-o",
+      "scripts": [
+        105
+      ]
+    },
+    {
+      "role": 101,
+      "name": "plugin-capture-",
+      "scripts": [
+        146
+      ]
+    },
+    {
+      "role": 102,
+      "name": "plugin-generati",
+      "scripts": [
+        147
+      ]
+    },
+    {
+      "role": 103,
+      "name": "plugin-metadata",
+      "scripts": [
+        145
+      ]
+    },
+    {
+      "role": 104,
+      "name": "plugin-tools-se",
+      "scripts": [
+        138
+      ]
+    },
+    {
+      "role": 105,
+      "name": "port-command.en",
+      "scripts": [
+        97
+      ]
+    },
+    {
+      "role": 106,
+      "name": "prepared-model-",
+      "scripts": [
+        12
+      ]
+    },
+    {
+      "role": 107,
+      "name": "profile-filesys",
+      "scripts": [
+        44,
+        182
+      ]
+    },
+    {
+      "role": 108,
+      "name": "progress-card-s",
+      "scripts": [
+        154
+      ]
+    },
+    {
+      "role": 109,
+      "name": "provider-prompt",
+      "scripts": [
+        4
+      ]
+    },
+    {
+      "role": 110,
+      "name": "proxy",
+      "scripts": [
+        153
+      ]
+    },
+    {
+      "role": 111,
+      "name": "query-reader",
+      "scripts": [
+        65,
+        203
+      ]
+    },
+    {
+      "role": 112,
+      "name": "read-file",
+      "scripts": [
+        15,
+        171
+      ]
+    },
+    {
+      "role": 113,
+      "name": "registry-worker",
+      "scripts": [
+        56,
+        194
+      ]
+    },
+    {
+      "role": 114,
+      "name": "relay-daemon-en",
+      "scripts": [
+        45,
+        183
+      ]
+    },
+    {
+      "role": 115,
+      "name": "repository-publ",
+      "scripts": [
+        83
+      ]
+    },
+    {
+      "role": 116,
+      "name": "retired-worktre",
+      "scripts": [
+        20
+      ]
+    },
+    {
+      "role": 117,
+      "name": "run",
+      "scripts": [
+        72,
+        210
+      ]
+    },
+    {
+      "role": 118,
+      "name": "runtime-worker-",
+      "scripts": [
+        108
+      ]
+    },
+    {
+      "role": 119,
+      "name": "secret-file-rea",
+      "scripts": [
+        109
+      ]
+    },
+    {
+      "role": 120,
+      "name": "service-child-g",
+      "scripts": [
+        149
+      ]
+    },
+    {
+      "role": 121,
+      "name": "service-child-r",
+      "scripts": [
+        150
+      ]
+    },
+    {
+      "role": 122,
+      "name": "service-child-w",
+      "scripts": [
+        151
+      ]
+    },
+    {
+      "role": 123,
+      "name": "session-cost-us",
+      "scripts": [
+        110
+      ]
+    },
+    {
+      "role": 124,
+      "name": "session-fork-do",
+      "scripts": [
+        33
+      ]
+    },
+    {
+      "role": 125,
+      "name": "session-history",
+      "scripts": [
+        49,
+        187
+      ]
+    },
+    {
+      "role": 126,
+      "name": "session-lifecyc",
+      "scripts": [
+        34
+      ]
+    },
+    {
+      "role": 127,
+      "name": "session-manager",
+      "scripts": [
+        13
+      ]
+    },
+    {
+      "role": 128,
+      "name": "session-message",
+      "scripts": [
+        35
+      ]
+    },
+    {
+      "role": 129,
+      "name": "session-sharing",
+      "scripts": [
+        36
+      ]
+    },
+    {
+      "role": 130,
+      "name": "setup-entry",
+      "scripts": [
+        46,
+        184
+      ]
+    },
+    {
+      "role": 131,
+      "name": "shared-worker-h",
+      "scripts": [
+        111
+      ]
+    },
+    {
+      "role": 132,
+      "name": "shell-snapshot-",
+      "scripts": [
+        16
+      ]
+    },
+    {
+      "role": 133,
+      "name": "shutdown-hard-e",
+      "scripts": [
+        23
+      ]
+    },
+    {
+      "role": 134,
+      "name": "sqlite-board-st",
+      "scripts": [
+        21
+      ]
+    },
+    {
+      "role": 135,
+      "name": "sqlite-header-p",
+      "scripts": [
+        112
+      ]
+    },
+    {
+      "role": 136,
+      "name": "sqlite-integrit",
+      "scripts": [
+        113
+      ]
+    },
+    {
+      "role": 137,
+      "name": "sqlite-snapshot",
+      "scripts": [
+        116
+      ]
+    },
+    {
+      "role": 138,
+      "name": "sqlite-source-r",
+      "scripts": [
+        117,
+        177
+      ]
+    },
+    {
+      "role": 139,
+      "name": "sqlite-vector.c",
+      "scripts": [
+        98
+      ]
+    },
+    {
+      "role": 140,
+      "name": "sqlite-writer-a",
+      "scripts": [
+        119
+      ]
+    },
+    {
+      "role": 141,
+      "name": "standing-intent",
+      "scripts": [
+        63,
+        201
+      ]
+    },
+    {
+      "role": 142,
+      "name": "state-migration",
+      "scripts": [
+        120
+      ]
+    },
+    {
+      "role": 143,
+      "name": "storage-worker",
+      "scripts": [
+        57,
+        195
+      ]
+    },
+    {
+      "role": 144,
+      "name": "system-ca-warmu",
+      "scripts": [
+        84
+      ]
+    },
+    {
+      "role": 145,
+      "name": "tailscale-route",
+      "scripts": [
+        121
+      ]
+    },
+    {
+      "role": 146,
+      "name": "telegram-ingres",
+      "scripts": [
+        164,
+        212
+      ]
+    },
+    {
+      "role": 147,
+      "name": "terminal-pty-wo",
+      "scripts": [
+        152
+      ]
+    },
+    {
+      "role": 148,
+      "name": "transcript-comm",
+      "scripts": [
+        86
+      ]
+    },
+    {
+      "role": 149,
+      "name": "tts-settings-wr",
+      "scripts": [
+        165
+      ]
+    },
+    {
+      "role": 150,
+      "name": "update-automati",
+      "scripts": [
+        122
+      ]
+    },
+    {
+      "role": 151,
+      "name": "update-candidat",
+      "scripts": [
+        124
+      ]
+    },
+    {
+      "role": 152,
+      "name": "update-command-",
+      "scripts": [
+        24
+      ]
+    },
+    {
+      "role": 153,
+      "name": "update-config-p",
+      "scripts": [
+        125
+      ]
+    },
+    {
+      "role": 154,
+      "name": "update-immutabl",
+      "scripts": [
+        126
+      ]
+    },
+    {
+      "role": 155,
+      "name": "update-managed-",
+      "scripts": [
+        127
+      ]
+    },
+    {
+      "role": 156,
+      "name": "update-migrated",
+      "scripts": [
+        128
+      ]
+    },
+    {
+      "role": 157,
+      "name": "update-repair",
+      "scripts": [
+        129
+      ]
+    },
+    {
+      "role": 158,
+      "name": "update-state-si",
+      "scripts": [
+        130
+      ]
+    },
+    {
+      "role": 159,
+      "name": "vault-secret-re",
+      "scripts": [
+        75,
+        214
+      ]
+    },
+    {
+      "role": 160,
+      "name": "web-content-ext",
+      "scripts": [
+        76,
+        215
+      ]
+    },
+    {
+      "role": 161,
+      "name": "widget-check",
+      "scripts": [
+        74,
+        213
+      ]
+    },
+    {
+      "role": 162,
+      "name": "widget-script-s",
+      "scripts": [
+        22
+      ]
+    },
+    {
+      "role": 163,
+      "name": "worker",
+      "scripts": [
+        148,
+        180
+      ]
+    },
+    {
+      "role": 164,
+      "name": "workspace-memor",
+      "scripts": [
+        17
+      ]
+    },
+    {
+      "role": 165,
+      "name": "workspace-skill",
+      "scripts": [
+        18
+      ]
+    }
+  ],
+  "matchEnums": {
+    "unknown": 0,
+    "unique": 1,
+    "ambiguous": 2
+  },
+  "explicitOverrides": [
+    {
+      "name": "memory-files",
+      "source": "extensions/memory-core/src/memory/local-file-watcher.ts",
+      "line": 54,
+      "classified": false
+    }
+  ]
+}

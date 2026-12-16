@@ -8,6 +8,7 @@ assert ARM=='default-ui'
 DIAGNOSTIC=sys.argv[5:]==['--prechat-report']
 assert len(sys.argv)==(6 if DIAGNOSTIC else 5)
 from prechat_report import Capture, CaptureError, Reason, Stage, identity, private_json, zero_oom
+from worker_script_map import SCRIPT_MAP_SHA256
 import pathlib,subprocess,json,os,time,hashlib,stat,signal
 R=pathlib.Path(ROOT);O=json.loads((R/'owner.json').read_text());assert O['owner']==OWNER
 assert os.geteuid()==0 and os.sched_getaffinity(0)=={CPU}
@@ -15,6 +16,12 @@ P=R/'proof';OUT=R/('calibration-out' if CALIBRATE else 'out-'+ARM);OUT.mkdir(mod
 
 
 B=json.loads((R/'runtime-build.json').read_text());I=json.loads(subprocess.check_output(['docker','image','inspect',B['tag']]))[0]
+installedScripts=None
+if DIAGNOSTIC:
+ scriptPreparation=json.loads((R/'preparation.json').read_text())
+ assert scriptPreparation['scriptMapSha256']==SCRIPT_MAP_SHA256
+ installedScripts={row[0] for row in scriptPreparation['installedScripts']}
+ assert 1 in installedScripts
 assert I['Id']==B['image'] and I['Architecture']=='arm64' and I['Config']['Labels']['openclaw.arm-cost']==OWNER
 for n,h in json.loads((R/'fixture-manifest.json').read_text()).items():assert hashlib.sha256((P/n).read_bytes()).hexdigest()==h
 
@@ -135,7 +142,7 @@ try:
    (SVC/'cgroup.procs').write_text(str(launch));assert launch in ids(SVC)
    assert os.sched_getaffinity(launch)=={CPU}
    admission={'outer':{'memoryMax':num(CG/'memory.max'),'swapMax':num(CG/'memory.swap.max'),'cpuMax':(CG/'cpu.max').read_text().strip()},'service':{'memoryMax':num(SVC/'memory.max'),'swapMax':num(SVC/'memory.swap.max'),'cpuMax':(SVC/'cpu.max').read_text().strip()},'isolation':{'networkMode':c['HostConfig']['NetworkMode'],'capDrop':c['HostConfig']['CapDrop'],'readOnly':c['HostConfig']['ReadonlyRootfs']},'kernel':{'namespace':c['HostConfig']['CgroupnsMode'],'samplerAffinity':sorted(os.sched_getaffinity(0)),'serviceCpuset':(SVC/'cpuset.cpus.effective').read_text().strip() if (SVC/'cpuset.cpus.effective').exists() else None,'serviceOomGroup':num(SVC/'memory.oom.group')},'nodeHeapFlags':['--max-old-space-size=256','--max-semi-space-size=4'],'observerPreloads':0,'compiledPhaseProbes':False,'launcherNamespacePid':ns,'launcherHostBirth':int(pathlib.Path('/proc',str(launch),'stat').read_text().rsplit(')',1)[1].split()[19])}
-   if DIAGNOSTIC:capture=Capture(private,SVC,identity(launch),identity(pid),CPU,network_none=c['HostConfig']['NetworkMode']=='none')
+   if DIAGNOSTIC:capture=Capture(private,SVC,identity(launch),identity(pid),CPU,network_none=c['HostConfig']['NetworkMode']=='none',installed_scripts=installedScripts)
    (OUT/'admission.json').write_text(json.dumps(admission));(OUT/'release').write_text('1');released=True
   try:
    controllerState=json.loads((OUT/'state.json').read_text());stage=controllerState['stage'];ack=controllerState.get('ackMonoUs')

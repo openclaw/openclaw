@@ -15,7 +15,7 @@ PROGRAM = r'''
 const {Worker}=require('node:worker_threads');
 const nested="const {parentPort}=require('node:worker_threads');parentPort.postMessage(1);setInterval(()=>{},1000);";
 const direct="const {Worker,SHARE_ENV,parentPort}=require('node:worker_threads');const w=new Worker("+JSON.stringify(nested)+",{eval:true,name:'state-read',execArgv:[],env:SHARE_ENV});w.once('message',()=>parentPort.postMessage(1));";
-const worker=new Worker(direct,{eval:true,name:'sqlite-store',execArgv:[],env:{...process.env}});
+const worker=new Worker(direct,{eval:true,name:'shared-worker-h',execArgv:[],env:{...process.env}});
 const empty="const {Worker,parentPort,workerData}=require('node:worker_threads');if(Object.keys(process.env).length!==0)throw Error('unexpected worker environment');const w=new Worker("+JSON.stringify(nested)+",{eval:true,name:'state-read',execArgv:[],env:{NODE_OPTIONS:workerData}});w.once('message',()=>parentPort.postMessage(1));";
 const heartbeat=new Worker(empty,{eval:true,name:'state-lease-hb',execArgv:[],env:{},workerData:process.env.NODE_OPTIONS});
 Promise.all([worker,heartbeat].map(w=>new Promise(resolve=>w.once('message',resolve)))).then(()=>process.stdout.write('ready\n'));
@@ -60,6 +60,7 @@ def probe(node, root):
             assert numeric['reportedIsolateCount'] == 5 and numeric['isolateCount'] == 4
             assert numeric['coverage'] == 'partial' and numeric['omittedIsolates'] == 1
             assert numeric['omissionReasons'] == [[int(Reason.ENVIRONMENT), 1], [int(Reason.NETWORK), 1]]
+            assert any(row[2] > 43 and row[-1] == 1 for row in numeric['rows'])
             assert all(row[3] > 0 for row in numeric['rows'])
             assert any(row[1] > 0 for row in numeric['rows'])
             private = [w for w in parsed['workers'] if 'environmentVariables' in w]
@@ -81,7 +82,7 @@ def probe(node, root):
             return {'node24': True, 'recursiveIsolates': 5, 'includedIsolates': 4,
                     'omittedIsolates': 1, 'emptyEnvReproduced': True, 'mainRefusal': True,
                     'privateFile': True, 'rawExported': False, 'signal': 'SIGWINCH',
-                    'pidfd': fd is not None, 'outerCompact': True}
+                    'pidfd': fd is not None, 'outerCompact': True, 'scriptMap': True}
         finally:
             if fd is not None:
                 os.close(fd)

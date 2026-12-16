@@ -26,6 +26,27 @@ assert.equal(process.version, "v24.22.1");
 assert.equal(process.arch, "arm64");
 assert.equal(process.getuid(), 1000);
 const sha = (value) => createHash("sha256").update(value).digest("hex");
+let scriptQualification = {};
+if (diagnostic) {
+  const scriptMapBytes = fs.readFileSync(path.join(here, "worker-script-map.json"));
+  const scriptMap = JSON.parse(scriptMapBytes);
+  assert.equal(scriptMap.sourceCommit, candidate.commit);
+  const installedScripts = [];
+  for (const script of scriptMap.scripts) {
+    const target = path.join(packageRoot, script.path);
+    if (!fs.existsSync(target)) continue;
+    const resolved = fs.realpathSync(target);
+    assert(resolved.startsWith(packageRoot + "/"));
+    const info = fs.statSync(resolved);
+    if (info.isFile())
+      installedScripts.push([script.id, info.size, sha(fs.readFileSync(resolved))]);
+  }
+  assert(installedScripts.some(([id]) => id === 1));
+  const sharedHost = scriptMap.roles.find((row) => row.name === "shared-worker-h");
+  assert.equal(sharedHost.scripts.length, 1);
+  assert(installedScripts.some(([id]) => id === sharedHost.scripts[0]));
+  scriptQualification = { scriptMapSha256: sha(scriptMapBytes), installedScripts };
+}
 const mockPath = path.join(root, "scripts/e2e/mock-openai-server.mjs");
 let mock = fs.readFileSync(mockPath, "utf8");
 assert.equal(sha(mock), "4362025583deb36dc520dfedd7b9e0f093301a276a6244beb47112103be8c34c");
@@ -119,5 +140,6 @@ fs.writeFileSync(
     bundles,
     mockSourceSha256: sha(mock),
     productFilesChanged: false,
+    ...scriptQualification,
   }),
 );
