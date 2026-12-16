@@ -301,22 +301,19 @@ and caller authority remain required at the effect. Custom released service obje
 retain their own explicitly selected compatibility contracts; the built-in Gateway
 never falls back to native SQL. See [placement preparation](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
 
-`githubPublicationService.deferOrphanedRequests()` retains its `void` signature
-but now fails at invocation; use `await deferOrphanedRequestsAsync()` to defer
-orphaned requests. Other deprecated publication methods likewise retain their
-signatures only for migration discovery and fail with replacement guidance.
+`githubPublicationService.deferOrphanedRequests()`, `read(requestId)` and
+`personalStatus(...)` throw when called. Await `deferOrphanedRequestsAsync()`,
+`readAsync(requestId)` and `personalStatusAsync(...)` on that service. The
+deprecated request and confirmation methods also fail with replacement guidance.
 
-GitHub publication's opaque requester, `personalStatus`, and synchronous lifecycle methods, plus
-managed OAuth `cancelAuthorization` and `retireProfile`, and personal OAuth
-`cancelAuthorization` and `disconnect`, share the
-`github-publication` runtime warning budget. The OAuth methods retain
-their synchronous results until the same removal gate; migrate managed OAuth to
-`cancelAuthorizationAsync` and `retireProfileAsync`, and personal OAuth to
-`cancelAuthorizationAsync` and `disconnectAsync`. Publication status readers use
-`await personalStatusAsync(...)` with the same arguments. Follow the
+GitHub publication and the deprecated GitHub OAuth methods share the
+`github-publication` warning family. Each method warns once per plugin per
+Gateway process. Managed OAuth `cancelAuthorization` and `retireProfile` and
+personal OAuth `cancelAuthorization` and `disconnect` still complete
+synchronously. Migrate to the awaited `Async` versions. See the
 [V2 request and lifecycle migration](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
-for required host capabilities and callback ordering. This does not change the
-warning policy of the placement reader family.
+for required host capabilities and callback ordering. The placement reader
+policy stays separate.
 
 ### Approval callback timing
 
