@@ -315,31 +315,48 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
     expect(release).toHaveBeenCalledOnce();
     const listed = normalizePluginDiscoveryResult({ provider, result: listing });
     const live = expectDefined(listed.moonshot, "live Moonshot catalog");
-    expect(live.models.map(({ id }) => id)).toEqual([model.id, preview]);
-    expect(live.models[1]?.compat?.defaultThinkingLevel).toBe("max");
-    expect(hasProfileDefaultOrigin(live.models[1]?.compat)).toBe(false);
+    // Discovery orders by ID. K3 sorts before its preview, while both K3.1 variants sort after it.
+    const expectedIds = modelId === "kimi-k3" ? [modelId, preview] : [preview, modelId];
+    expect(live.models.map(({ id }) => id)).toEqual(expectedIds);
+    const livePreview = expectDefined(
+      live.models.find(({ id }) => id === preview),
+      "live preview",
+    );
+    expect(livePreview.compat?.defaultThinkingLevel).toBe("max");
+    expect(hasProfileDefaultOrigin(livePreview.compat)).toBe(false);
     const liveEntry = configuredModelCatalogEntry({
       provider: provider.id,
       id: model.id,
-      model: expectDefined(live.models[0], "live K3"),
+      model: expectDefined(
+        live.models.find(({ id }) => id === modelId),
+        "live K3",
+      ),
       providerConfig: live,
     });
     const account = buildOpenAICompatibleLiveModels(
-      [{ id: model.id, context_length: 8192 }, { id: "kimi-k3-preview" }],
+      [{ id: model.id, context_length: 8192 }, { id: preview }],
       result.provider,
       undefined,
       undefined,
       "account",
     );
-    expect(account.map(({ id }) => id)).toEqual([model.id, "kimi-k3-preview"]);
-    expect(account[0]?.contextWindow).toBe(8192);
-    expect(captureProfileDefaultSources([account[0]?.compat])[0]).toBe(source);
-    expect(hasProfileDefaultOrigin(account[1]?.compat)).toBe(false);
-    expect(account[1]?.compat?.defaultThinkingLevel).toBeUndefined();
+    expect(account.map(({ id }) => id)).toEqual(expectedIds);
+    const accountK3 = expectDefined(
+      account.find(({ id }) => id === modelId),
+      "account K3",
+    );
+    const accountPreview = expectDefined(
+      account.find(({ id }) => id === preview),
+      "account preview",
+    );
+    expect(accountK3.contextWindow).toBe(8192);
+    expect(captureProfileDefaultSources([accountK3.compat])[0]).toBe(source);
+    expect(hasProfileDefaultOrigin(accountPreview.compat)).toBe(false);
+    expect(accountPreview.compat?.defaultThinkingLevel).toBeUndefined();
     const accountEntry = configuredModelCatalogEntry({
       provider: provider.id,
       id: model.id,
-      model: expectDefined(account[0], "account K3"),
+      model: accountK3,
       providerConfig: result.provider,
     });
     const registered = configuredModelCatalogEntry({
