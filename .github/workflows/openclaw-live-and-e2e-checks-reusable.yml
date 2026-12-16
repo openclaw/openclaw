@@ -3791,36 +3791,21 @@ jobs:
             )" || return
             jq -er '.expires_at' <<< "$artifact_json"
           }
-          package_expiry="$(
-            artifact_expiry \
-              "OpenClaw package" \
-              "$(jq -er '.packageArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
+          candidate_expiry() {
+            local label="$1" prefix="$2"
+            artifact_expiry "$label" \
+              "$(jq -er ".${prefix}ArtifactId" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactName" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactDigest" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactRunId" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactRunAttempt" <<< "$CANDIDATE_ARTIFACT_JSON")"
+          }
+          package_expiry="$(candidate_expiry "OpenClaw package" package)"
           registry_expiry=""
           image_expiry=""
           if [[ "$package_only" != "true" ]]; then
-            registry_expiry="$(
-              artifact_expiry \
-                "Prerelease plugin registry" \
-                "$(jq -er '.prepublishPluginRegistryArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.prepublishPluginRegistryArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.prepublishPluginRegistryArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.prepublishPluginRegistryArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.prepublishPluginRegistryArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-            )"
-            image_expiry="$(
-              artifact_expiry \
-                "Shared Docker image" \
-                "$(jq -er '.imageArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.imageArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.imageArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.imageArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-                "$(jq -er '.imageArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-            )"
+            registry_expiry="$(candidate_expiry "Prerelease plugin registry" prepublishPluginRegistry)"
+            image_expiry="$(candidate_expiry "Shared Docker image" image)"
           fi
           jq -cn \
             --argjson request "$CANDIDATE_REQUEST_JSON" \

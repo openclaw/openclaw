@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
-import { parse } from "yaml";
 import {
   buildQualificationAdmissionRequest,
   resolveQualificationAdmissionDescriptor,
@@ -11,7 +10,11 @@ import {
   semanticQualificationInputs,
   QUALIFICATION_ADMISSION_WORKFLOW,
 } from "../../scripts/release-qualification-admission.mjs";
-import { evaluateWorkflowExpression } from "./ci-workflow.test-support.js";
+import {
+  evaluateWorkflowExpression,
+  readWorkflow,
+  requiredWorkflowStep,
+} from "./ci-workflow.test-support.js";
 import {
   candidateSha,
   publisherSha,
@@ -30,19 +33,17 @@ it.each([false, true])(
       );
     }
     const verified = verifyQualificationAdmissionWithCapabilities({
+      ...f.selected,
       descriptor: f.descriptor,
-      repository: f.producer.repository,
-      candidateSha,
-      qualificationSha: f.selected.qualificationSha,
       workflowRef: f.selected.transportRef,
-      inputs: f.selected.inputs,
       runGh: f.runGh,
       downloadArchive: f.archive,
     });
     expect(verified.receipt).toEqual(f.receipt);
-    const workflow = parse(readFileSync(".github/workflows/full-release-validation.yml", "utf8"));
-    const step = workflow.jobs.resolve_target.steps.find(
-      (entry: { id?: string }) => entry.id === "candidate_request",
+    const { resolve_target } = readWorkflow(".github/workflows/full-release-validation.yml").jobs;
+    const step = requiredWorkflowStep(
+      resolve_target.steps,
+      "Build canonical release candidate request",
     );
     for (const group of ["all", "build-only"]) {
       const packageOnly = evaluateWorkflowExpression(step.env.PACKAGE_ONLY, {
@@ -51,9 +52,7 @@ it.each([false, true])(
         runAttempt: 1,
         inputs: { rerun_group: group },
         steps: {
-          publication_dispatch: {
-            outputs: { qualification_admission_json: JSON.stringify(f.descriptor) },
-          },
+          publication_dispatch: { outputs: { qualification_admission_json: "{}" } },
           tooling_identity: {
             outputs: { package_only_supported: String(verified.packageOnlySupported) },
           },

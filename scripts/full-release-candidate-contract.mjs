@@ -371,6 +371,12 @@ function validatePackage(value, request) {
 }
 
 function validateRegistry(value, request, requiredPackages) {
+  if (request.packageOnly) {
+    if (value !== null || requiredPackages.length !== 0) {
+      fail("package-only release candidate must not include a plugin registry");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["artifact", "manifestSha256", "sourceSha"],
@@ -396,7 +402,13 @@ function validateRegistry(value, request, requiredPackages) {
   };
 }
 
-function validateSharedImage(value, packageSha256) {
+function validateSharedImage(value, packageSha256, request) {
+  if (request.packageOnly) {
+    if (value !== null) {
+      fail("package-only release candidate must not include a shared image");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["archiveSha256", "artifact", "packageSha256"],
@@ -416,27 +428,6 @@ function validateSharedImage(value, packageSha256) {
   };
 }
 
-function validateValidatorAssets(value, request, preparation, packageValue) {
-  if (request.packageOnly) {
-    if (
-      value.prepublishPluginRegistry !== null ||
-      value.sharedImage !== null ||
-      preparation.requiredPrepublishPluginPackages.length !== 0
-    ) {
-      fail("package-only release candidate must not include validator assets");
-    }
-    return { prepublishPluginRegistry: null, sharedImage: null };
-  }
-  return {
-    prepublishPluginRegistry: validateRegistry(
-      value.prepublishPluginRegistry,
-      request,
-      preparation.requiredPrepublishPluginPackages,
-    ),
-    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256),
-  };
-}
-
 function assertProducedInSameAttempt(manifest) {
   const expectedRunId = manifest.producer.runId;
   const expectedRunAttempt = manifest.producer.runAttempt;
@@ -448,13 +439,12 @@ function assertProducedInSameAttempt(manifest) {
   }
   for (const [label, artifact] of [
     ["package", manifest.package.artifact],
-    ...(manifest.request.packageOnly
-      ? []
-      : [
-          ["prepublish plugin registry", manifest.prepublishPluginRegistry.artifact],
-          ["shared image", manifest.sharedImage.artifact],
-        ]),
+    ["prepublish plugin registry", manifest.prepublishPluginRegistry?.artifact],
+    ["shared image", manifest.sharedImage?.artifact],
   ]) {
+    if (!artifact) {
+      continue;
+    }
     if (artifact.runId !== expectedRunId || artifact.runAttempt !== expectedRunAttempt) {
       fail(`full release candidate ${label} artifact was not produced by the declared attempt`);
     }
@@ -537,7 +527,12 @@ function validateFullReleaseCandidateManifest(value) {
     publisher,
     preparation,
     package: packageValue,
-    ...validateValidatorAssets(value, request, preparation, packageValue),
+    prepublishPluginRegistry: validateRegistry(
+      value.prepublishPluginRegistry,
+      request,
+      preparation.requiredPrepublishPluginPackages,
+    ),
+    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256, request),
   };
   assertProducedInSameAttempt(manifest);
   return manifest;
@@ -639,12 +634,12 @@ export function validateFullReleaseCandidateBinding(value) {
     "full release candidate binding preparation",
   );
   const packageValue = validatePackage(value.package, request);
-  const { prepublishPluginRegistry, sharedImage } = validateValidatorAssets(
-    value,
+  const prepublishPluginRegistry = validateRegistry(
+    value.prepublishPluginRegistry,
     request,
-    preparation,
-    packageValue,
+    preparation.requiredPrepublishPluginPackages,
   );
+  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256, request);
   const manifestSha256 = sha256(
     value.manifestSha256,
     "full release candidate binding manifestSha256",

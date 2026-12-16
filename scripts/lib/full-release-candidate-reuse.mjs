@@ -239,13 +239,9 @@ function artifactExpiryIsFuture(binding, now, minimumRemainingMs) {
 function candidateConstituentArtifacts(binding) {
   return [
     ["package", binding.package.artifact],
-    ...(binding.request.packageOnly
-      ? []
-      : [
-          ["prepublish plugin registry", binding.prepublishPluginRegistry.artifact],
-          ["shared image", binding.sharedImage.artifact],
-        ]),
-  ];
+    ["prepublish plugin registry", binding.prepublishPluginRegistry?.artifact],
+    ["shared image", binding.sharedImage?.artifact],
+  ].filter(([, artifact]) => artifact);
 }
 
 async function validateCandidateConstituentArtifacts({

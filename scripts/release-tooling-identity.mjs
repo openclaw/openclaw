@@ -672,22 +672,21 @@ async function main(argv = process.argv.slice(2)) {
       }
       const { verifyQualificationAdmissionWithCapabilities } =
         await import("./release-qualification-admission.mjs");
-      const { receipt: admission, packageOnlySupported } =
-        verifyQualificationAdmissionWithCapabilities({
-          descriptor: options.qualificationAdmission,
-          repository: options.repository,
-          candidateSha: options.candidateSha,
-          qualificationSha: identity.sha,
-          workflowRef: identity.ref,
-          inputs: options.qualificationInputs,
-        });
+      const admission = verifyQualificationAdmissionWithCapabilities({
+        descriptor: options.qualificationAdmission,
+        repository: options.repository,
+        candidateSha: options.candidateSha,
+        qualificationSha: identity.sha,
+        workflowRef: identity.ref,
+        inputs: options.qualificationInputs,
+      });
       if (process.env.GITHUB_OUTPUT) {
         appendFileSync(
           process.env.GITHUB_OUTPUT,
-          `package_only_supported=${packageOnlySupported}\n` +
+          `package_only_supported=${admission.packageOnlySupported}\n` +
             "performance_exempt=" +
             String(
-              admission.coverage.exemptions?.some(
+              admission.receipt.coverage.exemptions?.some(
                 (entry) => entry.childRole === "productPerformance",
               ) ?? false,
             ) +

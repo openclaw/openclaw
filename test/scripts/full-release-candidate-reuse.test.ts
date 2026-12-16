@@ -5,11 +5,13 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it } from "vitest";
+import type { FullReleaseCandidateManifest as CandidateManifestFixture } from "../../scripts/full-release-candidate-contract.mjs";
 import {
   candidateArtifactJsonFromBinding,
   loadSelectedFullReleaseCandidate,
   resolveCandidateBinding,
   selectTrustedFullReleaseCandidate,
+  validateCandidateBinding,
   verifySealedFullReleaseCandidate,
 } from "../../scripts/lib/full-release-candidate-reuse.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
@@ -18,6 +20,7 @@ import {
   fullReleaseCandidateBindingFixture,
   fullReleaseCandidateManifestFixture,
   fullReleaseCandidateRequestInput,
+  packageOnlyManifestFixture,
 } from "../helpers/full-release-candidate.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -65,7 +68,7 @@ function workflowRun(runId = 77, overrides: Record<string, unknown> = {}): Recor
 }
 
 function workflowJobs(
-  manifest = fullReleaseCandidateManifestFixture(),
+  manifest: CandidateManifestFixture = fullReleaseCandidateManifestFixture(),
   overrides: { runAttempt?: number; runId?: number } = {},
 ) {
   const runAttempt = overrides.runAttempt ?? Number(manifest.producer.runAttempt);
@@ -109,11 +112,10 @@ function artifactMetadata(
   };
 }
 
-type CandidateManifestFixture = ReturnType<typeof fullReleaseCandidateManifestFixture>;
-type CandidateConstituentSource = Pick<CandidateManifestFixture, "package" | "producer"> & {
-  prepublishPluginRegistry: CandidateManifestFixture["prepublishPluginRegistry"] | null;
-  sharedImage: CandidateManifestFixture["sharedImage"] | null;
-};
+type CandidateConstituentSource = Pick<
+  CandidateManifestFixture,
+  "package" | "prepublishPluginRegistry" | "producer" | "sharedImage"
+>;
 
 function constituentArtifactReader(manifest: CandidateConstituentSource) {
   const artifacts = [
@@ -137,14 +139,19 @@ function constituentArtifactReader(manifest: CandidateConstituentSource) {
   };
 }
 
-async function fixture(now = NOW) {
-  const manifest = fullReleaseCandidateManifestFixture();
+async function fixture(
+  now = NOW,
+  manifest: CandidateManifestFixture = fullReleaseCandidateManifestFixture(),
+) {
   const expiresAt = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
-  manifest.package.artifact.expiresAt = expiresAt;
-  manifest.prepublishPluginRegistry.artifact.expiresAt = expiresAt;
-  manifest.sharedImage.artifact.expiresAt = expiresAt;
+  for (const asset of [manifest.package, manifest.prepublishPluginRegistry, manifest.sharedImage]) {
+    if (asset) {
+      asset.artifact.expiresAt = expiresAt;
+    }
+  }
   const archive = await archiveWithManifest(manifest);
   const metadata = artifactMetadata(archive, {
+    name: `full-release-candidate-v2-${manifest.requestSha256}`,
     created_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
     expires_at: expiresAt,
   });
@@ -259,8 +266,8 @@ function expectUnavailable(outputPath: string, reason: string, notMiss = false) 
   }
 }
 
-async function verificationFixture() {
-  const data = await loadingFixture();
+async function verificationFixture(manifest?: CandidateManifestFixture) {
+  const data = await loadingFixture(await fixture(NOW, manifest));
   const binding = await loadSelectedFullReleaseCandidate(data.options);
   return {
     ...data,
@@ -732,45 +739,13 @@ describe("full release candidate binding authority", () => {
 
 describe("sealed full release candidate verification", () => {
   it("seals only the exact package for build-only without satisfying validation requests", async () => {
-    const full = fullReleaseCandidateManifestFixture({ packageOnly: true });
-    const manifest = {
-      ...full,
-      preparation: { ...full.preparation, requiredPrepublishPluginPackages: [] },
-      prepublishPluginRegistry: null,
-      sharedImage: null,
-    };
-    const archive = await archiveWithManifest(manifest);
-    const metadata = artifactMetadata(archive, {
-      name: `full-release-candidate-v2-${manifest.requestSha256}`,
-    });
-    const { options } = await loadingFixture({ archive, manifest: full, metadata });
-    const readArtifact = async (id: string) => {
-      if (id === String(metadata.id)) {
-        return metadata;
-      }
-      expect(id).toBe(manifest.package.artifact.id);
-      return options.readArtifact(id);
-    };
-    const binding = await loadSelectedFullReleaseCandidate({ ...options, readArtifact });
-    expect(binding.package).toEqual(manifest.package);
+    const { binding, verification } = await verificationFixture(packageOnlyManifestFixture());
+    await expect(verifySealedFullReleaseCandidate(verification)).resolves.toEqual(binding);
     expect(candidateArtifactJsonFromBinding(binding)).toBe("");
-    await expect(
-      verifySealedFullReleaseCandidate({
-        ...options,
-        binding,
-        readArtifact,
-        consumerRunId: 88,
-        consumerRunAttempt: 1,
-      }),
-    ).resolves.toEqual(binding);
-    expect(() =>
-      resolveCandidateBinding({
-        now: NOW,
-        request: fullReleaseCandidateManifestFixture().request,
-        required: true,
-        reusedBinding: binding,
-      }),
-    ).toThrow("does not match");
+    const request = fullReleaseCandidateManifestFixture().request;
+    expect(() => validateCandidateBinding(binding, { now: NOW, request })).toThrow(
+      "does not match",
+    );
   });
 
   it("rechecks the exact evidence archive and producer tuple", async () => {

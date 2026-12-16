@@ -747,16 +747,9 @@ exit 1
   );
 
   it("rejects a package-only request for an ordinary validation plan", () => {
-    expect(() =>
-      executionPlan(
-        {},
-        {
-          attemptEvidenceVersion: 2,
-          candidateRequest: { ...candidateBinding().request, packageOnly: true },
-          candidate: null,
-        },
-      ),
-    ).toThrow("requires a build-only execution plan");
+    const candidateRequest = canonicalCandidateRequest({ packageOnly: true });
+    const options = { attemptEvidenceVersion: 2, candidateRequest, candidate: null };
+    expect(() => executionPlan({}, options)).toThrow("requires a build-only execution plan");
   });
 
   it.each([

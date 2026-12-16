@@ -3377,7 +3377,7 @@ function runCandidateAcquisitionStep(
   return { output, result };
 }
 
-function runFullReleaseCandidateRequest(packagePublished: boolean, packageOnly: boolean) {
+function runFullReleaseCandidateRequest(packagePublished: boolean, packageOnly = false) {
   const step = workflowStep(
     workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
     "Build full release candidate request",
@@ -10878,47 +10878,25 @@ describe("package artifact reuse", () => {
     expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
   });
 
-  it("plans a prepared build-only package without validator images or registry", () => {
-    const producer = workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image");
-    const root = tempDirs.make("package-only-plan-");
-    symlinkSync(process.cwd(), join(root, ".release-harness"), "dir");
-    const output = join(root, "output");
-    const result = runBash(workflowStep(producer, "Plan Docker E2E images").run ?? "", {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH,
-        GITHUB_OUTPUT: output,
-        PACKAGE_ONLY: "true",
-        BIND_PREPARED_PACKAGE: "true",
-      },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(parseLineOutputs(readFileSync(output, "utf8"))).toMatchObject({
-      needs_package: "1",
-      needs_bare_image: "0",
-      needs_functional_image: "0",
-      needs_e2e_image: "0",
-      needs_prepublish_plugin_registry: "0",
-      required_prepublish_plugin_packages: "[]",
-      plan_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
-    });
-  });
-
-  it.each([
-    [false, false],
-    [true, false],
-    [false, true],
-  ])(
-    "reconstructs packagePublished=%s and packageOnly=%s in the produced candidate request",
-    (packagePublished, packageOnly) => {
-      const { output, result } = runFullReleaseCandidateRequest(packagePublished, packageOnly);
+  it.each([false, true])(
+    "reconstructs packagePublished=%s in the produced candidate request",
+    (packagePublished) => {
+      const { output, result } = runFullReleaseCandidateRequest(packagePublished);
 
       expect(result.status, result.stderr).toBe(0);
-      const request = JSON.parse(output.json ?? "{}");
-      expect(request.packagePublished).toBe(packagePublished);
-      expect(request.packageOnly).toBe(packageOnly || undefined);
+      expect(JSON.parse(output.json ?? "{}")).toMatchObject({ packagePublished });
     },
   );
+
+  it("binds package-only scope to a distinct request for the same package", () => {
+    const full = runFullReleaseCandidateRequest(false).output;
+    const minimal = runFullReleaseCandidateRequest(false, true).output;
+    expect(JSON.parse(minimal.json ?? "")).toEqual({
+      ...JSON.parse(full.json ?? ""),
+      packageOnly: true,
+    });
+    expect(minimal.sha256).not.toBe(full.sha256);
+  });
 
   it.each(["beta", "minimum", "stable", "full"])(
     "accepts every runnable focused live suite for the %s profile",

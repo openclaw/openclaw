@@ -22,7 +22,10 @@ import {
   revalidateQualificationAdmissionAuthority,
   verifyQualificationAdmission,
 } from "../../scripts/release-qualification-admission.mjs";
-import { fullReleaseCandidateManifestFixture } from "../helpers/full-release-candidate.js";
+import {
+  fullReleaseCandidateManifestFixture,
+  packageOnlyManifestFixture,
+} from "../helpers/full-release-candidate.js";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 import { trustedMainNpmFixture } from "./release-ci-summary.test-support.js";
 import {
@@ -261,8 +264,11 @@ export function candidatePublicationFixture(
     trustedWorkflow: tooling,
   };
   const qualificationBaselines = JSON.parse(laneInputs.qualification_baselines_json);
-  const candidate = fullReleaseCandidateManifestFixture({
-    packageOnly: options.rerunGroup === "build-only",
+  const makeCandidate =
+    options.rerunGroup === "build-only"
+      ? packageOnlyManifestFixture
+      : fullReleaseCandidateManifestFixture;
+  const candidate = makeCandidate({
     targetSha: c,
     toolingSha: q,
     releaseProfile: inputs.release_profile,
@@ -273,14 +279,7 @@ export function candidatePublicationFixture(
   });
   candidate.package.version = version;
   const candidateBinding = buildFullReleaseCandidateBinding({
-    manifest: candidate.request.packageOnly
-      ? {
-          ...candidate,
-          preparation: { ...candidate.preparation, requiredPrepublishPluginPackages: [] },
-          prepublishPluginRegistry: null,
-          sharedImage: null,
-        }
-      : candidate,
+    manifest: candidate,
     artifact: {
       id: "104",
       name: "full-release-candidate-v2-" + candidate.requestSha256,
