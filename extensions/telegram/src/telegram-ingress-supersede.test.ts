@@ -274,24 +274,39 @@ describe("telegram ingress supersede policy", () => {
     }
   });
 
-  it("rejects supersede when topic allowFrom excludes the sender despite account allowFrom *", async () => {
-    const topicRestrictedAuth = authFor({
-      allowFrom: ["*"],
-      groupAllowFrom: ["*"],
-      groupPolicy: "allowlist",
-      groups: { "-1001": { allowFrom: ["*"], topics: { "10": { allowFrom: [OWNER_ID] } } } },
-    });
-    const shouldSupersedeTopic = supersedeFor(topicRestrictedAuth);
-    expect(
-      await shouldSupersedeTopic(candidate("/stop", STRANGER_ID, topic), pending(OWNER_ID, topic)),
-    ).toBe(false);
-    expect(
-      await shouldSupersedeTopic(
-        candidate("/stop", OWNER_ID, { ...topic, updateId: 3 }),
-        pending(OWNER_ID, topic),
-      ),
-    ).toBe(true);
-  });
+  it.each([false, true])(
+    "honors topic allowFrom with a configured command grant=%s",
+    async (configuredCommandGrant) => {
+      const topicRestrictedAuth = authFor({
+        allowFrom: ["*"],
+        groupAllowFrom: ["*"],
+        groupPolicy: "allowlist",
+        groups: { "-1001": { allowFrom: ["*"], topics: { "10": { allowFrom: [OWNER_ID] } } } },
+      });
+      if (configuredCommandGrant) {
+        topicRestrictedAuth.cfg.commands = {
+          allowFrom: { telegram: [OWNER_ID, STRANGER_ID] },
+        };
+      }
+      const shouldSupersedeTopic = supersedeFor(topicRestrictedAuth);
+      const excludedSender = configuredCommandGrant
+        ? candidate("@alice /reset", STRANGER_ID, {
+            ...topic,
+            entities: [
+              { type: "mention", offset: 0, length: 6 },
+              { type: "bot_command", offset: 7, length: 6 },
+            ],
+          })
+        : candidate("/stop", STRANGER_ID, topic);
+      expect(await shouldSupersedeTopic(excludedSender, pending(OWNER_ID, topic))).toBe(false);
+      expect(
+        await shouldSupersedeTopic(
+          candidate("/stop", OWNER_ID, { ...topic, updateId: 3 }),
+          pending(OWNER_ID, topic),
+        ),
+      ).toBe(true);
+    },
+  );
 
   it("uses channel-DM topic authorization to deny a sender allowed by the base chat", async () => {
     const channelDmAuth = authFor({

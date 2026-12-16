@@ -6,7 +6,10 @@ import {
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
 } from "./bot/helpers.js";
-import { resolveTelegramEffectiveGroupPolicy } from "./group-access.js";
+import {
+  evaluateTelegramGroupBaseAccess,
+  resolveTelegramEffectiveGroupPolicy,
+} from "./group-access.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
 
@@ -102,6 +105,18 @@ export async function isTelegramSpooledUpdateSenderAuthorized(
 
   const { resolvedThreadId, storeAllowFrom, groupAllowOverride, effectiveGroupAllow } =
     groupAllowContext;
+  const baseAccess = evaluateTelegramGroupBaseAccess({
+    groupConfig: groupAllowContext.groupConfig,
+    topicConfig: groupAllowContext.topicConfig,
+    hasGroupAllowOverride: groupAllowContext.hasGroupAllowOverride,
+    effectiveGroupAllow,
+    senderId: facts.senderId,
+    enforceAllowOverride: true,
+    requireSenderForAllowOverride: true,
+  });
+  if (!baseAccess.allowed) {
+    return false;
+  }
 
   if (
     facts.isGroup &&
