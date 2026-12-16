@@ -93,6 +93,7 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  ["ANTHROPIC_OPUS_SONNET_5", "extensions/anthropic/model-profiles/opus-sonnet-5.yml"],
   [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
