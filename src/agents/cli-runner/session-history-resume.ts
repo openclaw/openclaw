@@ -64,6 +64,11 @@ function stoppedPromptKey(message: object): string | undefined {
     : undefined;
 }
 
+function steeredPromptKey(message: object): string | undefined {
+  const runId = readCliTranscriptRunMetadata(message)?.steerTargetRunId;
+  return typeof runId === "string" ? buildRunUserTurnIdempotencyKey(runId) : undefined;
+}
+
 export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }>(
   turns: T[],
   openerId: string | undefined,
@@ -77,10 +82,13 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
       continue;
     }
     const { message } = turn.entry;
+    const steeringKey = steeredPromptKey(message);
     const inputKey =
       message.role === "assistant"
         ? stoppedPromptKey(message)
-        : asOptionalRecord(message)?.idempotencyKey;
+        : steeringKey && exchanges.has(steeringKey)
+          ? steeringKey
+          : asOptionalRecord(message)?.idempotencyKey;
     const key = typeof inputKey === "string" ? inputKey : turn.entry;
     const exchange = exchanges.get(key);
     if (exchange) {
@@ -136,7 +144,7 @@ export function selectCliResumeEntries(
         turns.push(entry);
       }
     } else if (message.role === "user") {
-      const key = asOptionalRecord(message)?.idempotencyKey;
+      const key = steeredPromptKey(message) ?? asOptionalRecord(message)?.idempotencyKey;
       if (isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key))) {
         turns.push(entry);
       }

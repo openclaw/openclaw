@@ -103,8 +103,11 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const deadline = notice.cause?.rateLimitResetAt;
     const retry = () => activeRecovery()?.onRetryRun?.(initialRunId);
     const resetRetry = deadline !== undefined && Boolean(recovery.onRetryRun);
+    const presentation = resolvedPresentation();
     const requested: readonly RunFailureRecovery[] =
-      requestedFailureRecoveries(resolvedPresentation());
+      notice.summaryAsTitle && !notice.cause && !presentation
+        ? []
+        : requestedFailureRecoveries(presentation);
     const handler = {
       retry:
         !canRecoverWithModel && recovery.onRetryRun && isSingleFailure(props.item.repeatCount)

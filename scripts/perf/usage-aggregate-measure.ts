@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmptyCostUsageTotals } from "../../src/infra/session-cost-usage-totals.js";
 import type { createUsageAggregateAccumulator } from "../../src/shared/usage-aggregates.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -78,8 +78,7 @@ const elapsedMs = performance.now() - started;
 const used = process.cpuUsage(cpu);
 let allocatedBytes: number | undefined;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

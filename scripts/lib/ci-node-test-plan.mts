@@ -4238,7 +4238,11 @@ export function createSelectedNodeTestShardBundles(
   const groupSeconds = new Map<NodeTestShardGroup, number>();
   const full =
     selected.size > tooling.size
-      ? createCompactNodeTestShardBundles(shards, { ...options, groupSeconds }, "pull-request")
+      ? createCompactNodeTestShardBundles(
+          shards,
+          { ...options, groupSeconds, projectSelectedOwners: true },
+          "pull-request",
+        )
       : [];
   const canonicalGroups = full.flatMap((shard) => shard.groups);
   const describeVolume = options.volumeContext
@@ -4292,6 +4296,19 @@ export function createSelectedNodeTestShardBundles(
         canonicalFamilies.set(group, compactStripeFamily(group));
         return [group];
       }
+      const inheritedWorkers = shard.env?.OPENCLAW_VITEST_MAX_WORKERS;
+      const groupEnv =
+        inheritedWorkers !== undefined
+          ? {
+              ...group.env,
+              OPENCLAW_VITEST_MAX_WORKERS: String(
+                Math.min(
+                  Number(inheritedWorkers),
+                  Number(group.env?.OPENCLAW_VITEST_MAX_WORKERS ?? inheritedWorkers),
+                ),
+              ),
+            }
+          : group.env;
       const includePatterns =
         group.includePatterns?.filter((file) => files.includes(file)) ?? files;
       const inventory =
@@ -4316,7 +4333,7 @@ export function createSelectedNodeTestShardBundles(
         parseCompactSplitTimingKey(canonicalTimingKey)?.parentShardName ?? canonicalTimingKey;
       const { timingKeys } = createCompactSplitTimingGeneration({
         configs: selectedConfigs,
-        env: group.env,
+        env: groupEnv,
         parentShardName: timingParent.startsWith("changed-")
           ? timingParent
           : `changed-${timingParent}`,
@@ -4324,6 +4341,7 @@ export function createSelectedNodeTestShardBundles(
       });
       const projectedGroup = {
         ...group,
+        env: groupEnv,
         configs: selectedConfigs,
         includePatterns,
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
@@ -4345,7 +4363,10 @@ export function createSelectedNodeTestShardBundles(
       groups.every(
         (group) =>
           group.env?.OPENCLAW_VITEST_MAX_WORKERS !== undefined &&
-          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <= Number(env.OPENCLAW_VITEST_MAX_WORKERS),
+          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <=
+            Number(env.OPENCLAW_VITEST_MAX_WORKERS ?? Infinity) &&
+          (group.fallbackMaxWorkers === undefined ||
+            group.fallbackMaxWorkers <= Number(env.OPENCLAW_VITEST_MAX_WORKERS ?? Infinity)),
       )
     ) {
       delete env.OPENCLAW_VITEST_MAX_WORKERS;
@@ -4562,6 +4583,7 @@ export function packCompactNodeTestJobsToCapacity(
     mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
     canShare?: (groups: NodeTestShardGroup[], timeoutMinutes: number) => boolean;
+    projectSelectedOwners?: boolean;
   },
 ): CompactNodeTestShard[] {
   if (jobs.length <= options.compactJobCap) {
@@ -4644,6 +4666,9 @@ export function packCompactNodeTestJobsToCapacity(
       }
     }
     if (!best) {
+      if (options.projectSelectedOwners) {
+        break;
+      }
       throw new Error(
         `compact ${options.runnerBackend} node test plan exceeds ${options.compactJobCap} jobs (${packed.length} planned): no compatible bundles fit the existing limits`,
       );
@@ -4728,6 +4753,7 @@ function createCompactNodeTestShardBundles(
   options: NodeTestPlanOptions & {
     groupSeconds?: Map<NodeTestShardGroup, number>;
     hostedTimeScale?: number;
+    projectSelectedOwners?: boolean;
   },
   compactMode: CompactNodeTestPlanMode,
   selectedToolingFiles?: ReadonlySet<string>,
@@ -5652,8 +5678,9 @@ function createCompactNodeTestShardBundles(
         mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
         canShare: fitsRetryDeadline,
+        projectSelectedOwners: options.projectSelectedOwners,
       });
-    } else {
+    } else if (!options.projectSelectedOwners) {
       throw new Error(
         `compact ${options.runnerBackend ?? "blacksmith"} node test plan exceeds ${compactJobCap} jobs (${measuredJobs.length} planned)`,
       );

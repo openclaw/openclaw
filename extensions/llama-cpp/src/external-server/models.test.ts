@@ -75,6 +75,39 @@ it("keeps loaded native context and effective limits separate", () => {
   expect(metadataOnly.config).toMatchObject({ contextWindow: 40960, contextTokens: 4096 });
 });
 
+it.each([undefined, "loaded", "sleeping"])(
+  "reads exact parameter totals for status %s",
+  (value) => {
+    const model = {
+      ...row("example/35b-a3b:Q4_K_M"),
+      ...(value ? { status: { value } } : {}),
+      meta: { n_params: 35_000_000_000, n_ctx: 8192 },
+      parameterCount: 3_000_000_000,
+    };
+    expect(mapLlamaServerModel(model)?.config.parameterCount).toBe(35_000_000_000);
+  },
+);
+
+it("ignores invalid totals and never derives size from quantization, context or a name", () => {
+  for (const n_params of [
+    undefined,
+    "8000000000",
+    0,
+    -1,
+    1.5,
+    Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    const mapped = mapLlamaServerModel({
+      ...row("8B-Q8_0"),
+      meta: { n_params, n_ctx_train: 32768 },
+      parameterCount: n_params,
+    });
+    expect(mapped?.config.id).toBe("8B-Q8_0");
+    expect(mapped?.config).not.toHaveProperty("parameterCount");
+  }
+});
+
 it("preserves image input advertised by router rows or runtime properties", () => {
   expect(
     mapLlamaServerModel({

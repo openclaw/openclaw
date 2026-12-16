@@ -160,8 +160,7 @@ function convertTools(
   const projection = prepared?.projection ?? projectOpenAITools(tools);
   const convert = () => {
     const strict = resolveOpenAIStrictToolSetting(compat);
-    const normalizeParameters =
-      mode === "managed" ? prepareOpenAIToolParameterNormalizer(model.compat) : undefined;
+    const normalizeParameters = prepareOpenAIToolParameterNormalizer(model.compat, mode);
     return {
       projection,
       tools: sortTransportToolsByName(projection.tools).map((tool) => {
@@ -171,7 +170,7 @@ function convertTools(
         return prepareOpenAIFunctionTool(
           tool.name,
           tool.description,
-          normalizeParameters ? normalizeParameters(parameters) : parameters,
+          normalizeParameters(parameters),
           strict,
           mutableParameters,
         ).completions;
