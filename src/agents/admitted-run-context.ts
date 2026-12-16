@@ -91,15 +91,15 @@ export function decideSessionExecutionGrant(params: {
 
 /**
  * Mode the call-time permission policy narrows to for a sender ceiling. A build must keep the
- * session's tool list, so ceilings whose build drops tools use the next stricter mode that
- * keeps it: Workspace without a sandbox has no `exec`, so it runs as Guarded; Read only has no
- * write tools, so it is held by the fixed read-only tool allowlist instead.
+ * session's tool list, so every ceiling uses Guarded, the narrowest mode whose build drops no
+ * tools: Workspace without a sandbox has no `exec`, and Read only has no write tools. A Read
+ * only ceiling also holds calls to the fixed read-only tool allowlist, so its reads stay in the
+ * root and it cannot write or run commands.
  */
 export function readPolicyPermissionCeiling(
   admittedRunContext: Pick<AdmittedRunContext, "executionGrant"> | undefined,
 ): SessionPermissionMode | undefined {
-  const ceiling = admittedRunContext?.executionGrant?.permissionCeiling;
-  return ceiling === "read-only" ? undefined : ceiling === "workspace" ? "guarded" : ceiling;
+  return admittedRunContext?.executionGrant?.permissionCeiling ? "guarded" : undefined;
 }
 
 export function readRunExecutionGrant(params: {

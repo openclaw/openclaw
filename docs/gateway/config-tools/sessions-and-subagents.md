@@ -116,10 +116,11 @@ the sender's mode:
   **Workspace** sender's request runs with the same Guarded rules, because a
   Workspace turn without a sandbox would drop the command tool from the list.
 - A **Read only** sender's request may call only `read`, `ls`, web search and
-  fetch, memory reads, session list and history, skill reads, and tool search;
-  other calls return the usual "not allowed" result. The same set applies to
-  every narrower sender when the target runs through ACP, a CLI backend, or an
-  agent runtime plugin, whose own tools do not follow OpenClaw permission modes.
+  fetch, memory reads, session list and history, skill reads, and tool search,
+  and its file reads stay inside the workspace root. Other calls return the usual
+  "not allowed" result. The same tool set applies to every narrower sender when
+  the target runs through ACP, a CLI backend, or an agent runtime plugin, whose
+  own tools do not follow OpenClaw permission modes.
 - `mode: "steer"` arrives as a separate queued turn instead of joining the
   target's running turn. While that turn runs, messages from the user or from
   broader sessions wait and run next with their own permissions.
