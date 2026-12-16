@@ -18,10 +18,11 @@ import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
 import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
-import { completedCatalogReadResults } from "../../tool-search-read-receipts.js";
+import { completedCatalogReadResults, isDispatchRead } from "../../tool-search-read-receipts.js";
 import { retainToolSearchImplementation } from "../../tool-search-scheduling.js";
 import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
 import { isToolUsageWrapper } from "../../tool-usage.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
@@ -57,6 +58,10 @@ export function createSubscribedToolSearchExecutor(params: {
   return async (toolParams) => {
     const runSignal = params.runSignal;
     const signal = AbortSignal.any([toolParams.signal ?? runSignal, runSignal]);
+    const coreAutomation =
+      toolParams.source === "openclaw" &&
+      toolParams.sourceName === "core" &&
+      toolParams.toolName === AUTOMATIONS_TOOL_NAME;
     let rawReadCompleted = false;
     let input = toolParams.input;
     let preparationFailure: { error: unknown } | undefined;
@@ -153,6 +158,9 @@ export function createSubscribedToolSearchExecutor(params: {
           }
           if (
             rawReadCompleted &&
+            (toolParams.replaySafe === true ||
+              (coreAutomation &&
+                isDispatchRead(toolParams.toolName, terminal.executedArguments))) &&
             !terminal.isError &&
             terminal.effectReceipt.state === "read_completed" &&
             isCompletedReadResult(terminal.result)
@@ -208,7 +216,9 @@ export function createSubscribedToolSearchExecutor(params: {
                     toolParams.sourceName === "core" &&
                     toolParams.toolName === "message",
                 );
-                rawReadCompleted = toolParams.replaySafe === true && isCompletedReadResult(result);
+                rawReadCompleted =
+                  (toolParams.replaySafe === true || coreAutomation) &&
+                  isCompletedReadResult(result);
                 return toolParams.acceptResultBeforeProjection(result);
               }),
             ),

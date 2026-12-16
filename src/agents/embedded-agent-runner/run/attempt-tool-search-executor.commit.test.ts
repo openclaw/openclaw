@@ -2,16 +2,18 @@ import { Type } from "typebox";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
 import type { AgentToolResult } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/index.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
-import { markToolExecutionRefused } from "../../tool-effect-receipt.js";
+import { consumeToolReadReceipt, markToolExecutionRefused } from "../../tool-effect-receipt.js";
 import { ToolSearchRuntime } from "../../tool-search-runtime.js";
 import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
+  createToolSearchTools,
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
   type ToolSearchCatalogToolExecutor,
@@ -233,7 +235,7 @@ it("reads back a stored nested activity whose parent call id is long", () => {
   expect(readNestedToolActivity(stored)?.details.parentToolCallId).toBe(LONG_PROVIDER_CALL_ID);
 });
 
-function createReadRuntime(
+function createReadContext(
   tools: AnyAgentTool[],
   wrap: (native: ToolSearchCatalogToolExecutor) => ToolSearchCatalogToolExecutor = (native) =>
     native,
@@ -255,10 +257,11 @@ function createReadRuntime(
     isReplaySafeTool: () => false,
     nestedToolActivityState: { scopeId: "reads", successfulToolNames: new Set() },
   });
-  return new ToolSearchRuntime(
-    { catalogRef, executeTool: wrap(native) },
-    resolveToolSearchConfig(),
-  );
+  return { runId, catalogRef, executeTool: wrap(native) };
+}
+
+function createReadRuntime(...args: Parameters<typeof createReadContext>) {
+  return new ToolSearchRuntime(createReadContext(...args), resolveToolSearchConfig());
 }
 
 it("counts only the invocation and result accepted by the subscribed executor", async () => {
@@ -316,4 +319,118 @@ it("rejects unsuccessful or unfinished reads on either side of result middleware
     await runtime.call("read");
     expect(runtime.completedReadCalls).toBe(1);
   });
+});
+
+it("binds the dispatcher receipt to the completed core read and the original call", async () => {
+  const result = { content: [], details: {} };
+  const ctx = createReadContext([
+    { ...createStubTool("read"), execute: async () => result },
+    { ...createStubTool("write"), execute: async () => result },
+    { ...createStubTool("browser"), execute: async () => result },
+    {
+      ...createStubTool("automations"),
+      parameters: Type.Object({ action: Type.String() }),
+      execute: async () => result,
+    },
+  ]);
+  const dispatch = createToolSearchTools(ctx).find((tool) => tool.name === "dispatch_action")!;
+  const requests = [
+    ["read", {}, true],
+    ["write", {}, false],
+    ["browser", {}, false],
+    ["automations", { action: "list" }, true],
+    ["automations", { action: "update" }, false],
+  ] as const;
+  await Promise.all(
+    requests.map(async ([id, args, expected]) => {
+      const input = { id, args };
+      const call = {
+        runId: ctx.runId,
+        toolName: dispatch.name,
+        toolCallId: "dispatch-" + id + JSON.stringify(args),
+        arguments: input,
+      };
+      const output = await dispatch.execute(call.toolCallId, input);
+      expect(consumeToolReadReceipt(output, { ...call, toolCallId: "other" })).toBe(false);
+      expect(consumeToolReadReceipt(output, { ...call, runId: "different" })).toBe(false);
+      expect(consumeToolReadReceipt(output, { ...call, arguments: {} })).toBe(false);
+      expect(consumeToolReadReceipt(output, call), call.toolCallId).toBe(expected);
+      expect(consumeToolReadReceipt(output, call)).toBe(false);
+    }),
+  );
+});
+
+it.each([
+  "custom",
+  "copy-call",
+  "copy-result",
+  "started",
+  "failed",
+  "cancelled",
+  "plugin",
+] as const)("withholds a dispatch receipt for a %s read", async (route) => {
+  const controller = new AbortController();
+  const read = {
+    ...createStubTool("read"),
+    execute: async () => ({
+      content: [],
+      details:
+        route === "started"
+          ? { async: true, status: "started" }
+          : route === "failed"
+            ? { status: "error" }
+            : {},
+    }),
+  };
+  if (route === "plugin") {
+    setPluginToolMeta(read, { pluginId: "other", optional: false, replaySafe: true });
+  }
+  const ctx = createReadContext([read], (native) => async (call) => {
+    if (route === "custom") {
+      return call.acceptResultBeforeProjection({
+        content: [],
+        details: { state: "read_completed" },
+      });
+    }
+    const accepted = await native(route === "copy-call" ? { ...call } : call);
+    if (route === "cancelled") {
+      controller.abort();
+    }
+    return route === "copy-result" ? { ...accepted } : accepted;
+  });
+  const dispatch = createToolSearchTools(ctx).find((tool) => tool.name === "dispatch_action")!;
+  const input = { id: "read", args: {} };
+  const output = await dispatch.execute(route, input, controller.signal);
+  expect(
+    consumeToolReadReceipt(output, {
+      runId: ctx.runId,
+      toolName: dispatch.name,
+      toolCallId: route,
+      arguments: input,
+    }),
+  ).toBe(false);
+});
+
+it("checks the executed action when a list request is adjusted", async () => {
+  const execute = vi.fn(async (_id: string, _args: unknown) => ({ content: [], details: {} }));
+  const ctx = createReadContext([
+    {
+      ...createStubTool("automations"),
+      parameters: Type.Object({ action: Type.String() }),
+      prepareArguments: () => ({ action: "update" }),
+      execute,
+    },
+  ]);
+  const dispatch = createToolSearchTools(ctx).find((tool) => tool.name === "dispatch_action")!;
+  const input = { id: "automations", args: { action: "list" } };
+  const output = await dispatch.execute("adjusted", input);
+  expect(execute.mock.calls[0]?.[1]).toEqual({ action: "update" });
+  expect(
+    consumeToolReadReceipt(output, {
+      runId: ctx.runId,
+      toolName: dispatch.name,
+      toolCallId: "adjusted",
+      arguments: input,
+    }),
+  ).toBe(false);
 });
