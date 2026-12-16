@@ -388,8 +388,8 @@ it.each(["missing", "committed", "unreadable"] as const)(
   },
 );
 
-it.each(["restart window", "--timeout", "reconnect"] as const)(
-  "reports a rollback while the restored Gateway is unreachable (ends by: %s)",
+it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
+  "reports a rollback when the restored Gateway cannot (ends by: %s)",
   async (end) => {
     const { GatewayClientRequestError } = await import("../gateway/client.js");
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -403,7 +403,12 @@ it.each(["restart window", "--timeout", "reconnect"] as const)(
     });
     const failure = "new build failed to start";
     const reason = `${failure}; ${end === "reconnect" ? "v2026.11.9 is still running" : "the previous release was restored"}`;
-    const outcome = { status: "rolled-back", reason: failure, at: Date.now() } as const;
+    // An older launcher can leave no reason. The restore can outlast the restart window.
+    const outcome = {
+      status: "rolled-back",
+      ...(local ? {} : { reason: failure }),
+      at: Date.now() - 120_000,
+    } as const;
     await writeTrial({ ...trial, phase: "rolled-back", outcome });
     const target = { kind: "git", sha: "a".repeat(40) } as const;
     const running = () => ({
@@ -416,7 +421,7 @@ it.each(["restart window", "--timeout", "reconnect"] as const)(
       },
     });
     const unavailable = () => {
-      vi.setSystemTime(Date.now() + 45_000);
+      vi.setSystemTime(Date.now() + 35_000);
       throw new GatewayClientRequestError({ code: "UNAVAILABLE", retryable: true, message: "" });
     };
     if (local) {
@@ -426,15 +431,20 @@ it.each(["restart window", "--timeout", "reconnect"] as const)(
       runsGet.push(unavailable);
     } else if (end === "reconnect") {
       runsGet.push(running, unavailable, () => ({ run: { status: "failed", reason } }));
+    } else if (end === "last poll") {
+      runsGet.push(() => {
+        vi.setSystemTime(Date.now() + 200_000);
+        return running();
+      });
     } else {
-      runsGet.push(running, unavailable, running, unavailable, unavailable);
+      runsGet.push(running, unavailable, running, unavailable, unavailable, unavailable);
     }
     await runReleaseUpdateCli({
       json: true,
       restart: true,
       runningRoot: local ? "/tmp/openclaw-package" : root,
       tag: local ? "2026.11.10" : undefined,
-      timeoutMs: local ? 30_000 : 130_000,
+      timeoutMs: local ? 30_000 : 200_000,
     });
     expect(process.exitCode).toBe(1);
     expect(json).toHaveBeenCalledWith(expect.objectContaining({ status: "failed", reason }));

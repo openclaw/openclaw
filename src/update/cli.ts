@@ -52,7 +52,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, readUpdateLock, resolvePrefix, type Trial } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -663,7 +663,15 @@ async function followRun(
   prepared?: UpdateRunRecord,
 ): Promise<UpdateRunRecord | undefined> {
   let record = prepared;
-  let rollback: Trial["outcome"];
+  let rollback: string | undefined;
+  const readTrialPhase = async () => {
+    const trial = await readTrial().catch(() => undefined);
+    if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {
+      rollback = `${trial.outcome?.reason ?? "new build failed to start"}; the previous release was restored`;
+      deadline.at = Math.min(deadline.at, Date.now() + GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS);
+    }
+    return trial === null ? "none" : (trial?.phase ?? "unreadable");
+  };
   const interrupt = new AbortController();
   const finished = createDeferredCore();
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
@@ -697,13 +705,8 @@ async function followRun(
           throw error;
         }
         const lock = await readUpdateLock().catch(() => null);
-        const trial = await readTrial().catch(() => undefined);
-        const rolledBack = trial?.phase === "rolled-back";
-        if (rolledBack && trial.runId === runId && trial.outcome?.reason) {
-          // The update is over; the restored Gateway gets one restart window to report it in full.
-          rollback = trial.outcome;
-          deadline.at = Math.min(deadline.at, rollback.at + GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS);
-        } else if (lock?.dead && (trial === null || trial?.phase === "committed" || rolledBack)) {
+        const phase = await readTrialPhase();
+        if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
           // A dead preparer with no active trial exited before any restart; failed reads keep polling.
           throw new Error(
             `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
@@ -721,10 +724,10 @@ async function followRun(
         signal: interrupt.signal,
       }).catch(() => interrupt.signal.throwIfAborted());
     }
+    await readTrialPhase();
     if (record && rollback) {
-      const reason = `${rollback.reason}; the previous release was restored`;
-      finishUpdateRunRecord(record, { status: "failed", reason });
-      record.verification = { rollbackOutcome: { status: "succeeded", reason } };
+      finishUpdateRunRecord(record, { status: "failed", reason: rollback });
+      record.verification = { rollbackOutcome: { status: "succeeded", reason: rollback } };
     }
     return record;
   } finally {
