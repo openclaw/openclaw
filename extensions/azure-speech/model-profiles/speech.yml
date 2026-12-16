@@ -16,3 +16,4 @@ spec:
     behavior:
       synthesis:
         voice: en-US-JennyNeural
+        language: en-US

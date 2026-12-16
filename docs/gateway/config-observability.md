@@ -81,7 +81,7 @@ writer is best-effort, not a lossless compliance archive.
 {
   logging: {
     level: "info",
-    file: "/tmp/openclaw/openclaw.log",
+    file: "~/.openclaw/logs/openclaw.log",
     consoleLevel: "info",
     consoleStyle: "pretty", // pretty | json
     redactPatterns: ["\\bTOKEN\\b\\s*[=:]\\s*([\"']?)([^\\s\"']+)\\1"],

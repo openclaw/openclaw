@@ -53,8 +53,9 @@ function requestBody(): unknown {
 function synthesize(
   providerConfig: Record<string, unknown> = { apiKey: "test-api-key" },
   overrides: Partial<Parameters<typeof provider.synthesize>[0]> = {},
+  speech = provider,
 ) {
-  return provider.synthesize({
+  return speech.synthesize({
     text: "hello",
     cfg: {},
     providerConfig,
@@ -96,15 +97,29 @@ describe("Volcengine speech provider", () => {
     });
   });
 
-  it("uses the generated voice without rewriting the advertised catalog", async () => {
+  async function withSpeechDefaults(
+    overrides: { voice?: string; speed?: number },
+    check: (speech: typeof provider) => Promise<void>,
+  ) {
     vi.resetModules();
-    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
-      VOLCENGINE_SPEECH_DEFAULTS: { voice: "en_male_adam_mars_bigtts" },
-    }));
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+      return {
+        ...actual,
+        VOLCENGINE_SPEECH_DEFAULTS: { ...actual.VOLCENGINE_SPEECH_DEFAULTS, ...overrides },
+      };
+    });
     try {
       const { default: catalog } = await import("./capability-catalog.js");
-      const speech = expectDefined(catalog.speechProviders[0], "Volcengine speech provider");
+      await check(expectDefined(catalog.speechProviders[0], "Volcengine speech provider"));
+    } finally {
+      vi.doUnmock("./model-profiles/speech.generated.js");
+      vi.resetModules();
+    }
+  }
+
+  it("uses the generated voice without rewriting the advertised catalog", async () => {
+    await withSpeechDefaults({ voice: "en_male_adam_mars_bigtts" }, async (speech) => {
       expect(speech.id).toBe("volcengine");
       expect(speech.aliases).toEqual(["bytedance", "doubao"]);
       expect(await speech.listVoices?.({})).toEqual(await provider.listVoices?.({}));
@@ -117,10 +132,7 @@ describe("Volcengine speech provider", () => {
         timeoutMs: 1000,
       });
       expect(requestBody()).toHaveProperty("req_params.speaker", "en_male_adam_mars_bigtts");
-    } finally {
-      vi.doUnmock("./model-profiles/speech.generated.js");
-      vi.resetModules();
-    }
+    });
   });
 
   it.each([
@@ -248,6 +260,37 @@ describe("Volcengine speech provider", () => {
       error: "Volcengine TTS error 3001: load grant failed",
     },
   ])("$name responses", ({ name, code, params, secret, failure, status, error }) => {
+    const mockAudio = () =>
+      mockResponse(Response.json({ code, data: Buffer.from("voice-audio").toString("base64") }));
+
+    it("resolves profile speed and overrides before encoding neutral speed", async () => {
+      await withSpeechDefaults({ speed: 1.25 }, async (profiled) => {
+        for (const [speech, config, providerOverrides, expected] of [
+          [provider, { speedRatio: 4 }, { speedRatio: -1 }, 1],
+          [profiled, {}, {}, 1.25],
+          [profiled, { speedRatio: 4 }, { speedRatio: -1 }, 1.25],
+          [profiled, { speedRatio: 1 }, {}, 1],
+          [profiled, { speedRatio: 0.8 }, { speedRatio: -1 }, 0.8],
+          [profiled, { speedRatio: 0.8 }, { speedRatio: 1 }, 1],
+          [profiled, { speedRatio: 0.8 }, { speedRatio: 1.2 }, 1.2],
+        ] as const) {
+          fetchWithSsrFGuardMock.mockClear();
+          mockAudio();
+          await synthesize({ ...params, ...config }, { providerOverrides }, speech);
+          const body = requestBody();
+          if (code === 0 && expected === 1) {
+            expect(body).toHaveProperty("req_params.speaker", "en_female_anna_mars_bigtts");
+            expect(body).not.toHaveProperty("req_params.speed_ratio");
+          } else {
+            expect(body).toHaveProperty(
+              code === 0 ? "req_params.speed_ratio" : "audio.speed_ratio",
+              expected,
+            );
+          }
+        }
+      });
+    });
+
     it.each([
       [undefined, undefined, undefined, "en_female_anna_mars_bigtts"],
       [" ", " ", " ", "en_female_anna_mars_bigtts"],
@@ -266,7 +309,7 @@ describe("Volcengine speech provider", () => {
           }),
           "Volcengine speech config",
         );
-        mockResponse(Response.json({ code, data: Buffer.from("voice-audio").toString("base64") }));
+        mockAudio();
         const result = await synthesize(config, { providerOverrides: { voice: override } });
         if (code === 0) {
           expect(requestBody()).toEqual({

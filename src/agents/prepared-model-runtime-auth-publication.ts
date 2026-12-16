@@ -6,6 +6,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-
 import {
   capturePreparedModelRuntimeRefreshError,
   isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeInputSupersededError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import { retirePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
@@ -338,6 +339,13 @@ export class PreparedModelRuntimeAuthPublicationOwner {
               continue;
             }
             throw error;
+          }
+          if (error instanceof PreparedModelRuntimeInputSupersededError) {
+            const queued = new Set(this.#events.flat());
+            if (componentOwners.every((owner) => queued.has(owner))) {
+              this.#events.push(componentOwners);
+              continue;
+            }
           }
           const transaction = this.#transaction;
           const currentOwners = owners.filter(

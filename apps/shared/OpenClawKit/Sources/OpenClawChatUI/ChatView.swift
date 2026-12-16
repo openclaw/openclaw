@@ -89,6 +89,7 @@ public struct OpenClawChatView: View {
     private let userAccent: Color?
     private let displayOptions: OpenClawChatDisplayOptions
     private let assistantName: String?
+    private let assistantRecoveryName: String?
     private let assistantAvatarText: String?
     private let assistantAvatarTint: Color?
     private let showsAssistantAvatars: Bool
@@ -130,6 +131,7 @@ public struct OpenClawChatView: View {
         displayOptions: OpenClawChatDisplayOptions? = nil,
         showsAssistantTrace: Bool = false,
         assistantName: String? = nil,
+        assistantRecoveryName: String? = nil,
         assistantAvatarText: String? = nil,
         assistantAvatarTint: Color? = nil,
         showsAssistantAvatars: Bool = true,
@@ -160,6 +162,7 @@ public struct OpenClawChatView: View {
         self.userAccent = userAccent
         self.displayOptions = displayOptions ?? .assistantTrace(showsAssistantTrace)
         self.assistantName = assistantName
+        self.assistantRecoveryName = assistantRecoveryName
         self.assistantAvatarText = assistantAvatarText
         self.assistantAvatarTint = assistantAvatarTint
         self.showsAssistantAvatars = showsAssistantAvatars
@@ -313,6 +316,7 @@ extension OpenClawChatView {
         .environment(\.openClawChatUserAccent, self.userAccent)
         .environment(\.openClawAssistantIdentity, ChatAssistantIdentity(
             name: self.assistantName,
+            recoveryName: self.assistantRecoveryName,
             avatarText: self.assistantAvatarText,
             avatarTint: self.assistantAvatarTint))
         .environment(
@@ -515,7 +519,9 @@ extension OpenClawChatView {
                         self.messageListRows(transcript: transcript)
                             .environment(\.openClawToolRepeats, transcript.repeats)
                         if self.showsComposer {
-                            ChatSubagentWaitRow(viewModel: self.viewModel, sheet: self.$activitySheet)
+                            ChatSubagentWaitRow(viewModel: self.viewModel) {
+                                self.activitySheet = .subagents
+                            }
                         }
                         if self.usesInlineProgressCard { self.progressCard }
                     }
@@ -983,6 +989,19 @@ extension OpenClawChatView {
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
         #if os(iOS)
+        case let .pluginViews(views):
+            ForEach(views.items) { item in
+                ChatToolRowLabel(asset: "puzzle") {
+                    Text(verbatim: item.title)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    Text(String(localized: "Unavailable"))
+                        .font(OpenClawChatTypography.footnote)
+                        .layoutPriority(1)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(Text(verbatim: item.summary))
+            }
         case let .delegatedActivity(activity):
             ChatDelegatedActivityRow(activity: activity, viewModel: self.viewModel)
         #else
@@ -1145,7 +1164,9 @@ extension OpenClawChatView {
                 showsActions: showsActions)
         }
         #if os(iOS)
-        if ChatHistoricalTextRowInputs.accepts(shown) {
+        if let conflict = ChatWorkspaceConflict(msg) {
+            ChatWorkspaceConflictRow(conflict: conflict)
+        } else if ChatHistoricalTextRowInputs.accepts(shown) {
             let key = ChatHistoricalTextRowInputs(
                 scope: self.inlineWidgetScope,
                 message: shown,
@@ -1219,9 +1240,11 @@ extension OpenClawChatView {
             mediaPlaybackAllowed: self.mediaPlaybackAllowed), actionMessage: actionMessage)
         let row = VStack(alignment: isOwn ? .trailing : .leading, spacing: 4) {
             #if os(iOS)
-            if msg.isForwardedTurnBoundary {
+            if let source = self.viewModel.forwardedSource(for: msg) {
                 ChatForwardedAttributionLine(
-                    message: msg, model: self.viewModel, showsAssistantAvatar: self.showsAssistantAvatars)
+                    source: source,
+                    sharingChanges: self.viewModel.forwardedSharingChanges,
+                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars)
             }
             #endif
             ChatReplyAttributionLine(

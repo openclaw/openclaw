@@ -3846,11 +3846,12 @@ extension NodeAppModel {
     func chatAgentDisplayName(for agentID: String) -> String {
         // A cold start can draw the main chat before its routing identity has restored.
         let agentID = agentID.trimmedNonEmpty ?? self.cachedAgentIdentities.defaultAgentID ?? agentID
-        if let identityName = self.agentIdentityName(for: agentID) { return identityName }
-        if let rosterName = self.displayAgents.first(where: { $0.id == agentID })?.name?.trimmedNonEmpty {
-            return rosterName
-        }
-        return self.agentDisplayName(for: agentID)
+        return self.chatAgentKnownName(for: agentID) ?? self.agentDisplayName(for: agentID)
+    }
+
+    func chatAgentKnownName(for agentID: String) -> String? {
+        self.agentIdentityName(for: agentID) ?? self.displayAgents.first(where: { $0.id == agentID })?.name?
+            .trimmedNonEmpty
     }
 
     var chatAgentAvatarURL: String? {
@@ -8911,7 +8912,7 @@ extension NodeAppModel {
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
                 pluginSeverity: presentation.severity.rawValue,
-                scope: presentation.scope.map { ExecApprovalScope($0) })
+                scope: presentation.scope.flatMap { ExecApprovalScope($0) })
         case let .systemAgent(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,

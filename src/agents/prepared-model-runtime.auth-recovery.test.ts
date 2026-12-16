@@ -519,6 +519,47 @@ describe("auth publication generation recovery", () => {
     }
   });
 
+  it.for(["before", "after"] as const)(
+    "publishes the latest credentials when another update arrives %s the first workspace reads auth",
+    async (phase, { signal }) => {
+      const agents = ["default", "worker"];
+      const config = {};
+      mocks.configuredAgentIds = agents;
+      await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
+      const inputs = agents.map((id) => fixture.agentInput(id, config));
+      const before = await Promise.all(inputs.map((input) => prepare(input)));
+      const capture = createEnteredGate();
+      expect(before[0]?.pluginRegistry).not.toBe(before[1]?.pluginRegistry);
+      if (phase === "after") {
+        mocks.resolveAmbientCredentials.mockImplementationOnce(() => ({}));
+      }
+      mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
+        await capture.wait();
+        return {};
+      });
+      const mutate = () => mocks.mutationListener?.({ affectsInheritedStores: true });
+      mutate();
+      const waiting = Promise.all(inputs.map((input) => prepare(input)));
+      const latest = { custom: { type: "api_key" as const, key: "latest" } };
+      try {
+        await withinTest(capture.entered, signal);
+        mocks.authStorage.getAll.mockReturnValue(latest);
+        mutate();
+      } finally {
+        capture.release();
+      }
+      const current = await waiting;
+      for (const [i, snapshot] of current.entries()) {
+        expect(snapshot.isCurrent()).toBe(true);
+        expect(before[i]?.isCurrent()).toBe(false);
+        expect(snapshot.pluginRegistry).toBe(before[i]?.pluginRegistry);
+        expect(
+          getPreparedModelRuntimeAuthStore(snapshot)?.profiles["custom:default"],
+        ).toMatchObject(latest.custom);
+      }
+    },
+  );
+
   it("refreshes owners merged into an already queued recovery component", async () => {
     const { config, registry } = await publishOwner(["default", "worker"]);
     const currentRegistry = createEmptyPluginRegistry();

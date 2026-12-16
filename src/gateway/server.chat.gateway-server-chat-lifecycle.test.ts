@@ -435,8 +435,7 @@ describe("gateway server chat lifecycle", () => {
       const timeout = failureType === "timeout";
       await withMainSessionStore(async () => {
         const runId = `idem-held-failure-notice-${failureType}`;
-        const copy =
-          "I couldn't start your request because the conversation changed. Please send your message again.";
+        const copy = "This chat changed. Check recent messages.";
         const reader = await openBrowser();
         const writing = createDeferred();
         const release = createDeferred();

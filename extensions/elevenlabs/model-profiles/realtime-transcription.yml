@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: elevenlabs-realtime-transcription
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/elevenlabs/realtime-transcription-provider-factory.ts
+      revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
+extends: openclaw/base
+appliesTo:
+  providers: [elevenlabs]
+  runtimes: [embedded]
+  tasks: [transcription]
+  classes: ["openclaw:elevenlabs-realtime-transcription"]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: streaming
+        segmentation:
+          mode: server-vad
