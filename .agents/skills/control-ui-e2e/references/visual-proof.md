@@ -86,12 +86,12 @@ const annotated = await rasterizeProofAnnotations(suite.browser, {
 await writeFile(path.join(suite.artifactDir, `${stage}-annotated.png`), annotated);
 ```
 
-Pass multiple targets together in `elements`. For crops, other marks, or rerendering saved PNG/JSON without recapture, see [annotations](../../proof-video/references/annotations.md).
+Pass multiple targets together in `elements`. For crops, other marks, or rerendering saved PNG/JSON without recapture, see [annotations](https://github.com/openclaw/agent-skills/blob/main/skills/proof-video/references/annotations.md).
 
 ## Standalone Recording
 
 - Narrated captions, eased target zooms, fast-forwarded pauses: use
-  [proof-video dev skill](../../proof-video/SKILL.md). Standalone template records
+  [shared proof-video skill](https://github.com/openclaw/agent-skills/blob/main/skills/proof-video/SKILL.md). Standalone template records
   raw evidence + cue sidecar, renders captioned MP4 with system ffmpeg.
   Keep raw capture; attach inspected polished video.
 - Already-running mocked Control UI URL: temporary Playwright script or

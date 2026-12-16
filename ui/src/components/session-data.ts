@@ -71,9 +71,8 @@ import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 const chipUnreadQuery = {
   source: "agent-roster",
   rowMode: "sidebar",
-  archivedFilter: "all",
+  unreadAgentsOnly: true,
   excludeDock: true,
-  limit: 300,
   backgroundOnly: true,
 } satisfies SessionListScope;
 
@@ -88,6 +87,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionsLoading = false;
   sessionsStartupPending = false;
   childSessionRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>> = {};
+  /**
+   * Last accepted Involving me child rows per parent. Lineage never writes here,
+   * and rows survive filter flips and failed refreshes until the next accepted
+   * filtered result (including an empty one) replaces them.
+   */
+  involvedChildRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>> = {};
   loadedChildSessionKeys: ReadonlySet<string> = new Set();
   childSessionErrorsByParent: ReadonlyMap<string, string> = new Map();
   loadingChildSessionKeys: ReadonlySet<string> = new Set();
@@ -101,10 +106,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   sessionResultsByAgent: Record<string, SessionsListResult> = {};
 
-  get chipUnreadRows(): readonly GatewaySessionRow[] | undefined {
+  get chipUnreadAgentIds(): readonly string[] | undefined {
     const { sessions } = this.context;
     return this.stopChipUnread && sessions.captureConnectionScope()
-      ? sessions.listSnapshot(chipUnreadQuery).result?.sessions
+      ? sessions.listSnapshot(chipUnreadQuery).result?.unreadAgentIds
       : undefined;
   }
 
@@ -299,28 +304,19 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.stopChipUnread = undefined;
       if (chipUnread) {
         const { sessions } = this.context;
-        let previous = sessions.listSnapshot(chipUnreadQuery).result?.sessions;
+        let previous = sessions.listSnapshot(chipUnreadQuery).result?.unreadAgentIds;
         this.stopChipUnread = sessions.subscribeList(chipUnreadQuery, ({ result }) => {
-          const rows = result?.sessions;
-          const prior = previous;
-          previous = rows;
+          const ids = result?.unreadAgentIds;
           if (
-            prior === rows ||
-            (prior &&
-              rows &&
-              prior.length === rows.length &&
-              rows.every(({ key, agentId, unread, archived }, i) => {
-                const old = prior[i];
-                return (
-                  old?.key === key &&
-                  old.agentId === agentId &&
-                  old.unread === unread &&
-                  old.archived === archived
-                );
-              }))
+            ids === previous ||
+            (ids &&
+              previous &&
+              ids.length === previous.length &&
+              ids.every((id, i) => id === previous?.[i]))
           ) {
             return;
           }
+          previous = ids;
           this.requestSessionDataUpdate();
         });
         void sessions.refreshList(chipUnreadQuery);
@@ -383,6 +379,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
     this.ownerCounts.dispose();
     this.resetChildSessionState();
+    this.involvedChildRowsByParent = {};
     this.retireFilteredSessions();
     this.sessionsSource = null;
     this.inputs.dismissTransientMenus();
@@ -632,6 +629,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionsStartupPending = false;
     this.sessionResultsByAgent = {};
     this.resetChildSessionState();
+    this.involvedChildRowsByParent = {};
     this.visibleSessionLimits = new Map();
     this.requestSessionDataUpdate();
   }
@@ -722,9 +720,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       await existing.hydration;
       return;
     }
+    // The owner filter resets all child queries when involvingMe flips, so one
+    // query scope per parent follows the sidebar filter.
+    const involvingMe = this.inputs.sidebarSessionOwnerFilter().involvingMe || undefined;
     const scope = {
       ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
       source: "sidebar" as const,
+      ...(involvingMe ? { involvingMe } : {}),
     };
     const query: SidebarChildSessionQuery = {};
     this.childSessionQueries.set(parentKey, query);
@@ -739,6 +741,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         sessions,
         parentKey,
         query,
+        involvingMe,
         retry,
         isCurrent,
         captureChildRead: () => this.lineage.captureChildRead(scope),

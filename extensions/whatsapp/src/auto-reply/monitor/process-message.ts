@@ -513,6 +513,7 @@ export async function processMessage(params: {
                       account.authDir,
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
+                      visibleReplyTo,
                     ),
                     truncated:
                       admittedGroupHistory &&

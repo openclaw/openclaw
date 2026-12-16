@@ -43,6 +43,7 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  expandSystemdSpecifier,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -78,6 +79,7 @@ import {
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
   renderSystemdEnvAssignment,
+  replaceSystemdServiceExecStart,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
@@ -347,7 +349,21 @@ async function writeSystemdUnit(
         await recovery?.restore();
         return restored;
       };
+      const publishUnit = async (unit: string) => {
+        await assertSystemdInstallAllowed(env);
+        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
+        await assertSystemdInstallAllowed(env);
+      };
       const publish = async () => {
+        if (definitionTransaction?.execStartOnly) {
+          return await publishUnit(
+            replaceSystemdServiceExecStart(
+              existingUnit?.contents.toString("utf8") ?? "",
+              programArguments,
+              (word) => expandSystemdSpecifier(word, env),
+            ),
+          );
+        }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
         );
@@ -473,9 +489,7 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertSystemdInstallAllowed(env);
-        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertSystemdInstallAllowed(env);
+        await publishUnit(unit);
       };
       if (definitionTransaction) {
         await publish();
@@ -676,9 +690,12 @@ export async function uninstallSystemdService({
   }
   const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
+  const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
   const profileUnit =
-    implicitGateway && !installed && !fragmentPath
-      ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+    implicitGateway && !fragmentPath && (!installed || defaultProfile)
+      ? defaultProfile
+        ? "openclaw.service"
+        : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
       : undefined;
   const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
   if (typeof legacy === "string") {
@@ -708,9 +725,9 @@ export async function uninstallSystemdService({
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
-  if (implicitGateway && !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)) {
+  if (implicitGateway && defaultProfile) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
       const legacyName = `${name}.service`;
       const target = await resolveLegacySystemdUninstallTarget(env, legacyName);

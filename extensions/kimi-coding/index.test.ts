@@ -3,7 +3,7 @@ import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
 import { clampThinkingLevel, type Context, type Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -52,6 +52,38 @@ describe("kimi provider plugin", () => {
         levels: [{ id: "low", label: "on" }],
         defaultLevel: "low",
       });
+    },
+  );
+
+  it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+    "keeps %s on when a profile request is inapplicable",
+    async (modelId) => {
+      const owner = await registerSingleProviderPlugin(plugin);
+      const resolve = owner.resolveThinkingProfile;
+      assert(resolve);
+      const request = {
+        provider: "kimi",
+        modelId,
+        api: "anthropic-messages",
+        agentRuntime: "openclaw",
+        modelProfileId: "openclaw/kimi-coding",
+        modelProfileDefaultThinkingLevel: "low",
+      } as const;
+      const native = { levels: [{ id: "low", label: "on" }], defaultLevel: "low" };
+      expect(resolve(request)).toStrictEqual({ ...native, requestedDefaultLevel: "low" });
+      for (const patch of [
+        { modelId: "kimi-code" },
+        { modelId: "k2p5" },
+        { modelId: modelId.toUpperCase() },
+        { provider: "moonshot" },
+        { agentRuntime: "other" },
+        { api: "openai-responses" },
+        { modelProfileId: "openclaw/base" },
+        { modelProfileDefaultThinkingLevel: "high" },
+        { thinkingLevelMap: { low: null } },
+      ] as const) {
+        expect(resolve({ ...request, ...patch })).toStrictEqual(native);
+      }
     },
   );
 
@@ -163,6 +195,7 @@ describe("kimi provider plugin", () => {
 
   it.each([
     { modelId: "k3", defaultLevel: "high" },
+    { modelId: "k3[1m]", defaultLevel: "high" },
     { modelId: "K3-256K", defaultLevel: "high" },
     { modelId: "kimi-k3", defaultLevel: "off" },
     { modelId: " Kimi-K3 ", defaultLevel: "off" },
@@ -320,6 +353,106 @@ describe("kimi provider plugin", () => {
       });
     },
   );
+
+  it("preserves the configured Kimi endpoint and headers with a supplied K3 default", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    expect(provider.staticCatalog).toBeUndefined();
+    const baseUrl = "https://kimi.example.test/coding/";
+    const headers = { "User-Agent": "custom-kimi-client/1.0" };
+    const catalog = await provider.catalog?.run({
+      config: { models: { providers: { kimi: { baseUrl, headers, models: [] } } } },
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "synthetic-kimi-key" }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      manifestModelDefaults: { models: [{ id: "k3", compat: { defaultThinkingLevel: "off" } }] },
+    });
+    assert(catalog && "provider" in catalog);
+    expect(catalog.provider).toMatchObject({ baseUrl, headers, apiKey: "synthetic-kimi-key" });
+    expect(catalog.provider.models.map(({ compat }) => compat?.defaultThinkingLevel)).toEqual([
+      "off",
+      "high",
+      "high",
+      "high",
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it.each([
+    ["wrapStreamFn", "high"],
+    ["wrapStreamFn", "low"],
+    ["wrapSimpleCompletionStreamFn", "high"],
+    ["wrapSimpleCompletionStreamFn", "low"],
+  ] as const)("carries %s catalog thinking %s into the request", async (hook, expectedDefault) => {
+    const providerId = "kimi";
+    const provider = await registerSingleProviderPlugin(plugin);
+    const modelId = provider.normalizeModelId?.({ provider: providerId, modelId: "k3[1m]" });
+    expect(modelId).toBe("k3");
+    const catalog = await provider.catalog?.run({
+      config: {},
+      env: {},
+      providerIds: [providerId],
+      resolveProviderApiKey: () => ({ apiKey: "synthetic-kimi-key" }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      manifestModelDefaults:
+        expectedDefault === "low"
+          ? { models: [{ id: "k3", compat: { defaultThinkingLevel: "low" } }] }
+          : undefined,
+    });
+    assert(catalog && "provider" in catalog);
+    const row = catalog.provider.models.find((entry) => entry.id === modelId);
+    assert(row);
+    const defaultLevel = row.compat?.defaultThinkingLevel;
+    assert(defaultLevel === expectedDefault);
+    const model: Model = {
+      provider: providerId,
+      id: row.id,
+      name: "Kimi K3",
+      api: "anthropic-messages",
+      baseUrl: catalog.provider.baseUrl,
+      reasoning: true,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 1_048_576,
+      maxTokens: 131_072,
+    };
+    const context: Context = {
+      messages: [{ role: "user", content: "Reply with one word.", timestamp: 0 }],
+    };
+    let payload: unknown;
+    const wrapped = provider[hook]?.({
+      provider: providerId,
+      modelId: model.id,
+      model,
+      ...(hook === "wrapSimpleCompletionStreamFn"
+        ? { sourceApi: model.api }
+        : { thinkingLevel: defaultLevel }),
+      streamFn: (runtimeModel, streamContext, options) =>
+        streamSimpleAnthropic(
+          { ...runtimeModel, api: "anthropic-messages" },
+          streamContext,
+          options,
+        ),
+    });
+    if (!wrapped) {
+      throw new Error(`Kimi did not register ${hook}`);
+    }
+    const stream = await wrapped(model, context, {
+      apiKey: "synthetic-kimi-key",
+      ...(hook === "wrapSimpleCompletionStreamFn" ? { reasoning: defaultLevel } : {}),
+      onPayload: (value) => {
+        payload = value;
+        throw new Error("stop before network");
+      },
+    });
+    expect(await stream.result()).toMatchObject({ errorMessage: "stop before network" });
+    expect(payload).toMatchObject({
+      model: "k3",
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: expectedDefault },
+    });
+    expect(payload).not.toHaveProperty("thinking.budget_tokens");
+  });
 
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "resolves per-call K3 thinking through one %s wrapper",
