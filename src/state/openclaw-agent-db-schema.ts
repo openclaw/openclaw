@@ -161,9 +161,11 @@ function ensureAgentSchema(
 ): void {
   const warnings: string[] = [];
   const schemaSql = getOpenClawAgentMigrationSchema(targetVersion);
+  const recordedVersion = readExistingAgentSchemaMeta(db)?.schemaVersion;
   if (
+    typeof recordedVersion === "number" &&
     sessionWindowOrphansBlockMigration({
-      foundVersion: readSqliteUserVersion(db),
+      foundVersion: recordedVersion,
       supportedVersion: targetVersion,
       versionMigrationOnly,
     }) &&
