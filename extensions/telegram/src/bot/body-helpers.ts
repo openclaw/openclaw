@@ -2,6 +2,7 @@ import type { Chat, Message, RichBlock, RichBlockCaption, RichText } from "gramm
 import {
   createChannelCommandSource,
   joinChannelCommandSources,
+  projectChannelCommandText,
   replaceChannelCommandSource,
   trimChannelCommandSource,
   type ChannelCommandSource,
@@ -14,7 +15,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { renderTelegramTextEntities } from "./inbound-text-entities.js";
+import {
+  renderTelegramCommandSource,
+  renderTelegramTextEntities,
+} from "./inbound-text-entities.js";
 
 type TelegramMediaMessage = Pick<
   Message,
@@ -293,6 +297,12 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
   }
   const commandSource = renderRichBlocks(msg.rich_message.blocks);
   return { text: commandSource.text, entities: [], commandSource };
+}
+
+export function projectTelegramCommandText(parts: ReturnType<typeof getTelegramTextParts>): string {
+  return projectChannelCommandText(
+    renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
+  );
 }
 
 export function joinTelegramTextParts(

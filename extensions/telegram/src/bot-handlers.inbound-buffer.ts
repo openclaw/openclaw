@@ -20,6 +20,7 @@ import {
 import type {
   TelegramMediaRuntime,
   TelegramMessagePipeline,
+  TelegramBufferedCommandContext,
 } from "./bot-handlers.message-pipeline.js";
 import type {
   RegisterTelegramHandlerParams,
@@ -50,7 +51,7 @@ export type TelegramInboundMediaHydration =
   | { kind: "retry"; error: unknown };
 
 export type TelegramDebounceEntry = {
-  agentId: string;
+  commandContext: TelegramBufferedCommandContext;
   ctx: TelegramContext;
   msg: Message;
   allMedia: TelegramMediaRef[];
@@ -205,7 +206,7 @@ export function createTelegramInboundBuffers({
               );
             const refreshed = await refreshBufferedMessages(
               bufferedEntries,
-              bufferedEntries[0]?.agentId,
+              bufferedEntries[0]?.commandContext,
               assembleText,
             );
             const entries = await hydrateBufferedMedia(refreshed, participants);

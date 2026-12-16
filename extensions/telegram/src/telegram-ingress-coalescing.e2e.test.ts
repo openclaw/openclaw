@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -9,6 +11,7 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { prepareSkillCommandsForWorkspace } from "openclaw/plugin-sdk/skill-commands-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -705,6 +708,20 @@ describe("Telegram durable ingress coalescing", () => {
       editFirst: true,
     },
     {
+      kind: "workspace skill album",
+      captions: ["Friday", "Keep this"],
+      edited: "/buffer_skill",
+      expected: "Friday\nKeep this",
+      editFirst: true,
+    },
+    {
+      kind: "formatted command album",
+      captions: ["Friday", "Keep this"],
+      edited: "/restart",
+      expected: "`/restart`\nKeep this",
+      editFirst: true,
+    },
+    {
       kind: "forwarded command album",
       captions: ["First caption", "Second caption"],
       edited: "/think high",
@@ -723,33 +740,80 @@ describe("Telegram durable ingress coalescing", () => {
       expected: "/etc/openclaw\nPlease review",
     },
   ])("preserves assembled commands for a pre-flush $kind edit", async (testCase, { signal }) => {
-    const { monitor } = await createMonitor({
-      config: {
-        ...(testCase.kind === "group mention control album"
-          ? {
-              commands: { allowFrom: { telegram: ["222"] } },
-              agents: { entries: { main: { groupChat: { mentionPatterns: ["restart"] } } } },
-              messages: { groupChat: { visibleReplies: "automatic" as const } },
-            }
-          : {}),
-        channels: {
-          telegram: {
-            dmPolicy: "open",
-            allowFrom: ["*"],
-            groupPolicy: "allowlist",
-            groupAllowFrom: ["111"],
-            groups: { "*": { requireMention: false } },
-          },
+    const workspaceDir = path.join(stateDir, "routed-workspace");
+    if (testCase.kind === "workspace skill album") {
+      const skillDir = path.join(workspaceDir, "skills", "buffer-skill");
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.writeFile(
+        path.join(skillDir, "SKILL.md"),
+        "---\nname: buffer-skill\ndescription: Verify buffered skill commands.\nuser-invocable: true\ncommand-dispatch: tool\ncommand-tool: session_status\n---\nInspect session status for this request.\n",
+      );
+    }
+    const config: OpenClawConfig = {
+      ...(testCase.kind === "group mention control album" ||
+      testCase.kind === "formatted command album"
+        ? {
+            commands: { allowFrom: { telegram: ["222"] } },
+            ...(testCase.kind === "group mention control album"
+              ? { agents: { entries: { main: { groupChat: { mentionPatterns: ["restart"] } } } } }
+              : {}),
+            messages: { groupChat: { visibleReplies: "automatic" as const } },
+          }
+        : {}),
+      ...(testCase.kind === "workspace skill album"
+        ? {
+            commands: { nativeSkills: false },
+            agents: {
+              entries: {
+                main: { workspace: path.join(stateDir, "main-workspace") },
+                routed: { workspace: workspaceDir },
+              },
+            },
+            bindings: [
+              {
+                agentId: "routed",
+                match: { channel: "telegram", peer: { kind: "group" as const, id: "-111" } },
+              },
+            ],
+            messages: { groupChat: { visibleReplies: "automatic" as const } },
+          }
+        : {}),
+      channels: {
+        telegram: {
+          dmPolicy: "open",
+          allowFrom: ["*"],
+          groupPolicy: "allowlist",
+          groupAllowFrom: ["111"],
+          groups: { "*": { requireMention: false } },
         },
       },
-    });
+    };
+    const { monitor } = await createMonitor({ config });
+    let editedText = testCase.edited;
+    if (testCase.kind === "workspace skill album") {
+      const commands = await prepareSkillCommandsForWorkspace({
+        cfg: config,
+        agentId: "routed",
+        workspaceDir,
+      });
+      const skill = commands.find((command) => command.skillName === "buffer-skill");
+      if (!skill) {
+        throw new Error("Workspace skill fixture was not discovered");
+      }
+      expect(skill.dispatch).toEqual({ kind: "tool", toolName: "session_status", argMode: "raw" });
+      editedText = `/${skill.name}`;
+    }
     useIngressTimers();
     const updates = testCase.captions.map((caption, index) =>
       testCase.kind === "text directive"
         ? textUpdate({ updateId: 731 + index, messageId: 1 + index, text: caption })
         : photoUpdate({ updateId: 731 + index, messageId: 1 + index, caption }),
     );
-    if (testCase.kind === "group mention control album") {
+    if (
+      ["group mention control album", "workspace skill album", "formatted command album"].includes(
+        testCase.kind,
+      )
+    ) {
       for (const update of updates) {
         Object.assign(update.message, {
           chat: { id: -111, type: "supergroup", title: "Planning", is_forum: false },
@@ -776,9 +840,10 @@ describe("Telegram durable ingress coalescing", () => {
         edited_message: {
           ...edited,
           edit_date: edited.date,
-          ...(testCase.kind === "text directive"
-            ? { text: testCase.edited }
-            : { caption: testCase.edited }),
+          ...(testCase.kind === "text directive" ? { text: editedText } : { caption: editedText }),
+          ...(testCase.kind === "formatted command album"
+            ? { caption_entities: [{ type: "code" as const, offset: 0, length: 8 }] }
+            : {}),
         },
       });
       await monitor.waitForIdle();
@@ -791,8 +856,14 @@ describe("Telegram durable ingress coalescing", () => {
       if (testCase.kind === "forwarded command album") {
         expect(turn.CommandInterpretationSuppressed).toBe(true);
         expect(turn.media).toHaveLength(2);
-      } else {
+      } else if (testCase.kind !== "formatted command album") {
         expect(turn.CommandBody).toBe(testCase.expected);
+      }
+      if (testCase.kind === "workspace skill album") {
+        expect(turn.SessionKey).toMatch(/^agent:routed:/);
+      }
+      if (["workspace skill album", "formatted command album"].includes(testCase.kind)) {
+        expect(turn.media).toHaveLength(2);
       }
       expect(turn.RawBody).toBe(testCase.expected);
       expect(runtimeErrors).toEqual([]);

@@ -28,7 +28,10 @@ import {
   latestPromptContextMinTimestampMs,
   promptContextBoundaryOptions,
 } from "./bot-handlers.message-context.js";
-import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
+import type {
+  TelegramBufferedCommandContext,
+  TelegramMessagePipeline,
+} from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
 import type {
@@ -45,7 +48,7 @@ import {
   MEDIA_GROUP_TIMEOUT_MS,
   type MediaGroupEntry,
 } from "./bot-updates.js";
-import type { TelegramMediaKind } from "./bot/body-helpers.js";
+import { projectTelegramCommandText, type TelegramMediaKind } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
@@ -75,7 +78,7 @@ type MediaAuthorization = {
 };
 
 type TelegramMediaGroupInput = MediaAuthorization & {
-  agentId: string;
+  commandContext: TelegramBufferedCommandContext;
   ctx: TelegramContext;
   msg: Message;
   storeAllowFrom: string[];
@@ -231,7 +234,9 @@ export function createTelegramInboundMedia({
     // A forwarded caption is someone else's text, not the sender's command.
     const hasControlCommandInMessage =
       !msg.forward_origin &&
-      hasControlCommand(textParts.text, authorization.authorizationCfg, { botUsername });
+      hasControlCommand(projectTelegramCommandText(textParts), authorization.authorizationCfg, {
+        botUsername,
+      });
     if (!requireMention && !hasControlCommandInMessage) {
       return "process";
     }
@@ -347,9 +352,13 @@ export function createTelegramInboundMedia({
         const captionParts = messages.filter((msg) => getTelegramTextParts(msg).text.trim());
         if (captionParts.length > 1 && !messages.some((msg) => msg.forward_origin)) {
           const commandCaptionIndex = captionParts.findIndex((msg) =>
-            hasControlCommand(getTelegramTextParts(msg).text, entry.authorizationCfg, {
-              botUsername,
-            }),
+            hasControlCommand(
+              projectTelegramCommandText(getTelegramTextParts(msg)),
+              entry.authorizationCfg,
+              {
+                botUsername,
+              },
+            ),
           );
           if (commandCaptionIndex > 0) {
             const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
@@ -362,7 +371,7 @@ export function createTelegramInboundMedia({
       };
       entry.messages = await refreshBufferedMessages(
         entry.messages,
-        entry.agentId,
+        entry.commandContext,
         assembleCaptions,
       );
       const {

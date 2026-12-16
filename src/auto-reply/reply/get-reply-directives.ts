@@ -27,7 +27,6 @@ import {
 } from "../command-source.js";
 import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
 import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
-import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
@@ -58,7 +57,7 @@ import {
 } from "./get-reply-directives-utils.js";
 import { resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
-import { listCommandModelAliases } from "./get-reply-model-aliases.js";
+import { filterCommandModelAliases, listCommandModelAliases } from "./get-reply-model-aliases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
@@ -173,10 +172,7 @@ export async function resolveReplyDirectives(params: {
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
-  const aliases = listCommandModelAliases(cfg, agentId, commandText);
-  const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
-  const isAvailableAlias = (alias: string) =>
-    !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias));
+  const aliases = filterCommandModelAliases(listCommandModelAliases(cfg, agentId, commandText));
   const hasSkillReferences =
     canInterpretTextDirectives && hasSkillReferenceCandidate(command.commandBodyNormalized);
   const skillCommandContext = {
@@ -189,7 +185,7 @@ export async function resolveReplyDirectives(params: {
 
   const skillCommands =
     canInterpretTextDirectives &&
-    (hasSkillReferences || (/(?:^|\s)\//u.test(commandText) && aliases.some(isAvailableAlias)))
+    (hasSkillReferences || (/(?:^|\s)\//u.test(commandText) && aliases.length > 0))
       ? await (
           await skillCommandsLoader.load()
         ).prepareSkillCommandsForWorkspace({
@@ -197,9 +193,6 @@ export async function resolveReplyDirectives(params: {
           skillFilter,
         })
       : [];
-  for (const skill of skillCommands) {
-    reservedCommands.add(normalizeLowercaseStringOrEmpty(skill.name));
-  }
 
   const allSkillCommands =
     hasSkillReferences && skillFilter !== undefined
@@ -228,7 +221,7 @@ export async function resolveReplyDirectives(params: {
   const canInterpretMessageDirectives =
     startsWithSlash && canInterpretTextDirectives && !hasExplicitSkillInvocation;
 
-  const configuredAliases = aliases.filter(isAvailableAlias);
+  const configuredAliases = filterCommandModelAliases(aliases, skillCommands);
   const commandTurn = ctx.CommandTurn;
   let commandKey: string | undefined;
   if (commandTurn.kind === "native" && command.isAuthorizedSender && commandTurn.commandName) {

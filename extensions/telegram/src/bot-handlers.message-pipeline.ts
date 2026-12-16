@@ -1,6 +1,5 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
-import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import { hasExecutableCommand } from "openclaw/plugin-sdk/command-detection";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
@@ -37,7 +36,10 @@ import {
   type TelegramSpooledReplayDeferredParticipant,
   type TelegramSpooledReplaySettlementHold,
 } from "./bot-processing-outcome.js";
-import { hasLeadingBotCommandAddressedToOtherBot } from "./bot/body-helpers.js";
+import {
+  hasLeadingBotCommandAddressedToOtherBot,
+  projectTelegramCommandText,
+} from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   describeReplyTarget,
@@ -45,10 +47,7 @@ import {
   resolveTelegramMessageThreadSpec,
   resolveTelegramPrimaryMedia,
 } from "./bot/helpers.js";
-import {
-  renderTelegramCommandSource,
-  renderTelegramTextEntities,
-} from "./bot/inbound-text-entities.js";
+import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
@@ -112,6 +111,11 @@ function resolveRetainedTelegramMedia(params: {
       }
     : undefined;
 }
+
+export type TelegramBufferedCommandContext = Pick<
+  Parameters<typeof hasExecutableCommand>[2],
+  "agentId" | "skillContext"
+>;
 
 export function createTelegramMessagePipeline({
   nativeCommandNames,
@@ -203,7 +207,7 @@ export function createTelegramMessagePipeline({
   };
   const refreshBufferedMessages = async <T extends { ctx: TelegramContext; msg: Message }>(
     entries: T[],
-    agentId: string | undefined,
+    commandContext: TelegramBufferedCommandContext | undefined,
     assemble: (messages: readonly Message[]) => ReturnType<typeof getTelegramTextParts>,
   ): Promise<T[]> => {
     const refreshed = await Promise.all(
@@ -224,18 +228,17 @@ export function createTelegramMessagePipeline({
     const commandOptions = {
       botUsername,
       channel: "telegram",
-      agentId,
+      ...commandContext,
       groupContext:
         entries[0]?.msg.chat.type === "private"
           ? undefined
           : { Provider: "telegram", AccountId: accountId, BotUsername: botUsername },
     };
+    const commandTexts: string[] = [];
     for (const source of [entries, refreshed]) {
       const parts = assemble(source.map((entry) => entry.msg));
       const primary = source[0]?.msg;
-      const text = projectChannelCommandText(
-        renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
-      );
+      commandTexts.push(projectTelegramCommandText(parts));
       if (
         (typeof primary?.text === "string" &&
           resolveTelegramNativeCommandBody({
@@ -247,13 +250,14 @@ export function createTelegramMessagePipeline({
           hasLeadingBotCommandAddressedToOtherBot(
             { text: parts.text, entities: parts.entities },
             botUsername,
-          )) ||
-        (await hasExecutableCommand(text, readConfig(), commandOptions))
+          ))
       ) {
         return entries;
       }
     }
-    return refreshed;
+    return (await hasExecutableCommand(commandTexts, readConfig(), commandOptions))
+      ? entries
+      : refreshed;
   };
   const replayGuard = createTelegramMessageDispatchReplayGuard({
     onDiskError: (error) => {

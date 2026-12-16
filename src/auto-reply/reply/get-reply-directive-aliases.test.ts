@@ -207,30 +207,41 @@ describe("reply directive resolution", () => {
     vi.unstubAllEnvs();
   });
 
-  it("keeps group directive detection aligned with the reply consumer", async () => {
-    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
-      const body = "/etc/openclaw /think high";
-      const cfg: OpenClawConfig = {
+  it.each([
+    {
+      name: "group mentions",
+      body: "/etc/openclaw /think high",
+      cfg: {
         commands: { text: true },
         agents: { entries: { main: { groupChat: { mentionPatterns: ["think"] } } } },
-      };
-      const { result } = await resolveModelDirective({
-        body,
-        cfg,
-        surface: "telegram",
-        isGroup: true,
-      });
-      expect(continued(result).directives).toMatchObject({
-        hasThinkDirective: true,
-        thinkLevel: "high",
-      });
+      } satisfies OpenClawConfig,
+      isGroup: true,
+      skills: [],
+      directives: { hasThinkDirective: true, thinkLevel: "high" },
+      executable: true,
+    },
+    {
+      name: "workspace skill aliases",
+      body: "/etc/openclaw /fable",
+      cfg: configWithModelAlias("fable"),
+      isGroup: false,
+      skills: [{ name: "fable", skillName: "fable", description: "Skill alias fixture" }],
+      directives: { hasModelDirective: false },
+      executable: false,
+    },
+  ])("keeps $name detection aligned with the reply consumer", async (testCase) => {
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      const { body, cfg, isGroup, skills, directives, executable } = testCase;
+      mocks.listForWorkspace.mockReturnValue(skills);
+      const { result } = await resolveModelDirective({ body, cfg, surface: "telegram", isGroup });
+      expect(continued(result).directives).toMatchObject(directives);
       expect(
         await hasExecutableCommand(body, cfg, {
           channel: "telegram",
           agentId: "main",
-          groupContext: { Provider: "telegram" },
+          groupContext: isGroup ? { Provider: "telegram" } : undefined,
         }),
-      ).toBe(true);
+      ).toBe(executable);
     });
   });
 

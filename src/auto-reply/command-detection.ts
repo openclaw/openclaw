@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
+import type { prepareSkillCommandsForWorkspace } from "../skills/discovery/chat-commands.runtime.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
@@ -34,58 +35,107 @@ export function hasControlCommand(
 export { hasControlCommand as isControlCommandMessage };
 
 export async function hasExecutableCommand(
-  text: string,
+  text: string | readonly string[],
   cfg: OpenClawConfig,
   options: CommandNormalizeOptions & {
     channel: string;
     agentId?: string;
     groupContext?: MsgContext;
+    skillContext?: Pick<
+      Parameters<typeof prepareSkillCommandsForWorkspace>[0],
+      "sessionEntry" | "sessionKey" | "skillFilter"
+    >;
   },
 ): Promise<boolean> {
-  const raw = stripInboundMetadata(text.trim());
-  if (options.groupContext && hasControlCommand(raw, cfg, options)) {
-    return true;
-  }
-  const prepared = options.groupContext
-    ? (await import("./reply/mentions.js")).stripMentions(
-        raw,
-        options.groupContext,
+  let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
+  const getWorkspaceSkills = () => {
+    workspaceSkills ??= (async () => {
+      const [scope, skills, filters, agentFilters] = await Promise.all([
+        import("../agents/agent-scope-config.js"),
+        import("../skills/discovery/chat-commands.runtime.js"),
+        import("./reply/skill-filter.js"),
+        import("../skills/discovery/agent-filter.js"),
+      ]);
+      const agentId = options.agentId ?? scope.resolveDefaultAgentId(cfg);
+      let sessionEntry = options.skillContext?.sessionEntry;
+      const sessionKey = options.skillContext?.sessionKey;
+      if (!sessionEntry && sessionKey) {
+        const sessions = await import("../config/sessions.js");
+        sessionEntry = await sessions.getSessionEntryAsync({
+          agentId,
+          storePath: sessions.resolveStorePath(cfg.session?.store, { agentId }),
+          sessionKey,
+        });
+      }
+      return skills.prepareSkillCommandsForWorkspace({
         cfg,
-        options.agentId,
-      )
-    : raw;
-  const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
-  if (
-    isAbortRequestText(body, options) ||
-    isBangCommandInput(body) ||
-    hasControlCommand(prepared, cfg, options)
-  ) {
-    return true;
+        agentId,
+        workspaceDir: scope.resolveAgentWorkspaceDir(cfg, agentId),
+        sessionEntry,
+        sessionKey,
+        skillFilter: filters.mergeSkillFilters(
+          options.skillContext?.skillFilter,
+          agentFilters.resolveEffectiveAgentSkillFilter(cfg, agentId),
+        ),
+      });
+    })();
+    return workspaceSkills;
+  };
+  for (const candidate of typeof text === "string" ? [text] : text) {
+    const raw = stripInboundMetadata(candidate.trim());
+    if (options.groupContext && hasControlCommand(raw, cfg, options)) {
+      return true;
+    }
+    const prepared = options.groupContext
+      ? (await import("./reply/mentions.js")).stripMentions(
+          raw,
+          options.groupContext,
+          cfg,
+          options.agentId,
+        )
+      : raw;
+    const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
+    if (
+      isAbortRequestText(body, options) ||
+      isBangCommandInput(body) ||
+      hasControlCommand(prepared, cfg, options)
+    ) {
+      return true;
+    }
+    if (!body.startsWith("/") || !shouldHandleTextCommands({ cfg, surface: options.channel })) {
+      continue;
+    }
+    const [plugins, directives, inline, aliases, skills] = await Promise.all([
+      import("../plugins/plugin-command-runtime.js"),
+      import("./reply/directive-handling.parse.js"),
+      import("./reply/reply-inline.js"),
+      import("./reply/get-reply-model-aliases.js"),
+      import("../skills/discovery/chat-command-invocation.js"),
+    ]);
+    if (
+      plugins.matchPluginCommandInvocation(plugins.createPluginCommandRuntime(), body, {
+        channel: options.channel,
+      })
+    ) {
+      return true;
+    }
+    const skillCommands = await getWorkspaceSkills();
+    const parsed = directives.parseInlineSessionDirectives(raw, {
+      modelAliases: aliases.filterCommandModelAliases(
+        aliases.listCommandModelAliases(cfg, options.agentId, raw),
+        skillCommands,
+      ),
+    });
+    if (
+      directives.hasSessionDirectives(parsed) ||
+      parsed.hasStatusDirective ||
+      inline.extractInlineSimpleCommand(parsed.cleaned) !== null ||
+      skills.resolveSkillCommandInvocation({ commandBodyNormalized: body, skillCommands }) !== null
+    ) {
+      return true;
+    }
   }
-  if (!body.startsWith("/") || !shouldHandleTextCommands({ cfg, surface: options.channel })) {
-    return false;
-  }
-  const [plugins, directives, inline, aliases] = await Promise.all([
-    import("../plugins/plugin-command-runtime.js"),
-    import("./reply/directive-handling.parse.js"),
-    import("./reply/reply-inline.js"),
-    import("./reply/get-reply-model-aliases.js"),
-  ]);
-  if (
-    plugins.matchPluginCommandInvocation(plugins.createPluginCommandRuntime(), body, {
-      channel: options.channel,
-    })
-  ) {
-    return true;
-  }
-  const parsed = directives.parseInlineSessionDirectives(raw, {
-    modelAliases: aliases.listCommandModelAliases(cfg, options.agentId, raw),
-  });
-  return (
-    directives.hasSessionDirectives(parsed) ||
-    parsed.hasStatusDirective ||
-    inline.extractInlineSimpleCommand(parsed.cleaned) !== null
-  );
+  return false;
 }
 
 export function isSessionBoundaryCommandText(

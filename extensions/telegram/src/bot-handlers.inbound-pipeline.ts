@@ -51,6 +51,7 @@ import {
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
+import { resolveTelegramGroupPromptSettings } from "./group-config-helpers.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
@@ -202,8 +203,18 @@ export function createTelegramInboundPipeline({
       }
       dispatchDedupeClaims = dispatchDedupe.claims;
       await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
-      const mediaInput = {
+      const commandContext = {
         agentId: sessionState.agentId,
+        skillContext: {
+          sessionKey: sessionState.sessionKey,
+          skillFilter: resolveTelegramGroupPromptSettings({
+            groupConfig: gate.context.groupConfig,
+            topicConfig: gate.context.topicConfig,
+          }).skillFilter,
+        },
+      };
+      const mediaInput = {
+        commandContext,
         authorizationCfg: gate.context.cfg,
         ctx: syntheticContext,
         msg: normalizedMsg,
@@ -383,7 +394,7 @@ export function createTelegramInboundPipeline({
           })
         : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
-        agentId: sessionState.agentId,
+        commandContext,
         ctx: syntheticContext,
         msg: normalizedMsg,
         allMedia,
