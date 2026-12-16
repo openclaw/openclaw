@@ -332,20 +332,22 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerId: candidateProvider.id,
           isModelFallback,
         });
+        const modelKeys = ["model", "modelId"].filter(
+          (key) => normalizeOptionalString(providerConfig[key]) !== undefined,
+        );
+        const modelKey = modelKeys.length === 1 ? modelKeys[0] : undefined;
         const modelIsOverridden =
-          merged.modelOverridden ||
-          (!isModelFallback &&
+          !isModelFallback &&
+          ((modelKey !== undefined &&
+            Object.hasOwn(merged.personaProviderConfig ?? {}, modelKey)) ||
             (candidateProvider.resolveModelOverride
               ? candidateProvider.resolveModelOverride(
                   params.providerOverrides?.[candidateProvider.id],
                 ) !== undefined
-              : ["model", "modelId"].some(
-                  (key) =>
-                    normalizeOptionalString(providerConfig[key]) !== undefined &&
-                    normalizeOptionalString(
-                      params.providerOverrides?.[candidateProvider.id]?.[key],
-                    ) !== undefined,
-                )));
+              : modelKey !== undefined &&
+                normalizeOptionalString(
+                  params.providerOverrides?.[candidateProvider.id]?.[modelKey],
+                ) !== undefined));
         if (voiceModel && voiceModelApplied && !modelIsOverridden) {
           attemptedVoiceModels.add(voiceModel);
         }

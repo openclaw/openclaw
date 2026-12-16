@@ -187,13 +187,11 @@ export function mergeProviderConfigWithPersona(params: {
   providerConfig: SpeechProviderConfig;
   personaProviderConfig?: SpeechProviderConfig;
   personaBinding: "applied" | "missing" | "none";
-  modelOverridden: boolean;
 } {
   if (!params.persona) {
     return {
       providerConfig: params.providerConfig,
       personaBinding: "none",
-      modelOverridden: false,
     };
   }
   const personaProviderConfig = resolvePersonaProviderConfig(params.persona, params.providerId);
@@ -201,7 +199,6 @@ export function mergeProviderConfigWithPersona(params: {
     return {
       providerConfig: params.providerConfig,
       personaBinding: "missing",
-      modelOverridden: false,
     };
   }
   return {
@@ -214,13 +211,6 @@ export function mergeProviderConfigWithPersona(params: {
     },
     personaProviderConfig,
     personaBinding: "applied",
-    modelOverridden:
-      !params.isModelFallback &&
-      ["model", "modelId"].some(
-        (key) =>
-          normalizeOptionalString(params.providerConfig[key]) !== undefined &&
-          Object.hasOwn(personaProviderConfig, key),
-      ),
   };
 }
 

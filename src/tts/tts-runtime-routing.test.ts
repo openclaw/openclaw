@@ -313,6 +313,15 @@ describe("TTS runtime native voice-note routing", () => {
     { pin: undefined, configKey: "modelId", personaModelKey: "model", expected: ["fallback"] },
     { pin: undefined, configKey: "model", ignoredRequestKey: "modelId", expected: ["fallback"] },
     { pin: undefined, configKey: "modelId", ignoredRequestKey: "model", expected: ["fallback"] },
+    { pin: undefined, configResolver: false, personaModelKey: "model", expected: ["fallback"] },
+    { pin: undefined, configResolver: false, ignoredRequestKey: "model", expected: ["fallback"] },
+    {
+      pin: undefined,
+      configResolver: false,
+      modelReader: true,
+      personaModelKey: "model",
+      expected: ["fallback"],
+    },
     { pin: undefined, personaModelKey: "modelId", personaModel: "", expected: ["", "fallback"] },
   ])(
     "preserves sources with pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey, personaModel=$personaModel, ignoredRequestKey=$ignoredRequestKey and disableFallback=$disableFallback",
@@ -321,6 +330,8 @@ describe("TTS runtime native voice-note routing", () => {
       override,
       prepareModel,
       configKey = "modelId",
+      configResolver = true,
+      modelReader,
       personaModelKey,
       personaModel = "pinned",
       ignoredRequestKey,
@@ -331,11 +342,16 @@ describe("TTS runtime native voice-note routing", () => {
       installSpeechProviders([
         createMockSpeechProvider("mock", {
           models: ["pinned", "fallback", "alias"],
-          resolveConfig: ({ rawConfig }) => {
-            const providers = requireRecord(rawConfig.providers, "providers");
-            const providerConfig = requireRecord(providers.mock, "mock provider");
-            return { [configKey]: providerConfig.modelId ?? providerConfig.model };
-          },
+          resolveConfig: configResolver
+            ? ({ rawConfig }) => {
+                const providers = requireRecord(rawConfig.providers, "providers");
+                const providerConfig = requireRecord(providers.mock, "mock provider");
+                return { [configKey]: providerConfig.modelId ?? providerConfig.model };
+              }
+            : undefined,
+          resolveModelOverride: modelReader
+            ? (overrides) => normalizeOptionalString(overrides?.[configKey])
+            : undefined,
           prepareSynthesis: () =>
             prepareModel ? { providerOverrides: { modelId: prepareModel } } : undefined,
           synthesize: async ({ providerConfig, providerOverrides }) => {

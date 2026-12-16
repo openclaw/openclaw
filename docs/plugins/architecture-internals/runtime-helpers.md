@@ -78,8 +78,11 @@ the configured model. Preserve your alias precedence and blank-value rules;
 do not perform I/O or inspect credentials in this hook. The retry loop uses
 this decision before readiness and synthesis preparation to keep a displaced
 configured fallback available, even when the pin names the same model.
-Without the hook, a non-empty request `model` or `modelId` counts as an
-override only when the resolved config has a non-empty value at that key.
+For persona pins and hookless requests, `resolveConfig` should expose one
+non-empty canonical model key, `model` or `modelId`. Core recognizes overrides
+of that key, including a persona reset. If both keys are populated, core cannot
+infer which one synthesis honors and retains the existing once-only behavior
+for a promoted fallback. The request hook still recognizes explicit request pins.
 
 For image/audio/video understanding, plugins register one typed
 media-understanding provider instead of a generic key/value bag:
