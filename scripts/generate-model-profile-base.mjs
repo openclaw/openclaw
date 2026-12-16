@@ -683,6 +683,8 @@ function checkHostChatSource(profile, exportStem) {
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
+  /** @type {Map<string, string>} */
+  const hostProfiles = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
   const yaml = readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8");
   const base = parseAgentProfileV2Yaml(yaml);
@@ -777,7 +779,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         }
       } else {
         const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
-        if (outputs.has(target)) {
+        if (outputs.has(target) || hostProfiles.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
         }
         const { suffix, value } = audio
@@ -800,21 +802,28 @@ export async function generateModelProfileModules(sources = profileSources) {
         }
       }
     }
-    if (outputs.has(hostTarget)) {
+    if (outputs.has(hostTarget) || hostProfiles.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
-    outputs.set(
-      hostTarget,
-      [
-        header,
-        'import type { AgentProfileV2Resource } from "agentprofiles";',
-        "",
-        `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
-        "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
-        ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
-        "",
-      ].join("\n"),
-    );
+    const declaration = [
+      `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
+      "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
+      ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
+      "",
+    ].join("\n");
+    if (source === `${profileDir}/gpt-5.yml`) {
+      outputs.set(
+        hostTarget,
+        [
+          header,
+          'import type { AgentProfileV2Resource } from "agentprofiles";',
+          "",
+          declaration,
+        ].join("\n"),
+      );
+    } else {
+      hostProfiles.set(hostTarget, declaration);
+    }
     if (!manifestDefault || !("model" in manifestDefault)) {
       continue;
     }
@@ -890,6 +899,17 @@ export async function generateModelProfileModules(sources = profileSources) {
     checkRetiredManifestDefaults(manifestDefaults);
   }
   const declaration = `export const PROVIDER_MANIFEST_MODEL_DEFAULTS = ${JSON.stringify(manifestDefaults)} as const;`;
+  if (hostProfiles.size > 0) {
+    outputs.set(
+      "src/agents/model-profiles.generated.ts",
+      [
+        header,
+        'import type { AgentProfileV2Resource } from "agentprofiles";',
+        "",
+        ...hostProfiles.values(),
+      ].join("\n"),
+    );
+  }
   outputs.set(
     manifestTable,
     await formatDefaultTable(manifestTable, [header, declaration, ""].join("\n")),
@@ -902,7 +922,11 @@ if (import.meta.main) {
   const outputs = await generateModelProfileModules();
   // A renamed resource can leave its old module imported by the host.
   // Report obsolete outputs without deleting a contributor's files.
-  const patterns = [`${profileDir}/*.generated.ts`, "extensions/*/model-profiles/*.generated.ts"];
+  const patterns = [
+    `${profileDir}/*.generated.ts`,
+    "src/agents/model-profiles.generated.ts",
+    "extensions/*/model-profiles/*.generated.ts",
+  ];
   for (const path of globSync(patterns, { cwd: root })) {
     if (!outputs.has(path.replaceAll("\\", "/"))) {
       console.error(`Obsolete model profile module: ${path}`);
