@@ -430,16 +430,23 @@ function withTranscriptContextSnapshot<T>(
               through?.rawSeq ?? Infinity,
             ),
             readRows,
+            // Message reads keep the unfenced current path. Bounded model reads are certified
+            // where a fence or an anchor sits on the projection's current path, but not both.
             readCompacted:
-              (selection.kind === "messages" || limits !== undefined) &&
-              !fence &&
-              (!through || (limits && through.rawSeq === version.rawSeq)) &&
+              (selection.kind === "messages"
+                ? !fence && !through
+                : limits !== undefined && (!through || !fence)) &&
               !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       kind: selection.kind,
-                      throughEntryId: through?.entryId,
+                      fence,
+                      through: through && {
+                        entryId: through.entryId,
+                        rawSeq: through.rawSeq,
+                        atWatermark: through.rawSeq === version.rawSeq,
+                      },
                     })
                 : undefined,
           });

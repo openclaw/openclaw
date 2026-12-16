@@ -110,6 +110,15 @@ const cases = [
   "prefix-model",
   ...importedCases,
   "fence",
+  "fenced-reset",
+  "fenced-branch",
+  "fenced-sibling",
+  "reset-placed",
+  "reset-unknown-keep",
+  "reset-identity-gap",
+  "reset-side-thinking",
+  "fenced-forward-side",
+  "fenced-prefix-forward",
   "anchor",
   "no-boundary",
   "forward-thinking-warm",
@@ -126,6 +135,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
+    let branched = false;
     const seed = () =>
       importSqliteSessionRowsBatch([
         {
@@ -227,7 +237,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
+              if (
+                turn === 1 &&
+                (kind === "pending" ||
+                  kind === "placed" ||
+                  kind === "reset-placed" ||
+                  rewritePrefix)
+              ) {
                 message("pending", {
                   role: "assistant",
                   provider: "openclaw",
@@ -283,6 +299,35 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
                 parentId = "side-p";
               }
+              if (turn === 30 && kind === "reset-side-thinking") {
+                // A side thinking change names a parent written after it, so the active path
+                // visits the later-written change first and raw order disagrees with path order.
+                append({
+                  type: "thinking_level_change",
+                  id: "side-thinking",
+                  parentId: "later-thinking",
+                  appendMode: "side",
+                  timestamp,
+                  thinkingLevel: "low",
+                });
+                add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
+                parentId = "side-thinking";
+              }
+              if (turn === 77 && kind === "fenced-prefix-forward") {
+                // Before the kept line, a side entry names a parent written only after admission:
+                // the canonical fenced tree stops there and never reaches the older thinking change.
+                append({
+                  type: "message",
+                  id: "side-p",
+                  parentId: "forward-p",
+                  appendMode: "side",
+                  timestamp,
+                  message: { role: "assistant", content: "Side note", timestamp: 77 },
+                });
+                // An off-path row moves the append parent, so the kept line really hangs off side-p.
+                message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
+                parentId = "side-p";
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -300,21 +345,63 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 });
               }
             }
+            if (kind === "fenced-forward-side") {
+              // A side entry names a parent written only after admission; the reset hangs off it.
+              append({
+                type: "message",
+                id: "side-s",
+                parentId: "forward-f",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Side note", timestamp: 98 },
+              });
+              message("ordinary", { role: "user", content: "Ordinary", timestamp: 98 });
+              parentId = "side-s";
+            }
             if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" || forward ? "reset" : "compaction",
-                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
+                type:
+                  forward ||
+                  [
+                    "reset",
+                    "fenced-reset",
+                    "fenced-branch",
+                    "fenced-sibling",
+                    "reset-placed",
+                    "reset-unknown-keep",
+                    "reset-identity-gap",
+                    "reset-side-thinking",
+                    "fenced-forward-side",
+                    "fenced-prefix-forward",
+                  ].includes(kind)
+                    ? "reset"
+                    : "compaction",
+                firstKeptEntryId:
+                  kind === "prefix-model"
+                    ? "boundary"
+                    : kind === "reset-unknown-keep"
+                      ? "missing"
+                      : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
               });
             }
-            if (kind === "placed") {
+            if (kind === "placed" || kind === "reset-placed") {
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
                 data: { afterEntryId: parentId, resultEntryIds: ["pending"] },
               });
+            }
+            if (kind === "fenced-sibling") {
+              // The admitted user attaches beside the newest reply, which stays the fenced leaf.
+              const before = parentId;
+              message("leaf", { role: "assistant", content: "Newest reply", timestamp: 99 });
+              parentId = before;
+            }
+            if (kind === "fenced-forward-side") {
+              message("before-latest", { role: "assistant", content: "Reply", timestamp: 99 });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
             if (forward) {
@@ -327,10 +414,56 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 thinkingLevel: "low",
               });
             }
+            if (kind === "fenced-forward-side") {
+              // Written after the admitted user, yet an ancestor of the kept window.
+              append({
+                type: "message",
+                id: "forward-f",
+                parentId: "assistant-78",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Forward parent", timestamp: 101 },
+              });
+            }
+            if (kind === "fenced-prefix-forward") {
+              append({
+                type: "message",
+                id: "forward-p",
+                parentId: "result-77",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Forward parent", timestamp: 101 },
+              });
+            }
+            if (kind === "fence" || kind === "fenced-reset") {
+              // The running turn appends after its admitted entry; fenced reads exclude it.
+              message("reply", { role: "assistant", content: "Working", timestamp: 101 });
+            }
+            if (branched) {
+              // A branch after admission moves the current path off the admitted entry.
+              append({
+                type: "message",
+                id: "branched",
+                parentId: "boundary",
+                timestamp,
+                message: { role: "user", content: "Branched", timestamp: 102 },
+              });
+            }
           },
         },
       ]);
     await seed();
+    if (kind === "reset-identity-gap") {
+      // An older row without an identity, behind which the inherited thinking change sits.
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          db.prepare(
+            "DELETE FROM transcript_event_identities WHERE session_id=? AND event_id='assistant-10'",
+          ).run(kind);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+    }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
@@ -343,15 +476,31 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
       );
     }
+    const fenced = kind.startsWith("fence");
     const anchor =
-      kind === "fence" || kind === "anchor"
+      fenced || kind === "anchor"
         ? await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "latest" })
         : undefined;
-    if (kind === "fence" || kind === "anchor") {
+    if (fenced || kind === "anchor") {
       assert(anchor);
     }
+    if (kind === "fenced-branch") {
+      branched = true;
+      await seed();
+      // The branch, not a moved admitted row, must be what the fenced read rejects.
+      const latest = runOpenClawAgentWriteTransaction(
+        ({ db }) =>
+          db
+            .prepare(
+              "SELECT seq FROM transcript_event_identities WHERE session_id=? AND event_id=?",
+            )
+            .get(kind, "latest") as { seq: number } | undefined,
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(latest?.seq).toBe(anchor!.rawSeq);
+    }
     const admission =
-      kind === "fence" && anchor
+      fenced && anchor
         ? { ...anchor, role: "user" as const, logicalTurnId: "synthetic-turn" }
         : undefined;
     const omits = forward ? [false, false] : [false, true];
@@ -441,6 +590,17 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
     }
+    if (
+      [
+        "fence",
+        "fenced-branch",
+        "fenced-forward-side",
+        "fenced-prefix-forward",
+        "reset-identity-gap",
+      ].includes(kind)
+    ) {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
@@ -456,8 +616,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "restart",
         "missing-facts",
         "excluded-prefix",
+        "reset",
+        "fenced-reset",
+        "reset-side-thinking",
       ].includes(kind)
     ) {
+      // The cold read follows the window after the boundary, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
@@ -704,3 +868,205 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));
+
+it("reads a reset window without yielded rows growing with older history", () =>
+  withOpenClawTestState({ label: "reset-window-flat" }, async (state) => {
+    const work: number[][] = [];
+    for (const oldTurns of [80, 800]) {
+      const scope = {
+        agentId: "main",
+        sessionId: `reset-${oldTurns}`,
+        sessionKey: `agent:main:reset-${oldTurns}`,
+        storePath: state.statePath("reset.sqlite"),
+      };
+      await importSqliteSessionRowsBatch([
+        {
+          ...scope,
+          entry: { sessionId: scope.sessionId, updatedAt: 1 },
+          transcriptMtimeMs: 1,
+          readTranscriptEvents(append) {
+            append({ ...header, id: scope.sessionId });
+            let parentId: string | null = null;
+            const add = (id: string, event: Record<string, unknown>) => {
+              append({ id, parentId, timestamp, ...event });
+              parentId = id;
+            };
+            add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+            const turn = (id: string, index: number) => {
+              add(`user-${id}`, {
+                type: "message",
+                message: { role: "user", content: `Question ${index}`, timestamp: index },
+              });
+              add(`assistant-${id}`, {
+                type: "message",
+                message: {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: [{ type: "text", text: `Answer ${index}` }],
+                  timestamp: index,
+                },
+              });
+            };
+            for (let index = 0; index < oldTurns; index++) {
+              turn(`old-${index}`, index);
+            }
+            // A daily reset keeps the previous turn's user/assistant lines.
+            add("reset", {
+              type: "reset",
+              reason: "daily",
+              firstKeptEntryId: `user-old-${oldTurns - 1}`,
+            });
+            for (let index = 0; index < 3; index++) {
+              turn(`new-${index}`, oldTurns + index);
+            }
+            add("latest", {
+              type: "message",
+              message: { role: "user", content: "Continue", timestamp: oldTurns + 3 },
+            });
+          },
+        },
+      ]);
+      const anchor = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "latest" });
+      assert(anchor);
+      const limits = { maxBytes: 100_000, maxEvents: 100 };
+      const requests: CompactedContextWorkerInput["requests"] = [
+        { limits },
+        { limits, admission: { ...anchor, role: "user", logicalTurnId: "synthetic-turn" } },
+      ];
+      const actual = await readWorker({ scope, requests });
+      expect(actual.map((result) => result.json)).toEqual(
+        requests.map((request) =>
+          JSON.stringify(
+            runWithSessionTranscriptReadFence(request.admission, () =>
+              readSessionTranscriptModelContext(scope, undefined, request.limits),
+            ),
+          ),
+        ),
+      );
+      work.push(actual.map((result) => result.rows));
+    }
+    // Ten times the older history must not add a single yielded row to either read; the
+    // index-only coverage query yields one row, so its index work is measured separately.
+    expect(work[1]).toEqual(work[0]);
+  }));
+
+const anchoredCases = ["cache-ttl", "cache-ttl-reset", "next-turn", "boundary-after"] as const;
+it.each(anchoredCases)(
+  "bounds a completed-turn anchor behind the leaf for %s with canonical bytes",
+  (kind) =>
+    withOpenClawTestState({ label: `anchored-model-${kind}` }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: kind,
+        sessionKey: `agent:main:${kind}`,
+        storePath: state.statePath("anchored.sqlite"),
+      };
+      await importSqliteSessionRowsBatch([
+        {
+          ...scope,
+          entry: { sessionId: kind, updatedAt: 1 },
+          transcriptMtimeMs: 1,
+          readTranscriptEvents(append) {
+            append({ ...header, id: kind });
+            let parentId: string | null = null;
+            const add = (id: string, event: Record<string, unknown>) => {
+              append({ id, parentId, timestamp, ...event });
+              parentId = id;
+            };
+            const message = (id: string, value: Record<string, unknown>) =>
+              add(id, { type: "message", message: value });
+            const reply = (id: string, turn: number) =>
+              message(id, {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                stopReason: "stop",
+                content: [{ type: "text", text: `Answer ${turn} `.repeat(64) }],
+                timestamp: turn,
+              });
+            // Every completed turn ends with the prompt-cache bookkeeping row the runner writes.
+            const cacheTtl = (turn: number) =>
+              add(`cache-ttl-${turn}`, {
+                type: "custom",
+                customType: "openclaw.cache-ttl",
+                data: { timestamp: turn },
+              });
+            add("thinking", {
+              type: "thinking_level_change",
+              thinkingLevel: "high",
+            });
+            for (let turn = 0; turn < 80; turn++) {
+              message(`user-${turn}`, {
+                role: "user",
+                content: `Question ${turn}`,
+                timestamp: turn,
+              });
+              reply(`assistant-${turn}`, turn);
+              cacheTtl(turn);
+            }
+            add("boundary", {
+              type: kind === "cache-ttl-reset" ? "reset" : "compaction",
+              firstKeptEntryId: "user-78",
+              summary: "Earlier conversation",
+              reason: "new",
+              tokensBefore: 10000,
+            });
+            message("latest", {
+              role: "user",
+              content: "Continue",
+              timestamp: 100,
+            });
+            reply("reply", 100);
+            cacheTtl(100);
+            if (kind === "next-turn") {
+              message("next", {
+                role: "user",
+                content: "Next",
+                timestamp: 102,
+              });
+              reply("next-reply", 102);
+              cacheTtl(102);
+            }
+            if (kind === "boundary-after") {
+              add("later-boundary", {
+                type: "compaction",
+                firstKeptEntryId: "latest",
+                summary: "Later summary",
+                tokensBefore: 10000,
+              });
+            }
+          },
+        },
+      ]);
+      const anchor = await readActiveTranscriptEntryAnchorAsync({
+        ...scope,
+        entryId: "reply",
+      });
+      assert(anchor);
+      const requests: CompactedContextWorkerInput["requests"] = [false, true].map((omit) => ({
+        limits: {
+          maxBytes: omit ? 24_000 : 100_000,
+          maxEvents: 100,
+          toolResultOverflow: omit ? "omit" : undefined,
+        },
+        through: anchor,
+      }));
+      // The synchronous caller keeps the canonical full-tree read.
+      const expected = requests.map((request) =>
+        JSON.stringify(readSessionTranscriptModelContext(scope, request.through, request.limits)),
+      );
+      const actual = await readWorker({ scope, requests });
+      expect(actual.map((result) => result.json)).toEqual(expected);
+      const events = (JSON.parse(actual[0]!.json) as { events: Array<{ id: string }> }).events;
+      expect(events.at(-1)?.id).toBe("reply");
+      if (kind === "boundary-after") {
+        // Rows the anchored context cannot certify keep the full tree's branch selection.
+        expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+      } else {
+        // The cold read follows the window after the boundary, not the 240+ row prefix.
+        expect(actual[0]!.navigationRows).toBeLessThan(20);
+        expect(actual[0]!.rows).toBeLessThan(60);
+      }
+    }),
+);
