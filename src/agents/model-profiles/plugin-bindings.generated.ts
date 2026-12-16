@@ -42,6 +42,7 @@ import { QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwe
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_THINKING_ONLY_MODEL_PROFILE } from "./qwen-token-plan-thinking-only.generated.js";
 import { TENCENT_TOKENHUB_HY4_MODEL_PROFILE } from "./tencent-tokenhub-hy4.generated.js";
+import { TENCENT_TOKENPLAN_HY4_MODEL_PROFILE } from "./tencent-tokenplan-hy4.generated.js";
 import { VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE } from "./vercel-claude-opus-4-6.generated.js";
 import { VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE } from "./vllm-nemotron-3-super.generated.js";
 import { XIAOMI_MIMO_2_5_MODEL_PROFILE } from "./xiaomi-mimo-2-5.generated.js";
@@ -113,5 +114,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [DEEPSEEK_V4_PRO_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
   [TENCENT_TOKENHUB_HY4_MODEL_PROFILE, { canonicalModelId: "hy4" }],
   [TENCENT_TOKENHUB_HY4_MODEL_PROFILE, { canonicalModelId: "hy4-flash" }],
+  [TENCENT_TOKENPLAN_HY4_MODEL_PROFILE, { canonicalModelId: "hy4" }],
+  [TENCENT_TOKENPLAN_HY4_MODEL_PROFILE, { canonicalModelId: "hy4-flash" }],
   [DEEPSEEK_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-flash" }],
 ] as const;

@@ -48,6 +48,7 @@ type ProfileCatalog = {
   providerCatalogEntry?: string | null;
   pluginId?: string;
   expectedDefaults: Readonly<Record<string, string | undefined>>;
+  installedProviders?: readonly string[];
   installedProfiles: Readonly<Record<string, string>>;
   alternate: "off" | "low" | "high";
   effectiveAlternate?: "max";
@@ -218,6 +219,7 @@ async function expectInstalledProfileDefault({
   provider: providerId,
   providerCatalogEntry,
   pluginId: expectedPluginId,
+  installedProviders = [providerId],
   installedProfiles,
   expectedDefaults,
   alternate,
@@ -313,7 +315,9 @@ async function expectInstalledProfileDefault({
       expect(installed.trust?.reason).toBe("trusted-official");
       const admitted = installed.manifestModelDefaults?.[providerId];
       assert(admitted);
-      expect(Object.keys(installed.manifestModelDefaults ?? {})).toEqual([providerId]);
+      expect(Object.keys(installed.manifestModelDefaults ?? {}).toSorted()).toEqual(
+        installedProviders.toSorted(),
+      );
       const models = Object.keys(installedProfiles).map((id) => ({
         id,
         compat: { defaultThinkingLevel: expectDefined(expectedDefaults[id], id) },
