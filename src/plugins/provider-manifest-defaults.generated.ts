@@ -9,6 +9,22 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     defaultThinkingLevel: "off",
   },
   {
+    profileId: "openclaw/mistral-small-4",
+    pluginId: "mistral",
+    provider: "mistral",
+    model: "mistral-small-latest",
+    scope: "catalog",
+    defaultThinkingLevel: "off",
+  },
+  {
+    profileId: "openclaw/mistral-small-4",
+    pluginId: "mistral",
+    provider: "mistral",
+    model: "mistral-small-2603",
+    scope: "catalog",
+    defaultThinkingLevel: "off",
+  },
+  {
     profileId: "openclaw/deepseek-v4-flash",
     pluginId: "deepseek",
     providerCatalogEntry: "./provider-discovery.ts",
