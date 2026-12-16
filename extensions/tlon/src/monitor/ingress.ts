@@ -12,7 +12,7 @@ import {
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getTlonRuntime } from "../runtime.js";
-import { normalizeTlonPostId } from "../targets.js";
+import { normalizeTlonChatPostId,normalizeTlonPostId } from "../targets.js";
 import { UrbitAuthError, UrbitHttpError } from "../urbit/errors.js";
 
 const TLON_INGRESS_PAYLOAD_VERSION = 1;
@@ -92,9 +92,20 @@ export function decodeTlonChannelsEvent(event: unknown) {
 
 export function decodeTlonChatEvent(event: unknown) {
   const envelope = asRecord(event);
-  const messageId = readString(envelope, "id");
-  const essay = asRecord(asRecord(asRecord(envelope?.response)?.add)?.essay);
-  return envelope && messageId && essay ? { messageId, whom: envelope.whom, essay } : null;
+  const response=asRecord(envelope?.response);
+  const reply=asRecord(response?.reply);
+  const id = readString(envelope, "id");
+  if(!envelope || !id){
+    return null;
+  }
+  if(reply){
+    const parentId=normalizeTlonChatPostId(id);
+    const messageId=normalizeTlonChatPostId(readString(reply,"id") ?? "");
+    const essay=asRecord(asRecord(asRecord(reply.delta)?.add)?.memo);
+    return parentId && messageId && essay ? {messageId,whom:envelope.whom,essay,parentId}:null;
+  }
+  const essay=asRecord(asRecord(response?.add)?.essay);
+  return essay ? {messageId:id,whom:envelope.whom,essay,parentId:undefined}:null;
 }
 
 function decodeTlonIngressPayload(

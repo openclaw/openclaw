@@ -1,4 +1,5 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { scot } from "@urbit/aura";
 type TlonTarget =
   | { kind: "dm"; ship: string }
   | { kind: "club"; clubId: string }
@@ -95,13 +96,11 @@ export function resolveTlonOutboundTarget(to?: string | null) {
       error: new Error(`Invalid Tlon target. Use ${formatTargetHint()}`),
     };
   }
-  if (parsed.kind === "dm") {
-    return { ok: true as const, to: parsed.ship };
-  }
-  if (parsed.kind === "club") {
-    return { ok: true as const, to: `club:${parsed.clubId}` };
-  }
-  return { ok: true as const, to: parsed.nest };
+  return {ok:true as const,to:tlonTargetId(parsed)};
+}
+
+export function tlonTargetId(target:TlonTarget){
+  return target.kind==="dm"?target.ship:target.kind==="club"?`club:${target.clubId}`:target.nest;
 }
 
 export function formatTargetHint(): string {
@@ -119,16 +118,27 @@ export function normalizeTlonPostId(input:string|number):string|undefined {
   return raw.replaceAll(".","");
 }
 
+export function normalizeTlonChatPostId(input:string|number) {
+  const match=/^(~[a-z]+(?:-{1,2}[a-z]+)*)\/([\d.]+)$/u.exec(String(input).trim());
+  const id=match?.[2] && normalizeTlonPostId(match[2]);
+  return match && id ? `${match[1]}/${scot("ud",BigInt(id))}` : undefined;
+}
+
+export function isTlonDmParent(root:string,peer:string,ownShip:string) {
+  return root.startsWith(peer+"/") || root.startsWith(ownShip+"/");
+}
+
 export function resolveTlonThreadRoot(target:TlonTarget,threadId?:string|number|null,replyTo?:string|number|null) {
-  if (target.kind!=="group") {
-    if (threadId != null) {
-      throw new Error("Use a Tlon channel target to reply to a group post.");
-    }
-    return undefined;
-  }
   const input=threadId ?? replyTo;
   if(input == null) {
     return undefined;
+  }
+  if(target.kind!=="group"){
+    const root=normalizeTlonChatPostId(input);
+    if(!root || (replyTo != null && root!==normalizeTlonChatPostId(replyTo))){
+      throw new Error("Use one Tlon root post ID in the form ~author/1.234 for DMs and clubs.");
+    }
+    return root;
   }
   const root=normalizeTlonPostId(input);
   if(!root || (replyTo != null && root!==normalizeTlonPostId(replyTo))) {

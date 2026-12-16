@@ -147,6 +147,33 @@ function startMonitorDefaults(settings: Record<string, unknown> = {}) {
   ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
 }
 describe("monitorTlonProvider club (group DM) sender identity", () => {
+  it.each(["~bus", CLUB_ID])("delivers /v3 chat replies for %s under their root",async(whom)=>{
+    startMonitorDefaults({dmAllowlist:["~bus"],clubRules:{[CLUB_ID]:"allow"}});
+    await withMonitor(async()=>{
+      const sendReply=(id:string)=>chatSubscription().event({whom,id,response:{reply:{id:"~bus/5.678",meta:null,delta:{add:{memo:messageEssay("~bus","follow up"),time:"5.678"}}}}});
+      if(whom==="~bus"){
+        await sendReply("~nec/1.234");
+        expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+      }
+      await sendReply("~zod/1.234");
+      const to=whom===CLUB_ID?`club:${CLUB_ID}`:whom;
+      expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(expect.objectContaining({
+        messageId:"~bus/5.678",conversation:expect.objectContaining({id:to,threadId:"~zod/1.234"}),
+        extra: expect.objectContaining({ReplyThreading:{implicitCurrentMessage:"deny"}}),
+        reply:expect.objectContaining({messageThreadId:"~zod/1.234",threadParentId:to}),
+      }));
+      const [dispatch] = expectDefined(inboundRuntimeMock.dispatch.mock.calls[0],"chat thread dispatch");
+      expect(dispatch.delivery.durable()).toEqual({to,replyToId:"~zod/1.234",threadId:"~zod/1.234"});
+      sseClientMock.poke.mockClear();
+      await dispatch.delivery.deliver({text:"reply"},{kind:"final"});
+      const writ={id:"~zod/1.234",delta:{reply:{delta:{add:{"reply-essay":{content:[{inline:["reply"]}]}}}}}};
+      expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
+        app:"chat",mark:whom===CLUB_ID?"chat-club-action-2":"chat-dm-action-2",
+        json:whom===CLUB_ID?{id:CLUB_ID,diff:{delta:{writ}}}:{ship:whom,diff:writ},
+      });
+    });
+  });
+
   it("serializes configured club grants when migrating them to ship settings", async () => {
     configureTlon({ ownerShip: OWNER, clubRules: { [CLUB_ID]: "allow" } });
     startMonitorDefaults();

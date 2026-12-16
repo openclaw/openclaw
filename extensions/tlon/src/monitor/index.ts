@@ -22,7 +22,7 @@ import type { OpenClawConfig } from "../../runtime-api.js";
 import { createLoggerBackedRuntime } from "../../runtime-api.js";
 import { getTlonRuntime } from "../runtime.js";
 import { createSettingsManager, type PendingApproval, putTlonSetting } from "../settings.js";
-import { TLON_CLUB_ID_RE, normalizeShip, normalizeTlonPostId, parseChannelNest } from "../targets.js";
+import { TLON_CLUB_ID_RE,isTlonDmParent, normalizeShip, normalizeTlonChatPostId,normalizeTlonPostId, parseChannelNest } from "../targets.js";
 import { resolveTlonAccount } from "../types.js";
 import { authenticate } from "../urbit/auth.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "../urbit/context.js";
@@ -272,8 +272,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   }) => {
     const { senderShip, senderId, channelNest, clubId, conversation } = peer;
     const { messageId, messageContent, timestamp } = message;
-    const parentId = channelNest && message.isThreadReply && message.parentId ? normalizeTlonPostId(message.parentId) : undefined;
-    if (message.isThreadReply && !parentId) {
+    const parentId = message.isThreadReply && message.parentId ? (channelNest ? normalizeTlonPostId(message.parentId) : normalizeTlonChatPostId(message.parentId)) : undefined;
+    if (message.isThreadReply && (!parentId || (!channelNest && !clubId && !isTlonDmParent(parentId,senderShip,botShipName)))) {
       runtime.log?.("[tlon] Skipping a thread reply with no valid parent post.");
       return;
     }
@@ -470,7 +470,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         CommandAuthorized: commandAuthorized,
         CommandSource: "text" as const,
         ...(attachments.length > 0 && { Attachments: attachments }),
-        ...(groupConversation && { ReplyThreading: { implicitCurrentMessage: "deny" as const } }),
+        ReplyThreading: { implicitCurrentMessage: "deny" as const },
       },
     });
 
@@ -539,11 +539,11 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           }
 
           if (clubId !== undefined) {
-            await sendClubMessage({ api, fromShip: botShipName, clubId, text: replyText });
+            await sendClubMessage({ api, fromShip: botShipName, clubId, text: replyText,parentId });
           } else {
-            await sendDm({ api, fromShip: botShipName, toShip: senderShip, text: replyText });
+            await sendDm({ api, fromShip: botShipName, toShip: senderShip, text: replyText,parentId });
           }
-          return { visibleReplySent: true };
+          return { visibleReplySent: true,replyToId:parentId };
         },
         onDelivered: (_payload, _info, result) => {
           if (channelNest && parentId && result?.visibleReplySent !== false) {
@@ -778,7 +778,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       if (!message) {
         return;
       }
-      const { whom, messageId, essay } = message;
+      const { whom, messageId, essay,parentId } = message;
 
       const authorShip = normalizeShip(readString(essay, "author") ?? "");
       const partnerShip = extractDmPartnerShip(whom);
@@ -796,6 +796,10 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         return;
       }
 
+      if(parentId && partnerShip && !isTlonDmParent(parentId,partnerShip,botShipName)){
+        runtime.log?.("[tlon] Dropped chat reply with a root outside this DM.");
+        return;
+      }
       if (authorShip && partnerShip && authorShip !== partnerShip) {
         runtime.log?.(
           `[tlon] DM ship mismatch (author=${authorShip}, partner=${partnerShip}) - routing to partner`,
@@ -811,6 +815,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         messageText: rawText,
         messageContent: essay.content,
         timestamp: asFiniteNumber(essay.sent) ?? Date.now(),
+        ...(parentId ? {parentId,isThreadReply:true}:{}),
       });
       const ownerDm = clubId === undefined && isOwner(senderShip);
       const peer = createPeer(senderShip, { clubId }, () => ({

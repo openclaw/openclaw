@@ -29,6 +29,7 @@ import {
   parseTlonTarget,
   resolveTlonOutboundTarget,
   resolveTlonThreadRoot,
+  tlonTargetId,
 } from "./targets.js";
 import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
 
@@ -40,12 +41,7 @@ function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRoutePara
     return null;
   }
   const isGroup = parsed.kind !== "dm";
-  const peerId =
-    parsed.kind === "dm"
-      ? parsed.ship
-      : parsed.kind === "club"
-        ? `club:${parsed.clubId}`
-        : parsed.nest;
+  const peerId=tlonTargetId(parsed);
 
   return buildChannelOutboundSessionRoute({
     cfg: params.cfg,
@@ -160,10 +156,10 @@ export const tlonPlugin = createChatChannelPlugin<
           resolveTarget:({target,threadId,replyTo})=>{
             const peer=parseTlonTarget(target);
             const root=peer && resolveTlonThreadRoot(peer,threadId,replyTo);
-            if (!peer || peer.kind!=="group" || !root) {
-              throw new Error("Use --target chat/~host/channel and --thread-id with the root post ID.");
+            if (!peer || !root) {
+              throw new Error("Use --target with a Tlon channel, DM or club and --thread-id with the root post ID.");
             }
-            return {target:peer.nest,threadId:root};
+            return {target:tlonTargetId(peer),threadId:root};
           },
         },
       },

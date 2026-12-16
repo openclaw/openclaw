@@ -27,6 +27,16 @@ it("uses the same numeric group post in the command and session route",async()=>
   }
 });
 
+it.each([["tlon:dm/nec","~nec"],["club:0v1.abcde","club:0v1.abcde"]])("retains the chat author and root in %s",async(input,target)=>{
+  const operation=expectDefined(tlonPlugin.threading?.operations?.reply,"Tlon thread reply");
+  const root=operation.resolveTarget({target:input,threadId:"~nec/1234",replyTo:"~nec/1.234"});
+  expect(root).toEqual({target,threadId:"~nec/1.234"});
+  const route=await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({cfg,agentId:"main",...root});
+  expect(route?.threadId).toBe("~nec/1.234");
+  expect(()=>operation.resolveTarget({target,threadId:"1234"})).toThrow(/author/);
+  expect(()=>operation.resolveTarget({target,threadId:"~nec/1.234",replyTo:"~bus/1234"})).toThrow(/author/);
+});
+
 it("tlon target classification distinguishes ships from group nests", () => {
   expect(tlonPlugin.messaging?.inferTargetChatType?.({ to: "~sampel-palnet" })).toBe("direct");
   expect(tlonPlugin.messaging?.inferTargetChatType?.({ to: "chat/~sampel-palnet/operators" })).toBe(
