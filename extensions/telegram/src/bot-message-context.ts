@@ -574,7 +574,7 @@ export const buildTelegramMessageContext = async ({
     threadSpec,
     replyThreadId,
     isForum,
-    topicNameSource,
+    topicNameSource: isGroup ? topicNameSource : ctxPayload.ThreadLabelSource,
     historyKey: bodyResult.historyKey ?? "",
     historyLimit,
     route,
