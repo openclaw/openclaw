@@ -338,6 +338,7 @@ export async function runReleasePublishPreflight(
     options.publishOpenclawNpm !== false ||
     options.pluginPublishScope === "all-publishable" ||
     Boolean(options.fullReleaseValidationRunId || options.preflightRunId);
+  let evidenceReady = !evidenceRequired;
   let manifest = context.manifest;
   let sealedInputs: ReturnType<typeof resolveReleasePublishInputs> | undefined;
   let attempt = String(options.fullReleaseValidationRunAttempt ?? "");
@@ -468,6 +469,7 @@ export async function runReleasePublishPreflight(
           },
         );
       }
+      evidenceReady = Boolean(sealedInputs && authenticated);
       for (const consumer of [
         "publisher",
         ...(options.publishOpenclawNpm === false ? [] : ["core-npm"]),
@@ -720,13 +722,12 @@ export async function runReleasePublishPreflight(
     "Environment approval, exact parent/child authority, bootstrap attestation, registry byte readback and final selector state are checked again at their mutation boundaries.",
     "Approve only the intended run after preflight; keep release/tooling refs frozen. Resolve any child gate using its exact run evidence. This read-only report grants no publication authority.",
   );
-  const tagReady =
-    releaseSha && !context.allowPlannedTag && (!evidenceRequired || !manifest || sealedInputs);
   return {
     rows,
-    command: tagReady
-      ? buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume)
-      : "# Verify the remote signed release tag and sealed candidate, then repeat pinned preflight.",
+    command:
+      releaseSha && !context.allowPlannedTag && evidenceReady
+        ? buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume)
+        : "# Verify the remote signed release tag and sealed candidate, then repeat pinned preflight.",
     failed: rows.some((row) => row.status === "FAIL"),
   };
 }
