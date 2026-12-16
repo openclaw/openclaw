@@ -4296,6 +4296,20 @@ export function createSelectedNodeTestShardBundles(
         canonicalFamilies.set(group, compactStripeFamily(group));
         return [group];
       }
+      // Preserve the runner's minimum worker ceiling when selected owners are repacked.
+      const inheritedWorkers = shard.env?.OPENCLAW_VITEST_MAX_WORKERS;
+      const groupEnv =
+        inheritedWorkers !== undefined
+          ? {
+              ...group.env,
+              OPENCLAW_VITEST_MAX_WORKERS: String(
+                Math.min(
+                  Number(inheritedWorkers),
+                  Number(group.env?.OPENCLAW_VITEST_MAX_WORKERS ?? inheritedWorkers),
+                ),
+              ),
+            }
+          : group.env;
       const includePatterns =
         group.includePatterns?.filter((file) => files.includes(file)) ?? files;
       const inventory =
@@ -4320,7 +4334,7 @@ export function createSelectedNodeTestShardBundles(
         parseCompactSplitTimingKey(canonicalTimingKey)?.parentShardName ?? canonicalTimingKey;
       const { timingKeys } = createCompactSplitTimingGeneration({
         configs: selectedConfigs,
-        env: group.env,
+        env: groupEnv,
         parentShardName: timingParent.startsWith("changed-")
           ? timingParent
           : `changed-${timingParent}`,
@@ -4328,6 +4342,7 @@ export function createSelectedNodeTestShardBundles(
       });
       const projectedGroup = {
         ...group,
+        env: groupEnv,
         configs: selectedConfigs,
         includePatterns,
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
@@ -4345,11 +4360,15 @@ export function createSelectedNodeTestShardBundles(
       return [projectedGroup];
     });
     const env = { ...shard.env };
+    // Runtime fallback can replace a group's limit, so retain a still-needed job ceiling.
     if (
       groups.every(
         (group) =>
           group.env?.OPENCLAW_VITEST_MAX_WORKERS !== undefined &&
-          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <= Number(env.OPENCLAW_VITEST_MAX_WORKERS),
+          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <=
+            Number(env.OPENCLAW_VITEST_MAX_WORKERS ?? Infinity) &&
+          (group.fallbackMaxWorkers === undefined ||
+            group.fallbackMaxWorkers <= Number(env.OPENCLAW_VITEST_MAX_WORKERS ?? Infinity)),
       )
     ) {
       delete env.OPENCLAW_VITEST_MAX_WORKERS;

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { buildChildEnv } from "../../scripts/ci-run-node-test-shard.mts";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.mts";
 import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups-codec.mts";
@@ -15,7 +16,10 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
 import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
-import { parseCompactSplitTimingKey } from "../../scripts/lib/vitest-shard-metadata.mts";
+import {
+  createCompactSplitTimingGeneration,
+  parseCompactSplitTimingKey,
+} from "../../scripts/lib/vitest-shard-metadata.mts";
 import { withEnv } from "../../src/test-utils/env.js";
 import { startupCorpusTestFiles } from "../vitest/vitest.startup-corpus-paths.mjs";
 import { createChangedNodeTestShards as changedOwnerTests } from "./ci-changed-node-test-plan.test-support.js";
@@ -539,10 +543,34 @@ it("shares selected serial setup within the shortest contributing timeout", () =
     planConcurrency: 1,
   });
   expect(serial.timeoutMinutes ?? 60).toBe(60);
-  for (const group of serial.groups) {
-    expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS ?? String(group.fallbackMaxWorkers)).toBe(
-      group.configs.includes("test/vitest/vitest.gateway-methods.config.ts") ? "4" : "2",
-    );
+  for (const job of selected) {
+    for (const group of job.groups) {
+      const entry = {
+        kind: "group" as const,
+        name: group.shard_name,
+        // Worker admission does not need an include-file artifact.
+        plan: { ...group, includePatterns: undefined },
+      };
+      expect(buildChildEnv(entry, job.env ?? {}, ".", 0).OPENCLAW_VITEST_MAX_WORKERS).toBe(
+        group.configs.includes("test/vitest/vitest.gateway-methods.config.ts") ? "4" : "2",
+      );
+      expect(
+        buildChildEnv(entry, { ...job.env, OPENCLAW_VITEST_MAX_WORKERS: "2" }, ".", 0)
+          .OPENCLAW_VITEST_MAX_WORKERS,
+      ).toBe("2");
+      const timing = expectDefined(
+        parseCompactSplitTimingKey(group.timing_key!),
+        "selected group timing generation",
+      );
+      expect(group.timing_key).toBe(
+        createCompactSplitTimingGeneration({
+          configs: group.configs,
+          env: group.env,
+          parentShardName: timing.parentShardName,
+          stripes: [group.includePatterns!],
+        }).timingKeys[0],
+      );
+    }
   }
   expect(
     selected
