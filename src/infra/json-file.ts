@@ -19,8 +19,7 @@ export function writeJsonTarget(pathname: string, data: unknown): void {
   writeJsonSync(resolveJsonSaveTarget(pathname), data);
 }
 
-// oxlint-disable-next-line typescript-eslint/no-unnecessary-type-parameters -- legacy typed JSON loader alias.
-export function loadJsonFileThroughSymlink<T = unknown>(pathname: string): T | undefined {
+export function loadJsonFileThroughSymlink(pathname: string): unknown {
   let resolved: string;
   try {
     resolved = fs.realpathSync(pathname);
@@ -30,5 +29,5 @@ export function loadJsonFileThroughSymlink<T = unknown>(pathname: string): T | u
     }
     throw error;
   }
-  return tryReadJsonSync<T>(resolved) ?? undefined;
+  return tryReadJsonSync(resolved) ?? undefined;
 }

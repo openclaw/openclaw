@@ -523,7 +523,10 @@ export async function acquireSimpleCompletionModelForAgent(
     Pick<SimpleCompletionAcquisitionParams, "profileFailover" | "assertSelectionAllowed">,
 ): Promise<AcquiredSimpleCompletionModelForAgent> {
   return await acquireSimpleCompletionModelWithSelection(params, (manifestPlugins) =>
-    resolveSimpleCompletionSelectionRequest({ ...params, manifestPlugins }),
+    resolveSimpleCompletionSelectionRequest(
+      { ...params, manifestPlugins },
+      manifestPlugins === undefined ? "tentative" : "selected",
+    ),
   );
 }
 

@@ -21,6 +21,7 @@ import type { MessagePresentation } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
@@ -94,6 +95,7 @@ function resolveJudgedSourceContext(
 // Delivery sends these into the conversation their thread selects.
 const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "send",
+  "upload-file",
   "poll",
   "thread-reply",
 ]);
@@ -110,7 +112,7 @@ const PARENT_CONVERSATION_ACTIONS: ReadonlySet<ChannelMessageActionName> = new S
   "topic-create",
 ]);
 // Where the thread is carried apart from the target, an upload also posts into the thread it
-// selects (Slack). Discord ignores an upload's thread, so uploads stay out of the target fold.
+// selects (Slack).
 const SEPARATE_THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   ...THREAD_DELIVERY_ACTIONS,
   "upload-file",
@@ -523,12 +525,26 @@ export function enforceCrossContextPolicy(params: {
   }
   const sourceContext =
     params.toolContext && resolveJudgedSourceContext(params.channel, params.toolContext);
-  const deniedTarget = resolveJudgedTargets(params, target, currentTarget).find((candidate) =>
-    isCrossContextTarget({
-      channel: params.channel,
-      target: candidate,
-      toolContext: sourceContext,
-    }),
+  // A plugin's native destination alias names the chat its handler acts on even next to
+  // a target (Telegram topic chatId), so it must pass the same check on its own.
+  const { target: _target, to: _to, ...aliasArgs } = params.args;
+  const aliasSpec = getChannelPlugin(params.channel)?.actions?.messageActionTargetAliases?.[
+    params.action
+  ];
+  const aliasTarget = aliasSpec
+    ? resolveActionDeliveryTargetAlias(params.action, aliasArgs, {
+        channel: params.channel,
+        aliasSpec,
+      })
+    : undefined;
+  const deniedTarget = [...resolveJudgedTargets(params, target, currentTarget), aliasTarget].find(
+    (candidate): candidate is string =>
+      candidate !== undefined &&
+      isCrossContextTarget({
+        channel: params.channel,
+        target: candidate,
+        toolContext: sourceContext,
+      }),
   );
   const deniedPlacement = deniedTarget
     ? undefined

@@ -96,6 +96,20 @@ function seal(fixture: Awaited<ReturnType<typeof createFixture>>) {
 }
 
 describe("install smoke candidate payload", () => {
+  it("embeds the archived launchd probe without importing it", async () => {
+    const fixture = await createFixture();
+    const daemon = path.join(fixture.root, "candidate-root/src/daemon");
+    fs.mkdirSync(daemon, { recursive: true });
+    const probe = 'throw new Error("candidate probe executed");';
+    write(daemon, "launchd-system-probe.mjs", probe);
+    write(fixture.scriptsDir, "install.sh", read("scripts", "install.sh"));
+    write(fixture.scriptsDir, "install-policy.sh", "true");
+    await createTarball(fixture.root);
+    fs.unlinkSync(path.join(daemon, "launchd-system-probe.mjs"));
+    await seal(fixture);
+    expect(read(fixture.payloadDir, "install.sh")).toContain(Buffer.from(probe).toString("base64"));
+  });
+
   it("inlines archived policy without executing candidate code or reading mutable sources", async () => {
     const fixture = await createFixture();
     const marker = path.join(fixture.root, "executed");

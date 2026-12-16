@@ -170,7 +170,6 @@ describe("runMessageAction core send routing", () => {
     action?: ChannelMessageActionName;
     params: Record<string, unknown>;
     denied?: boolean;
-    conflict?: boolean;
     boundToChat?: boolean;
   }>([
     { name: "the chat id with the current topic id", params: { threadId: "42" } },
@@ -278,18 +277,18 @@ describe("runMessageAction core send routing", () => {
       params: { target: "-1001234567890:topic:42", threadId: "99", name: "Renamed" },
       denied: true,
     },
-    // Telegram reads chatId, chat_id and channel_id ahead of the target, so they must agree.
+    // Telegram acts on a chatId ahead of the target, so a restricted turn refuses one naming
+    // another chat. Core folds channel_id into channelId and drops it beside a target.
     {
       name: "a rename through the current topic target and another chatId",
       action: "topic-edit",
       params: { target: "-1001234567890:topic:42", threadId: "42", chatId: "-1009999999999" },
-      conflict: true,
+      denied: true,
     },
     {
       name: "a rename through the current topic target and another channel_id",
       action: "topic-edit",
       params: { target: "-1001234567890:topic:42", threadId: "42", channel_id: "-1009999999999" },
-      conflict: true,
     },
     {
       name: "a rename through another chatId alone",
@@ -401,11 +400,7 @@ describe("runMessageAction core send routing", () => {
         );
       }
     }
-    const expected = scenario.conflict
-      ? `Error: Action ${scenario.action} received conflicting target and delivery alias values.`
-      : scenario.denied
-        ? "message_cross_context_denied"
-        : "allowed";
+    const expected = scenario.denied ? "message_cross_context_denied" : "allowed";
     expect(outcomes).toEqual(bindings.flatMap(() => [expected, expected]));
   });
 
@@ -1204,6 +1199,56 @@ describe("runMessageAction core send routing", () => {
     expect(params).not.toHaveProperty("channelId");
     expect(params).toMatchObject({ to: "telegram:-1001234567890" });
   });
+
+  it.each([
+    [{ chatId: "-1009999999999" }, { chatId: "-1009999999999" }],
+    [{ channel_id: "-1009999999999" }, {}],
+  ])(
+    "runs an unrestricted Telegram topic rename beside the current topic target with %j",
+    async (alias, kept) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "telegram",
+            source: "test",
+            plugin: { ...telegramPlugin, actions: { ...telegramPlugin.actions, handleAction } },
+          },
+        ]),
+      );
+      await runMessageAction({
+        cfg: { channels: { telegram: { botToken: "123:test" } } },
+        action: "topic-edit",
+        params: {
+          channel: "telegram",
+          target: "-1001234567890:topic:42",
+          threadId: "42",
+          name: "Renamed",
+          ...alias,
+        },
+        toolContext: {
+          currentChannelProvider: "telegram",
+          currentChannelId: "telegram:-1001234567890:topic:42",
+          currentThreadTs: "42",
+          currentChatType: "group",
+        },
+        dryRun: false,
+      });
+      const { params } = mockFirstRecordArg(handleAction, "handle action");
+      expect(params).toEqual({
+        channel: "telegram",
+        name: "Renamed",
+        target: "-1001234567890:topic:42",
+        threadId: "42",
+        to: "telegram:-1001234567890:topic:42",
+        ...kept,
+      });
+    },
+  );
 
   it("accepts Telegram numeric forum topic targets through plugin-owned grammar", async () => {
     setActivePluginRegistry(

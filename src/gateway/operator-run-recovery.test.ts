@@ -19,6 +19,7 @@ import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-to
 import { getPairedDevice, updatePairedDeviceMetadata } from "../infra/device-pairing.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -216,12 +217,10 @@ describe("scheduled authenticated operator source", () => {
           assignedRole: "worker",
           openclawIdPrincipal: principal,
         });
+        const recover = () =>
+          restoreGatewayOperatorSource({ snapshot, context: fixture.context, assertCurrent() {} });
         using restored = {
-          ...(await restoreGatewayOperatorSource({
-            snapshot,
-            context: fixture.context,
-            assertCurrent: () => {},
-          })),
+          ...(await recover()),
           [Symbol.dispose]() {
             this.release();
           },
@@ -230,6 +229,10 @@ describe("scheduled authenticated operator source", () => {
           agents: ["main"],
           sessionAccessCap: "view",
         });
+        fixture.setConfig({ gateway: { openclawId: { enabled: false } } });
+        await expect(recover()).rejects.toSatisfy(
+          (error: unknown) => resolvePendingInputEndCause(undefined, error) === "revoked",
+        );
       } finally {
         setOpenClawIdTunnelPrincipalLookup(undefined);
         setOpenClawIdMemberAccountLookup(undefined);

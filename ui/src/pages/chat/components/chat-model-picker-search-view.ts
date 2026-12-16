@@ -1,7 +1,6 @@
 import { createMemo, createProjection, createSignal, createStore, onSettled } from "solid-js";
 import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
-import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import {
   chatModelSearchState,
   type createChatModelSearch,
@@ -63,6 +62,7 @@ export function createChatModelSearchView(
   search: ReturnType<typeof createChatModelSearch>,
   read: () => ChatModelSearchCatalog,
   reveal: (key: string) => void,
+  status?: ChatModelSearchView["status"],
 ) {
   const query = search.query;
   const listId = search.listId;
@@ -167,33 +167,8 @@ export function createChatModelSearchView(
   });
   const filtering = createMemo(() => Boolean(query().trim()));
   const view = {
-    focusSearch(this: void) {
-      const details = state.details;
-      if (state.pendingSearchFocus === undefined || !details) {
-        return;
-      }
-      if (
-        !details.isConnected ||
-        !details.open ||
-        details.ownerDocument.activeElement !== state.pendingSearchFocus
-      ) {
-        state.pendingSearchFocus = undefined;
-      } else if (state.input?.isConnected) {
-        state.pendingSearchFocus = undefined;
-        state.input.focus({ preventScroll: true });
-      }
-    },
-    inputRef() {
-      return elementRef<HTMLInputElement>((element) => {
-        state.input = element;
-        queueMicrotask(view.focusSearch);
-        return () => {
-          if (state.input === element) {
-            state.input = undefined;
-          }
-        };
-      });
-    },
+    onSearchKeydown: handleModelSearchKeydown,
+    status,
     closeAfterSelection(event: MouseEvent) {
       if (event.currentTarget instanceof Element) {
         findOverlayParent(event.currentTarget)?.request(false);
@@ -295,21 +270,7 @@ export function createChatModelSearchView(
   return view;
 }
 
-export function updateModelSearch(input: HTMLInputElement): void {
-  const state = chatModelSearchState(input);
-  if (state) {
-    state.setQuery(input.value);
-    state.view?.highlight(undefined);
-    onSettled(() => {
-      const key = state.view?.highlighted();
-      if (key) {
-        state.view?.reveal(key);
-      }
-    });
-  }
-}
-
-export function handleModelSearchKeydown(event: KeyboardEvent): void {
+function handleModelSearchKeydown(event: KeyboardEvent): void {
   if (
     event.isComposing ||
     event.keyCode === 229 ||

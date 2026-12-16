@@ -254,6 +254,31 @@ struct LiveActivityStateMapperTests {
         #expect(presentation.islandLines.map(\.text) == ["Command needs approval"])
     }
 
+    @Test func `removing a standalone question ends the activity without announcing a reply`() throws {
+        let question = LiveActivityTurnInput(
+            turn: Self.turn(active: false, question: "Which day?"),
+            approval: nil,
+            isConnected: true)
+        let idle = LiveActivityTurnInput(turn: Self.turn(active: false), approval: nil, isConnected: true)
+        var tracker = LiveActivityTurnTracker()
+        tracker.observe(question, identity: Self.identity, now: Self.now)
+        let state = try #require(Self.state(question.turn))
+        #expect(OpenClawActivityPresentation(state: state).actions == [.answer])
+        tracker.observe(idle, identity: Self.identity, now: Self.now)
+        #expect(LiveActivityStateMapper.state(
+            turn: idle,
+            terminal: tracker.terminal,
+            voice: nil,
+            identity: Self.identity,
+            lastUpdate: tracker.lastUpdate) == nil)
+
+        let working = LiveActivityTurnInput(turn: Self.turn(), approval: nil, isConnected: true)
+        tracker.observe(working, identity: Self.identity, now: Self.now)
+        tracker.observe(question, identity: Self.identity, now: Self.now)
+        tracker.observe(idle, identity: Self.identity, now: Self.now)
+        #expect(tracker.terminal?.outcome == .finished(reply: nil))
+    }
+
     @Test func `an open question asks for an answer in the session`() throws {
         let state = try #require(Self.state(Self.turn(active: false, question: "Which of the 4 failing tests matter?")))
         let presentation = OpenClawActivityPresentation(state: state)

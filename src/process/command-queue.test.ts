@@ -405,6 +405,7 @@ describe("command queue", () => {
       import.meta.url,
       "./command-queue.js?scope=shared-a",
     );
+    vi.resetModules();
     const commandQueueB = await importFreshModule<typeof import("./command-queue.js")>(
       import.meta.url,
       "./command-queue.js?scope=shared-b",

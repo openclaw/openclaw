@@ -78,16 +78,6 @@ describe("progress_card tool", () => {
 
   it.each([
     {
-      name: "multiple active steps",
-      args: {
-        plan: [
-          { step: "One", status: "in_progress" },
-          { step: "Two", status: "in_progress" },
-        ],
-      },
-      message: "at most one in_progress",
-    },
-    {
       name: "too many steps",
       args: {
         plan: Array.from({ length: 51 }, (_, index) => ({

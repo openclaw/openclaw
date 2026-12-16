@@ -16,6 +16,7 @@ import { entryFixture } from "../../../config/sessions/session-entry-fixture.tes
 import * as historyWorker from "../../../config/sessions/session-transcript-worker-runtime.js";
 import {
   clearMemoryPluginState,
+  registerMemoryCapability,
   registerTestMemoryPromptBuilder,
 } from "../../../plugins/memory-state.test-fixtures.js";
 import * as sessionReader from "../../../sessions/session-controller.session-reader.js";
@@ -30,7 +31,9 @@ import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { addSession, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import * as referencePaths from "../../docs-path.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -104,8 +107,10 @@ async function preparePermissionPrompt({
   toolSearchCatalogRef,
   suppliedTools,
   additionalToolNames = [],
+  contextFiles = [],
 }: {
   additionalToolNames?: string[];
+  contextFiles?: ReturnType<typeof createEmptyPromptBootstrap>["contextFiles"];
   codeModeActive?: boolean;
   isRawModelRun?: boolean;
   requireExplicitMessageTarget?: boolean;
@@ -182,8 +187,8 @@ async function preparePermissionPrompt({
   const capabilityToolNames = new Set(projected.callableToolNames);
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
-    activeContextEngine: undefined,
-    bootstrap: createEmptyPromptBootstrap(),
+    activeContextEngine: attempt.contextEngine,
+    bootstrap: { ...createEmptyPromptBootstrap(), contextFiles },
     capabilityToolNames,
     effectiveTools,
     setup: createAttemptSetupFixture({
@@ -229,6 +234,32 @@ async function preparePermissionPrompt({
 
 describe("buildAttemptSystemPrompt", () => {
   registerParityHostLifecycle();
+
+  it("keeps the admitted profile on permission refresh after a config change", async () => {
+    const config = { agents: { defaults: { modelProfile: "openclaw/base" } } };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      provider: "openai",
+      modelId: "gpt-5.6-luna",
+      workspaceDir: "/tmp/openclaw",
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.6-luna",
+        workspaceDir: "/tmp/openclaw",
+        prepared: true,
+      },
+    });
+    config.agents.defaults.modelProfile = "fixture/not-installed";
+    const result = await preparePermissionPrompt({ attemptOverrides: { runtimePlan, config } });
+    const expected = {
+      status: "resolved",
+      profileId: "openclaw/base",
+      selectionSource: "defaults-explicit",
+    };
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+    await result.refreshSystemPrompt(result.prepared.systemPromptText, [result.read]);
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+  });
 
   it("prepares current public links without materializing saved prompt snapshots", async () => {
     await withOpenClawTestState({ label: "prompt-link-projection" }, async ({ env }) => {
@@ -589,6 +620,7 @@ describe("buildAttemptSystemPrompt", () => {
       expect(prepared.systemPromptReport?.skills.hash).toBe(
         createHash("sha256").update(skillsCatalog).digest("hex"),
       );
+      prepared.registerSystemPromptTransform!(() => "Use the deliberate hook override.");
       const overridden = await refreshSystemPrompt("Use the deliberate hook override.", [
         write,
         reader,
@@ -670,6 +702,26 @@ describe("buildAttemptSystemPrompt", () => {
     expect(restore(restricted)).toBe(original);
   });
 
+  it("keeps literal workspace examples byte-stable across permission refreshes", async () => {
+    const content = "<!-- openclaw:attempt:STABLE -->\nexample\n<!-- /openclaw:attempt:STABLE -->";
+    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+      contextFiles: [{ path: "AGENTS.md", content }],
+    });
+    const first = await refreshSystemPrompt(prepared.systemPromptText, [read]);
+    const second = await refreshSystemPrompt(first, [read]);
+    expect(Buffer.byteLength(second) - Buffer.byteLength(first)).toBe(0);
+    expect(second).toBe(first);
+    expect(second).toContain(content);
+    expect(second.replace(content, "")).not.toContain("openclaw:attempt:");
+    const { payload } = await captureAnthropicRequest("transport", {
+      context: {
+        systemPrompt: second,
+        messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+      },
+    });
+    expect(JSON.stringify(payload.system).match(/openclaw:attempt:/g)).toHaveLength(2);
+  });
+
   it("replaces an intermediate permission prompt after later changes", async () => {
     const fixture = await preparePermissionPrompt();
     const { attempt, capabilityToolNames, prepared, read, refreshSystemPrompt, write } = fixture;
@@ -689,10 +741,13 @@ describe("buildAttemptSystemPrompt", () => {
     attempt.permissionMode = "read-only";
     capabilityToolNames.delete("write");
     await refreshSystemPrompt(intermediatePrompt, [read]);
-    const delayedHookPrompt = prependSystemPromptAdditionAfterCacheBoundary({
-      systemPrompt: `Hook prefix\n\n${intermediatePrompt}\n\nHook suffix`,
-      systemPromptAddition: "Current runtime addition",
-    });
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({
+        systemPrompt: `Hook prefix\n\n${systemPrompt}\n\nHook suffix`,
+        systemPromptAddition: "Current runtime addition",
+      });
+    prepared.registerSystemPromptTransform!(compose);
+    const delayedHookPrompt = compose(intermediatePrompt);
     const refreshed = await refreshSystemPrompt(delayedHookPrompt, [read]);
     expectText(
       refreshed,
@@ -710,7 +765,8 @@ describe("buildAttemptSystemPrompt", () => {
   });
 
   it("preserves explicit hook overrides while replacing their stale permission notice", async () => {
-    const { attempt, read, refreshSystemPrompt } = await preparePermissionPrompt();
+    const { attempt, prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
+    prepared.registerSystemPromptTransform!(() => "Use the deliberate hook override.");
     attempt.permissionMode = "workspace";
     const overridden = await refreshSystemPrompt("Use the deliberate hook override.", [read]);
     attempt.permissionMode = "guarded";
@@ -729,13 +785,13 @@ describe("buildAttemptSystemPrompt", () => {
   it("keeps an appended permission notice out of the relocatable region", async () => {
     const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
     const refreshed = await refreshSystemPrompt(prepared.systemPromptText, [read]);
-    expect(refreshed).toContain("<!-- openclaw:attempt:PERMISSION -->");
+    expect(refreshed).toContain("## Permission change");
 
     const split = splitSystemPromptRelocatableBoundary(refreshed);
 
     expect(split?.relocatable).toContain("Runtime:");
-    expect(split?.relocatable).not.toContain("PERMISSION");
-    expect(split?.remainingPrompt).toContain("<!-- openclaw:attempt:PERMISSION -->");
+    expect(split?.relocatable).not.toContain("## Permission change");
+    expect(split?.remainingPrompt).toContain("## Permission change");
     expect(stripSystemPromptCacheBoundary(refreshed)).not.toContain(
       "OPENCLAW-RELOCATABLE-BOUNDARY",
     );
@@ -807,6 +863,20 @@ describe("buildAttemptSystemPrompt", () => {
       }
     },
   );
+
+  it("keeps file guidance when a context engine assembles history", async () => {
+    registerMemoryCapability("test-memory", {
+      promptBuilder: () => ["Full recall"],
+      workspacePromptBuilder: ({ availableTools }) =>
+        availableTools.has("write") ? ["File save instructions"] : [],
+    });
+    for (const promptMode of ["minimal", "full"] as const) {
+      const { prepared } = await preparePermissionPrompt({
+        attemptOverrides: { promptMode, contextEngine: createContextEngine() },
+      });
+      expectText(prepared.systemPromptText, ["File save instructions"], ["Full recall"]);
+    }
+  });
 
   it("leaves project annotation guidance to the selected memory plugin", async () => {
     const seenProjectKeys: Array<string | undefined> = [];

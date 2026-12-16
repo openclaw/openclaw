@@ -43,6 +43,7 @@ struct OnboardingOpenClawIDMemberJoinTests {
         #expect(pending.clawID == Self.clawID && pending.accountID == "acct_bob")
         #expect(await http.redemptions == 1)
         #expect(effects.saved?.token == "ds_member")
+        #expect(effects.saved?.refreshToken == "fixture-refresh")
 
         let model = OnboardingOpenClawIDModel(service: service, onJoined: { effects.joined.append($0) })
         await model.perform(.retry)?.value
@@ -266,7 +267,7 @@ struct OnboardingOpenClawIDMemberJoinTests {
                 install: { _ in },
                 isConnected: { _ in false }),
             environment: .init(
-                signIn: { _ in "fixture-id-token" },
+                signIn: { _ in .init(idToken: "fixture-id-token", refreshToken: "fixture-refresh") },
                 discovery: { _ in http },
                 describeNode: {
                     Issue.record("a member join never describes a node")

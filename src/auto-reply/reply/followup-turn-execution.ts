@@ -2,6 +2,7 @@ import {
   isFreshChannelCronAuthorityTurn,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
@@ -368,6 +369,7 @@ export async function executeFollowupTurn(params: {
     setEntry: (entry) => turn.session.publish(entry),
     storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
   });
+  const goalUsage: RunEntryGoalUsage = {};
   let accepted = false;
   let execution: AgentTurnExecutionResult;
   const runStartedAt = Date.now();
@@ -431,6 +433,7 @@ export async function executeFollowupTurn(params: {
       turn.queued.currentInboundContext = consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
+          goalUsage,
           implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,
@@ -536,6 +539,7 @@ export async function executeFollowupTurn(params: {
       runId: turn.runId,
       outcome: {
         kind: "rejected",
+        ...goalUsage,
         payload: buildTerminalAgentRunFailureReplyPayload({
           replyExpectation: terminalReplyExpectation,
           visibleReplyDelivered,

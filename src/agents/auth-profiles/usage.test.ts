@@ -738,6 +738,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       const now = testNow;
       mockWhamResponse(status);
       const store = await markCodexFailureAt({ modelId: "gpt-5.6-luna" });
+      expect(store.usageStats?.[codexId]?.signInRejected).toBe(status === 403 ? true : undefined);
       expect(store.usageStats?.[codexId]).toMatchObject({
         cooldownUntil: now + hours * 3_600_000,
         cooldownReason: reason,
