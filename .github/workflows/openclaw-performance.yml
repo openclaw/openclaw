@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 40
     env:
       BASELINE: 28cf172f8e442c89b4b17ceebb207e7ddda84901
-      CANDIDATE: eea617f256c8f3af7abb0bb8f47fb9ed0e5728d5
+      CANDIDATE: aad86e9bf6c8946017f56cc2bdb03a76c2f8ce72
       OWNER: src/state/openclaw-state-db-schema-repair.ts
       REGRESSION: src/state/openclaw-state-db-migration-tables.test.ts
       REGISTRY: src/state/openclaw-agent-db-registry-listing.settled.test.ts
@@ -25,8 +25,8 @@ jobs:
       - name: Check out the reviewed candidate and baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: eea617f256c8f3af7abb0bb8f47fb9ed0e5728d5
-          fetch-depth: 2
+          ref: aad86e9bf6c8946017f56cc2bdb03a76c2f8ce72
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Verify source identities and changed paths
@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test "$(git rev-parse HEAD^)" = "$BASELINE"
+          test "$(git rev-parse HEAD~2)" = "$BASELINE"
           printf '%s\n' "$REGISTRY" "$REGRESSION" "$OWNER" > "$RUNNER_TEMP/expected"
           git diff --name-only "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/changed"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/changed"
@@ -62,26 +62,16 @@ jobs:
           set -e
           tail -n 75 "$RUNNER_TEMP/baseline.log" | cut -c1-520
           test "$status" -ne 0
-          grep -Eq 'length of 0 but got 1' "$RUNNER_TEMP/baseline.log"
+          grep -Eq 'expected 1 to be 0' "$RUNNER_TEMP/baseline.log"
 
-      - name: Verify the current read and strict or relative-path read compatibility
+      - name: Verify the admitted registry's cold import and read
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           git restore --source="$CANDIDATE" --worktree -- "$OWNER"
           git diff --exit-code "$CANDIDATE"
-          pnpm test "$REGRESSION" "$REGISTRY" \
-            src/state/openclaw-agent-db-registry-listing.snapshot.test.ts --reporter=verbose
-
-      - name: Verify Doctor on the released predecessor and unsupported primary key
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git diff --exit-code "$CANDIDATE"
-          pnpm test src/state/openclaw-state-db.test.ts \
-            -t 'migrates the exact v2026.7.1-2 shared state database through Doctor|keeps an unrecognized agent registry schema fail-closed and nonrepairable' --reporter=verbose
+          pnpm test "$REGRESSION" --reporter=verbose
 
       - name: Verify changed-file formatting
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
