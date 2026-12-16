@@ -416,7 +416,7 @@ export async function executeUsageCostWorker(
         fastPath ? operation.pricingFingerprint : undefined,
       );
       return [
-        fastPath ? new Set<string>() : listUsageCostQuarterGapsInDatabase(db, gapIds),
+        listUsageCostQuarterGapsInDatabase(db, gapIds),
         updates,
         fastPath && updates !== undefined,
       ] as const;
@@ -456,14 +456,18 @@ export async function executeUsageCostWorker(
   if (sourcesByPath.size > 0) {
     if (sqliteBackgroundRefresh && sourceUpdates) {
       for (const [key, source] of sourcesByPath) {
-        if (!sourceUpdates.has(key)) {
+        const stored = sourceUpdates.get(key);
+        if (!stored) {
           quarterGaps.add(key);
           continue;
         }
         if (
           source.kind === "sqlite" &&
+          !quarterGaps.has(key) &&
           !behindRebuild.has(key) &&
           !rebuildByPath.has(key) &&
+          stored.checkpointMtimeMs === source.mtimeMs &&
+          (stored.checkpointGeneration ?? null) === (source.generation ?? null) &&
           (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
         ) {
           currentSqlite.add(key);
@@ -473,7 +477,7 @@ export async function executeUsageCostWorker(
       for await (const rows of metadataPages({
         include: ({ key, updatedAt }) => {
           const source = sourcesByPath.get(key);
-          if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
+          if (source && sourceUpdates && sourceUpdates.get(key)?.updatedAt !== updatedAt) {
             quarterGaps.add(key);
           }
           return (
@@ -692,7 +696,7 @@ export async function executeUsageCostWorker(
       operation.sessionFiles &&
       row &&
       sourceUpdates &&
-      sourceUpdates.get(filePath) !== row.updatedAt
+      sourceUpdates.get(filePath)?.updatedAt !== row.updatedAt
     ) {
       quarterGaps.add(filePath);
     }

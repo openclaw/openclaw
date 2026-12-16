@@ -261,6 +261,9 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
   if (!indexes.has("session_nodes_usage_creator")) {
     const facts = sql`(SELECT count(${SESSION_NODE_USAGE_FACTS}) FROM session_nodes)`;
     executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
+  } else if (!indexes.has(SESSION_NODE_USAGE_RESTRICTED_INDEX)) {
+    const restricted = sql`(SELECT count(${SESSION_NODE_USAGE_RESTRICTED_KIND}) FROM session_nodes)`;
+    executeSqliteQuerySync(db, kysely.selectFrom(restricted.as("q")).selectAll());
   }
   if (!indexes.has("idx_agent_session_windows_transcript_updated_at")) {
     executeSqliteQuerySync(
@@ -268,6 +271,23 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
       kysely
         .selectFrom("session_windows")
         .select((eb) => eb.fn.count("transcript_updated_at").as("n")),
+    );
+  }
+  const usageKysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  if (!indexes.has("session_usage_models_by_time") && tableExists(db, "session_usage_models")) {
+    executeSqliteQuerySync(
+      db,
+      usageKysely
+        .selectFrom("session_usage_models")
+        .select((eb) => eb.fn.count("quarter_time").as("n")),
+    );
+  }
+  if (!indexes.has("session_usage_tools_by_time") && tableExists(db, "session_usage_tools")) {
+    executeSqliteQuerySync(
+      db,
+      usageKysely
+        .selectFrom("session_usage_tools")
+        .select((eb) => eb.fn.count("quarter_time").as("n")),
     );
   }
 }

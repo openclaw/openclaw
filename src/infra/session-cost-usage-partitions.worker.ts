@@ -280,23 +280,40 @@ export function hasSqliteUsageReportingSchema(db: EngineConnection): boolean {
   );
 }
 
+export type SessionUsageSourceUpdate = {
+  updatedAt: number;
+  checkpointMtimeMs: number | null;
+  checkpointGeneration: string | null;
+};
+
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
   rollupIds?: readonly string[],
   pricingFingerprint?: string,
-): Map<string, number> | undefined {
+): Map<string, SessionUsageSourceUpdate> | undefined {
   if (isPostgresSqlConnection(db)) {
     return undefined;
   }
-  const updates = new Map<string, number>();
+  const updates = new Map<string, SessionUsageSourceUpdate>();
   if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "rollup_facts")) {
     return updates;
   }
+  const hasCheckpointColumns =
+    tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms") &&
+    tableHasColumn(db, "session_usage_sources", "checkpoint_generation");
   const kysely = getNodeSqliteKysely<UsageTablesDatabase & CacheDatabase>(db);
   for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 100) : [undefined]) {
     const query = kysely
       .selectFrom("session_usage_sources as s")
       .select(["s.rollup_key", "s.rollup_updated_at"])
+      .select((eb) => [
+        (hasCheckpointColumns ? eb.ref("s.checkpoint_mtime_ms") : eb.val(null)).as(
+          "checkpoint_mtime_ms",
+        ),
+        (hasCheckpointColumns ? eb.ref("s.checkpoint_generation") : eb.val(null)).as(
+          "checkpoint_generation",
+        ),
+      ])
       .where((eb) =>
         eb(
           eb.fn<number>("json_extract", ["s.rollup_facts", eb.val("$.updatedAt")]),
@@ -336,7 +353,11 @@ export function readSessionUsageSourceUpdatesInDatabase(
       )
       .$if(ids !== undefined, (current) => current.where("s.rollup_key", "in", ids!));
     for (const row of iterateSqliteQuerySync(db, query)) {
-      updates.set(row.rollup_key, row.rollup_updated_at);
+      updates.set(row.rollup_key, {
+        updatedAt: row.rollup_updated_at,
+        checkpointMtimeMs: row.checkpoint_mtime_ms,
+        checkpointGeneration: row.checkpoint_generation,
+      });
     }
   }
   return updates;
