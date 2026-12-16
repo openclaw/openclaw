@@ -705,15 +705,26 @@ describe("gateway agent handler", () => {
     },
   );
 
-  it("rejects one-shot model runs against harness-owned sessions", async () => {
-    const sessionKey = "agent:main:harness:codex:supervision:native-thread";
+  it.each([
+    {
+      sessionKey: "agent:main:harness:codex:supervision:native-thread",
+      selection: { agentHarnessId: "codex", modelSelectionLocked: true },
+      message: "Agent harness-owned sessions cannot be used for one-shot model runs.",
+    },
+    {
+      sessionKey: "agent:main:dashboard:subscription",
+      selection: { agentRuntimeOverride: "claude-cli", subscriptionOnly: true },
+      message:
+        "Claude subscription chats cannot be used for one-shot model runs. Start a separate chat.",
+    },
+  ])("rejects one-shot model runs against $sessionKey", async (scenario) => {
+    const { sessionKey, selection, message } = scenario;
     const runId = "agent-harness-model-run";
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
       storePath: getAgentTestStorePath(),
       entry: {
-        agentHarnessId: "codex",
-        modelSelectionLocked: true,
+        ...selection,
         sessionId: "native-session",
       },
       canonicalKey: sessionKey,
@@ -735,7 +746,7 @@ describe("gateway agent handler", () => {
 
     expectRespondError(respond, {
       code: ErrorCodes.INVALID_REQUEST,
-      message: "Agent harness-owned sessions cannot be used for one-shot model runs.",
+      message,
     });
     expect(context.dedupe.has(`agent:${runId}`)).toBe(false);
     expect(mocks.agentCommand).not.toHaveBeenCalled();

@@ -28,6 +28,17 @@ export function isModelSelectionLocked(
   );
 }
 
+export function resolveOneShotModelRunError(
+  entry: Pick<SessionEntry, "modelSelectionLocked" | "subscriptionOnly"> | undefined,
+): string | undefined {
+  if (!isModelSelectionLocked(entry, "run")) {
+    return undefined;
+  }
+  return entry?.subscriptionOnly
+    ? "Claude subscription chats cannot be used for one-shot model runs. Start a separate chat."
+    : "Agent harness-owned sessions cannot be used for one-shot model runs.";
+}
+
 export function assertModelSelectionUnlocked(
   entry: SessionEntry,
   message = MODEL_SELECTION_LOCKED_MESSAGE,

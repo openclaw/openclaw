@@ -7,8 +7,6 @@ export const AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE =
   "Session key namespace is reserved for agent harness-owned sessions.";
 export const AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE =
   "Agent harness-owned session identity is locked and cannot be replaced or shared.";
-export const AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE =
-  "Agent harness-owned sessions cannot be used for one-shot model runs.";
 export const MODEL_SELECTION_LOCK_REMOVAL_MESSAGE =
   "Model-selection-locked sessions cannot be removed, unlocked, or reassigned.";
 

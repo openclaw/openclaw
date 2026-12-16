@@ -1203,7 +1203,7 @@ const enSettings = {
       claudeDescription: "How would you like to use Claude?",
       claudeApiHint: "API usage is billed separately from your Claude subscription.",
       claudeVerified:
-        "{model} is ready to use with your Claude subscription. Your default is unchanged.",
+        "Your new chat with {model} uses the account currently signed in to Claude Code. Your default is unchanged.",
       claudeSubscription: "Claude subscription",
       claudeSubscriptionHint: "Sign in with your Claude account. No API key needed.",
       apiKeyFor: "{provider} API key",

@@ -10,10 +10,10 @@ import {
 } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
-  AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE,
   resolveAgentHarnessSessionContextError,
   resolveAgentHarnessSessionIdMismatchError,
 } from "../../sessions/agent-harness-session-key.js";
+import { resolveOneShotModelRunError } from "../../sessions/model-overrides.js";
 import { respondError } from "../server-methods/response.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import type { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -108,9 +108,7 @@ export function respondUnavailableAgentSession(params: {
     const sessionError =
       resolveAgentHarnessSessionContextError(canonicalKey, entry) ||
       resolveAgentHarnessSessionIdMismatchError(entry, params.requestedSessionId) ||
-      (params.isRawModelRun && entry?.modelSelectionLocked === true
-        ? AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE
-        : undefined);
+      (params.isRawModelRun ? resolveOneShotModelRunError(entry) : undefined);
     if (sessionError) {
       respondError(params.respond, ErrorCodes.INVALID_REQUEST, sessionError);
       return true;
