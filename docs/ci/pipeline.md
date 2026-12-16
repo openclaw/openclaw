@@ -662,6 +662,15 @@ the published driver must update and replace the running managed Gateway.
 Schema refusal or rollback fails the gate. Operator state, plugin convergence,
 cron ownership, agent turns, no-op updates, and backup rollback assertions remain.
 
+When a same-repository PR's first attempt selects both Docker and the
+published-driver package at the workflow revision, the artifact producer uses
+the clean `package` build profile. A separate Docker consumer waits for that
+producer and reuses its checked package only when the producing attempt and
+SHA-256 match. Missing or rejected packages use the existing local preparation.
+Other Docker runs keep their independent job and existing preparation; the
+selected Docker scenarios, runner, and timeout do not change. The same final CI
+gate remains required for both paths.
+
 Main, including hourly `validation_tier=main` dispatches, prepares its smoke tarball with `pnpm build:ci-artifacts` followed by
 `scripts/package-openclaw-for-docker.mjs --skip-build`. This retains all runtime
 JavaScript, plugin assets, Control UI, metadata, and public SDK declarations;

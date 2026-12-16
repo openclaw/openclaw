@@ -274,6 +274,7 @@ export async function handleGatewayRequest(
     extraHandlers?: GatewayRequestHandlers;
     admission?: "continuation";
     requestEntry?: GatewayRequestEntry;
+    preparationSignal?: AbortSignal;
     onHandlerStart?: () => void;
   },
   diagnostics?: GatewayRpcDiagnostics,
@@ -369,6 +370,7 @@ export async function handleGatewayRequest(
         client,
         context,
         signal,
+        preparationSignal: opts.preparationSignal,
       };
       const authorization = await authorizeGatewayRequestPreDispatch({
         ...requestFacts,

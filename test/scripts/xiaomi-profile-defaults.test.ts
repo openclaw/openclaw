@@ -18,9 +18,11 @@ import {
 } from "../../src/test-utils/plugin-registration.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
+const mimo25 = { modelId: "mimo-v2.5", profileId: "openclaw/xiaomi-mimo-2-5" };
 const pro = { modelId: "mimo-v2.6-pro", profileId: "openclaw/xiaomi-mimo-2-6-pro" };
 const flash = { modelId: "mimo-v2.6-flash", profileId: "openclaw/xiaomi-mimo-2-6-flash" };
 const routes = ["xiaomi", "xiaomi-token-plan"].flatMap((provider) => [
+  { provider, ...mimo25, sibling: pro },
   { provider, ...pro, sibling: flash },
   { provider, ...flash, sibling: pro },
 ]);
@@ -55,6 +57,8 @@ it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) =
     { provider: "mimo" },
     { modelId: "mimo-v2.6-flash-preview" },
     { modelId: "mimo-v2.6-pro-ultraspeed" },
+    { modelId: "MIMO-V2.5" },
+    { modelId: "mimo-v2.5-pro" },
     { modelId: "MIMO-V2.6-PRO" },
     { modelId: "MIMO-V2.6-FLASH" },
     { runtime: "fixture-native" },

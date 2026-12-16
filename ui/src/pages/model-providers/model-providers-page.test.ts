@@ -9,6 +9,7 @@ import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
+import { loginOption } from "../../test-helpers/model-providers.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -864,6 +865,93 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.view.props.keyEditorProvider).toBe("anthropic");
     expect(page.view.props.keyDraft).toBe("writer-agent-unsaved-key");
     expect(page.view.props.messages.openai).toBeUndefined();
+  });
+
+  it("identifies the requested sign-in among unnamed accounts at one provider", async () => {
+    const { context } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const data = createApiKeyProviderData();
+    data.authStatus!.providers[0]!.profiles = ["openai:first", "openai:second"].map(
+      (profileId) => ({
+        profileId,
+        type: "oauth",
+        status: "expired",
+        reasonCode: "refresh_failed",
+      }),
+    );
+    data.authStatus!.providerCapabilities![0]!.loginOptions = [
+      loginOption("openai/login", "openai", "Sign in", "oauth"),
+      loginOption("openai/key", "openai", "OpenAI API Key", "secret"),
+    ];
+    page.routeData = {
+      ...createEmptyModelProvidersRouteData(context),
+      connect: true,
+      provider: "openai",
+      connectProfile: "openai:second",
+    };
+    publishRouteData(page, data);
+    await waitForSolid(() =>
+      expect(
+        page.querySelector(".model-provider-login .oc-dialog__description")?.textContent,
+      ).toContain("Sign in again as Signed-in account 2"),
+    );
+    const picker = page.querySelector(".model-provider-login")!;
+    expect(picker.querySelector("[title^='openai:']")).toBeNull();
+    expect(picker.querySelector("[data-models-login-api-key]")).toBeNull();
+    expect(picker.textContent).not.toContain("OpenAI API Key");
+  });
+
+  it("replaces only the rejected key named in a reconnect notice", async () => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const data = createApiKeyProviderData();
+    const connectProfile = "openai:studio";
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) =>
+      method === "models.authSetApiKey" ? { profileId: connectProfile } : original(method),
+    );
+    data.authStatus!.providers[0]!.profiles.push({
+      profileId: connectProfile,
+      type: "api_key",
+      status: "static",
+      displayName: "Studio",
+      logoutSupported: true,
+      reconnectRequired: true,
+    });
+    page.routeData = {
+      ...createEmptyModelProvidersRouteData(context),
+      connect: true,
+      provider: "openai",
+      connectProfile,
+    };
+    const editor = "[data-models-key-dialog]";
+    publishRouteData(page, {
+      ...data,
+      authStatus: {
+        ts: 1,
+        providers: [],
+        unavailable: { code: "PREPARED_MODEL_AUTH_UNAVAILABLE", message: "Loading accounts" },
+      },
+    });
+    await page.updateComplete;
+    expect(page.querySelector(editor)).toBeNull();
+    publishRouteData(page, data);
+    await waitForSolid(() => expect(page.querySelector(editor)?.textContent).toContain("Studio"));
+    page.view.props.onAddProviderKeyChange("synthetic-replacement");
+    await page.updateComplete;
+    page.querySelector<HTMLButtonElement>(`${editor} button.primary`)!.click();
+    await waitForSolid(() =>
+      expect(page.view.props.messages.add?.text).toBe("API key saved and verified."),
+    );
+    expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
+      provider: "openai",
+      agentId: "main",
+      profileId: connectProfile,
+      apiKey: "synthetic-replacement",
+    });
+    expect(requestCount(request, "openclaw.setup.activate")).toBe(0);
   });
 
   it("keeps a replacement agent's matching add-provider draft after a saved key response", async () => {

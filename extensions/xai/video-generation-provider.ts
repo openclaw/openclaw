@@ -275,6 +275,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         label: `xAI video generation request ${requestId}`,
       });
       const completed = await pollProviderOperation<XaiVideoStatusResponse>({
+        deadline: pollDeadline,
         maxAttempts: MAX_POLL_ATTEMPTS,
         timeoutMessage: `xAI video generation task ${requestId} did not finish in time`,
         wait: () =>
