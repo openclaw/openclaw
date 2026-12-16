@@ -612,14 +612,17 @@ export class CommandPaletteState {
         }
       }
     };
+    let transcriptPending = true;
     const transcriptSearch = searchVisibleSessionTranscripts({
       client,
       query: search,
       listOptions: SESSION_SEARCH_SCOPE,
       isCurrent,
     })
-      .then((result) => ({ error: false as const, result }))
-      .catch(() => ({ error: true as const, result: null }));
+      .catch(() => null)
+      .finally(() => {
+        transcriptPending = false;
+      });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
       const result = await reads.live;
@@ -628,19 +631,32 @@ export class CommandPaletteState {
       }
       const visibleRows = result.sessions;
       const visibleKeys = new Set(visibleRows.map((row) => row.key));
-      const transcriptOutcome = await transcriptSearch;
+      const live = { visibleRows, visibleKeys, search };
+      const listed =
+        transcriptPending && this.sessionItems.length === 0 && visibleRows.length > 0
+          ? buildCommandPaletteSessionItems({ ...live, transcriptResult: null })
+          : null;
+      const titles = listed?.filter((item) => item.titleMatch);
+      if (listed && titles?.length) {
+        this.sessionItems = titles.length === listed.length ? listed : titles;
+        this.changed();
+      }
+      const transcriptResult = await transcriptSearch;
       if (!isCurrent()) {
         return;
       }
-      const transcriptResult = transcriptOutcome.result;
-      this.sessionSearchPartial = transcriptOutcome.error;
+      this.sessionSearchPartial = transcriptResult === null;
       this.sessionSearchIndexing = transcriptResult?.indexing === true;
-      const matches = { visibleRows, visibleKeys, transcriptResult, search };
-      this.sessionItems = buildCommandPaletteSessionItems(matches);
+      this.sessionItems =
+        listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
+          ? listed
+          : buildCommandPaletteSessionItems({ ...live, transcriptResult, activeId: this.activeId });
       void reads.archived.then((archived) => {
         if (isCurrent() && archived?.sessions.length) {
           this.sessionItems = buildCommandPaletteSessionItems({
-            ...matches,
+            ...live,
+            transcriptResult,
+            activeId: this.activeId,
             archivedRows: archived.sessions,
           });
           this.changed();
