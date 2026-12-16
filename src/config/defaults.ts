@@ -10,7 +10,10 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { DEFAULT_CONTEXT_TOKENS, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
-import { mergeConfiguredRequestThinking } from "../agents/model-catalog-metadata.js";
+import {
+  mergeConfiguredRequestThinking,
+  mergeConfiguredThinkingLevelMap,
+} from "../agents/model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
@@ -309,10 +312,15 @@ export function applyModelDefaults(
             ? catalogModel
             : undefined;
         const authoredMap = raw.thinkingLevelMap;
+        const configured = raw.metadataSource !== "models-add";
         let thinkingLevelMap =
-          authoredMap === undefined ? matchingCatalog?.thinkingLevelMap : undefined;
+          matchingCatalog && authoredMap === undefined
+            ? configured
+              ? mergeConfiguredThinkingLevelMap(matchingCatalog, raw)
+              : matchingCatalog.thinkingLevelMap
+            : undefined;
         let compat = raw.compat === undefined ? matchingCatalog?.compat : undefined;
-        if (compat && authoredMap) {
+        if (configured && compat && authoredMap) {
           const merged = mergeConfiguredRequestThinking({ ...matchingCatalog, id }, raw, compat);
           compat = merged.compat;
           thinkingLevelMap = Object.fromEntries(

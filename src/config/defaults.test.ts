@@ -292,6 +292,10 @@ describe("applyModelDefaults catalog seeding", () => {
   const nativeUrl = "https://api.openai.com/v1";
   const customUrl = "https://proxy.example/v1";
   const listedMap = { off: null, minimal: "low", xhigh: "xhigh", max: "max" };
+  const listedCompat = {
+    supportsReasoningEffort: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+  };
   const catalogRegistry = catalog({
     " OpenAI ": {
       api: "openai-responses",
@@ -314,10 +318,14 @@ describe("applyModelDefaults catalog seeding", () => {
           name: "GPT-6 Astra",
           reasoning: true,
           thinkingLevelMap: listedMap,
-          compat: {
-            defaultThinkingLevel: "medium",
-            supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
-          },
+          compat: listedCompat,
+        },
+        {
+          id: "gpt-6.2-sol",
+          name: "GPT-6.2 Sol",
+          reasoning: true,
+          thinkingLevelMap: listedMap,
+          compat: { ...listedCompat, defaultThinkingLevel: "medium" },
         },
       ],
     },
@@ -356,8 +364,49 @@ describe("applyModelDefaults catalog seeding", () => {
     }
   });
 
+  it.each([
+    { thinkingLevels: ["off", "high"], expected: { off: null } },
+    { thinkingLevels: ["off", "minimal", "high"], expected: { off: null, minimal: "low" } },
+  ])("limits inherited Astra mappings to $thinkingLevels", ({ thinkingLevels, expected }) => {
+    const row = { id: "gpt-6-astra", name: "GPT-6 Astra", compat: { thinkingLevels } };
+    const openai = { baseUrl: nativeUrl, models: [row] };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    let runtime = parsed.config;
+    for (let pass = 0; pass < 2; pass++) {
+      runtime = materializeRuntimeConfig(runtime, { env: {}, manifestRegistry: catalogRegistry });
+      const entry = runtime.models?.providers?.openai?.models[0];
+      expect(entry?.thinkingLevelMap).toStrictEqual(expected);
+      expect(entry?.compat).toEqual(row.compat);
+    }
+    expect(parsed.config.models?.providers?.openai).toStrictEqual(openai);
+  });
+
+  it("keeps models-add catalog copies separate from authored thinking controls", () => {
+    for (const thinkingLevelMap of [{ off: "high" }, undefined]) {
+      const row = {
+        id: "gpt-6.2-sol",
+        name: "GPT-6.2 Sol",
+        metadataSource: "models-add",
+        ...(thinkingLevelMap
+          ? { thinkingLevelMap }
+          : { compat: { thinkingLevels: ["off", "high"] } }),
+      };
+      const openai = { baseUrl: nativeUrl, models: [row] };
+      const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+      assert(parsed.ok);
+      const runtime = materializeRuntimeConfig(parsed.config, {
+        env: {},
+        manifestRegistry: catalogRegistry,
+      });
+      expect(runtime.models?.providers?.openai?.models[0]?.thinkingLevelMap).toStrictEqual(
+        thinkingLevelMap ?? listedMap,
+      );
+    }
+  });
+
   it("keeps an unavailable level capped when only its translation is authored", () => {
-    const row = { id: "gpt-6-astra", name: "Saved model", thinkingLevelMap: { off: "high" } };
+    const row = { id: "gpt-6.2-sol", name: "Saved model", thinkingLevelMap: { off: "high" } };
     for (const compat of [undefined, { thinkingLevels: ["off", "high"] }]) {
       const model = compat ? { ...row, compat } : row;
       const parsed = validateConfigObjectRaw({
