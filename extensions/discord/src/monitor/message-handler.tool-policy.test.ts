@@ -110,84 +110,107 @@ it.each([
 });
 
 it.each([
-  { name: "id", channelKey: "246", bindings: [] },
   {
-    name: "resolved name",
-    channelKey: "general",
-    bindings: [{ guildKey: "145", channelKey: "general", channelId: "246" }],
+    name: "a grant removed before the turn starts",
+    arrival: { "246": { autoThread: true, toolsBySender: { "id:111": { allow: ["write"] } } } },
+    current: { "246": { autoThread: true, tools: { deny: ["write"] } } },
+    guildTools: undefined,
+    bindings: [],
+    expected: { deny: ["write"] },
   },
-  { name: "thread entry", channelKey: "246", bindings: [], threadEntry: true },
-])("keeps the channel tool policy for a message that opens a thread ($name key)", async (row) => {
+  {
+    name: "a resolved name key",
+    arrival: { general: { autoThread: true, tools: { deny: ["exec"] } } },
+    current: undefined,
+    guildTools: undefined,
+    bindings: [{ guildKey: "145", channelKey: "general", channelId: "246" }],
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "an explicit thread entry",
+    arrival: {
+      "246": { autoThread: true, tools: { deny: ["exec"] } },
+      "777": { tools: { allow: ["write"] } },
+    },
+    current: undefined,
+    guildTools: undefined,
+    bindings: [],
+    expected: { allow: ["write"] },
+  },
+  {
+    name: "a parent id entry next to a name entry",
+    arrival: {
+      "246": { autoThread: true, tools: { deny: ["exec"] } },
+      general: { tools: { allow: ["write"] } },
+    },
+    current: undefined,
+    guildTools: undefined,
+    bindings: [],
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a guild tools setting",
+    arrival: { "246": { autoThread: true, tools: { deny: ["exec"] } } },
+    current: undefined,
+    guildTools: { allow: ["*"] },
+    bindings: [],
+    expected: { deny: ["exec"] },
+  },
+])("applies the posting channel policy to a message that opens a thread: $name", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const channelEntry = {
-      autoThread: true,
-      tools: { deny: ["exec"] },
-      toolsBySender: { "id:111": { allow: ["read"] } },
-    };
-    const cfg: OpenClawConfig = {
+    const config = (channels: Record<string, object>): OpenClawConfig => ({
       session: { store: state.path("sessions.json") },
       channels: {
         discord: {
-          guilds: {
-            "145": {
-              requireMention: false,
-              channels: {
-                [row.channelKey]: channelEntry,
-                ...(row.threadEntry ? { "777": { tools: { allow: ["write"] } } } : {}),
-              },
-            },
-          },
+          guilds: { "145": { requireMention: false, tools: row.guildTools, channels } },
         },
       },
-    };
+    });
+    const cfg = config(row.arrival);
     setDiscordPolicyBindings("default", row.bindings);
     const client = createGuildTextClient("246");
     Object.assign(client, { rest: { post: vi.fn().mockResolvedValue({ id: "777" }) } });
-
-    for (const [senderId, expected] of [
-      ["222", { deny: ["exec"] }],
-      ["111", { allow: ["read"] }],
-    ] as const) {
-      const message = createDiscordMessage({
-        id: `100${senderId}`,
-        channelId: "246",
-        content: "Please run this.",
-        author: { id: senderId, username: "member", bot: false },
-      });
-      const preflight = await preflightDiscordMessage({
-        ...createDiscordPreflightArgs({
-          cfg,
-          discordConfig: cfg.channels?.discord,
-          client,
-          data: createGuildEvent({
-            channelId: "246",
-            guildId: "145",
-            author: message.author,
-            message,
-          }),
+    const message = createDiscordMessage({
+      id: "1001",
+      channelId: "246",
+      content: "Please run this.",
+      author: { id: "111", username: "member", bot: false },
+    });
+    const preflight = await preflightDiscordMessage({
+      ...createDiscordPreflightArgs({
+        cfg,
+        discordConfig: cfg.channels?.discord,
+        client,
+        data: createGuildEvent({
+          channelId: "246",
+          guildId: "145",
+          author: message.author,
+          message,
         }),
-        guildEntries: {
-          "145": {
-            requireMention: false,
-            channels: {
-              [row.channelKey]: { autoThread: true },
-              ...(row.threadEntry ? { "777": {} } : {}),
-            },
-          },
-        },
-        groupPolicy: "allowlist",
+      }),
+      guildEntries: cfg.channels?.discord?.guilds,
+      groupPolicy: "allowlist",
+    });
+    expect(preflight).not.toBeNull();
+    const result = await buildDiscordMessageProcessContext({
+      ctx: preflight!,
+      text: preflight!.messageText,
+      mediaList: [],
+    });
+    const payload = result!.ctxPayload;
+    expect(payload.From).toBe("discord:channel:777");
+    // Same order core uses when the turn starts: a prepared snapshot first, then current config.
+    const policy =
+      payload.ConversationToolPolicy ??
+      resolveDiscordGroupToolPolicy({
+        cfg: row.current ? config(row.current) : cfg,
+        accountId: payload.AccountId,
+        groupId: "777",
+        groupParentId: payload.ThreadParentId,
+        groupChannel: payload.GroupChannel,
+        groupSpace: payload.GroupSpace,
+        senderId: payload.SenderId,
       });
-      expect(preflight).not.toBeNull();
-      const result = await buildDiscordMessageProcessContext({
-        ctx: preflight!,
-        text: preflight!.messageText,
-        mediaList: [],
-      });
-      expect(result?.ctxPayload.From).toBe("discord:channel:777");
-      // An explicit thread entry is left to the regular lookup by thread id.
-      expect(result?.ctxPayload.ConversationToolPolicy).toEqual(
-        row.threadEntry ? undefined : expected,
-      );
-    }
+    expect(policy).toEqual(row.expected);
   });
 });
