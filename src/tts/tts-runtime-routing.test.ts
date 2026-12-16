@@ -180,23 +180,27 @@ describe("TTS runtime native voice-note routing", () => {
     ),
     { pinSource: "ignored persona", primary: undefined, modelKey: "model" },
     { pinSource: "ignored request", primary: undefined, modelKey: "modelId" },
+    { pinSource: "persona", primary: undefined, modelKey: "modelId", configResolver: false },
+    { pinSource: "directive", primary: undefined, modelKey: "modelId", configResolver: false },
   ])(
-    "produces fallback audio after the $pinSource $modelKey fails with primary=$primary",
-    async ({ pinSource, primary, modelKey }) => {
+    "produces fallback audio after the $pinSource $modelKey fails with primary=$primary and configResolver=$configResolver",
+    async ({ pinSource, primary, modelKey, configResolver = true }) => {
       const requestedModels: unknown[] = [];
       const audioBuffer = Buffer.from("fallback audio");
       installSpeechProviders([
         createMockSpeechProvider("mock", {
           models: ["primary", "pinned", "fallback"],
-          resolveConfig: ({ rawConfig }) => {
-            const providers = requireRecord(rawConfig.providers, "providers");
-            const config = requireRecord(providers.mock, "mock provider");
-            return {
-              [modelKey]: config[modelKey],
-              speakerVoice: config.speakerVoice,
-              instructions: config.instructions,
-            };
-          },
+          resolveConfig: configResolver
+            ? ({ rawConfig }) => {
+                const providers = requireRecord(rawConfig.providers, "providers");
+                const config = requireRecord(providers.mock, "mock provider");
+                return {
+                  [modelKey]: config[modelKey],
+                  speakerVoice: config.speakerVoice,
+                  instructions: config.instructions,
+                };
+              }
+            : undefined,
           synthesize: async ({ providerConfig, providerOverrides }) => {
             const request = { ...providerConfig, ...providerOverrides };
             expect(request.speakerVoice).toBe("narrator");
@@ -304,8 +308,6 @@ describe("TTS runtime native voice-note routing", () => {
     { pin: undefined, configKey: "modelId", personaModelKey: "model", expected: ["fallback"] },
     { pin: undefined, configKey: "model", ignoredRequestKey: "modelId", expected: ["fallback"] },
     { pin: undefined, configKey: "modelId", ignoredRequestKey: "model", expected: ["fallback"] },
-    { pin: undefined, configResolver: false, personaModelKey: "model", expected: ["fallback"] },
-    { pin: undefined, configResolver: false, ignoredRequestKey: "model", expected: ["fallback"] },
     { pin: undefined, personaModelKey: "modelId", personaModel: "", expected: ["", "fallback"] },
   ])(
     "preserves sources with pin=$pin, override=$override, prepared=$prepareModel, personaKey=$personaModelKey, personaModel=$personaModel, ignoredRequestKey=$ignoredRequestKey and disableFallback=$disableFallback",
@@ -314,7 +316,6 @@ describe("TTS runtime native voice-note routing", () => {
       override,
       prepareModel,
       configKey = "modelId",
-      configResolver = true,
       personaModelKey,
       personaModel = "pinned",
       ignoredRequestKey,
@@ -325,13 +326,11 @@ describe("TTS runtime native voice-note routing", () => {
       installSpeechProviders([
         createMockSpeechProvider("mock", {
           models: ["pinned", "fallback", "alias"],
-          resolveConfig: configResolver
-            ? ({ rawConfig }) => {
-                const providers = requireRecord(rawConfig.providers, "providers");
-                const providerConfig = requireRecord(providers.mock, "mock provider");
-                return { [configKey]: providerConfig.modelId ?? providerConfig.model };
-              }
-            : undefined,
+          resolveConfig: ({ rawConfig }) => {
+            const providers = requireRecord(rawConfig.providers, "providers");
+            const providerConfig = requireRecord(providers.mock, "mock provider");
+            return { [configKey]: providerConfig.modelId ?? providerConfig.model };
+          },
           prepareSynthesis: () =>
             prepareModel ? { providerOverrides: { modelId: prepareModel } } : undefined,
           synthesize: async ({ providerConfig, providerOverrides }) => {
