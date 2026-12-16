@@ -817,7 +817,14 @@ export function prepareProjectedSessionPresentation(
       ) {
         view.selection = undefined;
       }
-      if (!view.selection || view.activityFacetRevision !== activityFacetRevision) {
+      const rosterFactsRevision = opts.includeAgentActivity
+        ? publicationState?.factsRevision
+        : undefined;
+      if (
+        !view.selection ||
+        view.activityFacetRevision !== activityFacetRevision ||
+        view.rosterFactsRevision !== rosterFactsRevision
+      ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const partitionView = activityFacetRevision
@@ -839,6 +846,7 @@ export function prepareProjectedSessionPresentation(
             ownerSessionProfiles,
             entries,
           });
+          view.rosterFactsRevision = rosterFactsRevision;
           view.activityFacetRevision = activityFacetRevision;
           view.activityExpiresAt = view.selection.activityExpiresAt;
         } finally {

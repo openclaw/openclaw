@@ -44,7 +44,13 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
-async function compactWithSentTools(trigger: "manual" | "overflow", disableAutomatic = false) {
+async function compactWithSentTools(
+  trigger: "manual" | "overflow",
+  {
+    disableAutomatic = false,
+    supportsTools,
+  }: { disableAutomatic?: boolean; supportsTools?: boolean } = {},
+) {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
@@ -61,7 +67,9 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
   await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
-  createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
+  if (supportsTools !== false) {
+    createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
+  }
   for (let turn = 0; turn < 8; turn++) {
     await manager.appendMessageAsync({
       role: "user",
@@ -84,7 +92,8 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
   resolveContextWindowInfoMock.mockReturnValue({ tokens: model.contextWindow });
   resolveModelMock.mockImplementation(() => ({
     ...createCompactHooksResolvedModel(model.provider, model.id),
-    model,
+    // Only the newly selected model lacks tools. The saved turns predate this fallback.
+    model: supportsTools === false ? { ...model, compat: { supportsTools } } : model,
   }));
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
@@ -149,6 +158,9 @@ async function compactWithSentTools(trigger: "manual" | "overflow", disableAutom
   expect(request.url).toBe("https://api.openai.com/v1/responses");
   const body = await requestBody({ headers: request.headers, body: await request.arrayBuffer() });
   expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
+  expect(body.tools).toEqual(
+    supportsTools === false ? [] : [expect.objectContaining({ name: sent.name })],
+  );
   expect(body).not.toHaveProperty("context_management");
   expect(body.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
   const instruction: unknown = Array.isArray(body.input) ? body.input.at(-1) : undefined;
@@ -171,12 +183,17 @@ it("compacts with the model window beside the sent tools, not the deferred regis
   await compactWithSentTools("manual");
 });
 
+it("omits pinned schemas when the current model cannot use tools", async () => {
+  await compactWithSentTools("manual", { supportsTools: false });
+  expect(createOpenClawCodingToolsMock).not.toHaveBeenCalled();
+});
+
 it("allows a manual checkpoint with automatic compaction off", async () => {
-  await compactWithSentTools("manual", true);
+  await compactWithSentTools("manual", { disableAutomatic: true });
 });
 
 it("keeps the pending request once on overflow with automatic compaction off", async () => {
-  const { details, messages } = await compactWithSentTools("overflow", true);
+  const { details, messages } = await compactWithSentTools("overflow", { disableAutomatic: true });
   expect(details).toMatchObject({ latestUnresolvedUserRequest: pendingRequest });
   expect(
     messages.filter((message) => message.role === "user" && message.content === pendingRequest),
