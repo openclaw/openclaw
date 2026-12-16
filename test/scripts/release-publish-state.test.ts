@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveNpmPublishPlan } from "../../scripts/lib/npm-publish-plan.mjs";
 import {
   observeReleaseGitHubState,
   observeReleaseNpmState,
@@ -228,112 +229,65 @@ describe("release publication state", () => {
     );
   });
 
-  it.each(["latest", "beta"] as const)(
-    "projects the %s route using npm SemVer",
-    async (publishTag) => {
-      const candidate = publishTag === "latest" ? version : "2026.9.6-beta.1";
-      vi.stubGlobal("fetch", async (input: string) =>
-        input.endsWith(`/${candidate}`)
-          ? new Response("{}", { status: 404 })
-          : registry(
-              "@openclaw/example",
-              ["2026.9.4"],
-              distTags("2026.9.4", publishTag === "latest" ? `${version}-1` : "2026.9.4"),
-            ),
-      );
-      const result = await observeReleaseNpmState({
-        ...pluginOptions,
-        plugins: pluginOptions.plugins.map((plugin) => ({
-          ...plugin,
-          version: candidate,
-          publishTag,
-        })),
-        betaFloorRoster: new Set(),
-        npmDecisions: [
-          {
-            packageName: "@openclaw/example",
-            packageVersion: candidate,
-            plan: {
-              channel: publishTag === "latest" ? "stable" : "beta",
-              publishTag,
-              mirrorDistTags: [],
-            },
-            decision: "plan",
-            route: null,
-            supersededBy: null,
-            bootstrap: false,
-          },
-        ],
-      });
-      expectGate(result.gates, {
-        id: "npm.package.@openclaw/example",
-        status: publishTag === "latest" ? "FAIL" : "PASS",
-      });
-    },
-  );
-
-  it("does not project a stale sealed write over a newer live latest when the version exists", async () => {
-    vi.stubGlobal("fetch", async () =>
-      registry("@openclaw/example", [version, "2026.9.8"], distTags("2026.9.8", "2026.9.7")),
-    );
-    const result = await observeReleaseNpmState({
-      ...pluginOptions,
-      betaFloorRoster: new Set(),
-      npmDecisions: [
-        {
-          packageName: "@openclaw/example",
-          packageVersion: version,
-          plan: { channel: "stable", publishTag: "latest", mirrorDistTags: [] },
-          decision: "plan",
-          route: null,
-          supersededBy: null,
-          bootstrap: false,
-        },
-      ],
-    });
-    expectGate(result.gates, {
-      id: "npm.package.@openclaw/example",
-      status: "FAIL",
-      message: expect.stringContaining("projected latest=2026.9.8"),
-    });
-  });
-
-  it("checks the projected stable floor against the sync roster even for sealed plans", async () => {
-    const packages = [pkg("openclaw"), ...corePackages, ...pluginOptions.plugins];
+  it("projects each sealed route against live selectors and the sync roster", async () => {
+    const example = pluginOptions.plugins[0]!;
+    const beta = {
+      ...example,
+      packageName: "@openclaw/beta",
+      version: "2026.9.6-beta.1",
+      publishTag: "beta",
+      channel: "beta",
+    } as const;
+    const live = { ...example, packageName: "@openclaw/live" };
+    const plugins = [example, beta, live];
     vi.stubGlobal("fetch", async (input: string) => {
       const name = decodeURIComponent(new URL(input).pathname.slice(1));
-      return input.endsWith(`/${version}`)
-        ? new Response("{}", { status: 404 })
-        : registry(
-            name,
-            ["2026.9.4"],
-            distTags("2026.9.4", name === "@openclaw/ai" ? "2026.9.6-beta.1" : "2026.9.4"),
-          );
+      if (name.endsWith(`/${version}`) || name.endsWith(`/${beta.version}`)) {
+        return new Response("{}", { status: 404 });
+      }
+      if (name === live.packageName) {
+        return registry(name, [version, "2026.9.8"], distTags("2026.9.8", "2026.9.7"));
+      }
+      const tags = distTags("2026.9.4");
+      if (name === example.packageName) {
+        tags.beta = `${version}-1`;
+      } else if (name === "@openclaw/ai") {
+        tags.beta = beta.version;
+      }
+      return registry(name, [tags.latest], tags);
     });
-    const result = await observeReleaseNpmState({
+    const packages = [pkg("openclaw"), ...corePackages, ...plugins];
+    const { gates } = await observeReleaseNpmState({
       ...npmOptions,
       corePackages,
-      plugins: pluginOptions.plugins,
+      plugins,
       betaFloorRoster: new Set(["openclaw", "@openclaw/gateway-protocol"]),
-      npmDecisions: packages.map(({ packageName }) => ({
+      npmDecisions: packages.map(({ packageName, version: packageVersion }) => ({
         packageName,
-        packageVersion: version,
-        plan: { channel: "stable", publishTag: "latest", mirrorDistTags: [] },
+        packageVersion,
+        plan: resolveNpmPublishPlan(packageVersion),
         decision: "plan",
         route: null,
         supersededBy: null,
         bootstrap: false,
       })),
     });
-    expect(result.gates.filter((gate) => gate.status === "FAIL").map((gate) => gate.id)).toEqual([
+    expect(gates.filter((gate) => gate.status === "FAIL").map((gate) => gate.id)).toEqual([
       "npm.package.@openclaw/example",
+      "npm.package.@openclaw/live",
     ]);
-    expectGate(result.gates, {
+    expectGate(gates, {
+      id: "npm.package.@openclaw/live",
+      status: "FAIL",
+      message: expect.stringContaining("projected latest=2026.9.8"),
+    });
+    expectGate(gates, { id: "npm.package.@openclaw/beta", status: "PASS" });
+    expectGate(gates, {
       id: "npm.package.@openclaw/gateway-protocol",
       status: "WARN",
       message: expect.stringContaining("sync_beta_to_stable"),
     });
-    expectGate(result.gates, {
+    expectGate(gates, {
       id: "npm.package.@openclaw/ai",
       status: "PASS",
       message: expect.stringContaining("preserve 2026.9.6-beta.1"),

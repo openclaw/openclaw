@@ -325,35 +325,28 @@ export async function observeReleaseNpmState(input: {
           if (missing && !bootstrap) {
             throw new Error("Cannot project the beta floor for a missing existing package.");
           }
-          const selector = (name: "latest" | "beta") => {
-            const value = tags[name];
-            if (value === undefined) {
-              return undefined;
-            }
-            const parsed = typeof value === "string" ? parseSemver(value) : null;
-            if (!parsed || parsed.patch >= 33) {
-              throw new Error(`Unsupported regular npm ${name} selector.`);
-            }
-            return parsed.version;
-          };
-          // A sealed plan predates any accepted write. The publisher reads back
-          // already-public bytes instead of advancing their primary selector.
           const alreadyVisible = Object.hasOwn(versions, pkg.version);
-          const writes = !alreadyVisible && !published;
+          const writes = !published && !alreadyVisible;
           if (alreadyVisible && !published) {
             gate.status = "WARN";
             gate.message = `${pkg.packageName}@${pkg.version}: already visible despite the sealed plan; projecting unchanged selectors.`;
             gate.remediation =
               "Reconcile the original publisher and immutable bytes before dispatch.";
           }
-          const currentLatest = selector("latest");
-          const currentBeta = selector("beta");
-          const projected = writes && plan.publishTag === "latest" ? pkg.version : currentLatest;
-          const beta = writes && plan.publishTag === "beta" ? pkg.version : currentBeta;
+          const selector = (name: "latest" | "beta") => {
+            const value = tags[name];
+            const current = typeof value === "string" ? parseSemver(value) : null;
+            if (value !== undefined && (!current || current.patch >= 33)) {
+              throw new Error(`Unsupported regular npm ${name} selector.`);
+            }
+            return writes && plan.publishTag === name ? pkg.version : current?.version;
+          };
+          const projected = selector("latest");
+          const beta = selector("beta");
           if (!projected) {
             gate.message += " No projected latest selector.";
           } else if (beta && !semverLt(beta, projected)) {
-            gate.message += ` Projected latest=${projected}; ${beta === currentBeta ? "preserve" : "publish"} ${beta} on beta.`;
+            gate.message += ` Projected latest=${projected}; ${writes && plan.publishTag === "beta" ? "publish" : "preserve"} ${beta} on beta.`;
           } else if (!input.betaFloorRoster.has(pkg.packageName)) {
             throw new Error(
               `beta=${beta ?? "missing"} below projected latest=${projected}; missing from the main sync_beta_to_stable roster.`,
@@ -361,8 +354,7 @@ export async function observeReleaseNpmState(input: {
           } else {
             gate.status = "WARN";
             gate.message += ` beta=${beta ?? "missing"} below projected latest=${projected}; sync_beta_to_stable required.`;
-            gate.remediation +=
-              " Verify the release-ledger sync route before writing and read back both selectors after sync.";
+            gate.remediation += " Verify sync access before writing and both selectors after sync.";
           }
         }
         return { gate, pkg, bootstrap, published, known: true };

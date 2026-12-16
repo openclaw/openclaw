@@ -512,7 +512,6 @@ export async function runReleasePublishPreflight(
         },
       )
     : undefined;
-  // The release-ledger sync reads openclaw/openclaw main, not the release tag.
   const betaFloorRoster =
     inventory && options.npmDistTag === "latest" && options.publishOpenclawNpm !== false
       ? await check(
@@ -523,13 +522,10 @@ export async function runReleasePublishPreflight(
             if (!mainSha) {
               throw new Error("Cannot pin main for the npm beta floor.");
             }
+            const endpoint = "actions/workflows/openclaw-npm-dist-tags.yml";
             const workflow = requirePreflightRecord(
-              preflightApi(
-                runGh,
-                "openclaw/releases",
-                "actions/workflows/openclaw-npm-dist-tags.yml",
-              ),
-              "release-ledger sync workflow",
+              preflightApi(runGh, "openclaw/releases", endpoint),
+              "sync workflow",
             );
             if (workflow.state !== "active") {
               throw new Error("Release-ledger npm dist-tag sync is not active.");
