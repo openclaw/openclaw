@@ -72,7 +72,7 @@ function tryOpenExistingAgentDb(
     return undefined;
   }
   const effectiveEnv = env ?? process.env;
-  const dbPath = resolveOpenClawAgentSqlitePath(agentId, effectiveEnv);
+  const dbPath = resolveOpenClawAgentSqlitePath({ agentId, env: effectiveEnv });
   if (!fs.existsSync(dbPath)) {
     return undefined;
   }

@@ -283,7 +283,7 @@ function recordWakeAdoptionReceipts(params: {
   if (!params.sessionId) {
     return;
   }
-  const dbPath = resolveOpenClawAgentSqlitePath(params.agentId, process.env);
+  const dbPath = resolveOpenClawAgentSqlitePath({ agentId: params.agentId, env: process.env });
   if (!fs.existsSync(dbPath)) {
     return;
   }

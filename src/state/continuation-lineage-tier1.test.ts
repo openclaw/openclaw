@@ -165,7 +165,10 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
   it("paired_upgrade_preserves_custody", () => {
     const stateDir = makeTempDir("oc-tier1-upgrade-");
     const stateDbPath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
-    const agentDbPath = resolveOpenClawAgentSqlitePath("main", { OPENCLAW_STATE_DIR: stateDir });
+    const agentDbPath = resolveOpenClawAgentSqlitePath({
+      agentId: "main",
+      env: { OPENCLAW_STATE_DIR: stateDir },
+    });
     fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
     fs.mkdirSync(path.dirname(agentDbPath), { recursive: true });
 

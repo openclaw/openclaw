@@ -35,7 +35,11 @@ import {
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
-import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
+import { settleAdoptedContinuationTurnOnFinish } from "../../state/continuation-settlement-boot.js";
+import {
+  getActiveContinuationTurnContext,
+  runWithAdoptedContinuationTurnContext,
+} from "../../state/continuation-turn-context.js";
 import { resolveUserPath } from "../../utils.js";
 import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
@@ -149,11 +153,30 @@ export function runEmbeddedAgent(
                 sessionKey: prepared.params.sessionKey,
                 turnRunId: prepared.params.runId,
               },
-              () =>
-                runEmbeddedAgentForSession(
-                  prepared,
-                  internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
-                ),
+              async () => {
+                const activeCtx = getActiveContinuationTurnContext();
+                try {
+                  const res = await runEmbeddedAgentForSession(
+                    prepared,
+                    internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+                  );
+                  if (activeCtx) {
+                    settleAdoptedContinuationTurnOnFinish(activeCtx.db, {
+                      turnRunId: activeCtx.turnRunId,
+                      runTerminal: true,
+                    });
+                  }
+                  return res;
+                } catch (err) {
+                  if (activeCtx) {
+                    settleAdoptedContinuationTurnOnFinish(activeCtx.db, {
+                      turnRunId: activeCtx.turnRunId,
+                      runTerminal: false,
+                    });
+                  }
+                  throw err;
+                }
+              },
             ),
         );
       }),

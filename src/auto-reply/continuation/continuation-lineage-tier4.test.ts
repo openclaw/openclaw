@@ -18,12 +18,15 @@ import {
   decideContinuationMemberTerminalState,
   runAgentContinuationCustodyBoot,
   sealContinuationTurnInventory,
+  settleAdoptedContinuationTurnOnFinish,
   waitForContinuationBootFenceReady,
 } from "../../state/continuation-settlement-boot.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { runGatewayAgentContinuationCustodyBoot } from "./custody-boot.js";
 
 const execFileAsync = promisify(execFile);
 const tempDirs: string[] = [];
@@ -403,5 +406,102 @@ describe("Class A Tier 4: settlement and boot", () => {
     expect(stateOf("cut2_after_cas").dispatch_state).toBe("interrupted_open");
     expect(stateOf("cut3_mid_tool").dispatch_state).toBe("interrupted_open");
     expect(stateOf("cut4_after_term").dispatch_state).toBe("sent_completed");
+  });
+
+  it("T4_gap1_end_of_turn_settlement_seals_and_settles_members", () => {
+    const stateDir = makeTempDir("oc-tier4-gap1-");
+    const db = openOpenClawAgentDatabase({
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      agentId: "main",
+    }).db as DatabaseSync;
+    const now = Date.now();
+    seedAdoption(db, "e_ok", "r_ok", "T_END", now, "uncertain");
+    seedAdoption(db, "e_silent", "r_sil", "T_END", now, "uncertain");
+    claimContinuationEffectOperation(db, {
+      opId: "op_end_ok",
+      turnRunId: "T_END",
+      entryIds: ["e_ok"],
+      rootEntryIds: ["r_ok"],
+      effectKind: "tool",
+      conflictScopeKey: "t:end",
+      payloadDigestSha256: computeEffectPayloadDigest({ ok: true }),
+      payloadJson: '{"ok":true}',
+      now,
+    });
+    recordContinuationEffectOutcome(db, {
+      opId: "op_end_ok",
+      outcome: "confirmed_succeeded",
+      now: now + 1,
+    });
+
+    const res = settleAdoptedContinuationTurnOnFinish(db, {
+      turnRunId: "T_END",
+      runTerminal: true,
+      now: now + 2,
+    });
+    expect(res).toEqual([
+      { entryId: "e_ok", nextState: "sent_completed" },
+      { entryId: "e_silent", nextState: "sent_completed" },
+    ]);
+    const inv = db
+      .prepare(
+        `SELECT sealed, expected_op_count FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_END'`,
+      )
+      .get() as { sealed: number; expected_op_count: number };
+    expect(inv.sealed).toBe(1);
+    expect(inv.expected_op_count).toBe(2);
+  });
+
+  it("T4_gap2_gap3_gap4_multi_agent_boot_and_fail_closed_on_missing_state_db", async () => {
+    // Gap 3: multi-agent boot iterates EVERY agent store (including non-'main' 'research')
+    const stateDir = makeTempDir("oc-tier4-multi-agent-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const now = Date.now();
+    openOpenClawStateDatabase({ env });
+    const researchDb = openOpenClawAgentDatabase({ env, agentId: "research" }).db as DatabaseSync;
+    seedAdoption(researchDb, "e_res_staged", "r_res", "T_RES_0", now, "not_sent", 0);
+    researchDb
+      .prepare(
+        `INSERT INTO agent_staged_delivery_inputs(entry_id, turn_run_id, agent_id, session_key, owner_lineage_id, payload_json, staged_at)
+         VALUES ('e_res_staged', 'T_RES_0', 'research', 'agent:research:main', 'lin-r', '{}', ?)`,
+      )
+      .run(now);
+
+    beginContinuationBootFenceGate();
+    const bootRes = runGatewayAgentContinuationCustodyBoot(env);
+    expect(bootRes.processedAgentIds).toContain("research");
+    expect(bootRes.bootEpoch).toBe(1);
+    await expect(waitForContinuationBootFenceReady()).resolves.toBeUndefined();
+    const afterRes = researchDb
+      .prepare(
+        `SELECT execution_boot_epoch, execution_turn_generation FROM agent_delivery_adoptions WHERE entry_id = 'e_res_staged'`,
+      )
+      .get() as { execution_boot_epoch: number; execution_turn_generation: number };
+    expect(afterRes.execution_boot_epoch).toBe(1);
+    expect(afterRes.execution_turn_generation).toBe(2);
+
+    // Gap 2 & Gap 4: missing state DB while an agent DB has adoptions -> MUST THROW and FAIL CLOSED
+    // (rejecting waitForContinuationBootFenceReady so recovered outbound handoff stays held!)
+    const missingStateDir = makeTempDir("oc-tier4-missing-state-");
+    const missingEnv = { ...process.env, OPENCLAW_STATE_DIR: missingStateDir };
+    const orphanAgentDb = openOpenClawAgentDatabase({ env: missingEnv, agentId: "research" })
+      .db as DatabaseSync;
+    seedAdoption(orphanAgentDb, "e_orphan", "r_orphan", "T_ORPHAN", now, "uncertain", 0);
+    closeOpenClawAgentDatabasesForTest();
+    closeOpenClawStateDatabaseForTest();
+    const missingStatePath = resolveOpenClawStateSqlitePath(missingEnv);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${missingStatePath}${suffix}`, { force: true });
+    }
+
+    beginContinuationBootFenceGate();
+    expect(() => runGatewayAgentContinuationCustodyBoot(missingEnv)).toThrow(
+      /Continuation boot held: state database missing/,
+    );
+    await expect(waitForContinuationBootFenceReady()).rejects.toThrow(
+      /Continuation boot held: state database missing/,
+    );
+    // Reset gate cleanly for subsequent tests
+    completeContinuationBootFenceGate();
   });
 });

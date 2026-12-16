@@ -8,27 +8,141 @@ const BOOT_EPOCH_STATE_KEY = "continuation.bootEpoch";
 
 let activeBootFencePromise: Promise<void> | undefined;
 let resolveActiveBootFence: (() => void) | undefined;
+let rejectActiveBootFence: ((err: unknown) => void) | undefined;
 
 export function beginContinuationBootFenceGate(): void {
   if (activeBootFencePromise) {
     return;
   }
-  activeBootFencePromise = new Promise<void>((resolve) => {
+  activeBootFencePromise = new Promise<void>((resolve, reject) => {
     resolveActiveBootFence = resolve;
+    rejectActiveBootFence = reject;
   });
+  // Avoid unhandled rejection before a waiter attaches if boot fails synchronously.
+  void activeBootFencePromise.catch(() => {});
 }
 
 export function completeContinuationBootFenceGate(): void {
   const resolve = resolveActiveBootFence;
   resolveActiveBootFence = undefined;
+  rejectActiveBootFence = undefined;
   activeBootFencePromise = undefined;
   resolve?.();
+}
+
+export function failContinuationBootFenceGate(error: unknown): void {
+  const reject = rejectActiveBootFence;
+  resolveActiveBootFence = undefined;
+  rejectActiveBootFence = undefined;
+  if (reject) {
+    reject(error);
+  } else {
+    activeBootFencePromise = Promise.reject(error);
+    void activeBootFencePromise.catch(() => {});
+  }
 }
 
 export async function waitForContinuationBootFenceReady(): Promise<void> {
   if (activeBootFencePromise) {
     await activeBootFencePromise;
   }
+}
+
+export function settleAdoptedContinuationTurnOnFinish(
+  db: DatabaseSync,
+  params: {
+    turnRunId: string;
+    runTerminal: boolean;
+    now?: number;
+  },
+): Array<{ entryId: string; nextState: "sent_completed" | "sent_failed" | "interrupted_open" }> {
+  const now = params.now ?? Date.now();
+  return runSqliteImmediateTransactionSync(db, () => {
+    const rows = db
+      .prepare(
+        `SELECT entry_id, root_entry_id, source_record_id, origin_summary_json, agent_id, session_key,
+                owner_lineage_id, recovery_principal_id, authority_epoch, dispatch_state
+         FROM agent_delivery_adoptions
+         WHERE execution_turn_run_id = ?`,
+      )
+      .all(params.turnRunId) as Array<{
+      entry_id: string;
+      root_entry_id: string;
+      source_record_id: string | null;
+      origin_summary_json: string;
+      agent_id: string;
+      session_key: string;
+      owner_lineage_id: string;
+      recovery_principal_id: string | null;
+      authority_epoch: number;
+      dispatch_state: string;
+    }>;
+    if (rows.length === 0) {
+      return [];
+    }
+
+    if (params.runTerminal) {
+      const silentMembers: Array<{ entryId: string; rootEntryId: string }> = [];
+      for (const r of rows) {
+        if (TERMINAL_OR_DISPOSED_DISPATCH_STATES.has(r.dispatch_state)) {
+          continue;
+        }
+        const hasOp = db
+          .prepare(
+            `SELECT 1 FROM agent_effect_operations o
+             JOIN agent_effect_operation_entries e ON e.op_id = o.op_id
+             WHERE o.turn_run_id = ? AND e.entry_id = ? LIMIT 1`,
+          )
+          .get(params.turnRunId, r.entry_id);
+        if (!hasOp) {
+          silentMembers.push({ entryId: r.entry_id, rootEntryId: r.root_entry_id });
+        }
+      }
+      sealContinuationTurnInventory(db, {
+        turnRunId: params.turnRunId,
+        silentMembers,
+        now,
+      });
+    }
+
+    const settled: Array<{
+      entryId: string;
+      nextState: "sent_completed" | "sent_failed" | "interrupted_open";
+    }> = [];
+    for (const r of rows) {
+      if (TERMINAL_OR_DISPOSED_DISPATCH_STATES.has(r.dispatch_state)) {
+        continue;
+      }
+      const nextState = decideContinuationMemberTerminalState(db, {
+        turnRunId: params.turnRunId,
+        entryId: r.entry_id,
+        runTerminal: params.runTerminal,
+      });
+      if (nextState === "interrupted_open") {
+        recordInterruptedObligationWithDimensions(db, {
+          entryId: r.entry_id,
+          sourceRecordId: r.source_record_id,
+          originSummaryJson: r.origin_summary_json,
+          turnRunId: params.turnRunId,
+          agentId: r.agent_id,
+          sessionKey: r.session_key,
+          ownerLineageId: r.owner_lineage_id,
+          recoveryPrincipalId: r.recovery_principal_id,
+          authorityEpoch: r.authority_epoch,
+          lastProvenStage: params.runTerminal ? "run_terminal_recorded" : "dispatch_initiated",
+          knownEffectsJson: "{}",
+          dimensions: ["model_dispatch"],
+          now,
+        });
+      } else {
+        db.prepare(
+          `UPDATE agent_delivery_adoptions SET dispatch_state = ?, updated_at = ? WHERE entry_id = ?`,
+        ).run(nextState, now, r.entry_id);
+      }
+      settled.push({ entryId: r.entry_id, nextState });
+    }
+    return settled;
+  });
 }
 
 export const TERMINAL_OR_DISPOSED_DISPATCH_STATES = new Set<string>([

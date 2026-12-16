@@ -1,6 +1,8 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveStateDir } from "../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 // Gateway boot for continuation custody (RFC docs/design/continue-work-signal-v2.md
 // §5.4.4 crash-boundary table, §5.4.6). The order is fixed: custody readiness
@@ -15,6 +17,7 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   allocateGatewayContinuationBootEpoch,
   completeContinuationBootFenceGate,
+  failContinuationBootFenceGate,
   runAgentContinuationCustodyBoot,
 } from "../../state/continuation-settlement-boot.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -125,26 +128,9 @@ export async function runContinuationCustodyBoot(params: {
   //    custody mutation already ran it.
   await admit(() => whenContinuationCustodyReady());
   // 1b. Allocate ONE durable shared boot epoch for this Gateway start and fence/transfer
-  //     pre-restart agent custody rows BEFORE releasing recovered outbound handoff.
-  try {
-    const stateDbPath = resolveOpenClawStateSqlitePath(process.env);
-    if (fs.existsSync(stateDbPath)) {
-      const stateDb = openOpenClawStateDatabase({ env: process.env }).db as DatabaseSync;
-      const currentBootEpoch = allocateGatewayContinuationBootEpoch(stateDb);
-      const mainAgentPath = resolveOpenClawAgentSqlitePath("main", process.env);
-      if (fs.existsSync(mainAgentPath)) {
-        const agentDb = openOpenClawAgentDatabase({
-          agentId: "main",
-          env: process.env,
-        }).db as DatabaseSync;
-        runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
-      }
-    }
-  } catch (err) {
-    log.warn(`[continuation:agent-custody-boot-skipped] error=${formatErrorMessage(err)}`);
-  } finally {
-    completeContinuationBootFenceGate();
-  }
+  //     pre-restart custody across EVERY agent store BEFORE releasing recovered outbound handoff.
+  //     Fail CLOSED on any boot error or missing state DB when agent adoptions exist!
+  runGatewayAgentContinuationCustodyBoot(process.env);
   // 2. Registry activation settles delegates an earlier lifecycle left running first.
   await params.whenSubagentRegistryActivated();
   // 3. Phase B: custody recovery. It never re-hydrates: phase A's projection
@@ -153,6 +139,83 @@ export async function runContinuationCustodyBoot(params: {
   return await admit(() =>
     recoverContinuationCustody(params.armedAt, params.resolveGatewayContext),
   );
+}
+
+function discoverAgentIdsForContinuationBoot(
+  env: NodeJS.ProcessEnv,
+  stateDb?: DatabaseSync,
+): string[] {
+  const agentIds = new Set<string>();
+  const sampleAgentPath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
+  const agentsDir = path.dirname(path.dirname(path.dirname(sampleAgentPath)));
+  if (fs.existsSync(agentsDir)) {
+    for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const dbPath = resolveOpenClawAgentSqlitePath({ agentId: entry.name, env });
+      if (fs.existsSync(dbPath)) {
+        agentIds.add(entry.name);
+      }
+    }
+  }
+  if (stateDb) {
+    try {
+      const rows = stateDb.prepare(`SELECT agent_id FROM agent_databases`).all() as Array<{
+        agent_id: string;
+      }>;
+      for (const r of rows) {
+        if (
+          r.agent_id &&
+          fs.existsSync(resolveOpenClawAgentSqlitePath({ agentId: r.agent_id, env }))
+        ) {
+          agentIds.add(r.agent_id);
+        }
+      }
+    } catch {
+      // Registry table may not exist on minimal test fixtures; disk scan above still covers all stores.
+    }
+  }
+  return [...agentIds].sort();
+}
+
+export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = process.env): {
+  bootEpoch: number | null;
+  processedAgentIds: string[];
+} {
+  try {
+    const stateDbPath = resolveOpenClawStateSqlitePath(env);
+    if (!fs.existsSync(stateDbPath)) {
+      const diskAgentIds = discoverAgentIdsForContinuationBoot(env);
+      for (const agentId of diskAgentIds) {
+        const agentDb = openOpenClawAgentDatabase({ agentId, env }).db as DatabaseSync;
+        const hasAdoptions = agentDb
+          .prepare(`SELECT 1 FROM agent_delivery_adoptions LIMIT 1`)
+          .get();
+        if (hasAdoptions) {
+          throw new Error(
+            `Continuation boot held: state database missing at ${stateDbPath} while agent "${agentId}" has durable adoptions`,
+          );
+        }
+      }
+      completeContinuationBootFenceGate();
+      return { bootEpoch: null, processedAgentIds: [] };
+    }
+
+    const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+    const currentBootEpoch = allocateGatewayContinuationBootEpoch(stateDb);
+    const agentIds = discoverAgentIdsForContinuationBoot(env, stateDb);
+    for (const agentId of agentIds) {
+      const agentDb = openOpenClawAgentDatabase({ agentId, env }).db as DatabaseSync;
+      runAgentContinuationCustodyBoot(agentDb, { currentBootEpoch });
+    }
+    completeContinuationBootFenceGate();
+    return { bootEpoch: currentBootEpoch, processedAgentIds: agentIds };
+  } catch (err) {
+    // Fail CLOSED: keep recovered outbound handoff held on any boot failure!
+    failContinuationBootFenceGate(err);
+    throw err;
+  }
 }
 
 async function recoverContinuationCustody(
