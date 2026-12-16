@@ -65,20 +65,19 @@ function ReviewRow(props: {
 
 function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
   return (
-    <SettingsSection title={t("memoryWikiPanel.wiki.wikiTab")}>
+    <SettingsSection title={t("dreaming.wiki.wikiTab")}>
       <Show
         when={props.memoryWikiEnabled}
         fallback={
           <SettingsRow
             info
-            title={t("memoryWikiPanel.wiki.unavailable")}
+            title={t("dreaming.wiki.unavailable")}
             description={
               <>
-                {t("memoryWikiPanel.wiki.unavailablePluginPrefix")} <code>memory-wiki</code>{" "}
-                {t("memoryWikiPanel.wiki.unavailablePluginSuffix")}{" "}
-                {t("memoryWikiPanel.wiki.enablePrefix")}{" "}
+                {t("dreaming.wiki.unavailablePluginPrefix")} <code>memory-wiki</code>{" "}
+                {t("dreaming.wiki.unavailablePluginSuffix")} {t("dreaming.wiki.enablePrefix")}{" "}
                 <code>plugins.entries.memory-wiki.enabled = true</code>
-                {t("memoryWikiPanel.wiki.enableSuffix")}
+                {t("dreaming.wiki.enableSuffix")}
               </>
             }
             control={
@@ -88,7 +87,7 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
                 aria-busy={props.configOpening ? "true" : undefined}
                 onClick={() => void props.onOpenConfig()}
               >
-                {t(props.configOpening ? "common.loading" : "memoryWikiPanel.wiki.openConfig")}
+                {t(props.configOpening ? "common.loading" : "dreaming.wiki.openConfig")}
               </button>
             }
           />
@@ -98,8 +97,8 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
           setting="agentsPage.memoryWikiPanelInsights"
           owner={props}
           panel="insights"
-          title={t("memoryWikiPanel.wiki.insightsTab")}
-          description={t("memoryWikiPanel.wiki.insightsExplainer")}
+          title={t("dreaming.wiki.insightsTab")}
+          description={t("dreaming.wiki.insightsExplainer")}
         >
           <MemoryWikiPanelRead
             on={[
@@ -108,7 +107,7 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
             ]}
             errorClass="memory-wiki__error"
             onRetry={props.onRefreshImports}
-            fallback={<WikiEmpty message={t("memoryWikiPanel.wiki.loadingInsights")} />}
+            fallback={<WikiEmpty message={t("dreaming.wiki.loadingInsights")} />}
           >
             <ImportedInsightsContent owner={props} data={props.readImports()} />
           </MemoryWikiPanelRead>
@@ -117,11 +116,11 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
           setting="agentsPage.memoryWikiPanelWiki"
           owner={props}
           panel="wiki"
-          title={t("memoryWikiPanel.wiki.wikiTab")}
+          title={t("dreaming.wiki.wikiTab")}
           description={t(
             props.onOpenKnowledge
-              ? "memoryWikiPanel.wiki.knowledgeExplainer"
-              : "memoryWikiPanel.wiki.wikiExplainer",
+              ? "dreaming.wiki.knowledgeExplainer"
+              : "dreaming.wiki.wikiExplainer",
           )}
         >
           <Show when={props.onOpenKnowledge}>
@@ -129,7 +128,7 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
               <form
                 class="row memory-review__search"
                 role="search"
-                aria-label={t("memoryWikiPanel.wiki.searchKnowledge")}
+                aria-label={t("dreaming.wiki.searchKnowledge")}
                 onSubmit={(event) => {
                   event.preventDefault();
                   const query = new FormData(event.currentTarget).get("query");
@@ -144,14 +143,14 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
                   name="query"
                   required
                   maxlength={200}
-                  aria-label={t("memoryWikiPanel.wiki.searchKnowledge")}
-                  placeholder={t("memoryWikiPanel.wiki.searchKnowledge")}
+                  aria-label={t("dreaming.wiki.searchKnowledge")}
+                  placeholder={t("dreaming.wiki.searchKnowledge")}
                 />
                 <button class="btn btn--sm" type="submit">
                   {t("common.search")}
                 </button>
                 <button class="btn btn--subtle btn--sm" type="button" onClick={() => open()()}>
-                  {t("memoryWikiPanel.wiki.browseKnowledge")}
+                  {t("dreaming.wiki.browseKnowledge")}
                 </button>
               </form>
             )}
@@ -160,7 +159,7 @@ function MemoryWikiPanelReview(props: MemoryWikiPanelProps) {
             on={[props.selectedAgentId, props.wikiOverview === null && props.wikiOverviewLoading]}
             errorClass="memory-wiki__error"
             onRetry={props.onRefreshWikiOverview}
-            fallback={<WikiEmpty message={t("memoryWikiPanel.wiki.loadingWiki")} />}
+            fallback={<WikiEmpty message={t("dreaming.wiki.loadingWiki")} />}
           >
             <WikiOverviewContent owner={props} data={props.readOverview()} />
           </MemoryWikiPanelRead>

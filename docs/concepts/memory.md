@@ -355,7 +355,7 @@ Use **Import memory → From past sessions** or [`openclaw memory session-backfi
 
 ## Existing Dreaming data
 
-OpenClaw no longer runs Dreaming. On upgrade, OpenClaw removes the bundled settings and retires recognized scheduled sweeps. It does not install a replacement plugin. Your `MEMORY.md`, including earlier promotions, daily notes, editable `DREAMS.md`, and original session transcripts stay in place.
+OpenClaw no longer runs Dreaming. OpenClaw ignores old bundled settings and retires recognized scheduled sweeps. It removes the settings when it can safely update the file. Read-only files and shared includes can keep them. It does not install a replacement plugin. Your `MEMORY.md`, including earlier promotions, daily notes, editable `DREAMS.md`, and original session transcripts stay in place.
 
 Upgrade also removes recognized machine files under `memory/.dreams/`, including obsolete JSON stores, generated session excerpts and Dreaming-only event logs. It removes retired ingestion, recall, phase, event and rewrite-backup records from SQLite. It does not create a separate Dreaming archive. Normal upgrade recovery backups are unaffected.
 

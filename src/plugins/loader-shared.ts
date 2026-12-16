@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { activateContextEngineRegistrations } from "../context-engine/registry.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
+import { omitRetiredDreamingConfig } from "./config-normalization-shared.js";
 import {
   resolveEffectiveEnableState,
   resolveEffectivePluginActivationState,
@@ -58,7 +59,10 @@ export function prepareRuntimePluginConfig(params: {
       origin: candidate.origin,
       schema: manifestRecord.configSchema,
       cacheKey: manifestRecord.schemaCacheKey,
-      value: context.normalized.entries[policyId]?.config,
+      value: omitRetiredDreamingConfig(
+        manifestRecord,
+        context.normalized.entries[policyId]?.config,
+      ),
       sourceValue: manifestRecord.configContracts?.secretInputs
         ? context.activationSource.plugins.entries[policyId]?.config
         : undefined,

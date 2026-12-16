@@ -479,7 +479,7 @@ const providerRuntime: MemoryProviderRuntime = {
 
 `readMemoryHostEventRecords` from `openclaw/plugin-sdk/memory-host-events`
 accepts an optional `type` filter. Storage applies it before `limit`, so a
-diagnostic can request the latest `memory.dream.completed` event with `limit: 1`
+diagnostic can request the latest `memory.recall.recorded` event with `limit: 1`
 without loading unrelated recall history. Omitting `type` preserves the full
 retained event stream.
 

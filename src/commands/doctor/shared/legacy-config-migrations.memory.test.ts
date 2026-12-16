@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { validateConfigObjectWithPlugins } from "../../../config/validation.js";
 import { writeArtifacts } from "../../../plugins/public-surface.test-support.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { LEGACY_CONFIG_MIGRATIONS } from "./legacy-config-migrations.js";
@@ -30,6 +31,25 @@ it("retires only bundled Dreaming settings once", () => {
   });
   expect(findLegacyConfigIssues(raw)).toEqual([]);
   expect(migrate()).toEqual([]);
+});
+
+it("ignores retired settings without requesting an unsafe rewrite of split includes", () => {
+  const memoryPolicy = { excludeSessions: { channels: ["telegram"] } };
+  const config = { dreaming: { enabled: false }, memoryPolicy };
+  const resolved = { plugins: { entries: { "memory-core": { config } } } };
+  const source = { plugins: { $include: ["./plugins.json", "./extras.json"] } };
+  const result = validateConfigObjectWithPlugins(resolved);
+  expect(result.ok && result.config.plugins?.entries?.["memory-core"]?.config).toEqual({
+    memoryPolicy,
+  });
+  expect(config.dreaming).toEqual({ enabled: false });
+  expect(findLegacyConfigIssues(resolved, source)).toEqual([]);
+  const invalid = { ...config, misspelledPolicy: true };
+  expect(
+    validateConfigObjectWithPlugins({
+      plugins: { entries: { "memory-core": { config: invalid } } },
+    }).ok,
+  ).toBe(false);
 });
 
 it.each(["UTC", "America/Los_Angeles"])(

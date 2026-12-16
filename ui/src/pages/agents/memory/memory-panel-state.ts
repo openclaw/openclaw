@@ -268,7 +268,7 @@ export function createAgentMemory(
     const content =
       typeof payload?.content === "string" && payload.content.length > 0
         ? payload.content
-        : t("memoryWikiPanel.wiki.noContent");
+        : t("dreaming.wiki.noContent");
     const updatedAt = normalizeOptionalString(payload?.updatedAt);
     const totalLines =
       typeof payload?.totalLines === "number" && Number.isFinite(payload.totalLines)
@@ -387,9 +387,7 @@ export function createAgentMemory(
         request.page = page;
         issued.resolve(page);
       } else {
-        issued.reject(
-          new Error(t("memoryWikiPanel.wiki.pageNotFound", { lookup: request.page.path })),
-        );
+        issued.reject(new Error(t("dreaming.wiki.pageNotFound", { lookup: request.page.path })));
       }
     } catch (error) {
       if (isCurrent()) {

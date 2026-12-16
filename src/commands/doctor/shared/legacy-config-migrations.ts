@@ -30,6 +30,7 @@ export const LEGACY_CONFIG_MIGRATIONS: LegacyConfigMigrationSpec[] = [
     legacyRules: [
       {
         path: ["plugins", "entries", id, "config", "dreaming"],
+        requireSourceLiteral: true,
         match: (_, root) => ownsBundledDreamingSettings(root, id),
         message: `Dreaming was retired. Run "openclaw doctor --fix" to remove the obsolete ${id} settings.`,
       },
