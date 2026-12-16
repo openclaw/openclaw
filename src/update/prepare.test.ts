@@ -647,6 +647,16 @@ describe("interrupted npm downloads", () => {
       failures: 1,
       steps: ["pack", "pack", "install", "install"],
     },
+    {
+      stderr: "npm error code ETIMEDOUT\nnpm error syscall read\nnpm error errno -110",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code ETIMEDOUT\nnpm error syscall connect\nnpm error errno -110",
+      failures: 1,
+      steps: ["pack"],
+    },
     { stderr: "npm ERR! code ECONNRESET", failures: 2, steps: ["pack", "pack"] },
     { stderr: "npm error code E404", failures: 1, steps: ["pack"] },
     { stderr: "npm error code EINTEGRITY", failures: 1, steps: ["pack"] },

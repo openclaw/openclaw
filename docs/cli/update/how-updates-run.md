@@ -1865,11 +1865,11 @@ no updater is still using it before removing that exact directory. This separati
 does not make simultaneous package swaps safe.
 
 When the updater builds a separate release, it runs an interrupted npm download
-once more. If npm stops with `ECONNRESET` or `EIDLETIMEOUT`, the updater clears the
-partial install and runs the same npm command for the same version, within the
-original update deadline. npm reuses the downloads it already finished. Other npm
-failures, such as a missing package or a failed integrity check, are not repeated.
-The current version keeps running throughout.
+once more. If npm stops with `ECONNRESET`, `EIDLETIMEOUT` or `read ETIMEDOUT`, the
+updater clears the partial install and runs the same npm command for the same
+version, within the original update deadline. npm reuses the downloads it already
+finished. Other npm failures, such as a missing package or a failed integrity check,
+are not repeated. The current version keeps running throughout.
 
 ### Replacing the package directory
 

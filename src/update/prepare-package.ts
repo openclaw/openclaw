@@ -59,11 +59,13 @@ export async function preparePackage(params: {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
-        const code = /\bnpm (?:ERR!|error) code (\S+)/u.exec(stripAnsi(String(err)))?.[1];
-        return code === "ECONNRESET" || code === "EIDLETIMEOUT";
+        const output = stripAnsi(String(err));
+        const [, code, syscall] =
+          /\bnpm (?:ERR!|error) code (\S+)(?:\s+npm \S+ syscall (\S+))?/u.exec(output) ?? [];
+        return /^(?:ECONNRESET|EIDLETIMEOUT|ETIMEDOUT read)\b/u.test(`${code} ${syscall}`);
       },
       onRetry: () =>
-        fs.rm(path.join(cwd, "node_modules"), { recursive: true, force: true, maxRetries: 5 }),
+        fs.rm(path.join(cwd, "node_modules"), { recursive: true, force: true, maxRetries: 10 }),
     });
   let reason = "package-install-failed";
   try {
