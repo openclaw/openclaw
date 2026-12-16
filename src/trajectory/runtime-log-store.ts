@@ -7,6 +7,7 @@ import {
   prepareSqliteDatabaseScopedWriteRevisionForPath,
   sqliteSessionIdWriteScope,
 } from "../infra/sqlite-database-admission.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseExecutionScope } from "../state/openclaw-agent-execution-contract.js";
@@ -38,6 +39,12 @@ const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
 const BATCH_PAUSE_MS = 100;
 const currentBudgetScans = new Map<string, string>();
+
+sessionChanges.subscribeFacts((change) => {
+  if ("sessionKey" in change && change.facts?.kind === "removed" && change.storePath) {
+    currentBudgetScans.delete(change.storePath);
+  }
+});
 
 type Run = {
   logRange?: TrajectoryLogRange;

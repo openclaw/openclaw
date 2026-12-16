@@ -1,6 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
@@ -110,31 +113,47 @@ it("keeps the native tie-break order for locale-equal session IDs and null run I
   });
 });
 
-it("keeps recent history when another session rolls below the budget during eviction", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const { seed, sweep, load } = fixture(state.statePath("history.sqlite"));
-    const event = (sessionId: string, runId: string, at: number, payloadSize = 120) =>
-      createTrajectoryEvent({
-        sessionId,
-        runId,
-        type: "tool.result",
-        ts: new Date(at).toISOString(),
-        payloadSize,
+it.each(["rolling", "deletion"])(
+  "keeps recent history when %s elsewhere removes budget pressure",
+  async (change) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = state.statePath("history.sqlite");
+      const { seed, sweep, load } = fixture(storePath);
+      const event = (sessionId: string, runId: string, at: number, payloadSize = 120) =>
+        createTrajectoryEvent({
+          sessionId,
+          runId,
+          type: "tool.result",
+          ts: new Date(at).toISOString(),
+          payloadSize,
+        });
+      const recent = event("history", "recent", now - 1);
+      await seed("history", [event("history", "expired", now - 15 * 86_400_000), recent]);
+      await seed("current", [event("current", "large", now, 4096)]);
+      const read = logs.readTrajectoryLog;
+      using readLog = vi.spyOn(logs, "readTrajectoryLog");
+      readLog.mockImplementationOnce(async (file) => {
+        if (change === "deletion") {
+          const key = "agent:main:current";
+          const result = await deleteSessionEntryLifecycle({
+            storePath,
+            target: { canonicalKey: key, storeKeys: [key] },
+            archiveTranscript: false,
+            deleteTranscriptWithoutArchive: true,
+          });
+          expect(result.deleted).toBe(true);
+        } else {
+          await seed("current", [event("current", "small", now)], 1024);
+        }
+        return read(file);
       });
-    const recent = event("history", "recent", now - 1);
-    await seed("history", [event("history", "expired", now - 15 * 86_400_000), recent]);
-    await seed("current", [event("current", "large", now, 4096)]);
-    const read = logs.readTrajectoryLog;
-    using _trim = vi.spyOn(logs, "readTrajectoryLog").mockImplementationOnce(async (file) => {
-      await seed("current", [event("current", "small", now)], 1024);
-      return read(file);
+      const result = await sweep(2048);
+      expect(await load("history")).toEqual([recent]);
+      expect(result.refresh).toBe(true);
+      expect((await sweep(2048)).deleted).toBe(0);
     });
-    const result = await sweep(2048);
-    expect(await load("history")).toEqual([recent]);
-    expect(result.refresh).toBe(true);
-    expect((await sweep(2048)).deleted).toBe(0);
-  });
-});
+  },
+);
 
 it("limits each eviction batch to sixteen whole runs", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
