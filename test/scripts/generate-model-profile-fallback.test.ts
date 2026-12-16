@@ -254,6 +254,7 @@ it.each([
   ["minimax", "m3", "max"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
+  ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
   ["meta", "muse-spark-standard", "max"],
@@ -274,6 +275,22 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   expect(outputs.get(binary)).toContain('"level":"low"');
   expect(outputs.get(muse)).toContain('"level":"minimal"');
   expect(outputs.get(flash)).toContain('"level":"high"');
+});
+
+it("projects the same changed level to the GLM-5.3 host and exact fallback models", async () => {
+  files.clear();
+  const original = await generateModelProfileModules();
+  const host = setBuiltinLevel("zai", "glm-5-3", "low");
+  const plugin = "extensions/zai/model-profiles/glm-5-3.generated.ts";
+  const outputs = await generateModelProfileModules();
+  expect(
+    [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
+  ).toEqual([plugin, host]);
+  expect(outputs.get(host)).toContain('"level":"low"');
+  const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
+  for (const model of ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"]) {
+    expect(fallback).toContain(`["${model}", "low"]`);
+  }
 });
 
 it("requires a scoped leaf from the owning plugin", async () => {
