@@ -181,6 +181,8 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
       expect(secondEntered).toBe(true);
       expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
       await vi.advanceTimersByTimeAsync(350_000 - 5);
+      firstReportProgress?.("late:captured");
+      firstContext?.reportProgress?.("late:context");
       await vi.advanceTimersByTimeAsync(20_000);
       expect(stoppedReason).toBe("semantic_stall");
       expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
