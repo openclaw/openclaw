@@ -32,8 +32,8 @@ jobs:
              'comparisonRole':'older-explicit-permission-identity-diagnostic','qualifiesCurrentTarget':False,'status':'failed',
              'architecture':platform.machine()}
           proof.write_text(json.dumps(d))
-          def output(args):
-              return subprocess.run(args,capture_output=True,text=True,check=True,timeout=30).stdout
+          def output(args, timeout=30):
+              return subprocess.run(args,capture_output=True,text=True,check=True,timeout=timeout).stdout
           lines=output(['xcodebuild','-version']).splitlines()
           d.update(xcode=lines[0].removeprefix('Xcode '),xcodeBuild=lines[1].removeprefix('Build version '))
           gui=subprocess.run(['pgrep','-x','Simulator'],capture_output=True,timeout=5)
@@ -42,7 +42,7 @@ jobs:
           assert d['architecture']=='arm64' and d['xcode']=='26.3' and d['xcodeBuild']=='17C529', 'reference toolchain mismatch'
           d['macOS']=output(['sw_vers','-productVersion']).strip()
           d['macOSBuild']=output(['sw_vers','-buildVersion']).strip()
-          runtimes=json.loads(output(['xcrun','simctl','list','runtimes','--json']))['runtimes']
+          runtimes=json.loads(output(['xcrun','simctl','list','runtimes','--json'], timeout=90))['runtimes']
           types=json.loads(output(['xcrun','simctl','list','devicetypes','--json']))['devicetypes']
           d['referenceDeviceAvailable']=any(t.get('identifier')=='com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro' for t in types)
           d['availableIOSRuntimes']=[{k:r.get(k) for k in ['identifier','version','buildversion']} for r in runtimes if r.get('isAvailable') is True and r.get('identifier','').startswith('com.apple.CoreSimulator.SimRuntime.iOS-')][:32]
