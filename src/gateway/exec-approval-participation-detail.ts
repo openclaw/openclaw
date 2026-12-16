@@ -40,34 +40,70 @@ export function revealParticipationApprovalDetail<T extends ApprovalSnapshot>(
     : approval;
 }
 
+export function withParticipantSessionGrant(
+  request: unknown,
+  record: Pick<ExecApprovalRecord<unknown>, "participantSessionGrant">,
+): unknown {
+  const grant = record.participantSessionGrant;
+  return grant && isRecord(request)
+    ? { ...request, scope: { kind: "participant-session-grant", ...grant } }
+    : request;
+}
+
 export function supportsApprovalReviewEvidence(caps: string[] | undefined): boolean {
   return hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE);
 }
 
-export function requestWithoutReviewEvidence<T>(request: T): T {
-  if (!isRecord(request) || !("hasReviewEvidence" in request)) {
-    return request;
+export function withoutParticipationExtensions<T>(value: T, pending: boolean): T {
+  if (!isRecord(value)) {
+    return value;
   }
-  const released = { ...request };
+  const sessionGrant = isRecord(value.scope) && value.scope.kind === "participant-session-grant";
+  if (!sessionGrant && !("hasReviewEvidence" in value)) {
+    return value;
+  }
+  const released = { ...value };
   Reflect.deleteProperty(released, "hasReviewEvidence");
+  if (sessionGrant) {
+    Reflect.deleteProperty(released, "scope");
+    if (pending && Array.isArray(value.allowedDecisions)) {
+      Reflect.set(
+        released,
+        "allowedDecisions",
+        value.allowedDecisions.filter((decision) => decision !== "allow-always"),
+      );
+    }
+  }
   return released;
 }
 
-export function approvalEventWithoutReviewEvidence(event: string, payload: unknown): unknown {
-  if (event === "plugin.approval.requested" && isRecord(payload)) {
-    const request = requestWithoutReviewEvidence(payload.request);
+export function approvalSnapshotForReleasedClient<T extends ApprovalSnapshot>(approval: T): T {
+  const presentation = withoutParticipationExtensions(
+    approval.presentation,
+    approval.status === "pending",
+  );
+  return presentation === approval.presentation ? approval : { ...approval, presentation };
+}
+
+export function approvalEventForReleasedClient(event: string, payload: unknown): unknown {
+  if (
+    (event === "plugin.approval.requested" || event === "plugin.approval.resolved") &&
+    isRecord(payload)
+  ) {
+    const request = withoutParticipationExtensions(
+      payload.request,
+      event === "plugin.approval.requested",
+    );
     return request === payload.request ? undefined : { ...payload, request };
   }
-  if (
-    event === "session.approval" &&
-    isRecord(payload) &&
-    isRecord(payload.approval) &&
-    isRecord(payload.approval.presentation) &&
-    "hasReviewEvidence" in payload.approval.presentation
-  ) {
-    const { hasReviewEvidence: _hasReviewEvidence, ...presentation } =
-      payload.approval.presentation;
-    return { ...payload, approval: { ...payload.approval, presentation } };
+  if (event === "session.approval" && isRecord(payload) && isRecord(payload.approval)) {
+    const presentation = withoutParticipationExtensions(
+      payload.approval.presentation,
+      payload.approval.status === "pending",
+    );
+    return presentation === payload.approval.presentation
+      ? undefined
+      : { ...payload, approval: { ...payload.approval, presentation } };
   }
   return undefined;
 }

@@ -622,6 +622,11 @@ bridges) via `npx` on first use. You do not need to install adapter packages
 manually, and there is no separate postinstall step for OpenClaw itself. If an
 adapter download or spawn fails, `/acp doctor` reports the failure.
 
+Harness launches through `npx` or `npm exec` resolve packages from the
+plugin-owned `<state>/acpx` directory, so they do not read the workspace's
+`.npmrc` or `node_modules`; your user `~/.npmrc` and `npm_config_*` environment
+variables still apply, and the harness still starts in the session's `cwd`.
+
 ### Plugin tools MCP bridge
 
 By default, ACPX sessions do **not** expose OpenClaw plugin-registered tools to

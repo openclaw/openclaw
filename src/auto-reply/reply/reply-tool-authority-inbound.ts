@@ -408,6 +408,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     conversationId: normalizeOptionalString(ctx.ChatId),
     messageThreadId: ctx.MessageThreadId,
     groupId: resolveGroupSessionKey(ctx)?.id,
+    groupParentId: normalizeOptionalString(ctx.ThreadParentId),
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
