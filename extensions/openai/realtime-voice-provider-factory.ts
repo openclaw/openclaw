@@ -35,6 +35,7 @@ import {
   OPENAI_REALTIME_CAPABILITIES,
   OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED,
   OPENAI_REALTIME_DEFAULT_MODEL,
+  OPENAI_REALTIME_DEFAULT_VOICE,
   OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   OPENAI_REALTIME_MODELS,
   OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED,
@@ -296,7 +297,7 @@ export function buildOpenAIRealtimeVoiceProvider(
       const voice =
         normalizeOpenAIRealtimeVoice(req.voice) ??
         normalizeOpenAIRealtimeVoice(config.voice) ??
-        "alloy";
+        OPENAI_REALTIME_DEFAULT_VOICE;
       if (req.clientControl) {
         if (!quicksilverBroker) {
           throw new Error("OpenAI realtime browser session broker is unavailable");

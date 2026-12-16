@@ -249,7 +249,9 @@ function resolveModelThinkingProfile(
     provider,
     modelId,
     agentRuntime: params.agentRuntime,
-    ...(modelProfileDefaultThinkingLevel !== undefined ? { modelProfileDefaultThinkingLevel } : {}),
+    ...(resolvedModelProfile && modelProfileDefaultThinkingLevel !== undefined
+      ? { modelProfileId: resolvedModelProfile.profileId, modelProfileDefaultThinkingLevel }
+      : {}),
     api: candidate?.api,
     baseUrl: candidate?.baseUrl,
     reasoning: params.configuredReasoning ?? candidate?.configuredReasoning ?? candidate?.reasoning,

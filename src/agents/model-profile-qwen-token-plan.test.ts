@@ -240,7 +240,7 @@ describe("Qwen Token Plan route ownership", () => {
     [provider, "glm-5.2-preview", "openclaw/base", "high", {}],
     [provider, "GLM-5.2", "openclaw/base", "high", {}],
     [provider, "glm-5.2/gpt-5", "openclaw/gpt-5", "high", {}],
-    [provider, "qwen3.8-max", "openclaw/base", "xhigh", {}],
+    [provider, "qwen3.8-max", "openclaw/qwen-token-plan-qwen-3-8-max", "xhigh", byProfile],
     ["qwen", "qwen3.8-max", "openclaw/qwen-3-8-max", "xhigh", byProfile],
     ["qwen", "qwen3.8-flash", "openclaw/qwen-3-8-flash", "xhigh", byProfile],
   ] as const)("preserves %s/%s ownership", (owner, model, profileId, level, origin) => {

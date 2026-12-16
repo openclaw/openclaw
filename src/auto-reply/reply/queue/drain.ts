@@ -1,4 +1,5 @@
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
 import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
@@ -98,16 +99,13 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
   }
   const collected = {
     ...source,
-    senderId: undefined,
+    ...NO_REQUESTER_SENDER,
     mcpRequesterProfileId: undefined,
-    senderName: undefined,
-    senderUsername: undefined,
-    senderE164: undefined,
     senderIsOwner: false,
     traceAuthorized: false,
     ownerNumbers: [],
     requesterOrigin: source.requesterOrigin
-      ? { ...source.requesterOrigin, senderId: undefined, senderE164: undefined }
+      ? { ...source.requesterOrigin, ...NO_REQUESTER_SENDER }
       : undefined,
   };
   bindCommandOwnerAuthority(collected, { isCurrent: () => false });

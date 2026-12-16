@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { format } from "oxfmt";
 import * as ts from "typescript/ast";
 import { normalizeChangedPath } from "./lib/changed-path-facts.mjs";
@@ -4405,8 +4406,25 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     const rows = request
       ? inventory(request.root, request.ref, request.staged, new Map(request.sources), {
           observer: request.trace
-            ? (phase, facts) =>
-                console.error("[inventory-phase] " + JSON.stringify({ phase, facts }))
+            ? (phase, facts) => {
+                // These samples describe the scanner, not its native compiler subprocess.
+                const memory = process.memoryUsage();
+                console.error(
+                  "[inventory-phase] " +
+                    JSON.stringify({
+                      phase,
+                      facts: {
+                        ...facts,
+                        scannerPid: process.pid,
+                        scannerRssBytes: memory.rss,
+                        scannerHeapUsedBytes: memory.heapUsed,
+                        scannerHeapTotalBytes: memory.heapTotal,
+                        scannerExternalBytes: memory.external,
+                        scannerHeapLimitBytes: getHeapStatistics().heap_size_limit,
+                      },
+                    }),
+                );
+              }
             : undefined,
         })
       : inventory();

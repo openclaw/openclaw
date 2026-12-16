@@ -262,6 +262,7 @@ describe("system.info", () => {
     async ({ unavailable, wallClockStep }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", "/system-info-first");
       vi.spyOn(process, "uptime").mockReturnValue(123);
+      vi.spyOn(os, "uptime").mockReturnValue(456);
       vi.spyOn(process, "memoryUsage").mockReturnValue(process.memoryUsage());
       mocks.hostFreeMemoryBytes.mockReturnValue(1024);
       const loadavg = vi.spyOn(os, "loadavg").mockReturnValue([1, 2, 3]);

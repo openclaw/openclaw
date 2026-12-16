@@ -271,6 +271,12 @@ it("offers only an exact prepared profile default through the selected owner's l
     level: "high",
     requestedLevel: "high",
   });
+  expect(mocks.profile.mock.lastCall?.[0]).toMatchObject({
+    context: {
+      modelProfileId: "openclaw/thinking-fixture",
+      modelProfileDefaultThinkingLevel: "high",
+    },
+  });
   expect(resolveThinkingSelectionForModel({ ...input, level: "low" }).level).toBe("low");
   expect(
     resolveThinkingSelectionForModel({
@@ -278,6 +284,9 @@ it("offers only an exact prepared profile default through the selected owner's l
       ...thinkingModel({ params: { canonicalModelId: "" }, reasoning: true }),
     }).level,
   ).toBe("low");
+  const stale = mocks.profile.mock.lastCall?.[0];
+  expect(stale).not.toHaveProperty("context.modelProfileId");
+  expect(stale).not.toHaveProperty("context.modelProfileDefaultThinkingLevel");
   expect(
     resolveThinkingSelectionForModel({
       ...input,
