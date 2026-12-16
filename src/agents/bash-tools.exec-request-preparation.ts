@@ -399,6 +399,7 @@ export function resolvePreparedExecEnvironment(params: {
   warnings: string[];
 }): {
   env: Record<string, string>;
+  shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
@@ -515,12 +516,14 @@ export function resolvePreparedExecEnvironment(params: {
         })
       : (hostEnvResult?.env ?? inheritedBaseEnv);
 
+  let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });
     applyShellPath(env, shellPath);
+    shellPathBaseline = env.PATH;
   }
 
   if (params.host === "node") {
@@ -575,6 +578,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
+    shellPathBaseline,
     hostAddedEnvKeys:
       params.host === "gateway"
         ? Object.keys({ ...routingEnv, ...preparedEnv }).filter(

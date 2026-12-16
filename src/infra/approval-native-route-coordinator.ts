@@ -349,7 +349,7 @@ function resolveApprovalRouteNotice(params: {
         allowedDecisions?.length ? allowedDecisions : ["allow-once", "allow-always", "deny"]
       ).join("|");
       return [
-        "Approval required. I could not deliver the native approval request.",
+        "Approval required. OpenClaw couldn’t deliver the approval request automatically.",
         `Reply with: /approve ${commandId} ${decisions}`,
         "If the short code is ambiguous, use the full id in /approve.",
       ].join("\n");

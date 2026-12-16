@@ -264,13 +264,10 @@
   --details-row-height: 24px;
   --details-row-padding-block: 2px;
   --details-row-list-gap: 2px;
-}
 
-.task-progress-details--desktop[data-desktop-details]
-  .task-progress-details__plan
-  .session-progress-card__markdown
-  + .session-progress-card__steps {
-  margin-block-start: 6px;
+  .session-progress-card__markdown + .session-progress-card__steps {
+    margin-block-start: 6px;
+  }
 }
 
 .task-progress-details__plan .session-progress-card__markdown {
@@ -288,45 +285,51 @@
   font-weight: 500;
 }
 
-.task-progress-details__plan .session-progress-card__markdown + .session-progress-card__steps {
-  margin-block-start: 12px;
-}
+.task-progress-details__plan {
+  .session-progress-card__markdown + .session-progress-card__steps {
+    margin-block-start: 12px;
+  }
 
-.task-progress-details__plan .session-progress-card__markdown a {
-  font-weight: 500;
-}
+  .session-progress-card__markdown a {
+    font-weight: 500;
+  }
 
-.task-progress-details__plan .session-progress-card__steps {
-  gap: 8px;
-}
+  .session-progress-card__steps {
+    gap: 8px;
+  }
 
-.task-progress-details__plan .session-progress-card__step {
-  position: relative;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 10px;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
-}
+  .session-progress-card__step {
+    position: relative;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+  }
 
-.task-progress-details__plan .session-progress-card__step-text {
-  color: inherit;
-}
+  .session-progress-card__step-text {
+    color: inherit;
+  }
 
-.task-progress-details__plan .session-progress-card__step-marker {
-  width: 16px;
-  height: 20px;
-}
+  .session-progress-card__step-marker {
+    width: 16px;
+    height: 20px;
+  }
 
-.task-progress-details__plan .session-progress-card__step:not(:last-child)::after {
-  position: absolute;
-  top: calc(var(--details-row-padding-block, 0px) + 14px + var(--session-progress-marker-size) / 2);
-  left: calc(var(--details-row-padding, 0px) + 7.5px);
-  width: 1px;
-  height: calc(100% + var(--details-row-list-gap, 8px) - var(--session-progress-marker-size) - 8px);
-  background: var(--border-strong);
-  opacity: 0.4;
-  content: "";
+  .session-progress-card__step:not(:last-child)::after {
+    position: absolute;
+    top: calc(
+      var(--details-row-padding-block, 0px) + 14px + var(--session-progress-marker-size) / 2
+    );
+    left: calc(var(--details-row-padding, 0px) + 7.5px);
+    width: 1px;
+    height: calc(
+      100% + var(--details-row-list-gap, 8px) - var(--session-progress-marker-size) - 8px
+    );
+    background: var(--border-strong);
+    opacity: 0.4;
+    content: "";
+  }
 }
 
 .task-progress-details
@@ -370,11 +373,11 @@
 
   width: var(--details-row-icon-slot, 16px);
   height: var(--details-row-icon-slot, 16px);
-}
 
-.task-progress-details--desktop[data-desktop-details] .task-progress-details__current-marker svg {
-  width: var(--details-row-icon-size, 15px);
-  height: var(--details-row-icon-size, 15px);
+  svg {
+    width: var(--details-row-icon-size, 15px);
+    height: var(--details-row-icon-size, 15px);
+  }
 }
 
 .task-progress-details__refresh-status {

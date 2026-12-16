@@ -249,7 +249,9 @@ function resolveModelThinkingProfile(
     provider,
     modelId,
     agentRuntime: params.agentRuntime,
-    ...(modelProfileDefaultThinkingLevel !== undefined ? { modelProfileDefaultThinkingLevel } : {}),
+    ...(resolvedModelProfile && modelProfileDefaultThinkingLevel !== undefined
+      ? { modelProfileId: resolvedModelProfile.profileId, modelProfileDefaultThinkingLevel }
+      : {}),
     api: candidate?.api,
     baseUrl: candidate?.baseUrl,
     reasoning: params.configuredReasoning ?? candidate?.configuredReasoning ?? candidate?.reasoning,
@@ -349,8 +351,16 @@ function resolveModelThinkingProfile(
     context.thinkingLevelMap,
     rowLevels?.length ? [] : mappedLevels,
   );
+  const excludedAutomaticOff =
+    resolvedModelProfile?.selection.source === "model" &&
+    rowDefaultLevel === "off" &&
+    modelProfileDefaultThinkingLevel === "off" &&
+    context.thinkingLevelMap?.off === null;
   const requestedDefaultLevel =
-    rowOwned && hasProfileDefaultOrigin(compat)
+    rowOwned &&
+    !excludedAutomaticOff &&
+    hasProfileDefaultOrigin(compat) &&
+    normalized.levels.some(({ id }) => isProviderThinkLevel(id))
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
       : undefined;
   return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)
