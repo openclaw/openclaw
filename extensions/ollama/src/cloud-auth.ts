@@ -1,6 +1,5 @@
 import { resolveRecommendedStarterModel } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
-import manifest from "../openclaw.plugin.json" with { type: "json" };
 import {
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
@@ -9,9 +8,7 @@ import {
 } from "./defaults.js";
 
 const OLLAMA_CLOUD_DEFAULT_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`;
-const OLLAMA_CLOUD_BUNDLED_MODEL_IDS: readonly string[] = manifest.modelCatalog.providers[
-  "ollama-cloud"
-].models.flatMap((model) => ("status" in model && model.status === "deprecated" ? [] : [model.id]));
+const OLLAMA_CLOUD_STARTER_MODEL_IDS = OLLAMA_CLOUD_DEFAULT_MODELS.map((model) => model.id);
 
 export function createOllamaCloudAuthMethod() {
   return createProviderApiKeyAuthMethod({
@@ -36,7 +33,7 @@ export function createOllamaCloudAuthMethod() {
         endpoint: `${OLLAMA_CLOUD_BASE_URL}/v1/models`,
         apiKey,
         auditContext: "ollama-cloud-onboarding-model-discovery",
-        candidateModelIds: OLLAMA_CLOUD_BUNDLED_MODEL_IDS,
+        candidateModelIds: OLLAMA_CLOUD_STARTER_MODEL_IDS,
         ...(signal ? { signal } : {}),
       })) ?? OLLAMA_CLOUD_DEFAULT_MODEL_REF,
     noteTitle: "Ollama Cloud",

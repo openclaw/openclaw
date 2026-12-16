@@ -338,7 +338,7 @@ describe("manifest model suppression", () => {
     for (const baseUrl of [undefined, "https://ollama.com", "https://ollama.com/v1"]) {
       expect(resolver({ ...input, baseUrl })).toMatchObject({
         suppress: true,
-        errorMessage: expect.stringContaining("Use ollama-cloud/glm-5.3-flash."),
+        errorMessage: expect.stringContaining("Use ollama-cloud/minimax-m3."),
       });
     }
     expect(resolver({ ...input, baseUrl: "https://ollama-proxy.example/v1" })).toBeUndefined();

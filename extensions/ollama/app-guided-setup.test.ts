@@ -289,6 +289,7 @@ describe("Ollama Cloud API key setup", () => {
     expect(candidateModelIds).toEqual(expect.arrayContaining(["minimax-m3", "kimi-k3"]));
     expect(candidateModelIds).not.toContain("minimax-m2.7");
     expect(candidateModelIds).not.toContain("deepseek-v4.1-flash");
+    expect(candidateModelIds).not.toContain("kimi-k2.6");
   });
 
   it.each([
