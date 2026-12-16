@@ -532,11 +532,12 @@ export async function readSystemdServiceCommandLocation(
 
 async function readSystemdServiceCommand(
   env: GatewayServiceEnv,
-  options?: SystemdCommandOptions,
+  initialOptions?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
   try {
+    let options = initialOptions;
     const timeoutMs = options?.timeoutMs;
     if (timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0) {
       const now = getServiceInspectionClock();

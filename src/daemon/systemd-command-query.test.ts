@@ -101,15 +101,17 @@ it("does not infer ownership from expanded specifiers or normalized working dire
   );
   busctl.mockImplementation(async (_env, args: string[]) =>
     success(
-      args.includes("LoadUnit")
-        ? JSON.stringify({ type: "o", data: ["/unit"] })
-        : args.includes("org.freedesktop.systemd1.Unit")
-          ? buildSystemdUnitPropertyOutput({ fragmentPath: unit })
-          : buildSystemdManagerPropertyOutput({
-              programArguments: [`${home}/bin/openclaw`, "gateway", "--unit", unitName],
-              workingDirectory: `!${workingDirectory}`,
-              environment: [`OPENCLAW_HOME=${home}/openclaw`, `UNIT_NAME=${unitName}`],
-            }),
+      args.includes("UnitPath")
+        ? JSON.stringify({ type: "as", data: [path.dirname(unit)] })
+        : args.includes("LoadUnit")
+          ? JSON.stringify({ type: "o", data: ["/unit"] })
+          : args.includes("org.freedesktop.systemd1.Unit")
+            ? buildSystemdUnitPropertyOutput({ fragmentPath: unit })
+            : buildSystemdManagerPropertyOutput({
+                programArguments: [`${home}/bin/openclaw`, "gateway", "--unit", unitName],
+                workingDirectory: `!${workingDirectory}`,
+                environment: [`OPENCLAW_HOME=${home}/openclaw`, `UNIT_NAME=${unitName}`],
+              }),
     ),
   );
 
@@ -282,6 +284,9 @@ it("matches a legacy runtime pin with default user cwd and resource-only drop-in
   busctl.mockImplementation(async (_env, args: string[]) => {
     if (args.includes("--json=short")) {
       return unsupported;
+    }
+    if (args.includes("UnitPath")) {
+      return success(`as 1 ${JSON.stringify(path.dirname(unit))}\n`);
     }
     if (args.includes("LoadUnit")) {
       return success('o "/org/freedesktop/systemd1/unit/openclaw_2dlegacy_2eservice"\n');
