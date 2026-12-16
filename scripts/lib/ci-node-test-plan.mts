@@ -2321,10 +2321,7 @@ type CanonicalTargetInventory = {
   configs: Set<string>;
   completeConfigs: Set<string>;
 };
-const canonicalTargetInventories = new Map<
-  (typeof canonicalNodeTestOwners)[number] | undefined,
-  CanonicalTargetInventory
->();
+const canonicalTargetInventories = new Map<string | undefined, CanonicalTargetInventory>();
 
 export function resolveCanonicalTargetInventory(requestedConfig?: string) {
   const complete = canonicalTargetInventories.get(undefined);
@@ -2335,7 +2332,8 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
     ? canonicalNodeTestOwners.filter((owner) => owner.projects.includes(requestedConfig))
     : [];
   const owner = matchingOwners.length === 1 ? matchingOwners[0] : undefined;
-  const cached = canonicalTargetInventories.get(owner);
+  const cacheKey = owner ? requestedConfig : undefined;
+  const cached = canonicalTargetInventories.get(cacheKey);
   if (cached) {
     return cached;
   }
@@ -2343,6 +2341,7 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
   const configs = new Set<string>();
   const incompleteConfigs = new Set<string>();
   for (const shard of createNodeTestShardsForOwners(owner ? [owner] : canonicalNodeTestOwners, {
+    ...(owner ? { requestedConfig } : {}),
     includeReleaseOnlyPluginShards: true,
     includeReleaseOnlyToolingShards: true,
     includeProofTests: false,
@@ -2350,6 +2349,9 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
     const envelope = shard.includePatterns ?? listWholeConfigFiles(shard.shardName);
     const included = envelope ? new Set(envelope) : undefined;
     for (const config of shard.configs) {
+      if (owner && config !== requestedConfig) {
+        continue;
+      }
       configs.add(config);
       const files =
         listNodeTestConfigFiles(config) ?? (shard.configs.length === 1 ? envelope : undefined);
@@ -2372,7 +2374,7 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
     configs,
     completeConfigs: new Set([...configs].filter((config) => !incompleteConfigs.has(config))),
   };
-  canonicalTargetInventories.set(owner, inventory);
+  canonicalTargetInventories.set(cacheKey, inventory);
   return inventory;
 }
 
