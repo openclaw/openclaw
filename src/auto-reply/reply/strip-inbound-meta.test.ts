@@ -201,6 +201,38 @@ Hello from user`;
     expect(stripInboundMetadata(input)).toBe("Hello from user");
     expect(extractInboundSenderLabel(input)).toBeNull();
   });
+
+  it.each([
+    ["Context:\nbody\n\r\n\n", "Context:\nbody"],
+    ["Context:\nbody\r\r\n", "Context:\nbody\r"],
+  ])("trims trailing line breaks of %j", (input, expected) => {
+    expect(stripInboundMetadata(input)).toBe(expected);
+  });
+
+  it.each(["\n", "\r\n"])("keeps a long run of %j line breaks in linear time", (newline) => {
+    const input = `Context:${newline.repeat(32_000)}x`;
+    const startedAt = performance.now();
+    expect(stripInboundMetadata(input)).toBe(input);
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
+  it("keeps unclosed active-memory blocks after a closed one", () => {
+    const unclosed = "Context:\n<active_memory_plugin>\nstill open";
+    expect(stripInboundMetadata(`${ACTIVE_MEMORY_PREFIX_BLOCK}\n\n${unclosed}`)).toBe(unclosed);
+  });
+
+  it.each([
+    ["stripInboundMetadata", stripInboundMetadata],
+    ["stripLeadingInboundMetadata", stripLeadingInboundMetadata],
+  ])("%s scans many unclosed active-memory blocks in linear time", (_name, strip) => {
+    const input =
+      "Context:\n<active_memory_plugin>\n".repeat(10_000) +
+      "</active_memory_plugin>x\n".repeat(10_000) +
+      "end";
+    const startedAt = performance.now();
+    expect(strip(input)).toBe(input);
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
 });
 
 describe("timestamp prefix stripping", () => {
