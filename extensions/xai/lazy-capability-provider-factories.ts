@@ -197,6 +197,9 @@ export function createLazyXaiRealtimeTranscriptionProvider(
   );
   return {
     ...createXaiRealtimeTranscriptionProviderMetadata(context),
+    get local() {
+      return process.env.XAI_BASE_URL?.trim() ? undefined : false;
+    },
     createSession: (req) => {
       normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       return createLazyXaiRealtimeTranscriptionSession(req, loadProvider);

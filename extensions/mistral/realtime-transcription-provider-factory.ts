@@ -81,7 +81,7 @@ function normalizeMistralEncoding(
 }
 
 function normalizeMistralRealtimeBaseUrl(value?: string): string {
-  const raw = value;
+  const raw = normalizeOptionalString(value ?? process.env.MISTRAL_REALTIME_BASE_URL);
   if (!raw) {
     return MISTRAL_REALTIME_DEFAULT_BASE_URL;
   }
@@ -96,9 +96,7 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
   const raw = readNestedMistralConfig(config);
   return {
     apiKey: normalizeMistralApiKey(raw.apiKey),
-    baseUrl:
-      normalizeOptionalString(raw.baseUrl) ??
-      normalizeOptionalString(process.env.MISTRAL_REALTIME_BASE_URL),
+    baseUrl: normalizeOptionalString(raw.baseUrl),
     model: normalizeOptionalString(raw.model ?? raw.sttModel),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeMistralEncoding(raw.encoding),
@@ -149,9 +147,11 @@ export function buildMistralRealtimeTranscriptionProvider({
     );
   return {
     id: "mistral",
-    label: "Mistral Realtime Transcription",
-    local: false,
+    get local() {
+      return normalizeOptionalString(process.env.MISTRAL_REALTIME_BASE_URL) ? undefined : false;
+    },
     apiKeyRequired: true,
+    label: "Mistral Realtime Transcription",
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,

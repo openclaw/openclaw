@@ -221,8 +221,7 @@ export function normalizeXaiRealtimeTranscriptionProviderConfig(
       value: xai.apiKey,
       path: "plugins.entries.voice-call.config.streaming.providers.xai.apiKey",
     }),
-    baseUrl:
-      normalizeOptionalString(xai.baseUrl) ?? normalizeOptionalString(process.env.XAI_BASE_URL),
+    baseUrl: normalizeOptionalString(xai.baseUrl),
     sampleRate: parseFiniteNumber(xai.sampleRate ?? xai.sample_rate),
     encoding: normalizeRealtimeTranscriptionEncoding(xai.encoding),
     interimResults: parseBooleanValue(xai.interimResults ?? xai.interim_results),
@@ -240,7 +239,6 @@ export function createXaiRealtimeTranscriptionProviderMetadata(
   return {
     id: "xai",
     label: "xAI Realtime Transcription",
-    local: false,
     aliases: ["xai-realtime", "grok-stt-streaming"],
     autoSelectOrder: 25,
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeTranscriptionProviderConfig(rawConfig),
