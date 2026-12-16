@@ -46,7 +46,9 @@ async function expectVersionAuthority(activePane: Locator, mobile: boolean, disa
     await ui.visible(other, 10_000);
     await expect.poll(() => other.isDisabled()).toBe(disabled);
     if (disabled) {
-      await other.press("Enter");
+      // Disabled native buttons cannot take focus; target the row instead of sending keys elsewhere.
+      const box = await ui.bounds(other);
+      await other.page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       expect(await other.isDisabled()).toBe(true);
     }
     await trigger.click();
