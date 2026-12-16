@@ -60,10 +60,13 @@ export async function hasExecutableCommand(
       let sessionEntry = options.skillContext?.sessionEntry;
       const sessionKey = options.skillContext?.sessionKey;
       if (!sessionEntry && sessionKey) {
-        const sessions = await import("../config/sessions.js");
-        sessionEntry = await sessions.getSessionEntryAsync({
+        const [sessions, paths] = await Promise.all([
+          import("../config/sessions/session-entry-read-runtime.js"),
+          import("../config/sessions/paths.js"),
+        ]);
+        sessionEntry = await sessions.readSessionEntryReadOnlyInWorker({
           agentId,
-          storePath: sessions.resolveStorePath(cfg.session?.store, { agentId }),
+          storePath: paths.resolveSessionStorePathCore(cfg.session?.store, { agentId }),
           sessionKey,
         });
       }
