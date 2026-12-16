@@ -78,11 +78,13 @@ broaden to `--all`, or rewrite its recorded target to bypass validation.
 For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the remote workspace becomes the source of truth after the initial seed, `recreate` deletes that remote workspace for the selected scope, and the next run reseeds it from the current local workspace.
 
 Shared workspaces use their own directory beside agent and session workspaces.
-On first use, OpenClaw copies ordinary files from the old shared root into that
+On first use, including opening Files for an existing shared sandbox, OpenClaw copies ordinary files from the old shared root into that
 directory without overwriting existing files. The originals stay in place.
 Managed private workspace directories, workspace setup metadata, and links whose confinement
 cannot be established are not copied. Migration does not inspect file
 contents for historical compromise. Completed file migrations are not replayed.
+Directories that only resemble old managed-workspace names remain in the old root
+and are listed in the migration receipt's skipped paths for selective recovery.
 
 When an older runtime can still expose the requested workspace, including through
 a read-only mount, OpenClaw identifies its registered owner and physical container

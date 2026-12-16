@@ -500,6 +500,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           }
         };
         authorize();
+        await loaded.fileWorkspace?.prepareFiles?.(authorize);
         using repository = await resolveRepositoryWorkspaceAccess(loaded, context, authorize);
         if (repository?.kind === "stored") {
           throw new Error("Start this cloud session before editing its repository files.");

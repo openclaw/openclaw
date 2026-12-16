@@ -28,6 +28,27 @@ import {
 const log = createSubsystemLogger("sandbox");
 const managedLeaf = /^(?:workspace-[a-f0-9]{32}|[a-z0-9._-]{1,32}-[a-f0-9]{8})$/iu;
 
+function migrationKey(rootDir: string, workspaceDir: string): string {
+  return (
+    "sandbox-shared-files-v1:" +
+    createHash("sha256")
+      .update(JSON.stringify([rootDir, workspaceDir]))
+      .digest("hex")
+  );
+}
+
+export async function sharedWorkspaceFilesReady(params: {
+  rootDir: string;
+  workspaceDir: string;
+}): Promise<boolean> {
+  return sharedWorkspaceFilesMigrated(
+    migrationKey(
+      resolveSandboxHostPathViaExistingAncestor(params.rootDir),
+      resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
+    ),
+  );
+}
+
 export async function migrateSharedWorkspaceFiles(params: {
   rootDir: string;
   workspaceDir: string;
@@ -51,11 +72,7 @@ export async function migrateSharedWorkspaceFiles(params: {
     assertBeforeMutation: assertCurrent,
     allowDrvfsRenameRecovery: true,
   });
-  const key =
-    "sandbox-shared-files-v1:" +
-    createHash("sha256")
-      .update(JSON.stringify([source.rootReal, destination.rootReal]))
-      .digest("hex");
+  const key = migrationKey(source.rootReal, destination.rootReal);
   if (await sharedWorkspaceFilesMigrated(key)) {
     return;
   }
@@ -87,16 +104,18 @@ export async function migrateSharedWorkspaceFiles(params: {
         .filter((value): value is string => Boolean(value))
         .map(resolveSandboxHostPathViaExistingAncestor)
         .filter((value) => value !== source.rootReal && isPathInside(source.rootReal, value));
-      const excluded = (relative: string, file = false) =>
+      const protectedEntry = (relative: string) =>
         relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME ||
         relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME + WORKSPACE_DOCTOR_CLAIM_SUFFIX ||
-        relative
-          .split(path.sep)
-          .slice(0, file ? -1 : undefined)
-          .some((part) => managedLeaf.test(part)) ||
         protectedPaths.some((protectedPath) =>
           isPathInside(protectedPath, path.resolve(source.rootReal, relative)),
         );
+      const managedName = (relative: string, file = false) =>
+        relative
+          .split(path.sep)
+          .slice(0, file ? -1 : undefined)
+          .some((part) => managedLeaf.test(part));
+      const excluded = (relative: string) => protectedEntry(relative) || managedName(relative);
       const skipped: string[] = [];
       const blocked: string[] = [];
       let linkDirectory: string | undefined;
@@ -106,11 +125,20 @@ export async function migrateSharedWorkspaceFiles(params: {
           signal: params.signal,
           onDirectoryError: "throw",
           limitBehavior: "throw",
-          entryFilter: (candidate) =>
-            excluded(candidate.relativePath, candidate.kind === "file") ||
-            blocked.some((parent) => isPathInside(parent, candidate.relativePath))
-              ? "skip-subtree"
-              : "include",
+          entryFilter: (candidate) => {
+            const relative = candidate.relativePath;
+            if (
+              protectedEntry(relative) ||
+              blocked.some((parent) => isPathInside(parent, relative))
+            ) {
+              return "skip-subtree";
+            }
+            if (managedName(relative, candidate.kind === "file")) {
+              skipped.push(relative);
+              return "skip-subtree";
+            }
+            return "include";
+          },
         })) {
           assertCurrent();
           const relative = entry.relativePath;

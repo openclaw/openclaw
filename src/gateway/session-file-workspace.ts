@@ -172,6 +172,17 @@ export async function prepareSessionFileWorkspace(
     ...roots,
     sandboxWorkspace,
     historical,
+    prepareFiles:
+      sandbox && layout?.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none"
+        ? async (assertCurrent: () => void) => {
+            const { prepareSharedSandboxWorkspaceFileAccess } =
+              await import("../agents/sandbox/workspace-layout.js");
+            await prepareSharedSandboxWorkspaceFileAccess(
+              { config: cfg, workspaceDir: selected.roots.diffCwd, assertCurrent },
+              sandbox,
+            );
+          }
+        : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(
       { cfg, agentId, sessionKey, entry: selectedEntry },
       { root: roots.root, sandboxed: selected.runtime.sandboxed },

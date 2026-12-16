@@ -15,13 +15,17 @@ import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import { readBrowserRegistry, readRegistry } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
-import { migrateSharedWorkspaceFiles } from "./shared-workspace-files.js";
+import {
+  migrateSharedWorkspaceFiles,
+  sharedWorkspaceFilesReady,
+} from "./shared-workspace-files.js";
 import {
   assertLegacySharedWorkspaceRetired,
   createManagedSandboxWorkspaceDirectory,
   createSharedWorkspaceMigrationInventory,
 } from "./shared-workspace-migration.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { captureSandboxStateOwner } from "./state-owner.js";
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
@@ -32,6 +36,53 @@ type WorkspaceSelection = NonNullable<Awaited<ReturnType<typeof resolveSandboxSe
 export type SandboxWorkspaceAdmission = ReturnType<typeof resolveSandboxWorkspaceLayoutPaths> & {
   legacyPrivateWorkspaceDirs?: string[];
 };
+
+export async function prepareSharedSandboxWorkspaceFileAccess(
+  params: {
+    config: OpenClawConfig;
+    workspaceDir?: string;
+    assertCurrent: () => void;
+  },
+  selected: WorkspaceSelection,
+): Promise<void> {
+  const paths = resolveSandboxWorkspaceLayoutPaths({
+    cfg: selected.cfg,
+    rawSessionKey: selected.rawSessionKey,
+    agentId: selected.runtime.agentId,
+    isolationSubject: selected.runtime.isolationSubject,
+    workspaceDir: params.workspaceDir,
+  });
+  if (paths.scopeKey !== "shared" || selected.cfg.workspaceAccess === "rw") {
+    return;
+  }
+  const files = { rootDir: paths.workspaceRoot, workspaceDir: paths.sandboxWorkspaceDir };
+  params.assertCurrent();
+  if (await sharedWorkspaceFilesReady(files)) {
+    params.assertCurrent();
+    return;
+  }
+  const owner = await captureSandboxStateOwner();
+  const assertCurrent = () => {
+    params.assertCurrent();
+    owner.assertCurrent();
+  };
+  const guard: WorkspaceStateGuard = {
+    assertHost: owner.assertCurrent,
+    stateOwnerPath: owner.stateOwnerPath,
+    prepareHost: owner.prepareCurrent,
+    beforeLegacyApply: assertCurrent,
+  };
+  const admitted = await admitSandboxWorkspaceLayout({ ...params, assertCurrent }, selected, guard);
+  await createManagedSandboxWorkspaceDirectory({ ...files, guard, assertCurrent });
+  await migrateSharedWorkspaceFiles({
+    ...files,
+    config: params.config,
+    protectedPaths: admitted.legacyPrivateWorkspaceDirs,
+    guard,
+    assertCurrent,
+  });
+  assertCurrent();
+}
 
 export async function admitSandboxWorkspaceLayout(
   params: {

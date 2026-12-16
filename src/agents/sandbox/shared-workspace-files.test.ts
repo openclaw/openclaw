@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { readLegacyMigrationReceiptFromDatabase } from "../../infra/state-migrations.receipts.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import { migrateSharedWorkspaceFiles } from "./shared-workspace-files.js";
 
@@ -14,12 +17,14 @@ it("carries ordinary shared files once while retaining originals and private wor
   const historicDir = path.join(rootDir, "agent-private-main-12345678");
   const customPrivate = path.join(rootDir, "custom-private");
   const nestedPrivate = path.join(rootDir, "nested", "workspace-" + "b".repeat(32));
+  const ambiguousDir = path.join(rootDir, "reports-20261212");
   for (const dir of [
     workspaceDir,
     privateDir,
     historicDir,
     customPrivate,
     nestedPrivate,
+    ambiguousDir,
     path.join(rootDir, "notes"),
   ]) {
     await fs.mkdir(dir, { recursive: true });
@@ -28,6 +33,7 @@ it("carries ordinary shared files once while retaining originals and private wor
     await fs.writeFile(path.join(dir, "secret"), "private");
   }
   await fs.writeFile(path.join(rootDir, "notes", "work.txt"), "shared work");
+  await fs.writeFile(path.join(ambiguousDir, "quarter.txt"), "ordinary report");
   await fs.writeFile(path.join(rootDir, "openclaw-workspace-state.json"), "old state");
   await fs.writeFile(path.join(rootDir, "report-deadbeef"), "ordinary file");
   await fs.writeFile(path.join(rootDir, "large.dat"), Buffer.alloc(17 * 1024 * 1024, 42));
@@ -65,6 +71,16 @@ it("carries ordinary shared files once while retaining originals and private wor
   expect(await fs.readdir(path.join(workspaceDir, "nested"))).toEqual([]);
   expect(await fs.readFile(path.join(rootDir, "notes", "work.txt"), "utf8")).toBe("shared work");
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
+  const key =
+    "sandbox-shared-files-v1:" +
+    createHash("sha256")
+      .update(JSON.stringify([await fs.realpath(rootDir), await fs.realpath(workspaceDir)]))
+      .digest("hex");
+  const receipt = readLegacyMigrationReceiptFromDatabase(openOpenClawStateDatabase().db, key);
+  expect(JSON.parse(receipt!.reportJson)).toMatchObject({
+    skipped: expect.arrayContaining(["reports-20261212", path.basename(historicDir)]),
+  });
+  expect(await fs.readFile(path.join(ambiguousDir, "quarter.txt"), "utf8")).toBe("ordinary report");
   await fs.unlink(path.join(workspaceDir, "notes", "work.txt"));
   await migrateSharedWorkspaceFiles(params);
   await expect(fs.stat(path.join(workspaceDir, "notes", "work.txt"))).rejects.toMatchObject({

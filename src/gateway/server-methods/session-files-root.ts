@@ -185,6 +185,10 @@ export async function loadSessionFiles(
       repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
     };
   }
+  await loaded.fileWorkspace?.prepareFiles?.(() => {
+    assertSourceCurrent();
+    assertReaderCurrent();
+  });
   const preparedPath = await prepareSessionFileReadPath({
     root: loaded.root,
     fileRoot: loaded.fileRoot,
