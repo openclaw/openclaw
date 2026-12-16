@@ -112,18 +112,25 @@ export function collectModuleSpecifiers(source: string): Set<string> {
       }
     }
   }
-  const stringConstants = new Map<string, string>();
-  for (const match of source.matchAll(STRING_CONSTANT_PATTERN)) {
-    if (match[1] && match[2]) {
-      stringConstants.set(match[1], match[2]);
-    }
-  }
+  const referencedConstants = new Map<string, string | undefined>();
   for (const pattern of DYNAMIC_CONSTANT_IMPORT_PATTERNS) {
     for (const match of source.matchAll(pattern)) {
-      const specifier = match[1] ? stringConstants.get(match[1]) : undefined;
-      if (specifier) {
-        specifiers.add(specifier);
+      if (match[1]) {
+        referencedConstants.set(match[1], undefined);
       }
+    }
+  }
+  if (referencedConstants.size === 0) {
+    return specifiers;
+  }
+  for (const match of source.matchAll(STRING_CONSTANT_PATTERN)) {
+    if (match[1] && match[2] && referencedConstants.has(match[1])) {
+      referencedConstants.set(match[1], match[2]);
+    }
+  }
+  for (const specifier of referencedConstants.values()) {
+    if (specifier) {
+      specifiers.add(specifier);
     }
   }
   return specifiers;

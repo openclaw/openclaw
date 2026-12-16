@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
+  collectModuleSpecifiers,
   collectRootDependencyOwnershipAudit,
   collectRootDependencyOwnershipCheckErrors,
 } from "../../scripts/root-dependency-ownership-audit.mts";
@@ -61,6 +62,42 @@ it("classifies root dependencies referenced through constant dynamic imports", (
   expect(records.map(({ depName, category }) => [depName, category])).toEqual([
     ["clawpdf", "core_runtime"],
     ["sqlite-vec", "core_runtime"],
+  ]);
+});
+
+it("preserves reference order and last nonempty declaration matching", () => {
+  expect([
+    ...collectModuleSpecifiers(`
+      import { value } from "static-package";
+      const first = "original-package";
+      const empty = "nonempty-package";
+      const unrelated = "unused-package";
+      function shadow() {
+        const first = "last-package";
+        const empty = "";
+        return [first, empty];
+      }
+      function load() {
+        require(second);
+        require("literal-package");
+        moduleREQUIRE.RESOLVE("resolved-literal-package");
+        import(first);
+        import(empty);
+        import(first);
+        import(missing);
+        moduleREQUIRE.RESOLVE(third);
+      }
+      const second = "second-package";
+      const third = "third-package";
+    `),
+  ]).toEqual([
+    "static-package",
+    "literal-package",
+    "resolved-literal-package",
+    "last-package",
+    "nonempty-package",
+    "second-package",
+    "third-package",
   ]);
 });
 
