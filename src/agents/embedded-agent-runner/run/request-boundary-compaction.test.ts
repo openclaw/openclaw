@@ -19,6 +19,11 @@ import { runWithSessionTranscriptReadFence } from "../../../config/sessions/sess
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../../sessions/user-turn-transcript.js";
@@ -670,6 +675,30 @@ describe("warm text compaction at the request boundary", () => {
       expect(compact).toHaveBeenCalledTimes(count);
     },
   );
+
+  it("does not assume a reply cap when a request hook can raise it", async () => {
+    const f = await fixture({
+      history: SessionManager.inMemory(),
+      systemPrompt: "Read a record. ".repeat(1_400),
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest();
+    expect(compact).not.toHaveBeenCalled();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_model_request",
+          handler: async () => ({ payload: { max_tokens: 3_000 } }),
+        },
+      ]),
+    );
+    try {
+      await f.prepareRequest();
+      expect(compact).toHaveBeenCalledOnce();
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
 
   it("keeps the soft trigger on the runner budget when a native window is smaller", async () => {
     const f = await fixture({

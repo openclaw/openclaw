@@ -8,6 +8,7 @@ import { captureSessionModelContextView } from "../../../config/sessions/session
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
@@ -428,6 +429,7 @@ export function createRequestBoundaryCompaction(params: {
       maxTokens > 0 &&
       (!options?.responseFormat || omitsResponseFormat) &&
       !hasMutableModelPayloadHook(options?.onPayload) &&
+      !getGlobalHookRunner()?.hasHooks("before_model_request") &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
