@@ -103,13 +103,12 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
 
 vi.mock("./install.js", () => ({
   installPluginFromNpmSpec: (...args: unknown[]) => installPluginFromNpmSpecMock(...args),
+}));
+vi.mock("./install-paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install-paths.js")>()),
   resolvePluginInstallDir: (pluginId: string, extensionsDir = "/tmp") => {
     const separator = process.platform === "win32" ? "\\" : "/";
     return `${extensionsDir.replace(/[\\/]+$/, "")}${separator}${pluginId}`;
-  },
-  PLUGIN_INSTALL_ERROR_CODE: {
-    NPM_METADATA_FAILURE: "npm_metadata_failure",
-    NPM_PACKAGE_NOT_FOUND: "npm_package_not_found",
   },
 }));
 
