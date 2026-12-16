@@ -22,7 +22,10 @@ export function setTelegramPluginStateRuntimeForTests(): void {
       state: {
         openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
           createPluginStateKeyedStoreForTests<T>("telegram", options),
-        openKeyedStoreV2: <T>(options: OpenAsyncKeyedStoreOptions, authority?: PluginStateActionAuthority) =>
+        openKeyedStoreV2: <T>(
+          options: OpenAsyncKeyedStoreOptions,
+          authority?: PluginStateActionAuthority,
+        ) =>
           createPluginStateKeyedStoreForTests<T>("telegram", options).withCurrent(
             authority ?? { assertCurrent: () => {} },
           ),

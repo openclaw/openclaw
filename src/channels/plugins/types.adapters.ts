@@ -330,10 +330,7 @@ export type ChannelDirectoryAdapter = {
         }
       | undefined;
     onRegistered?: () => Promise<void>;
-    notice?: (params: {
-      operatorId: string;
-      acknowledge: boolean;
-    }) => Promise<string | undefined>;
+    notice?: (params: { operatorId: string; acknowledge: boolean }) => Promise<string | undefined>;
   }>;
   self?: (params: {
     cfg: OpenClawConfig;
