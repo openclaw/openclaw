@@ -22,10 +22,10 @@ export function resolveWorkerPlacementRuntimeChangeError(
   next: ReturnType<typeof resolveWorkerPlacementCapabilities>,
   sessionLabel = "Session",
   deviceFolder = false,
-  environment?: PlacementEnvironmentInference,
+  environment?: { inference?: "worker" },
 ): string | undefined {
   const { executionMode } = next;
-  if (next.devicePlacement?.sandboxExec && environment && usesWorkerInference(environment)) {
+  if (next.devicePlacement?.sandboxExec && environment?.inference === "worker") {
     return `${sessionLabel} runs on a cloud device placed with worker-local inference, which OpenClaw runtimes don't support. Keep the current runtime, or stop the cloud device and dispatch again with Gateway inference.`;
   }
   if (deviceFolder && next.devicePlacement?.sandboxExec !== true) {
