@@ -13,6 +13,7 @@ function catalogInputs(config: OpenClawConfig) {
       kind === "selector" ? [...parseModelAliasSelector(value).aliasKeys] : [],
     ),
   );
+  const selectedRefs = new Set<string>();
   const aliases: Array<{ agentId?: string; ref: string; alias: string }> = [];
   const agentInputs = (agent: AgentDefaultsConfig | AgentEntryConfig = {}, agentId?: string) => ({
     workspace: agent.workspace,
@@ -25,6 +26,9 @@ function catalogInputs(config: OpenClawConfig) {
     models: Object.entries(agent.models ?? {}).map(
       ([ref, { alias, streaming: _streaming, ...options }]) => {
         if (alias !== undefined) {
+          if (selectors.has(alias.trim().toLowerCase())) {
+            selectedRefs.add(ref);
+          }
           aliases.push({ agentId, ref, alias });
         }
         return [ref, options];
@@ -45,9 +49,7 @@ function catalogInputs(config: OpenClawConfig) {
         catalog: agentInputs(entry, id),
       })),
     selection: {
-      selectedAliases: aliases.some(({ alias }) => selectors.has(alias.trim().toLowerCase()))
-        ? aliases
-        : [],
+      selectedAliases: aliases.filter(({ ref }) => selectedRefs.has(ref)),
       systemAgent: agents?.defaults?.systemAgent,
       authInheritance: agents?.defaults?.authInheritance,
     },
