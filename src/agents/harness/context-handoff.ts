@@ -607,6 +607,7 @@ type ReplayTurn = {
 export function selectSwitchView(params: {
   /** Sanitized replay history, oldest first; may end with the pending turn. */
   messages: readonly AgentMessage[];
+  inheritedHistory?: boolean;
   onWarmHandoff?: (replyId: string, goalIds: readonly string[]) => void;
   /**
    * First row of the admitted turn, or `messages.length` when it is not in history yet. Rows
@@ -950,7 +951,7 @@ export function selectSwitchView(params: {
     activeAnchor &&
     !activeAnchor.checkpoint &&
     openingReply &&
-    anchor < (runs[current]?.start ?? turns.length) &&
+    (params.inheritedHistory || anchor < (runs[current]?.start ?? turns.length)) &&
     !messages
       .slice(first, historyEnd)
       .some(

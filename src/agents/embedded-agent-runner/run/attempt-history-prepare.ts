@@ -439,6 +439,7 @@ export async function prepareEmbeddedAttemptHistory(
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       let warm: { replyId: string; goalIds: readonly string[] } | undefined;
       const viewParams: Parameters<typeof selectSwitchView>[0] = {
+        inheritedHistory: sessionManager[sessionManagerInheritedMessages] !== undefined,
         onWarmHandoff: (replyId, goalIds) => {
           warm = { replyId, goalIds };
         },

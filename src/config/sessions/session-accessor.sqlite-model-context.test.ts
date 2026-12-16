@@ -148,6 +148,25 @@ it("recovers the same complete switch goal on fresh and reused bounded navigatio
     const custom = createContextEngine();
     const ordinary = { maxEvents: 20, maxBytes: 65536 };
     const unscoped = readSessionTranscriptModelContext(scope, undefined, ordinary);
+    const copied = await seedScope(state, "copied-handoff");
+    const [, ...inherited] = loadTranscriptEventsSync(scope);
+    await replaceTranscriptEvents(copied, [
+      {
+        type: "session",
+        version: 4,
+        id: copied.sessionId,
+        parentSession: scope.sessionId,
+        inheritedThrough: [switchReply],
+      },
+      ...inherited,
+    ]);
+    const copiedLimits = { ...resolveEmbeddedSessionContextLimits(target), ...ordinary };
+    const child = readSessionTranscriptModelContext(copied, undefined, copiedLimits);
+    expect(child.events).toEqual(
+      readSessionTranscriptModelContext(copied, undefined, ordinary).events,
+    );
+    expect(child.events).toContainEqual(expect.objectContaining({ id: switchReply }));
+    expect(child.events).not.toContainEqual(expect.objectContaining({ id: goal }));
     const customLimits = {
       ...resolveEmbeddedSessionContextLimits({ ...target, contextEngine: custom }),
       ...ordinary,

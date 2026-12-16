@@ -27,6 +27,7 @@ import {
   type ModelContextPrefix,
 } from "./session-model-context-window.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import { readInheritedThrough } from "./transcript-header.js";
 
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
@@ -244,6 +245,7 @@ export function projectSessionModelContext(
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
   if (
     limits?.handoffRoute &&
+    (limits.handoffReplyId || !readInheritedThrough(header).length) &&
     !limits.toolResultOverflow &&
     (selected.length < requests.length || prepared?.prefix.count)
   ) {
