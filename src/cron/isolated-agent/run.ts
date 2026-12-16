@@ -546,11 +546,8 @@ async function runCronIsolatedAgentTurnInTrace(
                     job: params.job,
                     cfg: prepared.context.cfgWithAgentDefaults,
                     agentId: prepared.context.agentId,
-                    sessionKey: prepared.context.runSessionKey,
-                    session: {
-                      key: prepared.context.agentSessionKey,
-                      sessionId: prepared.context.currentRunSessionId(),
-                    },
+                    agentSessionKey: prepared.context.agentSessionKey,
+                    runSessionKey: prepared.context.runSessionKey,
                     operatorAuthority,
                     release: operatorAuthority?.retain?.() ?? (() => {}),
                   });

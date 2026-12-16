@@ -58,7 +58,7 @@ async function readReviewRuns(context: GatewayRequestContext, run: CronCompleted
   const since = run.job.state.review?.reviewedAtMs ?? 0;
   const { records } = await readCronRunHistoryCandidates(storeKey, run.job.id);
   const earlier = records.filter(
-    (record) => record.createdAt > since && record.sessionKey !== run.sessionKey,
+    (record) => record.createdAt > since && record.sessionKey !== run.runSessionKey,
   );
   if (earlier.length + 1 < CRON_REVIEW_MIN_RUNS) {
     return undefined;
@@ -99,13 +99,12 @@ async function reviewCronRun(
   };
   const target = await loadGatewaySessionEntryReadOnlyInWorker({
     cfg,
-    key: run.session.key,
+    key: run.agentSessionKey,
     agentId,
     assertActive: assertCurrent,
   });
   const { entry } = target;
-  if (entry?.sessionId !== run.session.sessionId) {
-    log.info(`automation review of job ${job.id} skipped: its run session was replaced`);
+  if (!entry) {
     return;
   }
   const { toolsAllow } = job.payload;

@@ -5,7 +5,6 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const fork = vi.hoisted(() => vi.fn());
 const candidates = vi.hoisted(() => vi.fn());
-const storedSessionId = vi.hoisted(() => ({ current: "run-session" }));
 vi.mock("../agents/session-fork-run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/session-fork-run.js")>()),
   forkSessionLatestTurn: fork,
@@ -32,7 +31,7 @@ vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
   loadGatewaySessionEntryReadOnlyInWorker: async ({ key }: { key: string }) => ({
     canonicalKey: key,
     storePath: "/tmp/sessions",
-    ...(key === "agent:main:cron:disk" ? { entry: { sessionId: storedSessionId.current } } : {}),
+    ...(key === "agent:main:cron:disk" ? { entry: { sessionId: "run-session" } } : {}),
   }),
 }));
 
@@ -78,8 +77,8 @@ function setup(
       job,
       cfg: {},
       agentId: "main",
-      sessionKey: "agent:main:cron:disk:run:1",
-      session: { key: "agent:main:cron:disk", sessionId: "run-session" },
+      agentSessionKey: "agent:main:cron:disk",
+      runSessionKey: "agent:main:cron:disk:run:1",
       operatorAuthority: undefined,
       release,
     },
@@ -89,13 +88,12 @@ function setup(
 }
 
 afterEach(() => {
-  storedSessionId.current = "run-session";
   fork.mockReset();
   candidates.mockReset();
 });
 
 describe("startCronRunReview", () => {
-  it("forks the finished run and records the offer it returns", async () => {
+  it("forks the automation's chat and records the offer it returns", async () => {
     fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
       status: "settled",
       value: await input.onSettled({
@@ -109,7 +107,7 @@ describe("startCronRunReview", () => {
     expect(fork.mock.calls[0]?.[0]).toMatchObject({
       owner: "cron:automation-review",
       tools: ["exec"],
-      session: { key: "agent:main:cron:disk:run:1", sessionId: "run-session" },
+      session: { key: "agent:main:cron:disk", sessionId: "run-session" },
     });
     expect(fork.mock.calls[0]?.[0].prompt).toContain("run r3");
     expect(recordReview).toHaveBeenCalledWith("disk", {
@@ -138,29 +136,6 @@ describe("startCronRunReview", () => {
       reviewedAtMs: expect.any(Number),
       configRevision: expect.any(String),
     });
-  });
-
-  it("forks the session row that holds the run, not the run's history key", async () => {
-    fork.mockImplementation(async (input: { onSettled: (outcome: unknown) => unknown }) => ({
-      status: "settled",
-      value: await input.onSettled({ ok: true, text: '{"kind":"none","reason":"Fine."}' }),
-    }));
-    const { recordReview, settled } = setup();
-    await settled;
-    expect(fork).toHaveBeenCalledWith(
-      expect.objectContaining({
-        session: expect.objectContaining({ key: "agent:main:cron:disk", sessionId: "run-session" }),
-      }),
-    );
-    expect(recordReview).toHaveBeenCalled();
-  });
-
-  it("skips the review when a newer run replaced the session", async () => {
-    storedSessionId.current = "next-run-session";
-    const { recordReview, settled } = setup();
-    await settled;
-    expect(fork).not.toHaveBeenCalled();
-    expect(recordReview).not.toHaveBeenCalled();
   });
 
   it("records nothing when the review fails, so a later run retries it", async () => {

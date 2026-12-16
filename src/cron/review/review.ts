@@ -14,10 +14,10 @@ export type CronCompletedRun = {
   job: CronStoredJob;
   cfg: OpenClawConfig;
   agentId: string;
+  /** The automation's chat, which holds the finished run's transcript. */
+  agentSessionKey: string;
   /** Key the run history records this run under. */
-  sessionKey: string;
-  /** Session row that holds the run's transcript, and the session id the run used. */
-  session: { key: string; sessionId: string };
+  runSessionKey: string;
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   release: () => void;
 };
