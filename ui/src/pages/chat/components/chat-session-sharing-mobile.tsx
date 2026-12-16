@@ -86,6 +86,7 @@ export type ChatSessionSharingMobileProps = {
     onPermissionChange: (identityId: string, level: SessionMemberPermissionLevel) => void;
     toolGrantRevokeDisabledReason?: string;
     onToolGrantRevoke?: (identityId: string, tool: string) => void;
+    onToolGrantsClear?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
   };
 };
 
@@ -380,6 +381,7 @@ function SharingPermissionRow(props: {
         {(grants) => (
           <div class="chat-sharing-mobile__tool-grants">
             <ChatSessionToolGrants
+              person={props.row.identity.id}
               name={name()}
               grants={grants()}
               disabledReason={
@@ -388,6 +390,13 @@ function SharingPermissionRow(props: {
               onRevoke={
                 props.data.onToolGrantRevoke
                   ? (tool) => props.data.onToolGrantRevoke?.(props.row.identity.id, tool)
+                  : undefined
+              }
+              onClearGrants={
+                props.data.onToolGrantsClear
+                  ? (tools) =>
+                      props.data.onToolGrantsClear?.(props.row.identity.id, tools) ??
+                      Promise.resolve(false)
                   : undefined
               }
             />

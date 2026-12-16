@@ -13,6 +13,7 @@ import { publishRuntimeToolInputSchema } from "../../packages/ai/src/providers/t
 import type * as Ranking from "../../src/agents/tool-search-ranking.js";
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
 import { collectGarbage } from "../lib/gc-settling.ts";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -179,9 +180,7 @@ if (values.catalogs) {
   let sampledBytes: number | undefined;
   if (profiler) {
     const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     profiler.disconnect();
   }
   await collect();
@@ -270,9 +269,7 @@ if (values.views) {
   let sampledBytes: number | undefined;
   if (profiler) {
     const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     profiler.disconnect();
   }
   const warmCpuStart = process.threadCpuUsage();
@@ -451,9 +448,7 @@ observer.disconnect();
 let allocatedBytes: number | undefined;
 if (profiler) {
   const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   profiler.disconnect();
 }
 timings.sort((a, b) => a - b);
