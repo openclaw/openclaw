@@ -9,7 +9,6 @@ import type { ApplicationContext } from "../app/context.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { readPresenceEntries, type PresencePayload } from "../app/user-profile.ts";
 import type { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
-import { formatUiError } from "../lib/format-error.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
@@ -120,13 +119,17 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private stopChipUnread: (() => void) | undefined;
   private roster: ReturnType<typeof rosterActivityStore> | undefined;
   private readRoster?: typeof rosterActivityStore;
-  private loadingRoster?: Promise<void>;
+  private loadingRoster?: Promise<void> | "failed";
+  get rosterLoadFailed() {
+    return this.loadingRoster === "failed";
+  }
+
   get rosterSnapshot() {
     return this.roster?.snapshot;
   }
 
   private loadRoster(): Promise<void> {
-    if (this.loadingRoster) {
+    if (this.loadingRoster && this.loadingRoster !== "failed") {
       return this.loadingRoster;
     }
     const loading = retryControlUiImport(
@@ -140,9 +143,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         this.synchronize();
         return this.roster?.refresh();
       },
-      (error: unknown) => {
+      () => {
         if (this.loadingRoster === loading) {
-          this.sessionListError = formatUiError(error);
+          this.loadingRoster = "failed";
           this.requestSessionDataUpdate();
         }
       },
@@ -317,7 +320,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const showRoster = this.inputs.sidebarAgentsMode === "roster" && this.sessionLineageVisible;
     if (!showRoster) {
       this.loadingRoster = undefined;
-    } else if (!this.readRoster) {
+    } else if (!this.readRoster && !this.loadingRoster) {
       void this.loadRoster();
     }
     const roster = showRoster ? this.readRoster?.(this.context) : undefined;
@@ -711,10 +714,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       }
       if (!this.active || !this.sessionLineageVisible) {
         return Promise.resolve();
-      }
-      if (this.sessionListError) {
-        this.loadingRoster = undefined;
-        this.sessionListError = null;
       }
       return this.loadRoster();
     }

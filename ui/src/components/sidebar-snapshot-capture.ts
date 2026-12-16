@@ -34,6 +34,9 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
   if (!host.connected || !context) {
     return false;
   }
+  if (host.sidebarAgentsMode === "roster" && host.sessionData.rosterLoadFailed) {
+    return true;
+  }
   const sessions = context.sessions;
   const rootsSettled =
     !sessions.state.loading &&

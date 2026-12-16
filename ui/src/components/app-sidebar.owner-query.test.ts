@@ -2,6 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import * as chunks from "../app/stale-chunk-reload.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
@@ -173,3 +174,25 @@ it.each(["owner", "involving-me", "refresh"])(
     );
   },
 );
+
+it("releases a cached roster on import failure and retries the live list", async () => {
+  await withOwnerSidebar([mine()], [viewer], "personal", async ({ sidebar, context, settle }) => {
+    await settle();
+    const failure = vi
+      .spyOn(chunks, "retryControlUiImport")
+      .mockRejectedValueOnce(new Error("Roster unavailable"));
+    sidebar.sidebarAgentsMode = "roster";
+    sidebar.restoreSidebarSnapshot(sidebarBootSnapshot(captureBootRoster(context.sessions.state)));
+    sidebar.sessionData.synchronize();
+    sidebar.invalidate();
+    await settle();
+    failure.mockRestore();
+    await vi.waitFor(() => expect(sidebar.sidebarSnapshot).toBeNull());
+    const retry = () => sidebar.querySelector<HTMLButtonElement>(".sidebar-agent-roster__link");
+    await vi.waitFor(() => expect(retry()).not.toBeNull());
+    retry()!.click();
+    await vi.waitFor(() => expect(sidebar.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+    await settle();
+    expect(retry()).toBeNull();
+  });
+});
