@@ -29,9 +29,10 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
   if (!channel || !accountId || !peer || !threadId) {
     return undefined;
   }
-  const peerId = channel === "telegram"
-    ? telegramDirectTopicPeerId(peer, threadId)
-    : normalizeConversationPeerId(channel, peer);
+  const peerId =
+    channel === "telegram"
+      ? telegramDirectTopicPeerId(peer, threadId)
+      : normalizeConversationPeerId(channel, peer);
   return peerId
     ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" })
     : undefined;

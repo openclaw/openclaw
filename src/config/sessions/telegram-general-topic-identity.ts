@@ -24,7 +24,9 @@ export function isTelegramGroupDeliveryAddress(
 }
 
 export function telegramDirectTopicPeerId(peer: string, threadId: string): string | undefined {
-  const match = /^(?:(?:telegram|tg):)?(?:user:|dm:)?([1-9]\d*)(?::(?:topic:)?([1-9]\d*))?$/iu.exec(peer);
+  const match = /^(?:(?:telegram|tg):)?(?:user:|dm:)?([1-9]\d*)(?::(?:topic:)?([1-9]\d*))?$/iu.exec(
+    peer,
+  );
   return match && (!match[2] || match[2] === threadId) ? match[1] : undefined;
 }
 
