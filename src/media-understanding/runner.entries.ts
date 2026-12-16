@@ -425,7 +425,8 @@ export async function runProviderEntry(params: {
       const auth = await resolveProviderExecutionAuth({
         ...params,
         entry: authEntry,
-        modelId: model,
+        modelId:
+          providerQuery?.model !== undefined && providerQuery.model !== model ? undefined : model,
         providerId,
         provider,
       });
