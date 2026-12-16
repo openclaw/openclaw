@@ -116,7 +116,7 @@ function seedEnvironment(
         state, created_at_ms, updated_at_ms, state_changed_at_ms
       ) VALUES (?, 'node', 'device', ?, ?, ?, 1, 2, 3)`,
     )
-    .run(environmentId, snapshot, `op-${environmentId}`);
+    .run(environmentId, snapshot, `op-${environmentId}`, environmentState);
 }
 
 function environmentModes() {
