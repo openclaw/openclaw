@@ -265,11 +265,11 @@ suite.define(() => {
         await composer.fill(draft);
         await pauseVirtualClock(page);
         if (method === "chat.startup") {
-          // Preserve the first timeout and automatic retry before the shared deadline.
-          await page.clock.fastForward(30_001);
+          // Let health probes settle between deadlines; jumping past a pending probe reconnects the socket.
+          await page.clock.runFor(30_001);
           await page.clock.runFor(501);
           await gateway.waitForRequest(method, { after: 1 });
-          await page.clock.fastForward(30_001);
+          await page.clock.runFor(30_001);
         } else {
           await page.clock.fastForward(60_001);
         }
