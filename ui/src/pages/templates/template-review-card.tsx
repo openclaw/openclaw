@@ -25,41 +25,41 @@ export type TemplateReviewData = Pick<
 };
 type Kind = TemplateDraftReviewItem["kind"] | "script";
 type ReviewEntry = TemplateDraftReviewItem & { fileIcon?: IconName; contentUnavailable?: boolean };
-const sections: Array<{ kind: Kind; title: string; hint: string; icon: IconName }> = [
+const sections: Array<{ kind: Kind; titleKey: string; hintKey: string; icon: IconName }> = [
   {
     kind: "file",
-    title: "templatesDraft.workspaceFiles",
-    hint: "templatesDraft.workspaceFilesHint",
+    titleKey: "templatesDraft.workspaceFiles",
+    hintKey: "templatesDraft.workspaceFilesHint",
     icon: "fileText",
   },
   {
     kind: "script",
-    title: "templatesDraft.scripts",
-    hint: "templatesDraft.scriptsHint",
+    titleKey: "templatesDraft.scripts",
+    hintKey: "templatesDraft.scriptsHint",
     icon: "terminal",
   },
   {
     kind: "skill",
-    title: "templatesDraft.skills",
-    hint: "templatesDraft.skillsHint",
+    titleKey: "templatesDraft.skills",
+    hintKey: "templatesDraft.skillsHint",
     icon: "sparkles",
   },
   {
     kind: "plugin",
-    title: "templatesDraft.plugins",
-    hint: "templatesDraft.pluginsHint",
+    titleKey: "templatesDraft.plugins",
+    hintKey: "templatesDraft.pluginsHint",
     icon: "plug",
   },
   {
     kind: "mcp",
-    title: "templatesDraft.mcpServers",
-    hint: "templatesDraft.mcpServersHint",
+    titleKey: "templatesDraft.mcpServers",
+    hintKey: "templatesDraft.mcpServersHint",
     icon: "server",
   },
   {
     kind: "automation",
-    title: "templatesDraft.automations",
-    hint: "templatesDraft.automationsHint",
+    titleKey: "templatesDraft.automations",
+    hintKey: "templatesDraft.automationsHint",
     icon: "clock",
   },
 ];
@@ -145,7 +145,7 @@ export function TemplateReviewCard(props: {
     (category()
       ? allFiles()
         ? t("templatesDraft.fileNavigation")
-        : t(currentSection().title)
+        : t(currentSection().titleKey)
       : review().displayName);
   let heading: HTMLHeadingElement | undefined;
   let body: HTMLDivElement | undefined;
@@ -231,7 +231,7 @@ export function TemplateReviewCard(props: {
                         <Icon name={section.icon} />
                       </span>
                       <span>
-                        <strong>{t(section.title)}</strong>
+                        <strong>{t(section.titleKey)}</strong>
                         <small>
                           {entries(section.kind)
                             .map((item) => item.label)
@@ -256,7 +256,7 @@ export function TemplateReviewCard(props: {
                 <span class="template-art template-creator__category-icon">
                   <Icon name={currentSection().icon} />
                 </span>
-                <p class="template-creator__hint">{t(currentSection().hint)}</p>
+                <p class="template-creator__hint">{t(currentSection().hintKey)}</p>
                 <div class="template-creator__contents stack">
                   <For each={categoryEntries()} keyed={(item) => item.id}>
                     {(item) => (
