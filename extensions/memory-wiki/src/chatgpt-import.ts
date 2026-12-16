@@ -120,7 +120,15 @@ async function loadConversations(exportInputPath: string): Promise<{
       `ChatGPT conversations export must be valid UTF-8: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,
     );
   }
-  const parsed = JSON.parse(raw.toString("utf8")) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString("utf8"));
+  } catch (cause) {
+    throw new Error(
+      `ChatGPT conversations export is not valid JSON: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,
+      { cause },
+    );
+  }
   const conversations = Array.isArray(parsed)
     ? parsed
     : Object.values(asNullableRecord(parsed) ?? {}).find(Array.isArray);

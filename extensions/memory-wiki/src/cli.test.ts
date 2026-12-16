@@ -545,31 +545,38 @@ describe("memory-wiki cli", () => {
     expect(gatewayCall).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "rejects malformed UTF-8 ChatGPT exports (envelope: %s)",
-    async (envelope) => {
+  it.each([
+    { envelope: false, corruption: "UTF-8" },
+    { envelope: true, corruption: "UTF-8" },
+    { envelope: false, corruption: "JSON" },
+    { envelope: true, corruption: "JSON" },
+  ])(
+    "rejects malformed ChatGPT exports (envelope: $envelope, corruption: $corruption)",
+    async ({ envelope, corruption }) => {
       const { rootDir, config, exportDir } = await createChatGptVault();
       const exportPath = path.join(exportDir, "conversations.json");
       const conversations = JSON.parse(await fs.readFile(exportPath, "utf8")) as Array<{
         title: string;
       }>;
       expectDefined(conversations[0], "export conversation").title = "Café 🤖 �";
-      await fs.writeFile(exportPath, JSON.stringify(envelope ? { conversations } : conversations));
+      const serialized = JSON.stringify(envelope ? { conversations } : conversations);
+      await fs.writeFile(exportPath, serialized);
       const args = ["chatgpt", "import", "--export", exportDir, "--json"];
-      const seed = JSON.parse(await runWiki(config, args)) as {
-        createdCount: number;
-      };
+      const seed = JSON.parse(await runWiki(config, args)) as { createdCount: number };
       expect(seed.createdCount).toBe(1);
       const sourcePath = path.join(rootDir, "sources", await findImportedSourceFile(rootDir));
       const before = await fs.readFile(sourcePath, "utf8");
       expect(before).toContain("Café 🤖 �");
-      const raw = Buffer.from(JSON.stringify(envelope ? { conversations } : conversations));
-      raw[raw.indexOf(Buffer.from("Café"))] = 0xff;
+      const raw = Buffer.from(corruption === "UTF-8" ? serialized : serialized.slice(0, -1));
+      if (corruption === "UTF-8") {
+        raw[raw.indexOf(Buffer.from("Café"))] = 0xff;
+      }
       await fs.writeFile(exportPath, raw);
       const inboxPath = path.join(rootDir, "inbox.md");
       await fs.unlink(inboxPath);
+      const reason = corruption === "UTF-8" ? "must be valid UTF-8" : "is not valid JSON";
       await expect(runWiki(config, args)).rejects.toThrow(
-        `ChatGPT conversations export must be valid UTF-8: ${exportPath}. Download a fresh ChatGPT export and retry the import.`,
+        `ChatGPT conversations export ${reason}: ${exportPath}. Download a fresh ChatGPT export and retry the import.`,
       );
       expect(await fs.readFile(sourcePath, "utf8")).toBe(before);
       expect(await fs.readFile(exportPath)).toEqual(raw);
