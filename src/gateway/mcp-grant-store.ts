@@ -91,6 +91,7 @@ export type McpLoopbackRequestContext = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
+  toolsAllowCatalogOnly?: true;
   webSearchDisabled?: true;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;

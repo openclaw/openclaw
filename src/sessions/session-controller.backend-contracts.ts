@@ -108,6 +108,7 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   memberRoleIds?: string[];
   spawnedBy?: string;
   senderId?: string;
+  senderAliases?: readonly string[];
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;

@@ -278,8 +278,8 @@ function selectColdWindowBatch(
   );
 }
 
-function selectSingleColdWindow(beforeMs = 100, assertCurrent?: () => void) {
-  const selected = selectColdWindowBatch(beforeMs, fixture.options, assertCurrent);
+function selectSingleColdWindow(assertCurrent?: () => void) {
+  const selected = selectColdWindowBatch(100, fixture.options, assertCurrent);
   return selected.found && selected.value.plans.map((plan) => plan.sessionId);
 }
 
@@ -424,7 +424,7 @@ it("fills an archive slot past an older window protected by another session", ()
     { sessionId: "eventless", updatedAt: 1 },
   );
   const checkProtection = vi.fn();
-  expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+  expect(selectSingleColdWindow(checkProtection)).toEqual([currentId]);
   expect(checkProtection).toHaveBeenCalledTimes(2);
 });
 
@@ -463,7 +463,7 @@ it.each([128, 2048])(
     const checkProtection = vi.fn();
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
-      expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+      expect(selectSingleColdWindow(checkProtection)).toEqual([currentId]);
       const ordered = observer.queries.filter(
         (sql) =>
           sql.includes('from "session_windows" as "window"') &&
