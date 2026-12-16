@@ -119,12 +119,8 @@ function selectColdWindows(
   }
   const candidates: { session_id: string }[] = [];
   const liveKeys = new Set(input.liveSessionKeys);
-  const buildWindowsQuery = (
-    protectedIds?: ReadonlySet<string>,
-    busyKeys?: ReadonlySet<string>,
-  ) => {
-    const excludedKeys = busyKeys ?? liveKeys;
-    return db
+  const buildWindowsQuery = (protectedIds?: ReadonlySet<string>, busyKeys?: ReadonlySet<string>) =>
+    db
       .selectFrom("session_windows as window")
       .select(["window.session_id", "window.session_key"])
       .where("window.updated_at", "<", input.beforeMs)
@@ -135,8 +131,8 @@ function selectColdWindows(
       .$if((protectedIds?.size ?? 0) > 0, (query) =>
         query.where("window.session_id", "not in", sqliteStringSet([...protectedIds!])),
       )
-      .$if(excludedKeys.size > 0, (query) =>
-        query.where("window.session_key", "not in", sqliteStringSet([...excludedKeys])),
+      .$if((busyKeys?.size ?? 0) > 0, (query) =>
+        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys!])),
       )
       .where((eb) =>
         eb.not(
@@ -194,7 +190,6 @@ function selectColdWindows(
       )
       .orderBy("window.transcript_updated_at")
       .orderBy("window.session_id");
-  };
   const windows = buildWindowsQuery();
   let protection: ReturnType<typeof readSessionColdNodeProtection> | undefined;
   for (const [offset, pageSize] of [
