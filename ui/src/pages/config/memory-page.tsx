@@ -653,12 +653,14 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     }
     return (
       <>
-        {t("memoryPage.upgrade.description")}{" "}
-        <DocsLink url="https://docs.openclaw.ai/plugins/knowledge">
-          {t("memoryPage.upgrade.guide")}
-        </DocsLink>
-        <br />
-        {t("memoryPage.upgrade.importDetails")} {t("memoryPage.upgrade.privateChats")}
+        <span>{t("memoryPage.upgrade.description")}</span>
+        <span>{t("memoryPage.upgrade.importDetails")}</span>
+        <span>
+          {t("memoryPage.upgrade.privateChats")}{" "}
+          <DocsLink url="https://docs.openclaw.ai/plugins/knowledge">
+            {t("memoryPage.upgrade.guide")}
+          </DocsLink>
+        </span>
       </>
     );
   }
@@ -883,7 +885,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           <div class="memory-page__overview">
             <Show when={offer() || switching() || upgradeError()}>
               <div class="settings-page">
-                <div class="settings-group">
+                <div class="settings-group memory-upgrade">
                   <SettingsRow
                     info
                     stackedOnNarrow
