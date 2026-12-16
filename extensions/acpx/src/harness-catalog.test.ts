@@ -45,7 +45,7 @@ const configOptions = (model: string, ids = Object.keys(efforts)): ConfigOptions
           id: "effort",
           name: "Effort",
           category: "thought_level",
-          type: "select",
+          type: "select" as const,
           currentValue: efforts[model][0],
           options: efforts[model].map((value) => ({ value, name: value })),
         },

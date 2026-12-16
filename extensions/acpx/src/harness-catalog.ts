@@ -155,15 +155,20 @@ export async function inspectNativeModelCatalog(
       return entries;
     }
     const inspected = new Map(entries.map((entry) => [entry.id, entry]));
+    const latestInput: ModelCatalogEntry["input"] = record.agentCapabilities?.promptCapabilities
+      ?.image
+      ? ["text", "image"]
+      : ["text"];
     return record.acpx.available_models.map((id) => {
-      const entry: ModelCatalogEntry = {
-        ...inspected.get(id),
+      const entry: ModelCatalogEntry = inspected.get(id) ?? {
         provider,
         id,
-        name: record.acpx?.available_model_names?.[id] ?? id,
+        name: id,
         nativeRuntime: provider,
-        input: record.agentCapabilities?.promptCapabilities?.image ? ["text", "image"] : ["text"],
+        input: latestInput,
       };
+      entry.name = record.acpx?.available_model_names?.[id] ?? id;
+      entry.input = latestInput;
       applyVibeThinking(entry, record, normalizeLevel);
       return entry;
     });
