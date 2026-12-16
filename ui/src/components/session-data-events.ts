@@ -26,13 +26,11 @@ export type SidebarContinuation = {
   synchronize(snoozeExpired?: boolean): void;
   publish(): void;
   project(base: SessionListSnapshot): SessionListSnapshot;
-  loadMore(): Promise<boolean | undefined>;
+  loadMore(disclose: boolean): Promise<boolean | undefined>;
   dispose(): void;
 };
 
-export const loadSidebarPagination = lazyModule(
-  async () => (await import("./app-sidebar-session-paging.ts")).sidebarPagination,
-);
+export const loadSidebarPagination = lazyModule(() => import("./app-sidebar-session-paging.ts"));
 
 export function subscribeSessionCatalogBrowserEvents(
   onContinued: EventListener,

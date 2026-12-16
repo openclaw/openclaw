@@ -382,8 +382,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   async loadMoreSidebarSessions(): Promise<void> {
+    const agentId = this.expandedAgentId();
     const paging = loadSidebarPagination.peek() ?? (await loadSidebarPagination());
-    return paging.loadMoreSidebarSessions(this);
+    if (agentId === this.expandedAgentId()) {
+      return paging.loadMoreSidebarSessions(this);
+    }
   }
 
   setCatalogProjectGrouping(next: CatalogProjectGrouping): void {

@@ -35,7 +35,7 @@ import {
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { menuItemLabels, openSubmenu } from "../test-helpers/session-menu.ts";
 import "../test-helpers/app-sidebar-suite.ts";
-import { sidebarPagination } from "./app-sidebar-session-paging.ts";
+import { pageSidebarSessions } from "./app-sidebar-session-paging.ts";
 import {
   SIDEBAR_SESSION_PAGE_SIZE,
   storeSidebarSessionOwnerFilter,
@@ -647,7 +647,7 @@ describe("sidebar session feedback", () => {
         await sidebar.sessionData.refreshSidebarSessions();
       } else {
         list.mockResolvedValueOnce(first);
-        await sidebarPagination.pageSidebarSessions(sidebar.sessionData);
+        await pageSidebarSessions(sidebar.sessionData);
       }
       const pending = createDeferred<typeof first>();
       list
@@ -656,7 +656,7 @@ describe("sidebar session feedback", () => {
         .mockResolvedValue({ ...first, hasMore: false, nextOffset: null });
       const refresh =
         status === "all"
-          ? sidebarPagination.pageSidebarSessions(sidebar.sessionData)
+          ? pageSidebarSessions(sidebar.sessionData)
           : sidebar.sessionData.context.sessions.refreshList({
               ...sidebar.sessionData.sidebarContinuation!.scope,
               force: true,
@@ -678,8 +678,9 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  it("paces missing worker lookups and reuses them after a usage update", async () => {
-    const { sidebar, list, describeWorker, connection } = await mountPagedSidebar();
+  it("bounds missing worker lookups per disclosure and reuses them after a usage update", async () => {
+    const { sidebar, list, describeWorker, connection, harness, first, children } =
+      await mountPagedSidebar();
     const rows = Array.from({ length: 200 }, (_, i) => ({
       ...child,
       key: child.key + i,
@@ -690,7 +691,9 @@ describe("sidebar session feedback", () => {
       await held.promise;
       return { session: { ...worker, key } };
     });
-    list.mockResolvedValue(page(rows));
+    const direct = { key: "agent:main:direct", kind: "direct" as const };
+    harness.publishList({ result: page([...first.sessions, ...rows.slice(0, 30)], 31) });
+    list.mockResolvedValue(page([...rows, direct]));
     vi.useFakeTimers();
     try {
       await sidebar.loadMoreSidebarSessions();
@@ -700,7 +703,29 @@ describe("sidebar session feedback", () => {
       held.resolve();
     }
     await vi.advanceTimersByTimeAsync(0);
-    expect(describeWorker).toHaveBeenCalledTimes(rows.length);
+    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
+    expect(list).toHaveBeenCalledOnce();
+    expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
+    const step = SIDEBAR_SESSION_PAGE_SIZE;
+    for (let count = step; count < rows.length; count += step) {
+      expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(true);
+      describeWorker.mockClear();
+      await sidebar.loadMoreSidebarSessions();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(describeWorker).toHaveBeenCalledTimes(Math.min(step, rows.length - count));
+      if (count === 2 * step) {
+        const restored = rows[count]!.key;
+        expect(children()).toContain(restored);
+        const undo = harness.sessions.beginArchive(restored, undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(children()).not.toContain(restored);
+        undo!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(children()).toContain(restored);
+      }
+    }
+    expect(list).toHaveBeenCalledOnce();
+    expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false);
     connection.publishEvent("chat.metadata.changed", { agentId: "other", usageUpdatedAt: 10 });
     describeWorker.mockClear();
     list.mockClear();
@@ -792,7 +817,7 @@ describe("sidebar session feedback", () => {
       const primary = owned ? [child, ...first.sessions] : first.sessions;
       harness.publishList({ result: sessionsResult([...primary, worker]) });
       list.mockResolvedValue(owned ? first : page([...first.sessions, child]));
-      await sidebarPagination.pageSidebarSessions(sidebar.sessionData);
+      await pageSidebarSessions(sidebar.sessionData);
       await sidebar.sessionData.refreshSidebarSessions();
       expect(children()).toContain(child.key);
       expect(describeWorker).not.toHaveBeenCalled();
@@ -947,7 +972,7 @@ describe("sidebar session feedback", () => {
     harness.publishList({ result: page([owned, root, ...first.sessions], 1) });
     await settleLitElement(sidebar);
     list.mockClear().mockResolvedValue(first);
-    await sidebarPagination.pageSidebarSessions(sidebar.sessionData);
+    await pageSidebarSessions(sidebar.sessionData);
     await settleLitElement(sidebar);
     expect(visible()).toEqual(expect.arrayContaining([owned.key, root.key]));
     expect(describeWorker).not.toHaveBeenCalled();

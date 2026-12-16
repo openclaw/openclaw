@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, lazy, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -7,6 +7,7 @@ import {
   projectPresenceViewers,
 } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
@@ -21,16 +22,80 @@ import type {
   PersonHeaders,
   SessionCatalogRenderSnapshot,
 } from "./app-sidebar-session-render-types.ts";
+import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.tsx";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
-import { loadSidebarPagination } from "./session-data-events.ts";
-import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 
-const HomeChildErrors = lazy(() => import("./app-sidebar-session-children.tsx"), {
-  export: "HomeChildErrors",
-});
-const RosterLoadMore = lazy(loadSidebarPagination);
+function RosterLoadMore(props: {
+  host: SidebarSessionListHost;
+  hasMore: boolean;
+  loading: boolean;
+  focusList: () => void;
+}) {
+  const [button, setButton] = createSignal<HTMLButtonElement>();
+  const label = () =>
+    t(
+      props.loading
+        ? "common.loading"
+        : props.host.effectiveSessionsGrouping() === "none"
+          ? "chat.selectors.loadMoreSessions"
+          : "chat.selectors.loadMoreRosterSessions",
+    );
+  createIntersectionObserver(
+    () => {
+      const target = button();
+      return target ? [target] : [];
+    },
+    (entries) => {
+      const host = props.host;
+      if (
+        host.effectiveSessionsGrouping() === "none" &&
+        host.effectiveSessionSortMode() !== "people" &&
+        entries.some((entry) => entry.isIntersecting)
+      ) {
+        void host.loadMoreSidebarSessions();
+      }
+    },
+  );
+  return (
+    <Show when={props.hasMore}>
+      <div class="sidebar-session-pagination sidebar-session-pagination--roster">
+        <button
+          ref={setButton}
+          type="button"
+          class="sidebar-session-pagination__button"
+          aria-label={label()}
+          disabled={props.loading}
+          aria-busy={props.loading ? "true" : "false"}
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            const document = trigger.ownerDocument;
+            const hadFocus = document.activeElement === trigger;
+            const focusList = props.focusList;
+            void props.host.loadMoreSidebarSessions().then(() => {
+              if (!hadFocus) {
+                return;
+              }
+              document.defaultView?.requestAnimationFrame(() => {
+                if (document.activeElement === document.body) {
+                  if (trigger.isConnected) {
+                    trigger.focus({ preventScroll: true });
+                  } else {
+                    focusList();
+                  }
+                }
+              });
+            });
+          }}
+        >
+          {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
+          {label()}
+        </button>
+      </div>
+    </Show>
+  );
+}
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {
   const host = createMemo(() => params.host);
@@ -99,15 +164,12 @@ export function renderSessionList(params: {
     host,
     <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
-      <Show when={params.nativeSessionsHaveMore}>
-        <SidebarViewBoundary fallback={false}>
-          <RosterLoadMore
-            host={host()}
-            loading={params.nativeSessionsLoading}
-            focusList={() => list.focus({ preventScroll: true })}
-          />
-        </SidebarViewBoundary>
-      </Show>
+      <RosterLoadMore
+        host={host()}
+        hasMore={params.nativeSessionsHaveMore}
+        loading={params.nativeSessionsLoading}
+        focusList={() => list.focus({ preventScroll: true })}
+      />
       {renderPersonalSessionEmpty(
         host(),
         params.empty && params.sections.every((section) => section.totalRowCount === 0),
@@ -194,6 +256,21 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
 }
 
 export function renderSessionListFrame(host: () => SidebarSessionListHost, body: JSX.Element) {
+  const homeLoadKeys = createMemo(() => {
+    const owner = host();
+    if (
+      owner.sidebarAgentsMode === "roster" ||
+      !owner.sessionData.childSessionErrorsByParent.size
+    ) {
+      return [];
+    }
+    const home = owner.mainSessionRow();
+    if (!home) {
+      return [];
+    }
+    const keys = owner.projectHomeSession(home, owner.expandedAgentId()).childLoadParentKeys;
+    return keys?.length ? keys : [home.key];
+  });
   return (
     <section
       class={[
@@ -213,16 +290,7 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
           <span class="btn__spinner" aria-hidden="true" /> {t("agentStartup.short")}
         </div>
       ) : undefined}
-      <Show
-        when={
-          host().sidebarAgentsMode !== "roster" &&
-          host().sessionData.childSessionErrorsByParent.size > 0
-        }
-      >
-        <SidebarViewBoundary fallback={false}>
-          <HomeChildErrors host={host()} />
-        </SidebarViewBoundary>
-      </Show>
+      <For each={homeLoadKeys()}>{(key) => renderChildSessionLoadError(host, key)}</For>
       {host().sessionOrganizer.isDraggingChildSession ? (
         <div class="sidebar-session-root-drop" data-session-root-drop="" role="status">
           {t("sessionsView.moveToTopLevel")}
