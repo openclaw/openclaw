@@ -18,7 +18,7 @@ import {
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { buildGroupDisplayName } from "./group-display.js";
-import { sessionThreadTitleRoute } from "./thread-title.js";
+import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 type SessionMetaSource = Pick<
@@ -264,8 +264,10 @@ export function projectSessionMetaPatch(params: {
         title.source === "explicit" ||
         (title.source === undefined && prior.topicNameSource !== "explicit"));
     if (replace || (!matches && params.existing?.topicName)) {
+      const delivery = deliveryWithoutMirroredTitle(params.existing);
       metadataPatch = {
         ...clientPatch,
+        ...(delivery !== params.existing?.delivery ? { delivery } : {}),
         ...(params.existing?.topicName && params.existing.displayName === params.existing.topicName
           ? { displayName: title.name }
           : {}),
@@ -288,7 +290,9 @@ export function projectSessionMetaPatch(params: {
   if (!groupPatch && !origin) {
     return metadataPatch;
   }
-  const existingOrigin = sessionDeliveryOrigin(params.existing);
+  const existingOrigin = sessionDeliveryOrigin(
+    metadataPatch?.delivery ? metadataPatch : params.existing,
+  );
   const nextProvider = origin?.provider;
   const nextOwnsExternalRoute = Boolean(
     nextProvider &&
@@ -323,27 +327,7 @@ export function projectSessionMetaPatch(params: {
     ...groupPatch,
     ...metadataPatch,
   };
-  const existingTelegramTopicName = normalizeOptionalString(params.existing?.topicName);
-  const keepExistingTelegramTopicOriginLabel =
-    origin?.threadId != null &&
-    !title?.name &&
-    existingTelegramTopicName !== undefined &&
-    existingOrigin?.provider === "telegram" &&
-    existingOrigin.chatType === "direct" &&
-    origin?.provider === "telegram" &&
-    origin.chatType === "direct" &&
-    normalizeOptionalString(existingOrigin.accountId) !== undefined &&
-    existingOrigin.accountId === origin.accountId &&
-    normalizeOptionalString(existingOrigin.from) !== undefined &&
-    normalizeOptionalString(existingOrigin.from) === normalizeOptionalString(origin.from) &&
-    normalizeOptionalString(existingOrigin.to) !== undefined &&
-    normalizeOptionalString(existingOrigin.to) === normalizeOptionalString(origin.to) &&
-    String(existingOrigin.threadId ?? "") === String(origin?.threadId) &&
-    normalizeOptionalString(existingOrigin.label) === existingTelegramTopicName;
-  const mergedOrigin = mergeSessionOrigin(
-    existingOrigin,
-    keepExistingTelegramTopicOriginLabel && origin ? { ...origin, label: undefined } : origin,
-  );
+  const mergedOrigin = mergeSessionOrigin(existingOrigin, origin);
 
   if (origin && mergedOrigin && params.prepared.clearAvatar) {
     delete mergedOrigin.avatar;

@@ -18,6 +18,7 @@ import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-e
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import {
   cleanupSessionLifecycleArtifacts,
@@ -410,37 +411,80 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it.each([undefined, "Alex"])(
-    "omits only a mirrored topic label on scoped reads with conversation label %s",
-    async (conversationLabel) => {
+  it.each([
+    { sender: undefined, legacy: false },
+    { sender: "Alex", legacy: false },
+    { sender: undefined, legacy: true },
+  ])(
+    "keeps private titles out of other accounts before and after renames ($sender, $legacy)",
+    async ({ sender, legacy }) => {
       const sessionKey = "agent:main:main:thread:456:77";
       const scope = { sessionKey, storePath };
-      await recordSessionMetaFromInbound({
-        ...scope,
-        ctx: {
-          Provider: "telegram",
-          AccountId: "alerts",
-          From: "telegram:direct:456",
-          To: "telegram:456",
-          ChatType: "direct",
-          MessageThreadId: 77,
-          ThreadLabel: "Budget",
-          ConversationLabel: conversationLabel,
-        },
-      });
+      const ctx = {
+        Provider: "telegram",
+        AccountId: "alerts",
+        From: "telegram:direct:456",
+        To: "telegram:456",
+        ChatType: "direct",
+        MessageThreadId: 77,
+        ConversationLabel: sender,
+      };
       const read = (accountId: string) =>
         getSessionEntryAsync({
           ...scope,
           readConsistency: "latest",
           threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
         });
-      const other = await read("work");
-      expect(other?.topicName).toBeUndefined();
-      expect(resolveGatewaySessionDisplayName(sessionKey, other)).toBe(conversationLabel);
-      expect(await read("alerts")).toMatchObject({
-        topicName: "Budget",
-        delivery: { origin: { label: conversationLabel ?? "Budget" } },
+      if (legacy) {
+        await seedSessionEntry(sessionKey, {
+          sessionId: "private-title",
+          updatedAt: 123,
+          topicName: "Budget",
+          displayName: "Budget",
+          delivery: normalizeSessionDeliveryState({
+            origin: {
+              provider: ctx.Provider,
+              chatType: "direct",
+              accountId: ctx.AccountId,
+              from: ctx.From,
+              to: ctx.To,
+              threadId: 77,
+              label: "Budget",
+            },
+          }),
+        });
+      } else {
+        await recordSessionMetaFromInbound({ ...scope, ctx: { ...ctx, ThreadLabel: "Budget" } });
+      }
+      const checkTitle = async (title: string) => {
+        const other = await read("work");
+        expect(other?.topicName).toBeUndefined();
+        expect(resolveGatewaySessionDisplayName(sessionKey, other)).toBe(sender);
+        const owner = await read("alerts");
+        expect(owner?.topicName).toBe(title);
+        expect(resolveGatewaySessionDisplayName(sessionKey, owner)).toBe(title);
+        return owner;
+      };
+      const before = await checkTitle("Budget");
+      await recordSessionMetaFromInbound({
+        ...scope,
+        createIfMissing: false,
+        keepDeliveryRoute: true,
+        ctx: { ...ctx, ThreadLabelSource: "explicit", ThreadLabel: "Forecast" },
       });
+      const renamed = await checkTitle("Forecast");
+      expect(renamed?.updatedAt).toBe(before?.updatedAt);
+      expect(renamed?.delivery).toMatchObject({
+        kind: "external",
+        context: { accountId: "alerts" },
+        origin: { accountId: "alerts", to: ctx.To, threadId: 77 },
+      });
+      expect(sessionDeliveryOrigin(renamed)?.label).toBe(legacy ? undefined : (sender ?? ctx.From));
+      await recordSessionMetaFromInbound({
+        ...scope,
+        ctx: { ...ctx, ThreadLabelSource: "quoted", ThreadLabel: "Budget" },
+      });
+      await checkTitle("Forecast");
     },
   );
 

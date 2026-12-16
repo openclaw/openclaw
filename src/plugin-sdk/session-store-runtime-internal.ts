@@ -5,12 +5,12 @@ import {
   readSessionEntryReadOnlyInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
 import {
+  deliveryWithoutMirroredTitle,
   directThreadTitleRef,
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
-import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -42,9 +42,8 @@ export async function getSessionEntryAsync(
       if (result.displayName === result.topicName) {
         delete result.displayName;
       }
-      const origin = sessionDeliveryOrigin(result);
-      if (origin?.label === result.topicName) {
-        delete origin.label;
+      if (result.delivery) {
+        result.delivery = deliveryWithoutMirroredTitle(result);
       }
       delete result.topicName;
       delete result.topicNameSource;
