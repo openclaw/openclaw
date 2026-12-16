@@ -301,7 +301,7 @@ it("does not resurrect a child after an empty parent snapshot confirms no links"
       { ...background, snapshotAt: 300, childSessions: ["agent:main:archived"] },
     ]);
     await sessions.refreshList(roster);
-    emitRuntime(harness, { ...background, snapshotAt: 400, label: "Still empty" });
+    emitRuntime(harness, { ...background, snapshotAt: 400 });
     page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: ["agent:main:old"] }]);
     await sessions.refresh({ agentId: "main", force: true });
     expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
@@ -309,3 +309,34 @@ it("does not resurrect a child after an empty parent snapshot confirms no links"
     stop();
   }
 });
+
+it.each([false, true])(
+  "retains the original Active sample through an uncertain rename (observed %s)",
+  async (observed) => {
+    const active = ["agent:main:active"];
+    let page = sessionsResult([{ ...background, childSessions: active }]);
+    const harness = setup(async () => structuredClone(page));
+    const { sessions } = harness;
+    await sessions.refresh({ agentId: "main", force: true });
+    const observer = observed
+      ? sessions.observeRow({ key: background.key, agentId: "main" }, () => {})
+      : undefined;
+    try {
+      emitRuntime(harness, {
+        ...background,
+        snapshotAt: 300,
+        label: "Renamed",
+        childSessions: [...active, "agent:main:archived"],
+      });
+      expect(sessions.projectRows(sessions.state.result!.sessions)[0]?.childSessions).toEqual(
+        active,
+      );
+      page = sessionsResult([{ ...background, snapshotAt: 200 }]);
+      await sessions.refresh({ agentId: "main", force: true });
+      expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
+      expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
+    } finally {
+      observer?.dispose();
+    }
+  },
+);

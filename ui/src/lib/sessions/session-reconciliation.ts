@@ -469,14 +469,20 @@ export function createSessionReconciliation(host: Host) {
       fields: readonly string[],
       ownerAgentId: string | null,
       rowInfo: SessionChangedEventInfo,
+      descriptor = false,
     ) => {
       const corrected = rowInfo.hasPermissionMode
         ? permissions.observeEventRow(admitted, previousRow, rowInfo, ownerAgentId)
         : admitted;
       roster.observations.inheritRow(corrected, previousRow);
       const source = roster.observations.inheritRow({ ...corrected }, corrected);
-      roster.observations.observeReadRow(source, eventObservation.revision, ownerAgentId);
-      roster.observations.observeClears(source, fields);
+      roster.observations.observeReadRow(
+        source,
+        eventObservation.revision,
+        ownerAgentId,
+        descriptor ? "all" : undefined,
+      );
+      roster.observations.observeClears(source, fields, descriptor ? undefined : previousRow);
       const projected = projection.projectFields(source, ownerAgentId);
       if (rowInfo.archived !== null || fields.includes("archived")) {
         mutations.observeArchiveState(projected.key, projected.archived === true, projected);
@@ -576,7 +582,7 @@ export function createSessionReconciliation(host: Host) {
             archivedFilter: "all",
           },
           (row, previousRow, fields) =>
-            projectEventFields(row, previousRow, fields, entry.target.agentId, rowInfo),
+            projectEventFields(row, previousRow, fields, entry.target.agentId, rowInfo, true),
         );
         if (snapshot === payload && (reduced.admittedRow || reduced.deletedKey)) {
           admittedDescriptorResult ??= reduced;

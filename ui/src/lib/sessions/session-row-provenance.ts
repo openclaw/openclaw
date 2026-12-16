@@ -81,6 +81,12 @@ export function createSessionRowProvenance() {
     return key;
   };
   const rowRevision = (row: GatewaySessionRow) => observations.get(row)?.revision ?? 0;
+  const childSample = (row: GatewaySessionRow) =>
+    observations.get(row)?.childSample ?? {
+      snapshotAt: row.snapshotAt,
+      updatedAt: row.updatedAt,
+      revision: rowRevision(row),
+    };
   const observeReadRow = (
     row: GatewaySessionRow,
     revision: number,
@@ -200,18 +206,18 @@ export function createSessionRowProvenance() {
             : {
                 ...observation,
                 archived: childObservation.archived,
-                childSample: childObservation.childSample ?? {
-                  snapshotAt: children.snapshotAt,
-                  updatedAt: children.updatedAt,
-                  revision: childObservation.revision,
-                },
+                childSample: childSample(children),
               },
         );
       }
       return result;
     },
     observeReadRow,
-    observeClears: (row: GatewaySessionRow, fields: readonly string[]) => {
+    observeClears: (
+      row: GatewaySessionRow,
+      fields: readonly string[],
+      previous?: GatewaySessionRow,
+    ) => {
       const cleared = new Set(observations.get(row)?.cleared);
       const values: Record<string, unknown> = row;
       for (const field of fields) {
@@ -221,13 +227,24 @@ export function createSessionRowProvenance() {
         }
       }
       const observation = observations.get(row);
-      const replacesChildren = observation?.childSample && fields.includes("childSessions");
-      if (observation && (cleared.size > 0 || replacesChildren)) {
-        observations.set(row, {
-          ...observation,
-          cleared,
-          childSample: replacesChildren ? undefined : observation.childSample,
-        });
+      if (!observation) {
+        return;
+      }
+      const confirmed = fields.includes("childSessions");
+      const sample = confirmed
+        ? undefined
+        : previous
+          ? childSample(previous)
+          : observation.childSample;
+      if (cleared.size || sample !== observation.childSample) {
+        observations.set(row, { ...observation, cleared, childSample: sample });
+      }
+      if (confirmed && previous && isShallowEqualSessionRow(row, previous)) {
+        const held = observations.get(previous);
+        const prior = childSample(previous);
+        if (held && isNewerSample(prior, row, prior.revision, observation.revision)) {
+          observations.set(previous, { ...held, childSample: childSample(row) });
+        }
       }
     },
     rowRevision,
