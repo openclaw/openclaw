@@ -23,6 +23,13 @@ describe("Darwin tooling event scope", () => {
   const workflow = readWorkflow(".github/workflows/pr-tooling-darwin.yml");
   it.each([
     [["scripts/lib/ci-node-test-plan.mts"], false],
+    [["scripts/lib/database-worker-compat.mts"], false],
+    [
+      ["scripts/lib/database-worker-compat.mts", "test/scripts/database-worker-compat.test.ts"],
+      false,
+    ],
+    [["scripts/lib/database-worker-compat.mts", "scripts/pr"], true],
+    [["scripts/lib/database-worker-compat.mts", "scripts/lib/new-native-input.mts"], true],
     [["scripts/lib/ci-extension-test-shards.mts"], false],
     [["scripts/lib/ci-native-generated-scope.mjs"], false],
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
