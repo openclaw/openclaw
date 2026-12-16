@@ -28,6 +28,21 @@ describe("channel thread operations", () => {
     expect(()=>resolveCliThreadAction({},"thread-reply",{target:"room",threadId:"42"})).toThrow(/separate/);
   });
 
+  it("requires a message ID when mapping thread replies to a native reply action", () => {
+    const operations = {reply:{
+      action:"reply" as const,
+      resolveTarget:({ target, threadId }:{target:string;threadId?:string})=>({target,messageId:threadId}),
+    }};
+    const plugin = {threading:{ operations }};
+    expect(resolveThreadActions(["reply"])).toEqual({});
+    expect(resolveThreadActions([], operations)).toEqual({});
+    expect(resolveThreadActions(["reply"], operations)).toEqual({reply:"reply"});
+    expect(resolveCliThreadAction(plugin,"thread-reply",{target:"room",threadId:"root"})).toEqual({
+      action:"reply",args:{target:"room",messageId:"root"},
+    });
+    expect(()=>resolveCliThreadAction(plugin,"thread-reply",{target:"room"})).toThrow(/destination/);
+  });
+
   it("treats a validated embedded address as the entire destination",()=>{
     const reply = {
       action:"thread-reply" as const,resolveTarget:({target,threadId}:{target:string;threadId?:string})=>({target:target+"/"+threadId}),

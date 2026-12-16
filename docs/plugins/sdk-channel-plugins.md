@@ -955,7 +955,9 @@ const threading = {
 ```
 
 Use `action: "thread-reply"` when the plugin has a dedicated reply action.
-Return `messageId` if the native action needs that parameter. Keep the
+When the provider implements a thread as a native message reply, declare
+`action: "reply"` and return an explicit `messageId`. A reply action alone
+does not advertise threading. Keep the
 quoted message in `replyTo` separate unless the endpoint uses it as the
 thread anchor. Reject conflicting IDs and incomplete
 addresses before dispatch. The existing `resolveCliActionRequest` hook still

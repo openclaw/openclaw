@@ -232,7 +232,8 @@ export async function prepareMessageRoute(params: {
     actionParams.accountId = accountId;
   }
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
-  if (dryRun && (isCliThreadAction(action) || action === "topic-create")) {
+  if (dryRun && (isCliThreadAction(action) || action === "topic-create" ||
+    (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))) {
     if (!channelPlugin.actions?.handleAction) {
       throw new Error(`Message action ${action} not supported for channel ${channel}.`);
     }

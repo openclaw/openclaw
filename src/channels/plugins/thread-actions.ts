@@ -18,12 +18,12 @@ export type CliThreadAction = (typeof threadCommands)[ThreadOperation];
 export type ChannelThreadActions = {
   [K in ThreadOperation]?:
     | (typeof threadCommands)[K]
-    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" : never);
+    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" | "reply" : never);
 };
 
 export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
   reply?: {
-    action: "send" | "thread-reply";
+    action: NonNullable<ChannelThreadActions["reply"]>;
     resolveTarget: (input: { target: string; threadId?: string; replyTo?:string }) => {
       target: string;
       threadId?: string;
@@ -72,7 +72,8 @@ export function resolveCliThreadAction(
         threadId: threadId?.trim(),
         replyTo: typeof args.replyTo === "string" ? args.replyTo.trim() || undefined : undefined,
       });
-      if (!resolved.target.trim() || resolved.threadId?.trim() === "" || resolved.messageId?.trim() === "") {
+      if (!resolved.target.trim() || resolved.threadId?.trim() === "" || resolved.messageId?.trim() === "" ||
+         (operations.reply.action === "reply" && !resolved.messageId)) {
         throw new Error("The channel could not resolve a thread destination.");
       }
       return { action: operations.reply.action, args:{...rest, ...resolved} };

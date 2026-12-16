@@ -189,7 +189,8 @@ describe("runMessageAction plugin dispatch", () => {
     const channel = "threadchat";
     const handleAction = vi.fn(async () => jsonResult({ ok:true }));
     const plugin = createActionPlugin(channel,{
-      actions: ["thread-create", "thread-close","thread-delete"],
+      actions: ["thread-create", "thread-close","thread-delete", "reply"],
+      threading: {operations:{reply:{action:"reply",resolveTarget:({target,threadId})=>({target,messageId:threadId})}}},
       messaging: { targetResolver: { looksLikeId: () => true } },
       handleAction,
     });
@@ -207,6 +208,7 @@ describe("runMessageAction plugin dispatch", () => {
     await expect(run("thread-create")).resolves.toMatchObject({dryRun:true});
     expect(describe).toHaveBeenCalledWith(expect.objectContaining({accountId:"default"}));
     await expect(run("thread-close")).rejects.toThrow(/unavailable/);
+    await expect(run("reply")).rejects.toThrow(/unavailable/);
     await expect(run("thread-delete","delegated")).rejects.toThrow(/unavailable/);
     await expect(run("thread-delete")).resolves.toMatchObject({dryRun:true});
     setTestPlugin({...plugin,actions:undefined},channel);
