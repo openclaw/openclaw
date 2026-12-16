@@ -1,7 +1,9 @@
 import {
   listDeclaredModelThinkingLevels,
   ownsThinkingProfile,
+  resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
+import { resolveOpenAIModelReasoningEfforts } from "../../packages/ai/src/providers/openai-reasoning-effort.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
@@ -73,7 +75,11 @@ type ThinkingFacts = {
 function mergeThinkingFields(
   base: ThinkingFacts,
   configured: ThinkingFacts,
-  acceptsRequestEffort?: (effort: string) => boolean,
+  request?: {
+    compat: ModelCompatConfig | undefined;
+    accepts: (effort: string) => boolean;
+    catalogOwned: boolean;
+  },
 ) {
   const levels = configured.compat?.thinkingLevels;
   let inherited = base.thinkingLevelMap;
@@ -84,16 +90,22 @@ function mergeThinkingFields(
     inherited = entries.length ? Object.fromEntries(entries) : undefined;
   }
   let overlay = configured.thinkingLevelMap;
-  if (overlay && ownsThinkingProfile(base.compat) && !ownsThinkingProfile(configured.compat)) {
-    const offered = base.compat?.thinkingLevels;
-    const declared = acceptsRequestEffort ? listDeclaredModelThinkingLevels(base) : [];
+  if (
+    overlay &&
+    (ownsThinkingProfile(base.compat) || request?.catalogOwned) &&
+    !ownsThinkingProfile(configured.compat)
+  ) {
+    const offered = request?.compat?.thinkingLevels;
+    const declared = request
+      ? listDeclaredModelThinkingLevels({ ...base, compat: request.compat })
+      : [];
     overlay = Object.fromEntries(
       Object.entries(overlay).filter(([level, value]) => {
         if (value === null) {
           return true;
         }
         if (
-          !acceptsRequestEffort ||
+          !request ||
           inherited?.[level] === null ||
           (offered?.length && !offered.includes(level))
         ) {
@@ -102,7 +114,7 @@ function mergeThinkingFields(
         return (
           (level !== "xhigh" && level !== "max") ||
           declared.includes(level) ||
-          (offered?.includes(level) && typeof value === "string" && acceptsRequestEffort(value))
+          (offered?.includes(level) && typeof value === "string" && request.accepts(value))
         );
       }),
     );
@@ -121,14 +133,22 @@ export function mergeConfiguredThinkingLevelMap(
 }
 
 export function mergeConfiguredRequestThinking(
-  base: ThinkingFacts,
+  base: ThinkingFacts & { id: string },
   configured: ThinkingFacts & { compat?: ModelCompatConfig },
   compat: ModelCompatConfig | undefined,
+  catalogOwned = false,
 ) {
-  const accepts = (effort: string) =>
-    compat?.supportsReasoningEffort !== false &&
-    (compat?.supportedReasoningEfforts?.some((value) => value.trim() === effort.trim()) ?? true);
-  const { thinkingLevelMap, overlay } = mergeThinkingFields(base, configured, accepts);
+  const efforts =
+    configured.thinkingLevelMap &&
+    resolveOpenAIModelReasoningEfforts(
+      resolveOpenAIThinkingApi(base.api) ? { api: base.api, id: base.id, compat } : { compat },
+    );
+  const accepts = (effort: string) => efforts?.includes(effort.trim()) ?? true;
+  const { thinkingLevelMap, overlay } = mergeThinkingFields(base, configured, {
+    accepts,
+    catalogOwned,
+    compat,
+  });
   if (
     !overlay ||
     !compat?.reasoningEffortMap ||

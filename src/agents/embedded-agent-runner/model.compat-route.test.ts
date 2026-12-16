@@ -14,6 +14,7 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
+import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
@@ -52,11 +53,12 @@ function configVariants(source: OpenClawConfig, fixture: ReturnType<typeof creat
 
 function createCatalogFixture(
   route: { api: NonNullable<ModelProviderConfig["api"]>; baseUrl: string } = catalogRoute,
+  id = configuredModel.id,
 ) {
   const catalogModel = {
     ...makeProviderModelFixture({
       provider,
-      id: configuredModel.id,
+      id,
       ...route,
       compat: catalogCompat,
     }),
@@ -220,27 +222,53 @@ describe("model route compatibility", () => {
 
   it.each([
     {
+      id: configuredModel.id,
       reasoning: "xhigh" as const,
       compat: { thinkingLevels: ["high", "xhigh"], supportedReasoningEfforts: ["low", "high"] },
+      configuredCompat: undefined,
       thinkingLevelMap: { xhigh: "low" },
       effort: "low",
     },
     {
+      id: configuredModel.id,
       reasoning: "high" as const,
       compat: {
         supportedReasoningEfforts: ["low", "medium", "high"],
         reasoningEffortMap: { high: "medium" },
       },
+      configuredCompat: undefined,
       thinkingLevelMap: { high: "max" },
       effort: "medium",
     },
+    {
+      id: "gpt-5.1",
+      reasoning: "high" as const,
+      compat: { reasoningEffortMap: { high: "medium" } },
+      configuredCompat: undefined,
+      thinkingLevelMap: { high: "max" },
+      effort: "medium",
+    },
+    {
+      id: "configured-efforts",
+      reasoning: "xhigh" as const,
+      compat: { thinkingLevels: ["high"] },
+      configuredCompat: { supportedReasoningEfforts: ["low", "high", "xhigh"] },
+      thinkingLevelMap: { xhigh: "low" },
+      effort: "low",
+    },
   ])(
-    "serializes $reasoning as the accepted Responses effort $effort after a registry miss",
-    async ({ reasoning, compat, thinkingLevelMap, effort }) => {
-      const fixture = createCatalogFixture();
+    "serializes $reasoning as $effort after a Responses registry miss for $id",
+    async ({ id, reasoning, compat, configuredCompat, thinkingLevelMap, effort }) => {
+      const fixture = createCatalogFixture(catalogRoute, id);
       const catalogModel = { ...fixture.catalogModel, reasoning: true, compat };
       const config = providerConfig(catalogRoute, [
-        { ...configuredModel, reasoning: true, thinkingLevelMap },
+        {
+          ...configuredModel,
+          id,
+          reasoning: true,
+          thinkingLevelMap,
+          ...(configuredCompat ? { compat: configuredCompat } : {}),
+        },
       ]);
       const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
         ...createResolutionOptions(config, { ...fixture, catalogModel }),
@@ -250,7 +278,11 @@ describe("model route compatibility", () => {
       });
       expect(resolved.error).toBeUndefined();
       expect(resolved.modelRegistry.find(provider, catalogModel.id)).toBeUndefined();
-      expect(resolved.model).toMatchObject({ ...catalogRoute, compat });
+      expect(resolved.model).toMatchObject({ ...catalogRoute, compat: configuredCompat ?? compat });
+      if (configuredCompat) {
+        expect(extractModelCompat(resolved.model)?.thinkingLevels).toBeUndefined();
+        expect(resolved.model?.thinkingLevelMap).toEqual(thinkingLevelMap);
+      }
       expect(clampThinkingLevel(resolved.model!, reasoning)).toBe(reasoning);
       const request = buildOpenAIResponsesParams(resolved.model!, { messages: [] }, { reasoning });
       const { body } = serializeModelRequestBody(request);
@@ -258,6 +290,72 @@ describe("model route compatibility", () => {
       expect(payload).toMatchObject({ model: catalogModel.id, reasoning: { effort } });
     },
   );
+
+  it.each([
+    {
+      name: "matching",
+      staticRoute: catalogRoute,
+      expected: { high: "low", xhigh: null },
+      efforts: { xhigh: "medium", max: "medium" },
+    },
+    {
+      name: "changed",
+      staticRoute: customRoute,
+      expected: { high: "low", xhigh: "low", max: "max" },
+      efforts: { xhigh: "low", max: "xhigh" },
+    },
+  ])("reapplies efforts to a merged registry hit with a $name static route", async (testCase) => {
+    const fixture = createCatalogFixture(testCase.staticRoute);
+    const profile = {
+      reasoning: true,
+      compat: { ...catalogCompat, thinkingLevels: ["high"] },
+      thinkingLevelMap: { xhigh: null },
+    };
+    const authored = {
+      ...configuredModel,
+      reasoning: true,
+      compat: {
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+        reasoningEffortMap: { high: "medium" },
+      },
+      thinkingLevelMap: { high: "low", xhigh: "low", max: "max" },
+    };
+    const config = providerConfig(catalogRoute, [authored]);
+    const options = createResolutionOptions(config, {
+      ...fixture,
+      catalogModel: { ...fixture.catalogModel, ...profile },
+    });
+    const merged = mergeProviderModels<ModelProviderConfig>(
+      { ...catalogRoute, models: [{ ...configuredModel, ...profile }] },
+      { ...catalogRoute, models: [authored] },
+    );
+    options.modelRegistry.registerProvider(provider, {
+      ...catalogRoute,
+      models: merged.models.map(({ id, reasoning, compat, thinkingLevelMap }) => ({
+        ...fixture.catalogModel,
+        ...catalogRoute,
+        id,
+        reasoning,
+        compat,
+        thinkingLevelMap,
+      })),
+    });
+    const resolved = await resolveModelAsync(provider, authored.id, undefined, config, {
+      ...options,
+      skipProviderRuntimeHooks: true,
+    });
+    expect(resolved.error).toBeUndefined();
+    const registered = resolved.modelRegistry.find(provider, authored.id);
+    expect(registered).toMatchObject({ ...catalogRoute, compat: authored.compat });
+    expect(registered?.thinkingLevelMap).toEqual({ high: "low", xhigh: null });
+    expect(extractModelCompat(registered)?.thinkingLevels).toBeUndefined();
+    expect(resolved.model).toMatchObject({ ...catalogRoute, compat: authored.compat });
+    expect(resolved.model?.thinkingLevelMap).toEqual(testCase.expected);
+    for (const reasoning of ["xhigh", "max"] as const) {
+      const request = buildOpenAIResponsesParams(resolved.model!, { messages: [] }, { reasoning });
+      expect(request.reasoning?.effort).toBe(testCase.efforts[reasoning]);
+    }
+  });
 
   it.each([undefined, { high: "high" }, { xhigh: null }])(
     "keeps inherited levels within a configured ladder with map %j",

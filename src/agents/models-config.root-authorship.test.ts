@@ -244,8 +244,17 @@ it.each([
     ),
   };
   discoverProviders.mockResolvedValue([discovery(catalog, [rootId])]);
-  const saved = { ...native, baseUrl };
-  await fs.writeFile(rootPath, JSON.stringify({ providers: { [rootId]: saved } }));
+  const saved = {
+    ...native,
+    baseUrl,
+    models: [
+      ...native.models,
+      { id: "explicit", thinkingLevelMap: { high: "medium", xhigh: "xhigh" } },
+      { id: "plain", thinkingLevelMap: { max: null } },
+    ],
+  };
+  const manual = { ...manualProvider, models: [{ id: "manual", thinkingLevelMap: authored }] };
+  await fs.writeFile(rootPath, JSON.stringify({ providers: { [rootId]: saved, manual } }));
   await replacePersistedPluginModelCatalogs({
     agentDir,
     pluginCatalogWrites: {
@@ -262,6 +271,9 @@ it.each([
   const [plugin] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
   assert(plugin);
   const registry = readCatalog(providers, contents);
+  expect(registry.getError()).toBeUndefined();
+  expect(JSON.parse(contents).providers.manual).toEqual(manual);
+  expect(registry.find("manual", "manual")?.thinkingLevelMap).toEqual(authored);
   const same = baseUrl === native.baseUrl;
   const merged = { ...cap, max: "max" };
   for (const [provider, source] of [
@@ -287,6 +299,9 @@ it.each([
       expect(model?.thinkingLevelMap).toEqual(expected);
     }
   }
+  const replanned = await planSource(configForProviders(providers), agentDir, context());
+  expect(replanned.modelsJsonContents).toBe(contents);
+  expect(replanned.pluginCatalogs).toEqual([plugin]);
 });
 
 it("reuses a learned custom window only on the same route and respects an explicit cap", async () => {

@@ -199,7 +199,12 @@ export function mergeProviderModels(
     const { thinkingLevelMap, compat } =
       catalogRouteMatches && explicitModel.metadataSource !== "models-add"
         ? mergeConfiguredRequestThinking(
-            { api: catalogRoute.api, compat: implicitModel.compat, thinkingLevelMap: inheritedMap },
+            {
+              id,
+              api: configuredRoute.api,
+              compat: implicitModel.compat,
+              thinkingLevelMap: inheritedMap,
+            },
             explicitModel,
             resolvedCompat,
           )

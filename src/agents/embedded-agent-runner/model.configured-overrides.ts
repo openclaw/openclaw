@@ -596,12 +596,21 @@ export function applyConfiguredProviderOverrides(params: {
     if (metadataOverrideModel) {
       ({ thinkingLevelMap, compat: resolvedCompat } = mergeConfiguredRequestThinking(
         {
+          id: discoveredModel?.id ?? modelId,
           api: resolvedTransport.api,
           thinkingLevelMap,
           compat: matchingCatalog ? catalogCompat : base?.compat,
         },
         metadataOverrideModel,
         resolvedCompat,
+        Boolean(
+          params.inlineRegistryModel &&
+          matchingCatalog &&
+          params.staticCatalogModel &&
+          hasDeclaredModelReasoningEfforts({ compat: metadataOverrideModel.compat }) &&
+          ownsThinkingProfile(params.staticCatalogModel.compat) &&
+          modelTransportRoutesMatch(params.staticCatalogModel, resolvedTransport),
+        ),
       ));
     }
   }

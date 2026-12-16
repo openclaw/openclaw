@@ -143,14 +143,28 @@ describe("models-config merge", () => {
     expect(merged.models[0]?.compat).toEqual(listed.compat);
   });
 
-  it("keeps the inherited high alias when the configured max effort is unsupported", () => {
-    const listed = model({
-      compat: {
-        supportedReasoningEfforts: ["low", "medium", "high"],
-        reasoningEffortMap: { high: "medium" },
-      },
+  it("publishes the xhigh translation when configured efforts replace a catalog ladder", () => {
+    const listed = model({ compat: { thinkingLevels: ["high"] } });
+    const supportedReasoningEfforts = ["low", "high", "xhigh"];
+    const authored = model({
+      compat: { supportedReasoningEfforts },
+      thinkingLevelMap: { xhigh: "low" },
     });
-    const authored = model({ thinkingLevelMap: { high: "max" } });
+    const merged = merge.mergeProviderModels(
+      provider({ models: [listed] }),
+      provider({ models: [authored] }),
+    );
+    expect(merged.models[0]?.compat?.thinkingLevels).toBeUndefined();
+    expect(merged.models[0]?.compat?.supportedReasoningEfforts).toEqual(supportedReasoningEfforts);
+    expect(merged.models[0]?.thinkingLevelMap).toEqual({ xhigh: "low" });
+  });
+
+  it.each([
+    { id: "model", limits: { supportedReasoningEfforts: ["low", "medium", "high"] } },
+    { id: "gpt-5.1", limits: {} },
+  ])("keeps the inherited high alias when $id does not support max", ({ id, limits }) => {
+    const listed = model({ id, compat: { ...limits, reasoningEffortMap: { high: "medium" } } });
+    const authored = model({ id, thinkingLevelMap: { high: "max" } });
     const merged = merge.mergeProviderModels(
       provider({ models: [listed] }),
       provider({ models: [authored] }),

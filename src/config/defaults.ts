@@ -10,8 +10,10 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { DEFAULT_CONTEXT_TOKENS, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
-import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
+import { mergeConfiguredRequestThinking } from "../agents/model-catalog-metadata.js";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
   DEFAULT_SUBAGENT_ARCHIVE_AFTER_MINUTES,
   DEFAULT_SUBAGENT_MAX_CONCURRENT,
@@ -205,7 +207,12 @@ function buildManifestCatalogModelLookup(
         }
       }
     }
-    return structuredClone(index.get(keyFor(providerId, modelId)));
+    const source = index.get(keyFor(providerId, modelId));
+    const seed = structuredClone(source);
+    if (seed?.compat) {
+      seed.compat = copyProfileDefaultOrigin(seed.compat, source?.compat);
+    }
+    return seed;
   };
 }
 
@@ -292,18 +299,28 @@ export function applyModelDefaults(
         });
         const api = raw.api ?? providerApi;
 
-        const thinkingLevelMap =
-          raw.thinkingLevelMap === undefined && catalogModel?.thinkingLevelMap !== undefined
-            ? catalogModel.thinkingLevelMap
+        const matchingCatalog =
+          catalogModel &&
+          (raw.compat === undefined || raw.thinkingLevelMap === undefined) &&
+          modelTransportRoutesMatch(catalogModel, {
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+          })
+            ? catalogModel
             : undefined;
-        const compat =
-          raw.compat === undefined
-            ? resolveCatalogOwnedModelCompat({
-                catalogRoute: catalogModel,
-                catalogCompat: catalogModel?.compat,
-                configuredRoute: { api, baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl },
-              })
-            : undefined;
+        const authoredMap = raw.thinkingLevelMap;
+        let thinkingLevelMap =
+          authoredMap === undefined ? matchingCatalog?.thinkingLevelMap : undefined;
+        let compat = raw.compat === undefined ? matchingCatalog?.compat : undefined;
+        if (compat && authoredMap) {
+          const merged = mergeConfiguredRequestThinking({ ...matchingCatalog, id }, raw, compat);
+          compat = merged.compat;
+          thinkingLevelMap = Object.fromEntries(
+            Object.entries(merged.thinkingLevelMap ?? {}).filter(([level]) =>
+              Object.hasOwn(authoredMap, level),
+            ),
+          );
+        }
         const modelMutated =
           raw.reasoning !== reasoning ||
           raw.input === undefined ||
