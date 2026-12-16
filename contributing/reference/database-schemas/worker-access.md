@@ -3385,10 +3385,13 @@ at the effect boundary. Owning-writer receipts invalidate retained row facts;
 schema changes made by OpenClaw's migration or repair owner arrive through its
 fact publication.
 
-The released `getMany`, `retireSessionPlacement`, and restart-clear methods retain
-synchronous SDK adapters through the next Plugin SDK major. Bundled reset and
-deletion await retirement; legacy writer use shares one warning per plugin and
-capability family. Native source and final
+Deprecated placement signatures remain until a separately announced stable
+release removes them. In the built-in Gateway, `get` and `getMany` require
+committed in-process receipts. Cold reads throw.
+Synchronous inventories and mutations always throw with the name of the
+[awaited replacement](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
+Bundled reset and deletion await retirement. Legacy reads and writes share one
+warning per plugin and capability family. Native source and final
 workspace-effect predicates also retain their current checks where synchronous
 SDK writers bypass complete owner publication. They remain explicit migration
 debt, as do synchronous result compatibility readers and pending-result guards.
