@@ -671,7 +671,7 @@ extension OnboardingAISetupModel {
                   !Task.isCancelled
             else { return }
             if self.discovering, self.hasSetupAttemptInFlight || !self.isCurrentAttempt(context) {
-                // A choice started during discovery owns the page; late results only add candidates.
+                // A choice started during discovery owns the page; only refresh discovery data.
                 self.mergeDiscoveredCandidates(result)
                 self.discoveryState = .complete(refreshID: nil)
                 return
@@ -790,6 +790,8 @@ extension OnboardingAISetupModel {
         }
         self.candidates = result.candidates
         self.unavailableCandidates = result.unavailableCandidates ?? []
+        // Discovery can withdraw a manifest website while keeping its setup action available.
+        self.detectedPrepareOptions = result.prepareOptions
         self.recommendedInstalls = result.recommendedInstalls ?? []
     }
 

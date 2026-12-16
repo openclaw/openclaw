@@ -301,12 +301,27 @@ private func knownSetupOptionsResponse(id: String) -> Data {
         """
         {"type":"res","id":"\(id)","ok":true,"payload":{
           "candidates":[],"unavailableCandidates":[],"recommendedInstalls":[],
+          "prepareOptions":[{"id":"llama-app","label":"Llama","actionLabel":"Connect Llama",
+            "website":"https://llama.app/"}],
           "manualProviders":[{"id":"openai-api-key","brandId":"openai","label":"OpenAI API key","hint":null}],
           "authOptions":[{"id":"provider-login","brandId":"openai","label":"Provider sign-in",
             "kind":"oauth","featured":true}],
           "workspace":"/tmp/openclaw-workspace","configuredModel":null,"setupComplete":false}}
         """.utf8
     )
+}
+
+private func localAppDetectionResponse(id: String, offerLlamaDownload: Bool) -> Data {
+    let website = offerLlamaDownload ? #","website":"https://llama.app/""# : ""
+    return Data("""
+    {"type":"res","id":"\(id)","ok":true,"payload":{
+      "candidates":[{"kind":"claude-cli","label":"Claude Code","detail":"installed",
+        "modelRef":"claude-cli/claude-opus-4-8","credentials":true}],
+      "manualProviders":[{"id":"openai-api-key","label":"OpenAI API key"}],
+      "prepareOptions":[{"id":"llama-app","label":"Llama","actionLabel":"Connect Llama"\(website)}],
+      "recommendedInstalls":[{"id":"lmstudio","label":"LM Studio","hint":"Install",
+        "website":"https://lmstudio.ai/download","icon":""}],"setupComplete":false}}
+    """.utf8)
 }
 
 private func successfulEmptyResponse(id: String) -> Data {
@@ -2525,7 +2540,8 @@ struct OnboardingAISetupTests {
         }
     }
 
-    @Test func `known choices stay usable during discovery and keep a started sign-in`() async throws {
+    @Test(arguments: [false, true])
+    func `late discovery updates downloads without replacing sign-in`(_ offerLlamaDownload: Bool) async throws {
         let recorder = AISetupRequestRecorder()
         let discovery = AISetupRequestGate()
         let session = makeAISetupRequestSession(
@@ -2537,7 +2553,9 @@ struct OnboardingAISetupTests {
                 case "openclaw.setup.detect":
                     // Slow local discovery answers only after the person has chosen.
                     await discovery.wait()
-                    task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id, credentials: true)))
+                    task.emitReceiveSuccess(.data(localAppDetectionResponse(
+                        id: request.id,
+                        offerLlamaDownload: offerLlamaDownload)))
                 case "openclaw.setup.auth.start":
                     let sessionID = request.params["sessionId"] as? String ?? "auth-session"
                     task.emitReceiveSuccess(.data(wizardStartResponse(id: request.id, sessionID: sessionID)))
@@ -2552,7 +2570,7 @@ struct OnboardingAISetupTests {
                 let id = task.snapshotConnectRequestID() ?? "connect"
                 return .data(GatewayWebSocketTestSupport.connectOkData(
                     id: id,
-                    methods: ["openclaw.setup.options", "openclaw.setup.auth.start"]
+                    methods: ["openclaw.setup.options", "openclaw.setup.auth.start", "openclaw.setup.prepare.start"]
                 ))
             }
         )
@@ -2567,9 +2585,11 @@ struct OnboardingAISetupTests {
             #expect(!model.isBusy)
             #expect(model.candidates.isEmpty)
             #expect(model.manualProviderID == "openai-api-key")
+            #expect(model.prepareOptions.first?.website == "https://llama.app/")
             let option = try #require(model.authOptions.first)
             model.startProviderWizard(option, kind: .auth)
-            try await TestWait.observed("started sign-in") { model.activeAuthOption != nil }
+            try await recorder.waitForMethod("openclaw.setup.auth.start")
+            #expect(model.activeAuthOption?.id == option.id)
 
             await discovery.release()
             await detection.value
@@ -2578,6 +2598,16 @@ struct OnboardingAISetupTests {
             #expect(model.activeAuthOption?.id == option.id)
             #expect(model.phase == .ready)
             #expect(model.manualProviderID == "openai-api-key")
+            let picker = OnboardingAIPicker(
+                candidates: model.candidates,
+                unavailableCandidates: model.unavailableCandidates,
+                authOptions: model.authOptions,
+                manualProviders: model.manualProviders,
+                prepareOptions: model.prepareOptions,
+                recommendedInstalls: model.recommendedInstalls)
+            #expect(picker.localPrepareOptions.compactMap(\.actionLabel) == ["Connect Llama"])
+            let expected = offerLlamaDownload ? ["llama-app", "lmstudio"] : ["lmstudio"]
+            #expect(picker.localInstalls.map(\.id) == expected)
             let methods = await recorder.snapshot().methods
             #expect(methods.filter { $0 == "openclaw.setup.auth.start" }.count == 1)
             #expect(!methods.contains("wizard.cancel"))
@@ -2588,6 +2618,50 @@ struct OnboardingAISetupTests {
             throw error
         }
         model.resetForGatewayChange()
+        await gateway.shutdown()
+    }
+
+    @Test func `older detection cannot restore a website withdrawn by refresh`() async throws {
+        let started = AsyncTestGate()
+        let release = AsyncTestGate()
+        let detections = AISetupSocketGeneration()
+        let session = makeAISetupRequestSession(
+            handler: { task, request in
+                guard request.method == "openclaw.setup.detect" else { return }
+                let old = detections.claim() == 0
+                if old {
+                    started.open()
+                    await release.wait()
+                }
+                task.emitReceiveSuccess(.data(localAppDetectionResponse(id: request.id, offerLlamaDownload: old)))
+            },
+            receiveHook: { task, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: task.snapshotConnectRequestID() ?? "connect",
+                    methods: ["openclaw.setup.prepare.start"]
+                ))
+            }
+        )
+        let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingSupersededDiscoveryTests"))
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let old = Task { await model.detectConnections() }
+        do {
+            try await started.wait("first detection request")
+            model.retryFromScratch()
+            try await TestWait.observed("replacement discovery") { model.phase == .ready }
+            release.open()
+            try await TestWait.value(of: old, "superseded detection reply")
+            #expect(model.prepareOptions.map(\.id) == ["llama-app"])
+            #expect(model.prepareOptions.first?.website == nil)
+            #expect(model.recommendedInstalls.map(\.id) == ["lmstudio"])
+        } catch {
+            release.open()
+            model.resetForGatewayChange()
+            await gateway.shutdown()
+            throw error
+        }
         await gateway.shutdown()
     }
 
