@@ -10,11 +10,15 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareAcpxCodexAuthConfig } from "./codex-auth-bridge.js";
 import { splitCommandParts } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
+import { harnessSessionKey } from "./harness-session-key.js";
+import { createAcpNativeSessionControls } from "./harness.js";
 import {
   createAcpxProcessLeaseStore,
   openAcpxProcessLeaseStateStore,
@@ -59,6 +63,55 @@ it("does not reinterpret a legacy command when a workspace file has the same nam
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("continues an explicitly resumed native session after the chat directory changes", async () => {
+  await withProcessRuntime(
+    "acpx-native-resume-cwd",
+    async ({ runtime, state, directory }) => {
+      const cwd = path.join(state.root, "before");
+      const nextCwd = path.join(state.root, "after");
+      await fs.mkdir(cwd);
+      await fs.mkdir(nextCwd);
+      const chat = {
+        agentId: "main",
+        sessionId: "native-chat",
+        sessionKey: "agent:main:native-chat",
+        workspaceDir: state.root,
+        cwd,
+      };
+      const target = {
+        agentId: chat.agentId,
+        sessionKey: harnessSessionKey(chat.agentId, "acp-opencode", chat.sessionId),
+        agent: "opencode",
+        mode: "persistent" as const,
+        bridgeSession: { agentId: chat.agentId, sessionKey: chat.sessionKey, native: true },
+        cwd,
+      };
+      const original = await runtime.ensureSession(target);
+      expect(await prompt(runtime, original, "before")).toMatchObject({ history: ["before"] });
+      const controls = createAcpNativeSessionControls({
+        agent: "opencode",
+        label: "OpenCode",
+        api: createTestPluginApi({
+          id: "acpx",
+          pluginConfig: {
+            agents: { opencode: { command: process.execPath, args: [script, directory] } },
+          },
+          runtime: createPluginRuntimeMock(),
+        }),
+        getRuntime: async () => runtime,
+      });
+      await controls.bind({ ...chat, cwd: nextCwd }, original.backendSessionId!);
+      const resumed = await runtime.ensureSession({ ...target, cwd: nextCwd });
+      expect(resumed.backendSessionId).toBe(original.backendSessionId);
+      expect(resumed.cwd).toBe(nextCwd);
+      expect(await prompt(runtime, resumed, "after")).toMatchObject({
+        history: ["before", "after"],
+      });
+    },
+    { agent: "opencode" },
+  );
+});
 
 it("passes child-only environment through the ACPX process factory", async () => {
   await withProcessRuntime(
