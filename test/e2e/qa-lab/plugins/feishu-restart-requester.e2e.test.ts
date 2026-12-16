@@ -51,7 +51,9 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
     tls: { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
     onEvent: (event) => {
       events.push(event);
-      if (stage(event) === "websocket.connected") connected.resolve();
+      if (stage(event) === "websocket.connected") {
+        connected.resolve();
+      }
       if (stage(event) === "outbound.accepted" && JSON.stringify(event.body).includes(marker)) {
         completed.resolve(event);
       }
@@ -81,7 +83,9 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
         },
       );
       upstream.on("error", () => {
-        if (!res.headersSent) res.writeHead(502);
+        if (!res.headersSent) {
+          res.writeHead(502);
+        }
         res.end();
       });
       res.on("close", () => upstream.destroy());
@@ -90,11 +94,17 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
   });
   cleanups.unshift(async () => {
     bridge.closeAllConnections();
-    await new Promise<void>((resolve) => bridge.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      bridge.close(() => resolve());
+    });
   });
-  await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => {
+    bridge.listen(0, "127.0.0.1", resolve);
+  });
   const address = bridge.address();
-  if (!address || typeof address === "string") throw new Error("Provider bridge did not bind");
+  if (!address || typeof address === "string") {
+    throw new Error("Provider bridge did not bind");
+  }
   const model = "mock-openai/gpt-5.6-luna";
   const gateway = await owner.start({
     repoRoot,
@@ -182,7 +192,9 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
       const row = db
         .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
         .get(sessionKey);
-      if (typeof row?.entry_json !== "string") throw new Error("Interrupted DM was not saved");
+      if (typeof row?.entry_json !== "string") {
+        throw new Error("Interrupted DM was not saved");
+      }
       savedEntry = JSON.parse(row.entry_json);
     } finally {
       db.close();
