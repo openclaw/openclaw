@@ -1769,6 +1769,7 @@ describe("systemd service install and uninstall", () => {
       const { env, unitPath } = await fixture("user");
       const namedProfile = kind === "profile-xdg";
       const defaultProfile = kind === "default-xdg" || kind === "default-active-file";
+      const externalConfig = namedProfile || kind === "default-xdg";
       const activeFile = kind === "active-file" || kind === "default-active-file";
       const name = namedProfile
         ? "openclaw-work.service"
@@ -1798,11 +1799,11 @@ describe("systemd service install and uninstall", () => {
         await fs.rmdir(dir);
         await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
       }
-      const configHome = namedProfile
+      const configHome = externalConfig
         ? tempDirs.make("xdg config-")
         : path.join(env.HOME!, "other config");
       const legacy = path.join(
-        kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
+        kind === "custom" || externalConfig ? path.join(configHome, "systemd/user") : dir,
         name,
       );
       const stale = path.join(dir, name);
@@ -1859,7 +1860,7 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
-          if (namedProfile) {
+          if (externalConfig) {
             return nativeExit(`XDG_CONFIG_HOME=$'${configHome}'\n`);
           }
           if (kind === "manager-home") {

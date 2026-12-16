@@ -30,6 +30,7 @@ import {
   GATEWAY_SERVICE_KIND,
   isGatewayServiceEnv,
   NODE_SERVICE_KIND,
+  resolveGatewayProfileSuffix,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { detectGatewayLauncherMarker } from "./inspect-markers.js";
@@ -453,7 +454,10 @@ export async function resolveLegacySystemdUninstallTarget(
 
   const home = os.userInfo().homedir;
   const outsideHome = !isPathInside(home, unitPath);
-  if (outsideHome && unitName !== resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)) {
+  const legacyUnit = resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
+    ? resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+    : "openclaw.service";
+  if (outsideHome && unitName !== legacyUnit) {
     return retained;
   }
   const manager = await execSystemctlUser(env, ["show-environment"], 5000);
