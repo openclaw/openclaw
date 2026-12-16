@@ -25,31 +25,22 @@ export function chatSendPreparationConfig(
   const agent = resolveAgentEntry(cfg, agentId);
   const selected = resolveSessionModelRef(cfg, entry, agentId);
   const { refs, repairConfigPath } = resolveConfiguredModelPolicyAllow({ cfg, agentId });
-  const fallbacks =
-    modelFallbackOverrideFromAvailability(
-      resolveSessionModelFallbackAvailability(cfg, agentId, sessionKey, entry, selected),
-    ) ?? [];
-  const modelRefs = [
-    ...(selected ? [selected] : []),
-    ...fallbacks.flatMap((model) => {
-      const parsed = selected && parseModelRef(model, selected.provider);
-      return parsed ? [parsed] : [];
-    }),
-  ];
+  const fallbacks = modelFallbackOverrideFromAvailability(
+    resolveSessionModelFallbackAvailability(cfg, agentId, sessionKey, entry, selected),
+  );
+  const modelRefs = selected
+    ? [
+        selected,
+        ...(fallbacks ?? []).flatMap((model) => parseModelRef(model, selected.provider) ?? []),
+      ]
+    : [];
   const providers = Object.fromEntries(
     [...new Set(modelRefs.map(({ provider }) => provider))].map((id) => {
       const provider = findNormalizedProviderValue(cfg.models?.providers, id);
-      return [
-        id,
-        provider
-          ? {
-              ...provider,
-              models: provider.models?.filter(({ id: model }) =>
-                modelRefs.some((ref) => ref.provider === id && ref.model === model),
-              ),
-            }
-          : undefined,
-      ];
+      const models = provider?.models?.filter(({ id: model }) =>
+        modelRefs.some((ref) => ref.provider === id && ref.model === model),
+      );
+      return [id, provider && { ...provider, models }];
     }),
   );
   const channels = [
@@ -64,6 +55,7 @@ export function chatSendPreparationConfig(
   return {
     defaultModel: defaults?.model,
     agentModel: agent?.model,
+    fallbacks,
     defaultModels: defaults?.models,
     agentModels: agent?.models,
     modelPolicy: { refs, owner: refs.length > 0 ? repairConfigPath : null },

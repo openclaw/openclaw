@@ -26,7 +26,11 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveSessionModelFallbackAvailability,
 } from "../agents/model-selection-config.js";
-import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
+import {
+  appendAuthProfileSuffix,
+  buildModelAliasIndex,
+  resolveModelRefFromString,
+} from "../agents/model-selection.js";
 import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
@@ -645,7 +649,9 @@ export function buildStatusMessageParts(args: StatusArgs) {
         fallbacksOverride: modelFallbackOverrideFromAvailability(availability),
       })
         .slice(1)
-        .map(({ provider, model }) => buildModelCatalogRef(provider, model))
+        .map(({ provider, model, configuredFallbackProfileId: profile }) =>
+          appendAuthProfileSuffix(buildModelCatalogRef(provider, model), profile),
+        )
     : !sessionHasPersistedModelSelection && typeof args.agent?.model === "object"
       ? args.agent.model.fallbacks
       : undefined;

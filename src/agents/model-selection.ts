@@ -154,7 +154,7 @@ export async function canonicalizeCaseOnlyCatalogModelRef(params: {
   return entry ? appendAuthProfileSuffix(`${entry.provider}/${entry.id}`, split.profile) : rawModel;
 }
 
-function appendAuthProfileSuffix(modelRef: string, profile: string | undefined): string {
+export function appendAuthProfileSuffix(modelRef: string, profile: string | undefined): string {
   return profile ? `${modelRef}@${profile}` : modelRef;
 }
 
