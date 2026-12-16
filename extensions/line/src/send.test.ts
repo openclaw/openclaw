@@ -327,7 +327,7 @@ describe("LINE send helpers", () => {
     expect(result.receipt).not.toHaveProperty("threadId");
     for (const part of result.receipt.parts) {
       expect(part).not.toHaveProperty("threadId");
-      expect(part.raw).toMatchObject({chatId:"U123", conversationId: "U123"});
+      expect(part.raw).toMatchObject({ chatId: "U123", conversationId: "U123" });
     }
     expect(
       result.receipt?.parts.map(({ kind, platformMessageId }) => [kind, platformMessageId]),

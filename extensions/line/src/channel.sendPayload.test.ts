@@ -274,7 +274,7 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
   );
   expect(mocks.createQuickReplyItems).toHaveBeenCalledWith(["Confirm"]);
   const receipt = { platformMessageIds: providerMessageIds };
-  expect(result).toMatchObject({ messageId: providerMessageIds[0], chatId:"C123", receipt });
+  expect(result).toMatchObject({ messageId: providerMessageIds[0], chatId: "C123", receipt });
   expect(result.receipt).not.toHaveProperty("threadId");
   expect(result.receipt?.parts.map((part) => part.platformMessageId)).toEqual(providerMessageIds);
   expect(onDeliveryResult).toHaveBeenCalledWith(delivery(providerMessageIds, "C123"));
