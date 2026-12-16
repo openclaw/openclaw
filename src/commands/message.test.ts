@@ -258,8 +258,13 @@ describe("messageCommand", () => {
       throw new Error("Gateway disconnected");
     });
     runMessageActionMock.mockResolvedValueOnce({
-      kind: "action", action: "thread-list", channel: "telegram", to: "123456",
-      dryRun: false, handledBy: "plugin", acknowledgeThreadNotice,
+      kind: "action",
+      action: "thread-list",
+      channel: "telegram",
+      to: "123456",
+      dryRun: false,
+      handledBy: "plugin",
+      acknowledgeThreadNotice,
       payload: { parent: "123456", threads: [], partial: true, notice: "Partial catalogue" },
     });
     await runMessageCommand({ action: "thread-list", json: false });

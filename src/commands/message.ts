@@ -304,7 +304,9 @@ async function reportMessageCommandResult(
     try {
       await result.acknowledgeThreadNotice();
     } catch {
-      runtime.error("Could not save the thread notice acknowledgement. The notice may appear again.");
+      runtime.error(
+        "Could not save the thread notice acknowledgement. The notice may appear again.",
+      );
     }
   }
   return result;

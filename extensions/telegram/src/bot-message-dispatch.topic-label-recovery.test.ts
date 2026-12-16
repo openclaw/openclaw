@@ -83,10 +83,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         },
       },
     };
-    const scope = resolveTelegramAccountTopicCacheScope(
-      createContext().turn.storePath,
-      "alerts",
-    );
+    const scope = resolveTelegramAccountTopicCacheScope(createContext().turn.storePath, "alerts");
     await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
@@ -276,10 +273,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         {},
       ),
     );
-    const scope = resolveTelegramAccountTopicCacheScope(
-      createContext().turn.storePath,
-      "default",
-    );
+    const scope = resolveTelegramAccountTopicCacheScope(createContext().turn.storePath, "default");
     await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const context = topicContext("Review an invoice", "New Thread");
     await dispatchWithContext({ context, bot, streamMode: "off" });

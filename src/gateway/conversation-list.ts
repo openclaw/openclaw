@@ -157,7 +157,9 @@ export async function runGatewayConversationList(params: {
         const directory = plugin.directory;
         if (threads?.notice === "acknowledge") {
           if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
-            throw new Error("Acknowledge a thread notice as the same operator without a page token.");
+            throw new Error(
+              "Acknowledge a thread notice as the same operator without a page token.",
+            );
           }
           assertMutationCurrent();
           await directory.acknowledgeThreadNotice({

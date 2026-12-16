@@ -202,14 +202,7 @@ export async function controlForumTopicTelegram(
     const change = topicControlMetadata[action];
     const result = { ok: true, chatId, threadId, ...change };
     try {
-      await updateTopicMetadata(
-        chatId,
-        threadId,
-        change,
-        topicScope(context),
-        "edit",
-        "observe",
-      );
+      await updateTopicMetadata(chatId, threadId, change, topicScope(context), "edit", "observe");
       return result;
     } catch (err) {
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);

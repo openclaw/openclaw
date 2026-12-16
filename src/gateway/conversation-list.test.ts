@@ -292,14 +292,19 @@ describe("runGatewayConversationList", () => {
     });
     const ack = { ...threads, notice: "acknowledge" as const };
     await expect(fixture.run({ threads: ack })).rejects.toThrow(/same operator/);
-    await expect(fixture.run({ operatorId: "op", threads: { ...ack, pageToken: "old" } }))
-      .rejects.toThrow(/without a page token/);
+    await expect(
+      fixture.run({ operatorId: "op", threads: { ...ack, pageToken: "old" } }),
+    ).rejects.toThrow(/without a page token/);
     await expect(fixture.run({ operatorId: "op", threads: ack })).resolves.toEqual({
       conversations: [],
     });
     expect(acknowledgeThreadNotice).toHaveBeenCalledOnce();
     expect(acknowledgeThreadNotice).toHaveBeenCalledWith(
-      expect.objectContaining({ ...threads, operatorId: "op", assertCurrent: expect.any(Function) }),
+      expect.objectContaining({
+        ...threads,
+        operatorId: "op",
+        assertCurrent: expect.any(Function),
+      }),
     );
     expect(notice).toHaveBeenCalledOnce();
     expect(onRegistered).toHaveBeenCalledTimes(2);
