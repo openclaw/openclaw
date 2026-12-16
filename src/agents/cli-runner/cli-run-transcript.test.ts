@@ -82,57 +82,68 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
-it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
-  const { persist, target } = await transcriptFixture("tool-narration");
-  const registry = createEmptyPluginRegistry();
-  registry.typedHooks.push({
-    pluginId: "redact-text",
-    source: "test",
-    hookName: "before_message_write",
-    handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
-      const block = message.role === "assistant" ? message.content[0] : undefined;
-      if (block?.type === "text") {
-        if (block.text.startsWith("Draft:")) {
-          return { block: true };
+it.each([false, true])(
+  "saves missing narration outside model context (rewrite=%s)",
+  async (rewrite) => {
+    const { persist, target } = await transcriptFixture("tool-narration");
+    const registry = createEmptyPluginRegistry();
+    registry.typedHooks.push({
+      pluginId: "redact-text",
+      source: "test",
+      hookName: "before_message_write",
+      handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+        const block = message.role === "assistant" ? message.content[0] : undefined;
+        if (block?.type === "text") {
+          if (block.text.startsWith("Draft:")) {
+            return { block: true };
+          }
+          if (rewrite) {
+            block.text = block.text.replaceAll("private ", "");
+          }
         }
-        block.text = block.text.replaceAll("private ", "");
-      }
-      return undefined;
-    },
-  });
-  initializeGlobalHookRunner(registry);
-  const before = { text: "Reading the private file.", timestamp: 10, offset: 0, line: 2 };
-  const draft = { cliSessionId: "session", externalId: "draft", text: before.text, timestamp: 10 };
-  const final = { ...draft, externalId: "final", text: "Two private colors.", line: 3 };
-  const deliveryText = before.text + "\n\n" + final.text;
-  await persist(
-    resolveCliAssistantRows({
-      output: { text: deliveryText, preToolText: [before] },
-      deliveryText,
-      nativeReplies: [draft, { ...draft, externalId: "hidden", text: "Draft: discard" }, final],
-      sourceReplyWasDelivered: false,
-    }),
-  );
-  const expectedDraft = { content: [{ text: "Reading the file." }] };
-  const expectedFinal = { content: [{ text: "Two colors." }] };
-  expect(await transcriptMessages(target)).toMatchObject([
-    {
-      ...expectedDraft,
-      openclawStreamFallback: { source: "segment", replacementText: "Reading the file." },
-    },
-    {
-      ...expectedDraft,
-      endTurn: false,
-      excludeFromContext: true,
-      openclawStreamFallback: { source: "segment", replacementText: "Reading the file." },
-    },
-    expectedFinal,
-  ]);
-  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
-    expectedDraft,
-    expectedFinal,
-  ]);
-});
+        return undefined;
+      },
+    });
+    initializeGlobalHookRunner(registry);
+    const before = { text: "Reading the private file.", timestamp: 10, offset: 0, line: 2 };
+    const draft = {
+      cliSessionId: "session",
+      externalId: "draft",
+      text: before.text,
+      timestamp: 10,
+    };
+    const final = { ...draft, externalId: "final", text: "Two private colors.", line: 3 };
+    const deliveryText = before.text + "\n\n" + final.text;
+    await persist(
+      resolveCliAssistantRows({
+        output: { text: deliveryText, preToolText: [before] },
+        deliveryText,
+        nativeReplies: [draft, { ...draft, externalId: "hidden", text: "Draft: discard" }, final],
+        sourceReplyWasDelivered: false,
+      }),
+    );
+    const noteText = rewrite ? "Reading the file." : before.text;
+    const expectedDraft = { content: [{ text: noteText }] };
+    const expectedFinal = { content: [{ text: rewrite ? "Two colors." : final.text }] };
+    expect(await transcriptMessages(target)).toMatchObject([
+      {
+        ...expectedDraft,
+        openclawStreamFallback: { source: "segment", replacementText: noteText },
+      },
+      {
+        ...expectedDraft,
+        endTurn: false,
+        excludeFromContext: true,
+        openclawStreamFallback: { source: "segment", replacementText: noteText },
+      },
+      expectedFinal,
+    ]);
+    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
+      expectedDraft,
+      expectedFinal,
+    ]);
+  },
+);
 
 it.each([
   { sourceTool: "sessions_send", hidden: true },

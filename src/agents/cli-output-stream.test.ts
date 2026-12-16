@@ -459,10 +459,10 @@ it.each<
 it("preserves indentation and narration positions after a held reply and a discarded draft", () => {
   const answer = "    The file names two colors.";
   const chunks: string[] = [];
-  const native: string[] = [];
+  const native = new Map<string, string>();
   const parser = createClaudeParser({
     onAssistantDelta: ({ delta }) => chunks.push(delta),
-    onNativeReply: ({ text }) => native.push(text),
+    onNativeReply: ({ externalId, text }) => native.set(externalId, text),
   });
   finishFrames(
     parser,
@@ -492,7 +492,7 @@ it("preserves indentation and narration positions after a held reply and a disca
     rawFinalText: answer,
     preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
   });
-  expect(native).toEqual(["Interim.", "First.", answer]);
+  expect([...native.values()]).toEqual(["Interim.", "First.", answer]);
 });
 
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {

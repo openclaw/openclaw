@@ -319,9 +319,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const resetReplySegment = (preserveNativeReplies = false) => {
     if (preserveNativeReplies) {
-      nativeReplies.startSegment(true);
+      nativeReplies.startSegment();
     } else {
-      nativeReplies.start(undefined);
+      nativeReplies.reset();
     }
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
@@ -490,8 +490,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         interim &&
         prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply.disposition ===
           "visible";
-      if (visibleInterim && !stoppedTurn) {
-        nativeReplies.acceptHeldAnswer();
+      if (visibleInterim) {
+        nativeReplies.acceptHeldAnswer(finalMessageText);
       }
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {

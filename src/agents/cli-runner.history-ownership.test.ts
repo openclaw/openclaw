@@ -204,12 +204,13 @@ it.each(["current", "missing", "other run"] as const)(
 );
 
 it.each([
-  { transformed: false, finalInterim: false },
-  { transformed: true, finalInterim: false },
-  { transformed: false, finalInterim: true },
+  { transformed: false, finalInterim: false, stopped: false },
+  { transformed: true, finalInterim: false, stopped: false },
+  { transformed: false, finalInterim: true, stopped: false },
+  { transformed: false, finalInterim: false, stopped: true },
 ])(
   "retains held answers and deduplicates the final interim result in canonical history (%j)",
-  async ({ transformed, finalInterim }) => {
+  async ({ transformed, finalInterim, stopped }) => {
     const { target, context } = await prepareHistoryRun("held-answer", "held-answer-run");
     const replies: CliNativeReply[] = [];
     const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
@@ -222,10 +223,24 @@ it.each([
             uuid: "answer-" + index,
             message: { role: "assistant", content: [{ type: "text", text }] },
           },
+          ...(index === 0 && !stopped
+            ? [
+                {
+                  type: "stream_event",
+                  event: {
+                    type: "content_block_start",
+                    index: 1,
+                    content_block: { type: "tool_use", id: "lookup", name: "Read", input: {} },
+                  },
+                },
+                { type: "stream_event", event: { type: "content_block_stop", index: 1 } },
+              ]
+            : []),
           {
             type: "result",
             subtype: "success",
-            result: text,
+            result: index === 0 && stopped ? "" : text,
+            ...(index === 0 && stopped ? { terminal_reason: "hook_stopped" } : {}),
             session_id: "native-held",
             ...(index === 0 || finalInterim ? { openclaw_interim_result: true } : {}),
           },

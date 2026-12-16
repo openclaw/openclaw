@@ -356,7 +356,9 @@ export async function persistCliAssistantTranscript(params: {
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
   const commentary =
-    !usageOnly && params.interim && !params.heldAnswer && params.stopReason === "stop";
+    !usageOnly &&
+    (narration || (params.interim && !params.heldAnswer)) &&
+    params.stopReason === "stop";
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };

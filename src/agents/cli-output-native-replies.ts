@@ -17,12 +17,11 @@ export function createClaudeNativeReplies(
   let textStart = 0;
   let rejectedAt: number | undefined;
   let hookEligible = false;
-  const replies = new Map<string, CliNativeReply>();
-  const startSegment = (preserveReplies = false) => {
+  const replies = new Map<string, { reply: CliNativeReply; sourceText: string }>();
+  let segmentHasReplies = false;
+  const startSegment = () => {
     hookEligible = false;
-    if (!preserveReplies) {
-      replies.clear();
-    }
+    segmentHasReplies = false;
     textStart = textLength();
   };
   const start = (id: unknown) => {
@@ -34,8 +33,21 @@ export function createClaudeNativeReplies(
   return {
     start,
     startSegment,
-    acceptHeldAnswer() {
-      for (const reply of replies.values()) {
+    reset() {
+      replies.clear();
+      start(undefined);
+    },
+    acceptHeldAnswer(text: string) {
+      const candidates = [...replies.values()];
+      if (
+        candidates
+          .map(({ sourceText }) => sourceText)
+          .join("")
+          .trim() !== text.trim()
+      ) {
+        return;
+      }
+      for (const { reply } of candidates) {
         callbacks.onNativeReply?.({ ...reply, heldAnswer: true });
       }
     },
@@ -57,7 +69,7 @@ export function createClaudeNativeReplies(
         hookEligible = isClaudeStopHookEligibleReason(reason);
       }
       if (hookEligible && isClaudeStopHookFeedbackRecord(record)) {
-        return replies.size > 0 || textLength() > textStart ? "refused" : "boundary";
+        return segmentHasReplies || textLength() > textStart ? "refused" : "boundary";
       }
       return isClaudeStopHookNotification(record) ? "boundary" : undefined;
     },
@@ -95,6 +107,7 @@ export function createClaudeNativeReplies(
       }
       const recordedAt =
         typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+      const sourceText = text + raw.slice(raw.trimEnd().length);
       const reply: CliNativeReply = {
         text,
         cliSessionId: sessionId,
@@ -102,23 +115,30 @@ export function createClaudeNativeReplies(
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
         ...(line !== undefined && {
           line,
-          sourceText: text + raw.slice(raw.trimEnd().length),
+          sourceText,
           ...(typeof id === "string" && { messageId: id }),
         }),
       };
       callbacks.onNativeReply?.(reply);
       if (callbacks.onNativeReply || callbacks.onNativeReplyRejected) {
-        replies.set(externalId, reply);
+        if (!segmentHasReplies) {
+          replies.clear();
+          segmentHasReplies = true;
+        }
+        replies.set(externalId, { reply, sourceText });
       }
       return raw;
     },
     reject(text: string) {
       rejectedAt = textStart;
       hookEligible = false;
-      for (const id of replies.keys()) {
-        callbacks.onNativeReplyRejected?.(id);
+      if (segmentHasReplies) {
+        for (const id of replies.keys()) {
+          callbacks.onNativeReplyRejected?.(id);
+        }
       }
       replies.clear();
+      segmentHasReplies = false;
       return text.slice(0, textStart);
     },
   };

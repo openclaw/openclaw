@@ -89,6 +89,17 @@ describe("Claude CLI Stop hook outcomes", () => {
       ["repeat-answer-start", true],
       ["repeat-answer-end", true],
     ]);
+    parser.push(
+      joinJsonlFrames(
+        ...message("progress", "Checking.", "tool_use"),
+        claudeStreamEvent({ type: "message_start", message: { id: "missing-snapshot" } }),
+        claudeTextDelta("Different answer."),
+        ...end("end_turn"),
+        { ...result("Different answer."), openclaw_interim_result: true },
+        "",
+      ),
+    );
+    expect(replies.get("progress-row")).not.toHaveProperty("heldAnswer");
   });
 
   it.each([
