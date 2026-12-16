@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   resolveConfigKey: vi.fn<
     typeof import("../../agents/model-auth.js").resolveUsableCustomProviderApiKey
   >(() => null),
+  readPrefs: vi.fn<typeof import("../../tts/tts-settings.js").readTtsPrefsAsync>(async () => ({})),
   resolveExecutionAuth: vi.fn(async () => {
     throw new Error("Inventory must not resolve execution auth or refresh OAuth");
   }),
@@ -66,15 +67,22 @@ vi.mock("../../tts/provider-registry.js", () => ({
   normalizeSpeechProviderId: (provider?: string) => provider?.trim().toLowerCase() || undefined,
 }));
 
-// mock-isolation: Use real config/configured owners while avoiding machine preferences and synthesis.
+// mock-isolation: Supply preference contents without reading a machine preference file.
+vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
+  readTtsPrefsAsync: mocks.readPrefs,
+}));
+
+// mock-isolation: Use real config/configured/selection owners while avoiding machine preferences and synthesis.
 vi.mock("../../tts/tts.js", async () => {
-  const { isTtsProviderConfiguredAsync } = await import("../../tts/tts-provider-resolution.js");
+  const { isTtsProviderConfiguredAsync, resolveTtsProviderAsync } =
+    await import("../../tts/tts-provider-resolution.js");
   const { resolveTtsConfig } = await import("../../tts/tts-settings.js");
   return {
     isTtsProviderConfiguredAsync,
     resolveTtsConfig,
     resolveTtsPrefsPathAsync: async () => "/synthetic/tts-preferences",
-    getTtsProviderAsync: async () => mocks.config.tts?.provider ?? "openai",
+    getTtsProviderAsync: resolveTtsProviderAsync,
   };
 });
 
@@ -101,7 +109,10 @@ vi.mock("../../gateway/connection-details.js", () => ({
   buildGatewayConnectionDetailsWithResolvers: vi.fn(),
 }));
 
-function speechProvider(id: string): SpeechProviderPlugin {
+function speechProvider(
+  id: string,
+  overrides: Partial<SpeechProviderPlugin> = {},
+): SpeechProviderPlugin {
   const isConfigured: SpeechProviderPlugin["isConfigured"] = ({ providerConfig }) =>
     (typeof providerConfig.apiKey === "string" && Boolean(providerConfig.apiKey.trim())) ||
     Boolean(process.env[`${id.toUpperCase()}_API_KEY`]?.trim());
@@ -115,6 +126,7 @@ function speechProvider(id: string): SpeechProviderPlugin {
     synthesize: async () => {
       throw new Error("Inventory must not synthesize speech");
     },
+    ...overrides,
   };
 }
 
@@ -161,6 +173,50 @@ describe("TTS provider inventory", () => {
     });
     expect(mocks.resolveProfileKey).not.toHaveBeenCalled();
     expect(mocks.resolveConfigKey).not.toHaveBeenCalled();
+  });
+
+  it("probes an automatically selected provider once per inventory request", async () => {
+    mocks.config.tts = {};
+    mocks.resolveProfileKey.mockImplementation(async ({ provider }) =>
+      provider === "xai" ? "synthetic-xai-profile-key" : undefined,
+    );
+    // Mirrors the native xAI hook, which is ready through a saved API-key profile alone.
+    const xaiReadiness = vi.fn(async () =>
+      Boolean(await mocks.resolveProfileKey({ provider: "xai" })),
+    );
+    mocks.listSpeechProviders.mockReturnValue([
+      speechProvider("elevenlabs", { autoSelectOrder: 1 }),
+      speechProvider("xai", { autoSelectOrder: 25, isConfiguredAsync: xaiReadiness }),
+    ]);
+
+    expect(await runTtsProviders("local", "main")).toMatchObject({
+      active: "xai",
+      providers: [
+        { id: "elevenlabs", configured: false, selected: false },
+        { id: "xai", configured: true, selected: true },
+      ],
+    });
+    expect(xaiReadiness).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a saved provider preference selected without consulting readiness", async () => {
+    mocks.config.tts = {};
+    mocks.readPrefs.mockResolvedValue({ tts: { provider: "elevenlabs" } });
+    const xaiReadiness = vi.fn(async () => true);
+    mocks.listSpeechProviders.mockReturnValue([
+      speechProvider("elevenlabs", { autoSelectOrder: 1 }),
+      speechProvider("xai", { autoSelectOrder: 25, isConfiguredAsync: xaiReadiness }),
+    ]);
+
+    expect(await runTtsProviders("local", "main")).toMatchObject({
+      active: "elevenlabs",
+      providers: [
+        { id: "elevenlabs", configured: false, selected: true },
+        { id: "xai", configured: true, selected: false },
+      ],
+    });
+    expect(xaiReadiness).toHaveBeenCalledTimes(1);
+    expect(mocks.readPrefs).toHaveBeenCalledWith("/synthetic/tts-preferences");
   });
 
   it("keeps voice settings separate from credential availability", async () => {

@@ -21,9 +21,10 @@ import { resolveProviderAuthProfileApiKey } from "../../plugins/provider-auth-av
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
 import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
+import { resolvePreparedTtsProvider } from "../../tts/tts-provider-resolution.js";
 import type { TtsResult } from "../../tts/tts-runtime-types.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
-import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
+import { readTtsPrefsAsync, resolveTtsPersonaList } from "../../tts/tts-settings.js";
 import {
   getTtsProviderAsync,
   isTtsProviderConfiguredAsync,
@@ -322,10 +323,16 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
   return await withAuthProfileStoreAgentDir(agentDir, resolveStateDir(), async () => {
     const config = resolveTtsConfig(cfg);
     const prefsPath = await resolveTtsPrefsPathAsync(config);
-    const active = await getTtsProviderAsync(config, prefsPath);
-    const providers = await Promise.all(
+    const prefs = await readTtsPrefsAsync(prefsPath);
+    // Each provider's native readiness is probed once, and that one result
+    // also selects the active provider. The inspected agent's saved key only
+    // fills the configured flag and never takes part in selection.
+    const nativeConfigured = new Map<string, boolean>();
+    const inspected = await Promise.all(
       listSpeechProviders(cfg).map(async (provider) => {
-        let configured = await isTtsProviderConfiguredAsync(config, provider, cfg);
+        const nativeReady = await isTtsProviderConfiguredAsync(config, provider, cfg);
+        nativeConfigured.set(provider.id, nativeReady);
+        let configured = nativeReady;
         if (!configured) {
           const effectiveCfg = await injectTtsAuthProfileApiKey({
             cfg,
@@ -341,9 +348,7 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
           }
         }
         return {
-          available: true,
           configured,
-          selected: active === provider.id,
           id: provider.id,
           name: provider.label,
           models: [...(provider.models ?? [])],
@@ -351,7 +356,23 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
         };
       }),
     );
-    return { providers, active };
+    const active = resolvePreparedTtsProvider({
+      config,
+      prefs,
+      configuredByProvider: nativeConfigured,
+    });
+    return {
+      providers: inspected.map((provider) => ({
+        available: true,
+        configured: provider.configured,
+        selected: active === provider.id,
+        id: provider.id,
+        name: provider.name,
+        models: provider.models,
+        voices: provider.voices,
+      })),
+      active,
+    };
   });
 }
 
