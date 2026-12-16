@@ -20,7 +20,6 @@ vi.mock("./docker-mount-source.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./docker-mount-source.js")>();
   return {
     parseInspectedSandboxMounts: actual.parseInspectedSandboxMounts,
-    SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE: actual.SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE,
     translateSandboxMountSources: actual.translateSandboxMountSources,
     resolveDockerSourceNamespace: vi.fn(),
   };
@@ -329,18 +328,6 @@ it.each([
     name: "container metadata",
     run: () => resolveSandboxContainerOnlyMounts({ engine, containerName: "fixture" }),
   },
-  {
-    name: "container identity",
-    run: () =>
-      sandboxContainerShowsWorkspacePaths({
-        engine,
-        containerName: "fixture",
-        workspaceDir: "/workspace",
-        containerRoot: "/workspace",
-        targets: [],
-        assertCurrent() {},
-      }),
-  },
 ])("distinguishes a $name timeout from an unrelated command abort", async ({ run }) => {
   const deadline = new AbortController();
   const expiredEngineDeadline = new AbortController();
@@ -368,6 +355,7 @@ it.each([
   });
   await expect(run()).rejects.toBe(aborted);
   await expect(run()).rejects.toBe(engineFailure);
+  expect(timeout).toHaveBeenCalledWith(5_000);
 });
 
 describe("retained mount identity", () => {

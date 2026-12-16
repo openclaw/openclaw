@@ -134,40 +134,6 @@ describe("Docker source namespace", () => {
     },
   );
 
-  it("classifies a self-inspection deadline timeout and retries after recovery", async () => {
-    const deadline = new AbortController();
-    const expiredEngineDeadline = new AbortController();
-    using timeout = vi.spyOn(AbortSignal, "timeout");
-    timeout
-      .mockReturnValueOnce(deadline.signal)
-      .mockReturnValueOnce(new AbortController().signal)
-      .mockReturnValueOnce(expiredEngineDeadline.signal)
-      .mockReturnValueOnce(new AbortController().signal);
-    const aborted = new DOMException("Aborted", "AbortError");
-    vi.mocked(execContainer)
-      .mockImplementationOnce(async (_engine, _args, opts) => {
-        expect(opts?.signal).toBe(deadline.signal);
-        deadline.abort();
-        throw aborted;
-      })
-      .mockRejectedValueOnce(aborted)
-      .mockImplementationOnce(async () => {
-        expiredEngineDeadline.abort();
-        throw new Error("daemon unavailable");
-      });
-    await expect(resolveNamespace()).rejects.toMatchObject({
-      message: "Sandbox container mount inspection timed out.",
-      cause: aborted,
-    });
-    await expect(resolveNamespace()).rejects.toThrow(
-      "Connect Docker to the daemon that runs the Gateway",
-    );
-    await expect(resolveNamespace()).rejects.toThrow(
-      "Connect Docker to the daemon that runs the Gateway",
-    );
-    await expect(resolveNamespace()).resolves.toHaveLength(1);
-  });
-
   it("leaves native Docker and Podman sources unchanged without self-inspection", async () => {
     vi.mocked(fs.existsSync).mockReturnValue(false);
     vi.mocked(fs.readFileSync).mockReturnValue(

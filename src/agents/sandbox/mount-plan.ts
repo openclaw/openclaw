@@ -8,7 +8,6 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import {
   parseInspectedSandboxMounts,
   resolveDockerSourceNamespace,
-  SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE,
   translateSandboxMountSources,
   type InspectedSandboxMount,
 } from "./docker-mount-source.js";
@@ -39,7 +38,7 @@ async function execMountInspection(engine: SandboxContainerEngine, args: string[
   const deadline = AbortSignal.timeout(5_000);
   return await execContainer(engine, args, { signal: deadline }).catch((error: unknown) => {
     if (deadline.aborted && isAbortError(error)) {
-      throw new Error(SANDBOX_MOUNT_INSPECTION_TIMEOUT_MESSAGE, { cause: error });
+      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
     }
     throw error;
   });
@@ -234,12 +233,11 @@ export async function sandboxContainerShowsWorkspacePaths(params: {
   assertCurrent: () => void;
 }): Promise<boolean> {
   params.assertCurrent();
-  const identity = await execMountInspection(params.engine, [
-    "inspect",
-    "-f",
-    "{{.Id}} {{.State.Running}} {{.State.Paused}}",
-    params.containerName,
-  ]);
+  const identity = await execContainer(
+    params.engine,
+    ["inspect", "-f", "{{.Id}} {{.State.Running}} {{.State.Paused}}", params.containerName],
+    { signal: AbortSignal.timeout(5_000) },
+  );
   params.assertCurrent();
   const [id, running, paused] = identity.stdout.trim().split(/\s+/u);
   if (
