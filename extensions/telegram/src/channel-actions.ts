@@ -10,6 +10,8 @@ import type {
   ChannelMessageActionName,
   ChannelMessageToolSchemaContribution,
 } from "openclaw/plugin-sdk/channel-contract";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -129,15 +131,33 @@ export function telegramMessageToolHints({
     : [];
 }
 
-const threadActions = {
+export const telegramThreadOperations = {
   create: "topic-create",
   list: "thread-list",
-  reply: "send",
+  reply: {
+    action:"send",
+    resolveTarget({target,threadId}) {
+      const parsed = parseTelegramTarget(target);
+      const embedded = parsed.messageThreadId ?? parsed.directMessagesTopicId;
+      if (threadId !== undefined) {
+        const id = parseStrictPositiveInteger(threadId);
+        if (!id || (embedded !== undefined && embedded !== id)) {
+          throw new Error("Provide one matching positive Telegram topic ID.");
+        }
+        if (embedded === undefined) {
+          return {target:`${telegramThreadParent(target)}:topic:${id}`};
+        }
+      }
+      if (embedded === undefined) {
+        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.");
+      }
+      return {target};
+    },
+  },
   edit: "topic-edit",
-} as const;
+} as const satisfies NonNullable<ChannelPlugin["threading"]>["operations"];
 
 export const telegramMessageActions: ChannelMessageActionAdapter = {
-  threadActions,
   describeOperatorThreadActions: (params) =>
     resolveTelegramActionDiscovery(params)?.isEnabled("deleteForumTopic", false) ? ["thread-delete"] : [],
   describeMessageTool: ({ cfg, accountId }) => {
@@ -323,7 +343,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       }
       return { action, args };
     }
-    if (action === threadActions.list) {
+    if (action === telegramThreadOperations.list) {
       const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
       if (args.guildId || args.channelId || args.includeArchived || args.before) {
         throw new Error(
@@ -336,14 +356,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       readTelegramThreadControlTarget(args, action);
       return { action, args };
     }
-    if (action === "thread-reply") {
-      const target = parseTelegramTarget(readStringParam(args, "target", { required: true }));
-      if (target.messageThreadId === undefined && target.directMessagesTopicId === undefined) {
-        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23.");
-      }
-      return { action: threadActions.reply, args };
-    }
-    if (action === threadActions.edit) {
+    if (action === telegramThreadOperations.edit) {
       const target = parseTelegramTarget(readStringParam(args, "target", { required: true }));
       if (target.messageThreadId === undefined) {
         throw new Error(
@@ -360,7 +373,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     }
     const { threadName, ...rest } = args;
     return {
-      action: threadActions.create,
+      action: telegramThreadOperations.create,
       args: {
         ...rest,
         name: readStringValue(threadName),

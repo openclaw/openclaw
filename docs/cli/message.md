@@ -297,6 +297,11 @@ openclaw message thread create --channel telegram --target=-1001 --thread-name "
 openclaw message thread reply --channel telegram --target=-1001:topic:23 --message "Build passed"
 ```
 
+For a Telegram forum or bot DM, you can also pass the parent as `--target` and
+the topic number as `--thread-id`. If both forms supply an ID, they must match.
+Use the full `:direct-topic:` address for channel inbox replies. `--reply-to`
+selects a message to quote inside the destination.
+
 To rename a topic, choose an icon or remove the current icon, use the same topic address.
 
 ```bash

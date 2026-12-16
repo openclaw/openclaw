@@ -327,6 +327,11 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
         "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
       ),
       message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
+    }),
+    actions: ["react","reactions","read","edit","delete","unsend","pin","unpin","reply","thread-create","thread-reply"],
+  },
+  {
+    build: () => ({
       emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
       remove: optionalBooleanSchema(),
       trackToolCalls: optionalBooleanSchema(
@@ -345,7 +350,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "pin",
       "unpin",
       "reply",
-      "thread-create",
     ],
   },
   {
@@ -410,7 +414,7 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       kind: optionalStringSchema(),
     }),
     actions: CONVERSATION_ID_ACTIONS.filter(
-      (action) => action !== "topic-create" && action !== "topic-edit" && action !== "emoji-list",
+      (action) => !action.startsWith("thread-") && action !== "topic-create" && action !== "topic-edit" && action !== "emoji-list",
     ),
   },
   {
@@ -433,7 +437,7 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       autoArchiveMin: optionalPositiveIntegerSchema(),
       appliedTags: Type.Optional(Type.Array(Type.String())),
     }),
-    actions: ["thread-create", "thread-list", "thread-reply"],
+    actions: ["thread-create"],
   },
   {
     build: () => ({

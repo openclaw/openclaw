@@ -925,12 +925,40 @@ Write colocated tests in `src/channel.test.ts`:
 `channels capabilities` recognizes the account's advertised `thread-create`,
 `thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
 `thread-hide` and `thread-unhide` actions. If your adapter uses a
-different action for an operation, declare the mapping in `actions.threadActions`
-on the SDK's `ChannelMessageActionAdapter`.
-For example, use `{ reply: "send" }` only when a send can target a thread.
-Share that mapping with `resolveCliActionRequest` and validate the destination
-before mapping a thread reply to a send. Discovery filters these declarations
-through the account's available actions. They grant no permissions.
+different action for an operation, declare it in `threading.operations`.
+Discovery checks each operation against the account's enabled actions.
+A reply mode, a binding or a channel's ordinary send action alone cannot
+advertise thread support.
+
+For a channel that sends to a parent and a root message ID, keep the ID
+opaque. Validate it using the platform's own rules before returning a route.
+With `threadAddressing: "address"`, return a complete native thread target
+when the platform embeds the ID in the destination.
+
+```ts
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+
+const threading = {
+  threadAddressing: "message",
+  operations: {
+    reply: {
+      action: "send",
+      resolveTarget({ target, threadId }) {
+        if (!threadId) {
+          throw new Error("Provide the root message ID with --thread-id.");
+        }
+        return { target, threadId };
+      },
+    },
+  },
+} satisfies NonNullable<ChannelPlugin["threading"]>;
+```
+
+Use `action: "thread-reply"` when the plugin has a dedicated reply action.
+Return `messageId` if the native action needs that parameter. Keep the
+quoted message in `replyTo` separate. Reject conflicting IDs and incomplete
+addresses before dispatch. The existing `resolveCliActionRequest` hook still
+handles plugin options and channels without a reply declaration.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 

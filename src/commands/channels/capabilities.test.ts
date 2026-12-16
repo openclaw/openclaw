@@ -152,12 +152,43 @@ describe("channelsCapabilitiesCommand", () => {
     { actions: [], routes: { reply: "send" }, expected: {} },
   ] as const)("reports enabled thread operations for $actions", async (example) => {
     const plugin = selectPlugin();
+    if ("routes" in example) {
+      plugin.threading = {
+        operations: {
+          ...example.routes,
+          reply: {action: example.routes.reply, resolveTarget: ({target})=>({target})},
+        },
+      };
+    }
     plugin.actions = {
-      ...("routes" in example ? { threadActions: example.routes } : {}),
       describeMessageTool: () => ({ actions: [...example.actions] }),
     };
     await channelsCapabilitiesCommand({ channel: plugin.id, json: true }, runtime);
     expect(JSON.parse(logs[0] ?? "{}").channels[0].threadActions).toEqual(example.expected);
+  });
+
+  it("reports a validated outbound-only thread reply without granting listing or overriding an action gate", async () => {
+    const plugin = selectPlugin();
+    plugin.actions=undefined;
+    plugin.outbound={deliveryMode:"gateway"};
+    plugin.threading={
+      threadAddressing:"message",
+      discovery:{source:"native",scope:"parent"},
+      operations:{reply:{action:"send",resolveTarget:({target,threadId})=>({target,threadId})}},
+    };
+    const read=async()=>{
+      await channelsCapabilitiesCommand({channel:plugin.id,json:true},runtime);
+      return JSON.parse(logs.at(-1) ?? "{}").channels[0];
+    };
+    const outbound = await read();
+    expect(outbound).toMatchObject({threadActions:{reply:"send"},threadAddressing:"message"});
+    expect(outbound).not.toHaveProperty("threadDiscovery");
+    plugin.actions={describeMessageTool:()=>({actions:["thread-list"]})};
+    const listing=await read();
+    expect(listing).toMatchObject({threadActions:{list:"thread-list"},threadDiscovery:{source:"native",scope:"parent"}});
+    expect(listing).not.toHaveProperty("threadAddressing");
+    plugin.config.isEnabled=()=>false;
+    expect((await read()).threadActions).toEqual({});
   });
 
   it.each([undefined, "all"])("keeps %s capabilities listing read-only", async (channel) => {

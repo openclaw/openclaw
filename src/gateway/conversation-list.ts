@@ -3,7 +3,7 @@ import type {
   ConversationListResult,
 } from "../../packages/gateway-protocol/src/schema/agent.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
-import type { ChannelDirectoryAdapter } from "../channels/plugins/types.adapters.js";
+import type { ChannelThreadListing } from "../channels/plugins/types.adapters.js";
 import type { ChannelDirectoryEntry } from "../channels/plugins/types.core.js";
 import {
   buildConversationIdentity,
@@ -28,13 +28,9 @@ import {
 
 const log = createSubsystemLogger("gateway/conversations");
 
-type ThreadListing = Awaited<
-  ReturnType<NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>>
->;
-
 function projectThreadPage(
   rows: readonly ConversationRecord[],
-  listing: ThreadListing,
+  listing: ChannelThreadListing,
   limit: number,
   pageToken?: string,
 ): ConversationListResult {
@@ -112,7 +108,7 @@ export async function runGatewayConversationList(params: {
     );
   }
   const scope = await prepareConversationRegistryScope(params);
-  let listing: ThreadListing | undefined;
+  let listing: ChannelThreadListing | undefined;
   const assertScopeCurrent = () => {
     if (params.readCurrentConfig && params.readCurrentConfig() !== params.config) {
       throw new Error(

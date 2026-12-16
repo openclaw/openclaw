@@ -8,7 +8,7 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import { isCliThreadAction, type CliThreadAction } from "../../channels/plugins/thread-actions.js";
+import { isCliThreadAction, resolveCliThreadAction, type CliThreadAction } from "../../channels/plugins/thread-actions.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
@@ -165,11 +165,11 @@ function messageRegistryOptions(
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
   const { channel } = resolveMessageSecretScope(args);
   if (channel) {
-    const request = getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({ action, args });
-    if (request && !request.args.channel) {
+    const request = resolveCliThreadAction(getChannelPlugin(channel), action, args);
+    if (!request.args.channel) {
       return { action: request.action, args: { ...request.args, channel } };
     }
-    return request ?? { action, args };
+    return request;
   }
 
   const config = await captureRuntimeConfigAsyncReader()();
@@ -187,8 +187,7 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
         accountResolution: "read_only",
         allowBootstrap: false,
       });
-      const request = { action, args: { ...args, channel: selected.channel } };
-      return selected.plugin.actions?.resolveCliActionRequest?.(request) ?? request;
+      return resolveCliThreadAction(selected.plugin, action, { ...args, channel: selected.channel });
     });
   } finally {
     await inspection.release();
@@ -634,6 +633,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--limit <n>", "Result limit");
 
   register(thread, "reply", "Reply in a thread", "thread-reply", ["message", "target"])
+    .option("--thread-id <id>", "Native thread ID when the target is the parent conversation")
     .option(
       "--media <path-or-url>",
       "Attach media (image/audio/video/document). Accepts local paths or URLs.",

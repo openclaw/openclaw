@@ -11,6 +11,7 @@ import {
   resolveMessageActionDiscoveryForPluginAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
+import { hasChannelMessageSender } from "../../channels/message/adapter.js";
 import { resolveThreadActions } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
@@ -18,6 +19,7 @@ import type {
   ChannelCapabilitiesDiagnostics,
   ChannelCapabilitiesDisplayLine,
   ChannelThreadActions,
+  ChannelThreadingAdapter,
 } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
@@ -229,6 +231,8 @@ export async function channelsCapabilitiesCommand(
     support?: ChannelCapabilities;
     actions: string[];
     threadActions: ChannelThreadActions;
+    threadDiscovery?: ChannelThreadingAdapter["discovery"];
+    threadAddressing?: ChannelThreadingAdapter["threadAddressing"];
     probe?: unknown;
     diagnostics?: ChannelCapabilitiesDiagnostics;
   }[] = [];
@@ -310,6 +314,12 @@ export async function channelsCapabilitiesCommand(
         })
       ).actions;
       const available = [...discoveredActions, ...(plugin.actions?.describeOperatorThreadActions?.({cfg, accountId}) ?? [])];
+      if (!plugin.actions && hasChannelMessageSender(plugin)) {
+        available.push("send");
+      }
+      const threadActions: ChannelThreadActions = configured && enabled
+        ? resolveThreadActions(available, plugin.threading?.operations)
+        : {};
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({
@@ -325,10 +335,9 @@ export async function channelsCapabilitiesCommand(
         support: plugin.capabilities,
         probe,
         actions,
-        threadActions:
-          configured && enabled
-            ? resolveThreadActions(available, plugin.actions?.threadActions)
-            : {},
+        threadActions,
+        threadDiscovery: threadActions.list ? plugin.threading?.discovery : undefined,
+        threadAddressing: threadActions.reply ? plugin.threading?.threadAddressing : undefined,
         diagnostics,
       });
     }

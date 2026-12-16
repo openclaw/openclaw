@@ -11,6 +11,21 @@ const options = {
 };
 
 describe("message schema variants", () => {
+  it.each(["thread-list","thread-reply"])("keeps create options and moderation fields out of %s",action=>{
+    const schema=buildMessageToolSchemaFromActions([action],options);
+    for (const field of ["threadName","autoArchiveMin","appliedTags","memberId","includeMembers","emoji"]) {
+      expect(schema.properties).not.toHaveProperty(field);
+    }
+    expect(schema.properties).toHaveProperty(action==="thread-list"?"limit":"messageId");
+  });
+
+  it("keeps a starter message ID and title on thread creation",()=>{
+    const schema=buildMessageToolSchemaFromActions(["thread-create"],options);
+    expect(schema.properties).toHaveProperty("messageId");
+    expect(schema.properties).toHaveProperty("threadName");
+    expect(schema.properties).not.toHaveProperty("trackToolCalls");
+  });
+
   it("omits operator-only thread deletion even when a plugin advertises it to the model", () => {
     const schema = buildMessageToolSchemaFromActions(["thread-delete", "delete"], options);
     expect(Value.Check(schema, { action: "delete" })).toBe(true);

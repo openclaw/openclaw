@@ -323,6 +323,11 @@ message actions. For example, Telegram can map `reply` to `send` with an explici
 topic target. An empty object means no dedicated operations were discovered.
 A channel may still support automatic replies in an existing thread.
 
+For accounts that report these details, `threadAddressing` distinguishes an
+addressed thread from one rooted in a message. `threadDiscovery` reports the
+listing scope and source. A `known` directory can miss inactive threads.
+A `native` listing is limited by the platform's filters and permissions.
+
 Fetch provider capability hints (intents/scopes where available) plus static feature support:
 
 ```bash

@@ -92,6 +92,34 @@ it("createChannelPluginBase keeps meta id aligned with the channel id", () => {
 });
 
 describe("createChatChannelPlugin", () => {
+  it("keeps explicit thread operations when expanding the reply mode shorthand", () => {
+    const base = createChannelPlugin("threaded") as ChannelPlugin<{ accountId: string }>;
+    const plugin = createChatChannelPlugin({
+      base,
+      threading: {
+        topLevelReplyToMode: "threaded",
+        threadAddressing: "message",
+        discovery: { source: "known", scope: "parent" },
+        operations: {
+          reply: {
+            action: "send",
+            resolveTarget({target,threadId}) {
+              if (!threadId) {
+                throw new Error("A root message is required");
+              }
+              return {target,threadId};
+            },
+          },
+        },
+      },
+    });
+    const target = { target: "channel", threadId: "0001.0002" };
+    expect(plugin.threading?.operations?.reply?.resolveTarget(target)).toEqual(target);
+    expect(plugin.threading?.discovery).toEqual({source:"known",scope:"parent"});
+    expect(plugin.threading?.resolveReplyToMode).toBeTypeOf("function");
+    expect(base.threading).toBeUndefined();
+  });
+
   it.each(["sendText", "sendMedia", "sendPoll"] as const)(
     "%s captures channel before sending and copies the resolved result without mutation",
     async (method) => {

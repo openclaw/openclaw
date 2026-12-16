@@ -1,4 +1,5 @@
 import type { ChannelMessageActionName } from "./message-action-names.js";
+import type { ChannelPlugin } from "./types.plugin.js";
 
 const threadCommands = {
   create: "thread-create",
@@ -20,7 +21,18 @@ export type ChannelThreadActions = {
     | (K extends "create" ? "topic-create" : K extends "reply" ? "send" : never);
 };
 
-const operations = Object.keys(threadCommands) as ThreadOperation[];
+export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
+  reply?: {
+    action: "send" | "thread-reply";
+    resolveTarget: (input: { target: string; threadId?: string }) => {
+      target: string;
+      threadId?: string;
+      messageId?: string;
+    };
+  };
+};
+
+const operationNames = Object.keys(threadCommands) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(threadCommands));
 
 export function isCliThreadAction(action: string): action is CliThreadAction {
@@ -29,14 +41,41 @@ export function isCliThreadAction(action: string): action is CliThreadAction {
 
 export function resolveThreadActions(
   available: readonly ChannelMessageActionName[],
-  declared: ChannelThreadActions = {},
+  declared: ChannelThreadOperations = {},
 ): ChannelThreadActions {
-  const routes: ChannelThreadActions = { ...threadCommands, ...declared };
-  for (const operation of operations) {
+  const { reply, ...native } = declared;
+  const routes: ChannelThreadActions = { ...threadCommands, ...native, reply: reply?.action ?? threadCommands.reply };
+  for (const operation of operationNames) {
     const action = routes[operation];
     if (!action || !available.includes(action)) {
       delete routes[operation];
     }
   }
   return routes;
+}
+
+export function resolveCliThreadAction(
+  plugin: Pick<ChannelPlugin, "actions" | "threading"> | undefined,
+  action: CliThreadAction,
+  args: Record<string, unknown>,
+): {action: ChannelMessageActionName; args: Record<string, unknown>} {
+  const operations = plugin?.threading?.operations;
+  if (action === "thread-reply") {
+    const { target, threadId, ...rest } = args;
+    if (operations?.reply) {
+      if (typeof target !== "string" || !target.trim() || (threadId !== undefined &&
+          (typeof threadId !== "string" || !threadId.trim()))) {
+        throw new Error("Provide a thread destination and a nonempty --thread-id when needed.");
+      }
+      const resolved = operations.reply.resolveTarget({target:target.trim(), threadId: threadId?.trim()});
+      if (!resolved.target.trim() || resolved.threadId?.trim() === "" || resolved.messageId?.trim() === "") {
+        throw new Error("The channel could not resolve a thread destination.");
+      }
+      return { action: operations.reply.action, args:{...rest, ...resolved} };
+    }
+    if (threadId !== undefined) {
+      throw new Error("This channel does not accept a separate --thread-id for thread replies.");
+    }
+  }
+  return plugin?.actions?.resolveCliActionRequest?.({action,args}) ?? {action, args};
 }
