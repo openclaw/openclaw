@@ -9,7 +9,7 @@
   "type": "module",
   "dependencies": {
     "apache-arrow": "21.2.0",
-    "openai": "7.65.0",
+    "openai": "7.68.0",
     "typebox": "1.4.5"
   },
   "devDependencies": {

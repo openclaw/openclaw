@@ -22,6 +22,10 @@ public enum OpenClawChatTypography {
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
+    #if os(iOS)
+    static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
+    #endif
+
     /// Chat text reads at the system text styles, like Messages: body is 17 pt at the default Dynamic
     /// Type size and follows every setting, up and down. Each role names its style; `readable` keeps a
     /// size from rendering under 11 pt at the smallest setting.

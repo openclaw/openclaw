@@ -241,6 +241,7 @@ export type ProviderSystemPromptContributionContext = {
   agentId?: string;
   profilePromptOrigins?: Readonly<{
     instructions?: string;
+    runtimeInstructions?: string;
     sectionReplacements?: Readonly<
       Partial<Record<"interaction_style" | "tool_call_style" | "execution_bias", string>>
     >;

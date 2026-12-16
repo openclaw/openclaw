@@ -201,7 +201,16 @@ export const SessionCatalogTranscriptItemSchema = closedObject({
   raw: Type.Optional(PluginJsonValueSchema),
 });
 
+const catalogFileDigest = Type.String({ pattern: "^sha256:[0-9a-f]{64}$" });
+const catalogAttachment = closedObject({
+  name: Type.String({ minLength: 1, maxLength: 255 }),
+  mimeType: Type.String({ minLength: 1, maxLength: 127 }),
+  sizeBytes: Type.Integer({ minimum: 1, maximum: 524288 }),
+  digest: catalogFileDigest,
+});
+
 export const SessionsCatalogReadParamsSchema = closedObject({
+  downloadAttachmentDigest: Type.Optional(catalogFileDigest),
   includePreviewImage: Type.Optional(Type.Literal(true)),
   profileRelation: Type.Optional(SessionCatalogProfileRelationSchema),
   ...SessionCatalogLocatorSchema.properties,
@@ -210,6 +219,13 @@ export const SessionsCatalogReadParamsSchema = closedObject({
 });
 
 export const SessionsCatalogReadResultSchema = closedObject({
+  attachments: Type.Optional(Type.Array(catalogAttachment, { maxItems: 16 })),
+  downloadedAttachment: Type.Optional(
+    closedObject({
+      digest: catalogFileDigest,
+      data: Type.String({ minLength: 4, maxLength: 699052 }),
+    }),
+  ),
   previewImage: Type.Optional(
     closedObject({
       name: Type.String({ minLength: 1, maxLength: 255 }),

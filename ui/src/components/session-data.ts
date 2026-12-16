@@ -299,10 +299,30 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.stopChipUnread = undefined;
       if (chipUnread) {
         const { sessions } = this.context;
-        this.stopChipUnread = sessions.subscribeList(
-          chipUnreadQuery,
-          this.requestSessionDataUpdate,
-        );
+        let previous = sessions.listSnapshot(chipUnreadQuery).result?.sessions;
+        this.stopChipUnread = sessions.subscribeList(chipUnreadQuery, ({ result }) => {
+          const rows = result?.sessions;
+          const prior = previous;
+          previous = rows;
+          if (
+            prior === rows ||
+            (prior &&
+              rows &&
+              prior.length === rows.length &&
+              rows.every(({ key, agentId, unread, archived }, i) => {
+                const old = prior[i];
+                return (
+                  old?.key === key &&
+                  old.agentId === agentId &&
+                  old.unread === unread &&
+                  old.archived === archived
+                );
+              }))
+          ) {
+            return;
+          }
+          this.requestSessionDataUpdate();
+        });
         void sessions.refreshList(chipUnreadQuery);
       }
     }

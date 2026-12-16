@@ -115,7 +115,7 @@ it.each(
     parser.finish();
     expect(parser.hasTerminalResult()).toBe(true);
     const expected = current ?? total;
-    const diagnostic = current ? expect.objectContaining(total) : undefined;
+    const diagnostic = expect.objectContaining(total);
     expect(parser.getOutput()?.usage).toMatchObject(expected);
     expect(parser.getOutput()?.diagnosticUsage).toEqual(diagnostic);
     const buffered = parseCliOutput({

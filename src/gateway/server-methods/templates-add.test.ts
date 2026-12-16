@@ -114,12 +114,14 @@ async function callAdd(
     cron?: unknown;
     applyPluginLifecycleChange?: unknown;
     applyParams?: Record<string, unknown>;
+    scopes?: string[];
   } = {},
 ) {
   const {
     hasCurrentClientAuthority,
     source: sourceOverride = source,
     applyParams = params,
+    scopes,
     ...runtime
   } = options;
   const method = `templates.add.${operation}`;
@@ -134,8 +136,8 @@ async function callAdd(
     respond,
     context: { getRuntimeConfig, ...runtime } as never,
     client:
-      operation === "apply" || "kind" in sourceOverride
-        ? ({ connect: { role: "operator", scopes: ["operator.admin"] } } as never)
+      scopes || operation === "apply" || "kind" in sourceOverride
+        ? ({ connect: { role: "operator", scopes: scopes ?? ["operator.admin"] } } as never)
         : null,
     hasCurrentClientAuthority,
     isWebchatConnect: () => false,
@@ -192,6 +194,18 @@ it("plans from the persisted roster, not a stale Gateway cache", async () => {
   expect(listMcp).not.toHaveBeenCalled();
   expect(request).toEqual([[true, plan]]);
 });
+
+it.each([
+  [["operator.read"], false],
+  [["operator.read", "operator.admin"], undefined],
+])(
+  "prepares bundled plugin dependencies only for callers that can apply (%j)",
+  async (scopes, prepareDependencies) => {
+    planAdd.mockResolvedValue(plan);
+    expect(await callAdd("plan", () => enabled, { scopes })).toEqual([[true, plan]]);
+    expect(planAdd.mock.calls[0]?.[0]?.prepareDependencies).toBe(prepareDependencies);
+  },
+);
 
 it("drops a preview if Templates availability is switched off mid-request", async () => {
   let calls = 0;

@@ -7,7 +7,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createCoreGatewayMethodDescriptors } from "../methods/core-method-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import {
   createContext,
   createOperatorClient,
@@ -50,20 +50,17 @@ describe("session Portal RPC policy admission", () => {
         const methodRegistry = createGatewayMethodRegistry(
           createCoreGatewayMethodDescriptors({ [method]: handler }),
         );
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: {
-            type: "req",
-            id: "locked-preview",
-            method,
-            params: { sessionKey, environmentId: "attached", port: 3000 },
+        const { request, respond } = startExactAuthorizationRequest(
+          method,
+          { sessionKey, environmentId: "attached", port: 3000 },
+          {
+            client: createOperatorClient({ profileId: writer.id, scopes: [scope] }),
+            context,
+            methodRegistry,
           },
-          client: createOperatorClient({ profileId: writer.id, scopes: [scope] }),
-          context,
-          methodRegistry,
-          respond,
-          isWebchatConnect: () => false,
-        });
+          "locked-preview",
+        );
+        await request;
         expect(respond).toHaveBeenCalledWith(
           false,
           undefined,
@@ -159,20 +156,17 @@ describe("session Portal authority through worker dispatch", () => {
       createCoreGatewayMethodDescriptors({ [method]: portalHandlers[method]! }),
     );
     const invoke = async (profileId: string) => {
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: profileId,
-          method,
-          params: { sessionKey: identity.sessionKey, environmentId, port: 3000 },
+      const { request, respond } = startExactAuthorizationRequest(
+        method,
+        { sessionKey: identity.sessionKey, environmentId, port: 3000 },
+        {
+          client: createOperatorClient({ profileId, scopes: ["operator.sessions.write"] }),
+          context,
+          methodRegistry,
         },
-        client: createOperatorClient({ profileId, scopes: ["operator.sessions.write"] }),
-        context,
-        methodRegistry,
-        respond,
-        isWebchatConnect: () => false,
-      });
+        profileId,
+      );
+      await request;
       return respond.mock.calls[0];
     };
     try {

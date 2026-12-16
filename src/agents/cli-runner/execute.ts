@@ -97,7 +97,6 @@ type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   promptImages?: ImageContent[];
   promptImageFailedCount?: number;
   forkImages?: ImageContent[];
-  freshForkImageContext?: string;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   onPromptPrepared?: (prompt: string) => void;
 };
@@ -170,7 +169,7 @@ export async function executePreparedCliRun(
     ? "Screenshots refer to the numbered attachments in the recovered history."
     : preparedResume || preparedFresh
       ? context.resumeContext
-      : options?.freshForkImageContext;
+      : context.freshForkImageContext;
   const { contextEngineSystemPromptAddition, promptContext: privateContext } = context;
   let prompt = attemptPrompt;
   let prependContext = privateContext?.prependContext;
@@ -221,11 +220,29 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCli
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
+  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
+    ? { prompt, imagePaths: [] }
+    : await prepareCliPromptImagePayload({
+        backend,
+        prompt,
+        imagePrompt: params.imagePrompt,
+        workspaceDir: context.workspaceDir,
+        agentId: params.agentId,
+        config: params.config,
+        images: params.images,
+        imageOrder: params.imageOrder,
+        mediaImageLayout: params.mediaImageLayout,
+        media: params.media,
+        preparedImages: options?.promptImages,
+        structuredImages: Boolean(backendResolved.encodeInput),
+        ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
+      });
+  prompt = imagePayload.prompt;
   let sentImages: LiveCliForkRequester["sentImages"] =
     preparedFresh && usePluginOwnedExecution && isClaudeCli ? [] : undefined;
   const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
   if (sentForkHandoff && forkImages) {
-    const current = options?.promptImages ?? [];
+    const current = imagePayload.images ?? options?.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, forkImages);
     promptContext ??= {};
     let notice: string | undefined;
@@ -249,25 +266,6 @@ export async function executePreparedCliRun(
       sentImages = inherited.flatMap((image) => context.forkImageSources?.get(image) ?? []);
     }
   }
-  const skipFileImages = nodePlacement || promptContext?.forkInputImages;
-  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = skipFileImages
-    ? { prompt, imagePaths: [] }
-    : await prepareCliPromptImagePayload({
-        backend,
-        prompt,
-        imagePrompt: params.imagePrompt,
-        workspaceDir: context.workspaceDir,
-        agentId: params.agentId,
-        config: params.config,
-        images: params.images,
-        imageOrder: params.imageOrder,
-        mediaImageLayout: params.mediaImageLayout,
-        media: params.media,
-        preparedImages: options?.promptImages,
-        structuredImages: Boolean(backendResolved.encodeInput),
-        ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
-      });
-  prompt = imagePayload.prompt;
   if (options?.promptImageFailedCount) {
     prompt = `${prompt.trimEnd()}\n\n${buildPromptImageFailureNotice(options.promptImageFailedCount)}`;
   }

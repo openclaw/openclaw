@@ -666,10 +666,8 @@ class ChatOutboxGatewayOwner {
   }
   private prune(host?: Host): void {
     const state = host ? this.hosts.get(host) : undefined;
-    if (host && state && !this.panes.has(host)) {
-      if (!hasActiveChatOutboxProjection(state) && !this.live.size) {
-        this.hosts.delete(host);
-      }
+    if (host && state && !this.panes.has(host) && !hasActiveChatOutboxProjection(state)) {
+      this.hosts.delete(host);
     }
     const empty = () =>
       !this.unsubscribe &&

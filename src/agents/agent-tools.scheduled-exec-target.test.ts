@@ -22,7 +22,7 @@ const shellSpies = vi.hoisted(() => ({
 
 vi.mock("./participation-access-request.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./participation-access-request.js")>()),
-  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed" })),
+  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed", forSession: false })),
 }));
 
 // mock-isolation: observe pinned arguments without executing real shell commands or process tools.
