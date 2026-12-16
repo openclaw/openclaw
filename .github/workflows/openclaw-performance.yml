@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 40
     env:
       BASELINE: 28cf172f8e442c89b4b17ceebb207e7ddda84901
-      CANDIDATE: aad86e9bf6c8946017f56cc2bdb03a76c2f8ce72
+      CANDIDATE: 6f45170b611c8634cdbb053531d3dbd58054a896
       OWNER: src/state/openclaw-state-db-schema-repair.ts
       REGRESSION: src/state/openclaw-state-db-migration-tables.test.ts
       REGISTRY: src/state/openclaw-agent-db-registry-listing.settled.test.ts
@@ -25,8 +25,8 @@ jobs:
       - name: Check out the reviewed candidate and baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: aad86e9bf6c8946017f56cc2bdb03a76c2f8ce72
-          fetch-depth: 3
+          ref: 6f45170b611c8634cdbb053531d3dbd58054a896
+          fetch-depth: 4
           persist-credentials: false
 
       - name: Verify source identities and changed paths
@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test "$(git rev-parse HEAD~2)" = "$BASELINE"
+          test "$(git rev-parse HEAD~3)" = "$BASELINE"
           printf '%s\n' "$REGISTRY" "$REGRESSION" "$OWNER" > "$RUNNER_TEMP/expected"
           git diff --name-only "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/changed"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/changed"
@@ -57,7 +57,7 @@ jobs:
           git diff --exit-code "$CANDIDATE" -- "$REGRESSION" "$REGISTRY"
           node -e 'const s = require("node:fs").readFileSync("src/state/openclaw-state-schema.sql", "utf8"); console.log({bytes: Buffer.byteLength(s), splitElements: s.split("\n").length, tableNames: [...s.matchAll(/^CREATE TABLE IF NOT EXISTS (\w+) \(/gmu)].length});'
           set +e
-          pnpm test "$REGRESSION" -t 'reads an admitted registry without enumerating' --reporter=verbose > "$RUNNER_TEMP/baseline.log" 2>&1
+          pnpm test "$REGISTRY" -t 'reads an admitted registry without enumerating' --reporter=verbose > "$RUNNER_TEMP/baseline.log" 2>&1
           status=$?
           set -e
           tail -n 75 "$RUNNER_TEMP/baseline.log" | cut -c1-520
@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
           git restore --source="$CANDIDATE" --worktree -- "$OWNER"
           git diff --exit-code "$CANDIDATE"
-          pnpm test "$REGRESSION" --reporter=verbose
+          pnpm test "$REGISTRY" "$REGRESSION" --reporter=verbose
 
       - name: Verify changed-file formatting
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
