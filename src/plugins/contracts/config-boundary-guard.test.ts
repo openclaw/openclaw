@@ -1,11 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collectDeprecatedInternalConfigApiViolations,
   collectRuntimeActionLoadConfigViolations,
 } from "../../../scripts/lib/config-boundary-guard.mts";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, readdirSync: vi.fn(actual.readdirSync) };
+});
 
 let tempRoots: string[] = [];
 
@@ -30,6 +35,44 @@ describe("config boundary guard", () => {
       rmSync(repoRoot, { recursive: true, force: true });
     }
     tempRoots = [];
+    vi.clearAllMocks();
+  });
+
+  it("inventories overlapping roots once without filtering test files or reordering diagnostics", () => {
+    const repoRoot = makeRepoFixture();
+    writeFixture(repoRoot, "extensions/demo/src/config.test.ts", "runtime.config.loadConfig();\n");
+    writeFixture(repoRoot, "src/gateway/server-methods/nested/handler.ts", "loadConfig();\n");
+    for (const root of [
+      "auto-reply",
+      "agents",
+      "infra",
+      "mcp",
+      "plugins/runtime",
+      "config/sessions",
+    ]) {
+      writeFixture(repoRoot, `src/${root}/nested/helper.tsx`, "export {};\n");
+    }
+    writeFixture(repoRoot, "extensions/demo/node_modules/ignored.ts", "loadConfig();\n");
+    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot })).toEqual([
+      "extensions/demo/src/config.test.ts:1 use runtime.config.current() or pass the already loaded config",
+      "src/gateway/server-methods/nested/handler.ts:1 use a passed cfg, context.getRuntimeConfig(), or getRuntimeConfig() at an explicit process boundary",
+      "src/gateway/server-methods/nested/handler.ts:1 use context.getRuntimeConfig() in gateway request handlers",
+      "src/gateway/server-methods/nested/handler.ts:1 has 1 ambient loadConfig() calls. Pass cfg through the call path, use context.getRuntimeConfig(), or use getRuntimeConfig() at a process boundary.",
+    ]);
+    const directories = vi.mocked(readdirSync).mock.calls.map(([directory]) => String(directory));
+    expect(directories.length).toBeGreaterThan(5);
+    expect(new Set(directories).size).toBe(directories.length);
+  });
+
+  it("retains explicit gateway scans through a directory symlink", () => {
+    const repoRoot = makeRepoFixture();
+    const target = join(repoRoot, "linked-gateway");
+    writeFixture(repoRoot, "linked-gateway/server-methods/handler.ts", "loadConfig();\n");
+    symlinkSync(target, join(repoRoot, "src/gateway"), "junction");
+    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot })).toEqual([
+      "src/gateway/server-methods/handler.ts:1 use context.getRuntimeConfig() in gateway request handlers",
+      "src/gateway/server-methods/handler.ts:1 has 1 ambient loadConfig() calls. Pass cfg through the call path, use context.getRuntimeConfig(), or use getRuntimeConfig() at a process boundary.",
+    ]);
   });
 
   it.each(
@@ -71,6 +114,10 @@ describe("config boundary guard", () => {
 
     writeFixture(repoRoot, file, "export function run() {}\n");
     expect(collect({ repoRoot })).toEqual([]);
+
+    const addedFile = file.replace(/(\.tsx?)$/u, "-added$1");
+    writeFixture(repoRoot, addedFile, "export function run() { return loadConfig(); }\n");
+    expect(collect({ repoRoot })).toEqual([expected.replace(file, addedFile)]);
   });
 
   it("flags deprecated runtime config calls in production plugin code", () => {
