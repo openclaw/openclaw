@@ -282,23 +282,28 @@ export function eventNotice(
       }
       break;
     case "task": {
-      if (/^.{1,40} run failed[.:]/u.test(text)) {
-        return failure(t("chat.systemNotice.helperFailed"), t("chat.systemNotice.taskRetry"));
+      const snippet = /^(?:\S{1,40}|ACP child): (.+)$/u.exec(text)?.[1];
+      if (!snippet) {
+        if (/^.{1,40} run failed[.:]/u.test(text)) {
+          return failure(t("chat.systemNotice.helperFailed"), t("chat.systemNotice.taskRetry"));
+        }
+        if (text.includes(" stream relay timed out after ")) {
+          return { text: t("chat.systemNotice.updatesStopped") };
+        }
+        if (text.includes(" session started but no prompt submission")) {
+          return { text: t("chat.systemNotice.helperStarting") };
+        }
+        if (text.includes(" prompt was submitted but no ACP runtime event")) {
+          return { text: t("chat.systemNotice.helperWaiting") };
+        }
+        if (
+          text.endsWith(" resumed output.") ||
+          text.includes(" has produced no visible output ")
+        ) {
+          return undefined;
+        }
       }
-      if (text.includes(" stream relay timed out after ")) {
-        return { text: t("chat.systemNotice.updatesStopped") };
-      }
-      if (text.includes(" session started but no prompt submission")) {
-        return { text: t("chat.systemNotice.helperStarting") };
-      }
-      if (text.includes(" prompt was submitted but no ACP runtime event")) {
-        return { text: t("chat.systemNotice.helperWaiting") };
-      }
-      if (text.endsWith(" resumed output.") || text.includes(" has produced no visible output ")) {
-        return undefined;
-      }
-      const done = / run completed(?: in \d+s)?\.$/u.test(text);
-      const snippet = /^.{1,40}?: (.+)$/u.exec(text)?.[1];
+      const done = !snippet && / run completed(?: in \d+s)?\.$/u.test(text);
       return {
         activity: {
           itemId,
@@ -306,7 +311,7 @@ export function eventNotice(
           title: t(
             done
               ? "chat.systemNotice.helper"
-              : text.startsWith("Started ")
+              : !snippet && text.startsWith("Started ")
                 ? "chat.systemNotice.started"
                 : "chat.systemNotice.helperUpdate",
           ),

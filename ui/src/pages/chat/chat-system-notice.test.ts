@@ -359,13 +359,17 @@ it("routes helper progress through activity while failures stay visible with too
     timestamp: 1000,
     provenance: { kind: "internal_system", sourceTool: "task" },
   });
-  const progress = task("codex: checking active files");
+  const progress = task("codex: The test run completed.");
   expect(render([progress], [])).toMatchObject([
     {
       kind: "group",
       role: "tool",
       messages: [
-        { message: { activity: [{ progressText: "checking active files", status: "completed" }] } },
+        {
+          message: {
+            activity: [{ kind: "helper-update", progressText: "The test run completed." }],
+          },
+        },
       ],
     },
   ]);
