@@ -26,6 +26,7 @@ import {
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  isActiveHarnessContextEngine,
   isSubagentSessionKey,
   resolveBootstrapContextForRun,
   resolveAgentDir,
@@ -75,6 +76,12 @@ import {
   sendAcpCompact,
 } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import {
+  ackAcpContextEngineBinding,
+  prepareAcpContextEngineTurn,
+  type AcpContextEngineBinding,
+  type AcpContextEngineBindingStore,
+} from "./harness-context-engine.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 import {
@@ -493,6 +500,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   logger?: { warn: (message: string) => void };
   promptTextLimitBytes?: number;
+  contextEngineBindings?: AcpContextEngineBindingStore;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   const { agentId, sessionKey } = input;
@@ -500,6 +508,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const ownerAgentId: string = agentId;
+  const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
   const fullAccess =
@@ -848,7 +857,6 @@ export async function runAcpHarnessAttempt(params: {
     if (toolsAtCreation) {
       await attachTools();
     }
-    const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
@@ -1007,7 +1015,7 @@ export async function runAcpHarnessAttempt(params: {
         contextMode: input.bootstrapContextMode,
         runKind: input.bootstrapContextRunKind,
       });
-    const sessionBootstrap =
+    let sessionBootstrap =
       params.agent === "antigravity" &&
       !entries.some((entry) => {
         const key = entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : null;
@@ -1025,17 +1033,15 @@ export async function runAcpHarnessAttempt(params: {
       closeLoopback,
     );
     antigravity = prepared.advertisesAntigravity;
-    const steerable = (await runtime.getCapabilities({ handle: prepared.handle })).steer === true;
-    if (!steerable) {
-      decideSteerGate("closed");
-    }
     assertActive();
-    const { lastRequestId } = prepared;
-    const resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
+    let lastRequestId = prepared.lastRequestId;
+    let resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
     let previousIndex = -1;
     let interrupted = false;
+    let unreconcilableHistory = false;
     if (lastRequestId) {
-      const assistantKey = `${lastRequestId}:acp:assistant`;
+      const priorRequestId = lastRequestId;
+      const assistantKey = `${priorRequestId}:acp:assistant`;
       previousIndex = entries.findLastIndex(
         (entry) =>
           entry.type === "message" &&
@@ -1047,14 +1053,18 @@ export async function runAcpHarnessAttempt(params: {
           (entry) =>
             entry.type === "message" &&
             entry.message.role === "user" &&
-            (entry.id === lastRequestId || lastRequestId.startsWith(`${entry.id}:acp:`)),
+            (entry.id === priorRequestId || priorRequestId.startsWith(`${entry.id}:acp:`)),
         );
         if (previousIndex < 0) {
-          throw new Error(
-            "ACP conversation history cannot be reconciled; reset this session before continuing",
-          );
+          if (!isActiveHarnessContextEngine(input.contextEngine)) {
+            throw new Error(
+              "ACP conversation history cannot be reconciled; reset this session before continuing",
+            );
+          }
+          unreconcilableHistory = true;
+        } else {
+          interrupted = true;
         }
-        interrupted = true;
       }
     }
     await recorder?.persistApproved({ expectedSessionId: input.sessionId });
@@ -1063,6 +1073,61 @@ export async function runAcpHarnessAttempt(params: {
     if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
+    const sessionResourceKey = contained ? `${harnessKey}:contained` : harnessKey;
+    const resolveAcpSessionId = (
+      current: Pick<typeof prepared, "handle" | "status">,
+    ): string | undefined =>
+      current.status.backendSessionId ??
+      current.handle.backendSessionId ??
+      current.status.acpxRecordId ??
+      current.handle.acpxRecordId;
+    const contextEngineTurn = await prepareAcpContextEngineTurn({
+      input,
+      harnessId: params.harnessId,
+      label: params.label,
+      agentId,
+      sessionKey,
+      sessionResourceKey,
+      bindings: params.contextEngineBindings,
+      messages,
+      availableTools: loopback?.targetToolNames ?? loopback?.toolNames,
+      hasExistingAcpHistory: Boolean(lastRequestId) || resumed,
+      unreconcilableHistory,
+      nativelyCompacted: compactedSinceLastRequest(prepared.status.lastRequestId),
+      acpSessionId: resolveAcpSessionId(prepared),
+      warn: (message) => params.logger?.warn(message),
+    });
+    assertActive();
+    if (contextEngineTurn?.decision.shouldRotateSession) {
+      await runtime.prepareFreshSession({ handle: prepared.handle });
+      await closeLoopback();
+      await abandonPreflight();
+      assertActive();
+      if (params.agent === "antigravity" && !sessionBootstrap) {
+        sessionBootstrap = await resolveBootstrap();
+        assertActive();
+        systemPromptAppend =
+          sessionBootstrap?.contextFiles
+            .map((file) => `${file.path}\n${file.content}`)
+            .join("\n\n") || undefined;
+      }
+      prepared = await retryStaleHandle(
+        (launch: typeof contained) => prepareSession(launch, systemPromptAppend),
+        contained,
+        closeLoopback,
+      );
+      antigravity = prepared.advertisesAntigravity;
+      lastRequestId = prepared.lastRequestId;
+      resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
+      previousIndex = -1;
+      interrupted = false;
+      assertActive();
+    }
+    const steerable = (await runtime.getCapabilities({ handle: prepared.handle })).steer === true;
+    if (!steerable) {
+      decideSteerGate("closed");
+    }
+    assertActive();
     const requestAnchor =
       admission?.entryId ??
       entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
@@ -1103,6 +1168,9 @@ export async function runAcpHarnessAttempt(params: {
             })
           : undefined,
         contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+        contextEngineTurn?.decision.shouldProject
+          ? contextEngineTurn.systemPromptAddition
+          : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -1193,26 +1261,28 @@ export async function runAcpHarnessAttempt(params: {
     const textAllowanceBytes = Math.min(roomBytes, switched?.maxBytes ?? Number.POSITIVE_INFINITY);
     const textAllowanceTokens =
       promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
-    const previous =
-      switched?.messages ??
-      (resumed
-        ? []
-        : !lastRequestId && input.hostCapabilities.prepareBoundedSeed
-          ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
+    const previous = (
+      contextEngineTurn?.decision.shouldProject
+        ? contextEngineTurn.projectionMessages
+        : (switched?.messages ??
+          (resumed
             ? []
-            : await input.hostCapabilities.prepareBoundedSeed({
-                assertCurrent: assertActive,
-                signal,
-              })
-          : buildReplayMessages(
-              entries,
-              previousIndex,
-              admission?.entryId,
-              lastRequestId && interrupted
-                ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
-                : undefined,
-            )
-      ).filter(excludeCurrent);
+            : !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+              ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
+                ? []
+                : await input.hostCapabilities.prepareBoundedSeed({
+                    assertCurrent: assertActive,
+                    signal,
+                  })
+              : buildReplayMessages(
+                  entries,
+                  previousIndex,
+                  admission?.entryId,
+                  lastRequestId && interrupted
+                    ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
+                    : undefined,
+                )))
+    ).filter(excludeCurrent);
     const handoffContext = handoffRoute
       ? await assembleHandoffContext({
           instructions,
@@ -1441,6 +1511,7 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const promptText = promptParts.join(PART_SEPARATOR);
     if (
+      !contextEngineTurn?.ownsCompaction &&
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
       sameNativeContext &&
       input.contextTokenBudget &&
@@ -1754,6 +1825,18 @@ export async function runAcpHarnessAttempt(params: {
         ),
       };
     };
+    let pendingContextEngineBinding: AcpContextEngineBinding | undefined;
+    if (contextEngineTurn?.pendingBindingTemplate && contextEngineTurn.decision.shouldProject) {
+      const currentAcpSessionId = resolveAcpSessionId(prepared);
+      pendingContextEngineBinding = {
+        ...contextEngineTurn.pendingBindingTemplate,
+        ...(currentAcpSessionId ? { acpSessionId: currentAcpSessionId } : {}),
+        updatedAtMs: Date.now(),
+      };
+      await params.contextEngineBindings?.register(sessionResourceKey, pendingContextEngineBinding);
+    } else if (contextEngineTurn && !contextEngineTurn.pendingBindingTemplate) {
+      await params.contextEngineBindings?.delete(sessionResourceKey);
+    }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
@@ -1948,6 +2031,18 @@ export async function runAcpHarnessAttempt(params: {
     assistant = written.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
+    if (pendingContextEngineBinding && !cancelled) {
+      await ackAcpContextEngineBinding({
+        bindings: params.contextEngineBindings,
+        sessionResourceKey,
+        pendingBinding: pendingContextEngineBinding,
+        acpSessionId:
+          finalStatus?.backendSessionId ??
+          turn.handle.backendSessionId ??
+          finalStatus?.acpxRecordId ??
+          turn.handle.acpxRecordId,
+      });
+    }
     messages = (
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,

@@ -1,11 +1,17 @@
-import type {
-  AgentHarnessCompactParams,
-  AgentHarnessV2,
+import {
+  isActiveHarnessContextEngine,
+  type AgentHarnessCompactParams,
+  type AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
+import {
+  ACP_CONTEXT_ENGINE_HOST_CAPABILITIES,
+  openAcpContextEngineBindingStore,
+  type AcpContextEngineBindingStore,
+} from "./harness-context-engine.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
@@ -320,17 +326,23 @@ export function createAcpAgentHarness(params: {
     }
     return { runtime, handles };
   };
+  let contextEngineBindings: AcpContextEngineBindingStore | undefined;
+  const getContextEngineBindings = () =>
+    (contextEngineBindings ??= openAcpContextEngineBindingStore((options) =>
+      params.api.runtime.state.openKeyedStoreV2(options),
+    ));
   const retire = async (
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
   ) => {
-    const { runtime, handles } = await findOwnedSessions(
-      input,
-      contained ? ["", ":contained"] : [""],
-      assertCurrent,
-    );
+    const variants = contained ? ["", ":contained"] : [""];
+    const { runtime, handles } = await findOwnedSessions(input, variants, assertCurrent);
     for (const handle of handles) {
       await runtime.prepareFreshSession({ handle });
+    }
+    const bindings = getContextEngineBindings();
+    for (const variant of variants) {
+      await bindings.delete(`${resource(input.agentId, input.sessionId)}${variant}`);
     }
   };
   type SessionRetirementMutation = Parameters<
@@ -382,6 +394,7 @@ export function createAcpAgentHarness(params: {
     autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",
+    contextEngineHostCapabilities: ACP_CONTEXT_ENGINE_HOST_CAPABILITIES,
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
     ...(contained
       ? {
@@ -543,6 +556,9 @@ export function createAcpAgentHarness(params: {
                 agentProcessEnvBlock: config.agentProcessEnvBlock,
               },
             }
+          : {}),
+        ...(isActiveHarnessContextEngine(input.contextEngine)
+          ? { contextEngineBindings: getContextEngineBindings() }
           : {}),
         logger: params.api.logger,
       });
