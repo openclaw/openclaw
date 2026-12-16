@@ -129,20 +129,23 @@ async function bootstrap(commandPath = ["node", "worker"]) {
 }
 
 describe("private node worker bootstrap", () => {
-  it("preserves independently owned Gateway state during browser extension install bootstrap", async () => {
-    const { databasePath, configPath, config } = fixture();
-    seedMacNodeWorkerProofState(databasePath);
-    const filesBefore = readFiles(databasePath, configPath);
-    const artifactsBefore = fs.readdirSync(path.dirname(databasePath)).toSorted();
+  it.each(["browser extension install", "approvals native", "exec-approvals native"])(
+    "preserves independently owned Gateway state during %s bootstrap",
+    async (command) => {
+      const { databasePath, configPath, config } = fixture();
+      seedMacNodeWorkerProofState(databasePath);
+      const filesBefore = readFiles(databasePath, configPath);
+      const artifactsBefore = fs.readdirSync(path.dirname(databasePath)).toSorted();
 
-    await bootstrap(["browser", "extension", "install"]);
+      await bootstrap(command.split(" "));
 
-    expect(getRuntimeConfig().channels?.["fixture-channel"]).toEqual(
-      config.channels["fixture-channel"],
-    );
-    expect(readFiles(databasePath, configPath)).toEqual(filesBefore);
-    expect(fs.readdirSync(path.dirname(databasePath)).toSorted()).toEqual(artifactsBefore);
-  });
+      expect(getRuntimeConfig().channels?.["fixture-channel"]).toEqual(
+        config.channels["fixture-channel"],
+      );
+      expect(readFiles(databasePath, configPath)).toEqual(filesBefore);
+      expect(fs.readdirSync(path.dirname(databasePath)).toSorted()).toEqual(artifactsBefore);
+    },
+  );
 
   it.each([
     ["unknown", "CREATE TABLE unrelated (value TEXT)", false],
