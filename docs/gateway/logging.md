@@ -42,8 +42,9 @@ directory's `logs/` directory. The date uses the Gateway host's local timezone.
 - An explicit `logging.file` overrides all of these defaults. Distinct Gateways
   must use distinct `logging.file` paths.
 
-Run `openclaw logs` to discover the active path, and point external file
-collectors at the selected state directory. The macOS `scripts/clawlog.sh`
+After upgrading from the host-wide `/tmp/openclaw/` default, run `openclaw logs`
+to discover the active path, and point external file collectors at the selected
+state directory. Existing old files are not moved or imported. The macOS `scripts/clawlog.sh`
 utility reads unified logs, not these JSONL files.
 
 If a group- or world-writable ancestor without the sticky bit blocks both log
@@ -372,9 +373,9 @@ calls report `providerProcessingMs` and `providerWaitEstimateMs`, which
 ## Diagnostic log messages
 
 These records contain IDs, counts, fixed labels, and timings, never message
-text, prompts, or tool content. Most timing records require `diagnostics.enabled`
-and emit only above a one-second threshold, so a missing record does not prove
-there was no delay. Field definitions live in the
+text, prompts, or tool content. Many timing records require diagnostics (on by
+default) and emit only above a threshold, usually one second, so a missing record
+does not prove there was no delay. Field definitions live in the
 [logging diagnostic record reference](https://github.com/openclaw/openclaw/blob/main/contributing/gateway/logging.md).
 
 | Message                                                                                                                                     | Meaning                                                                                                                         |
@@ -434,11 +435,12 @@ This includes model context, tool events in the Control UI, session history and
 search, source-code output, and reads of `.env` files. Active transcripts live in
 the [per-agent SQLite database](/reference/database-schemas#database-layout) and
 can contain credentials; protect the state directory and review transcripts
-before sharing them. Config snapshots, audit output, and credential-bearing URLs
+before sharing them. Already-masked historical content cannot be reconstructed.
+Config snapshots, audit output, and credential-bearing URLs
 and command-line options keep their masking.
 
-Gateway agent replies are not echoed to service logs; interactive
-`openclaw agent` commands still print replies to stdout.
+Gateway agent replies, including nested-agent replies, are not echoed to service
+logs; interactive `openclaw agent` commands still print replies to stdout.
 
 ## Diagnostics and OpenTelemetry
 

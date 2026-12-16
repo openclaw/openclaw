@@ -1301,7 +1301,7 @@ Discord realtime voice keeps session lifecycle transitions at `info`; audio chun
 and transcript deltas use `debug`. Model-fetch starts and successful responses
 also use `debug`, regardless of duration. Non-2xx responses remain at `info`;
 transport failures remain warnings. The existing
-[model transport diagnostic flags](https://docs.openclaw.ai/logging#targeted-model-transport-diagnostics)
+[model transport diagnostic flags](https://docs.openclaw.ai/gateway/logging#targeted-model-transport-diagnostics)
 promote transport details to `info` when enabled.
 
 Successful secret egress forwarding, including credential substitution, uses
