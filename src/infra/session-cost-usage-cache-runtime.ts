@@ -68,6 +68,7 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
+  publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
@@ -89,6 +90,7 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
   sessionFiles?: string[];
   rebuildRows?: SessionCostUsageRollupRow[];
   coalesce?: boolean;
+  publish?: boolean;
 };
 
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
@@ -723,6 +725,7 @@ function mergeUsageCostRefreshRequest(
   }
   if (!params.sessionFiles) {
     state.fullRefreshRequested = true;
+    state.publishRequested ||= params.publish === true;
     return;
   }
   const now = monotonicNow();
@@ -884,8 +887,10 @@ async function runQueuedUsageCostRefresh(
             }
           }
           const rebuildRows = [...state.pendingRebuildRows.values()];
+          const publish = fullRefreshRequested && state.publishRequested === true;
           if (fullRefreshRequested) {
             state.fullRefreshRequested = false;
+            state.publishRequested = false;
           }
           state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
           const missing: string[] = [];
@@ -916,6 +921,7 @@ async function runQueuedUsageCostRefresh(
             },
             env: state.env,
             sessionActor: state.sessionActor,
+            publish,
           }).catch((error: unknown) => {
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
@@ -945,6 +951,7 @@ async function runQueuedUsageCostRefresh(
           if (result === "busy") {
             if (fullRefreshRequested) {
               state.fullRefreshRequested = true;
+              state.publishRequested ||= publish;
             } else {
               for (const file of sessionFiles) {
                 state.pendingSessionFiles.delete(file);

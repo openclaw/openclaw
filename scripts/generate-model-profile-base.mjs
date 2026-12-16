@@ -289,6 +289,16 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
   ],
   [
+    "ANTHROPIC_FABLE_5",
+    "extensions/anthropic/model-profiles/fable-5.yml",
+    { selector: { classId: "openclaw:anthropic-fable-5" } },
+  ],
+  [
+    "ANTHROPIC_MYTHOS_5",
+    "extensions/anthropic/model-profiles/mythos-5.yml",
+    { selector: { classId: "openclaw:anthropic-mythos-5" } },
+  ],
+  [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
     { provider: "vydra", task: "speech-synthesis" },
@@ -373,6 +383,42 @@ const profileSources = /** @type {const} */ ([
     { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
   ],
   [
+    "OLLAMA_CLOUD_THINKING",
+    "extensions/ollama/model-profiles/cloud-thinking.yml",
+    {
+      provider: "ollama-cloud",
+      canonicalModelId: [
+        "kimi-k2.6",
+        "kimi-k2.7-code",
+        "kimi-k3",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro:0813",
+        "gemma4",
+        "gemma4:31b",
+        "glm-5.2",
+        "gpt-oss:120b",
+        "gpt-oss:20b",
+        "minimax-m2.7",
+        "minimax-m3",
+        "nemotron-3-nano:30b",
+        "nemotron-3-super",
+        "nemotron-3-ultra",
+      ],
+      defaultThinkingLevels: ["off", "low", "medium", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "ZAI_GLM_BINARY",
+    "extensions/zai/model-profiles/glm-binary.yml",
+    {
+      provider: "zai",
+      canonicalModelId: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+      defaultThinkingLevels: ["off", "low"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "ZAI_GLM_52",
     "extensions/zai/model-profiles/glm-5-2.yml",
     {
@@ -441,6 +487,16 @@ const profileSources = /** @type {const} */ ([
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
     { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+  ],
+  [
+    "MISTRAL_API_REASONING",
+    "extensions/mistral/model-profiles/api-reasoning.yml",
+    {
+      provider: "mistral",
+      canonicalModelId: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+      defaultThinkingLevels: ["low", "high", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "VOLCENGINE_SPEECH",

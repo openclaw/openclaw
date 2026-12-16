@@ -621,6 +621,25 @@ and retries only the removal; the grants stay listed and can still be revoked.
 `session.members.listEvidence` offers this as the `makePermanent` grant action
 only to viewers who can call `config.patch` and `users.setRole`.
 
+Participant turns use Code Mode only when the agent's
+[Code Mode executor](/tools/code-mode/executors) is QuickJS and that executor
+is available. A QuickJS cell has no host access, so every tool call it makes
+is checked like a direct call: a call outside the participant's access never
+runs and returns the same refusal a direct call would. The cell's discovery
+globals follow the participant's discovery tools: `catalog.search` needs
+`tool_search`, `API.read` of a tool declaration needs `tool_describe`, and
+`skills.list` needs a `skills_search` the turn can call. Participant turns
+can't use saved Code Mode values: `store` and `load` return a refusal, and the
+conversation carries context between turns instead. A participant turn
+reuses the Code Mode tool list an owner turn started when that list covers
+every tool the participant's turn built. Under the default `node` executor, or
+when QuickJS is unavailable, participant turns run without Code Mode because
+Node cells run in the Gateway process. A participant's `wait` cannot resume a
+cell from another turn, including the owner's. The **Remote access** page names
+the agents whose guests would run without Code Mode, and why, for every role
+whose guests can send. Administrators can switch those agents to QuickJS there;
+see [Code Mode executors](/tools/code-mode/executors).
+
 Participant skill tools read only installed skills eligible for that agent, including
 text companions bounded to each skill directory. `invitedTools` can remove these
 tools; enabling them does not expand the file tools' session root. Participant exec
@@ -1070,7 +1089,10 @@ image. The **Access** page runs the same check when it loads: unready roles are
 disabled in the role pickers, and **Ask OpenClaw to set it up** starts a chat
 beside the page where your default agent sets up the sandbox it reports
 missing. Choose **Check again** when it is done. Backends the Gateway cannot check, such as SSH or plugin backends, do not
-block. Existing members keep their role; `openclaw doctor` reports a missing
+block. Beside it, an advisory notice names agents whose invited guests would
+run without Code Mode; it does not block invites. Administrators can choose
+**Switch to QuickJS…**, confirm the exact config change, and the page checks
+readiness again after saving. Existing members keep their role; `openclaw doctor` reports a missing
 engine or image for them and offers to build the default image.
 
 The Gateway records the authenticated creator and their sandbox requirement

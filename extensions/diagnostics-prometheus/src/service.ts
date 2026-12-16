@@ -577,7 +577,11 @@ type PrometheusExporterHealthUpdate = {
 };
 type TrustedExporterDiagnosticsBridge = Pick<
   NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>,
-  "emit" | "collectOutboundHttpBodyMetrics" | "readTurnObjectCensus"
+  | "emit"
+  | "collectAgentCleanupMetrics"
+  | "collectAgentRunRegistryMetrics"
+  | "collectOutboundHttpBodyMetrics"
+  | "readTurnObjectCensus"
 > & {
   reportExporterHealth?: (update: PrometheusExporterHealthUpdate) => void;
 };
@@ -592,6 +596,12 @@ export function createDiagnosticsPrometheusExporter() {
   let subscriptions: Array<(() => void) | undefined> = [];
   let internalDiagnostics: TrustedExporterDiagnosticsBridge | undefined;
   let readTurnObjectCensus: TrustedExporterDiagnosticsBridge["readTurnObjectCensus"];
+  let cleanup:
+    | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectAgentCleanupMetrics"]>>
+    | undefined;
+  let registry:
+    | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectAgentRunRegistryMetrics"]>>
+    | undefined;
   let outboundHttp:
     | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectOutboundHttpBodyMetrics"]>>
     | undefined;
@@ -619,6 +629,8 @@ export function createDiagnosticsPrometheusExporter() {
       reserveMainGcHistograms(store);
       const enabled = isDiagnosticsEnabled(ctx.config);
       readTurnObjectCensus = enabled ? ctx.internalDiagnostics?.readTurnObjectCensus : undefined;
+      cleanup = enabled ? ctx.internalDiagnostics?.collectAgentCleanupMetrics?.() : undefined;
+      registry = enabled ? ctx.internalDiagnostics?.collectAgentRunRegistryMetrics?.() : undefined;
       outboundHttp = enabled
         ? ctx.internalDiagnostics?.collectOutboundHttpBodyMetrics?.()
         : undefined;
@@ -635,6 +647,8 @@ export function createDiagnosticsPrometheusExporter() {
         );
       }
       subscriptions = [
+        cleanup?.stop,
+        registry?.stop,
         outboundHttp?.stop,
         ctx.internalDiagnostics?.onGatewayWorkMetrics?.((snapshot) => {
           if (!snapshot) {
@@ -700,6 +714,8 @@ export function createDiagnosticsPrometheusExporter() {
         status: "dropped",
       });
       internalDiagnostics = undefined;
+      cleanup = undefined;
+      registry = undefined;
       outboundHttp = undefined;
       readTurnObjectCensus = undefined;
       store.reset();
@@ -709,6 +725,118 @@ export function createDiagnosticsPrometheusExporter() {
 
   return {
     handler: createMetricsHandler(store, () => {
+      const settlement = cleanup?.read();
+      for (const {
+        step,
+        pending,
+        timeouts,
+        success,
+        rejection,
+        oldestSeconds,
+      } of settlement?.steps ?? []) {
+        store.gauge(
+          "openclaw_agent_cleanup_pending",
+          "Unsettled cleanup operations, including those past deadline.",
+          { step },
+          pending,
+        );
+        store.gauge(
+          "openclaw_agent_cleanup_oldest_pending_seconds",
+          "Oldest pending cleanup age in seconds (upper bound at overflow).",
+          { step },
+          oldestSeconds,
+        );
+        store.counterValue(
+          "openclaw_agent_cleanup_timeouts_total",
+          "Cleanup deadlines reached before settlement.",
+          { step },
+          timeouts,
+        );
+        const help = "Cleanup operations settled after their deadline.";
+        store.counterValue(
+          "openclaw_agent_cleanup_late_settlements_total",
+          help,
+          { step, outcome: "success" },
+          success,
+        );
+        store.counterValue(
+          "openclaw_agent_cleanup_late_settlements_total",
+          help,
+          { step, outcome: "rejection" },
+          rejection,
+        );
+      }
+      for (const { reason, sessions, messages } of settlement?.waits ?? []) {
+        store.gauge(
+          "openclaw_agent_cleanup_waiting_sessions",
+          "Sessions awaiting deferred transcript release.",
+          { reason },
+          sessions,
+        );
+        store.gauge(
+          "openclaw_agent_cleanup_waiting_messages",
+          "Messages at entry to current transcript release waits.",
+          { reason },
+          messages,
+        );
+      }
+      const snapshot = registry?.read();
+      if (snapshot) {
+        store.gauge(
+          "openclaw_agent_run_registry_contexts",
+          "Resident agent run registry contexts, including unowned entries.",
+          {},
+          snapshot.contexts,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_claims",
+          "Outstanding tracked agent run context claims.",
+          {},
+          snapshot.claims,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_queued_leases",
+          "Queued leases on resident agent run contexts.",
+          {},
+          snapshot.queuedLeases,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_deferred_clears",
+          "Resident agent run contexts awaiting claim release after a clear request.",
+          {},
+          snapshot.deferred,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_oldest_deferred_clear_seconds",
+          "Oldest pending clear age observed during collection, or zero when none.",
+          {},
+          snapshot.oldestDeferredSeconds,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_installs_total",
+          "Agent run contexts installed, including replacements.",
+          {},
+          snapshot.installs,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_replacements_total",
+          "Agent run contexts displaced by a new installation.",
+          {},
+          snapshot.replacements,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_removals_total",
+          "Agent run contexts removed by clear or stale sweep.",
+          { reason: "clear" },
+          snapshot.clears,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_removals_total",
+          "Agent run contexts removed by clear or stale sweep.",
+          { reason: "sweep" },
+          snapshot.sweeps,
+        );
+      }
       for (const {
         kind,
         harness,

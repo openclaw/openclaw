@@ -755,6 +755,10 @@ async function prepareCliRunContextWithinReadFence(
             requireExplicitMessageTarget,
             agentId: sessionAgentId,
             runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            explicitToolsAllow: inputParams.toolsAllow,
+            forceMessageTool: messageToolOwnsVisibleReply({
+              sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
+            }),
             modelProvider,
             modelId,
           }),
@@ -1251,9 +1255,8 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
-      preparedExecution?.executeV2 ?? preparedExecution?.execute,
-    );
+    const execute = preparedExecution?.executeV2 ?? preparedExecution?.execute;
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(execute);
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1360,7 +1363,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
+      execute,
     });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(

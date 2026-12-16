@@ -2,7 +2,9 @@
 
 import { AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE } from "./amazon-bedrock-claude-cache.generated.js";
 import { AMAZON_BEDROCK_ERGO_MODEL_PROFILE } from "./amazon-bedrock-ergo.generated.js";
+import { ANTHROPIC_FABLE_5_MODEL_PROFILE } from "./anthropic-fable-5.generated.js";
 import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generated.js";
+import { ANTHROPIC_MYTHOS_5_MODEL_PROFILE } from "./anthropic-mythos-5.generated.js";
 import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
 import { ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE } from "./anthropic-opus-sonnet-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
@@ -28,6 +30,7 @@ import { META_MUSE_SPARK_STANDARD_MODEL_PROFILE } from "./meta-muse-spark-standa
 import { META_MUSE_WONDER_1_0_MODEL_PROFILE } from "./meta-muse-wonder-1-0.generated.js";
 import { MINIMAX_M3_MODEL_PROFILE } from "./minimax-m3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
+import { MISTRAL_API_REASONING_MODEL_PROFILE } from "./mistral-api-reasoning.generated.js";
 import { MISTRAL_LARGE_4_MODEL_PROFILE } from "./mistral-large-4.generated.js";
 import { MISTRAL_MEDIUM_3_5_MODEL_PROFILE } from "./mistral-medium-3-5.generated.js";
 import { MISTRAL_SMALL_4_MODEL_PROFILE } from "./mistral-small-4.generated.js";
@@ -35,6 +38,7 @@ import { MISTRAL_ZAI_GLM_53_MODEL_PROFILE } from "./mistral-zai-glm-5-3.generate
 import { MOONSHOT_KIMI_K2_7_CODE_MODEL_PROFILE } from "./moonshot-kimi-k2-7-code.generated.js";
 import { MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE } from "./moonshot-kimi-k3-1-pro.generated.js";
 import { MOONSHOT_KIMI_K3_MODEL_PROFILE } from "./moonshot-kimi-k3.generated.js";
+import { OLLAMA_CLOUD_THINKING_MODEL_PROFILE } from "./ollama-cloud-thinking.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
 import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
 import { OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE } from "./openrouter-deepseek-v4.generated.js";
@@ -64,6 +68,7 @@ import { XIAOMI_MIMO_2_6_PRO_MODEL_PROFILE } from "./xiaomi-mimo-2-6-pro.generat
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 import { ZAI_GLM_54_MODEL_PROFILE } from "./zai-glm-5-4.generated.js";
+import { ZAI_GLM_BINARY_MODEL_PROFILE } from "./zai-glm-binary.generated.js";
 
 export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
@@ -83,6 +88,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
+  [ANTHROPIC_FABLE_5_MODEL_PROFILE, { classId: "openclaw:anthropic-fable-5" }],
+  [ANTHROPIC_MYTHOS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-mythos-5" }],
   [VERCEL_CLAUDE_OPUS_4_6_MODEL_PROFILE, { canonicalModelId: "anthropic/claude-opus-4.6" }],
   [MOONSHOT_KIMI_K3_MODEL_PROFILE, { canonicalModelId: "kimi-k3" }],
   [MOONSHOT_KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "kimi-k3.1-pro" }],
@@ -98,6 +105,24 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.6" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k3" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-pro:0813" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gemma4" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gemma4:31b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gpt-oss:120b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "gpt-oss:20b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "minimax-m2.7" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "minimax-m3" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "nemotron-3-nano:30b" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "nemotron-3-super" }],
+  [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "nemotron-3-ultra" }],
+  [ZAI_GLM_BINARY_MODEL_PROFILE, { canonicalModelId: "glm-5-turbo" }],
+  [ZAI_GLM_BINARY_MODEL_PROFILE, { canonicalModelId: "glm-5v-turbo" }],
+  [ZAI_GLM_BINARY_MODEL_PROFILE, { canonicalModelId: "glm-5.1" }],
   [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
   [BASETEN_DEEPSEEK_V41_FLASH_MODEL_PROFILE, { classId: "openclaw:baseten-deepseek-v4-1-flash" }],
   [BASETEN_GLM_52_MODEL_PROFILE, { classId: "openclaw:baseten-glm-5-2" }],
@@ -111,6 +136,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4-0" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3-flash" }],
+  [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-4" }],
+  [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-1-flash-1017" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3-flash" }],
   [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3-flashx" }],

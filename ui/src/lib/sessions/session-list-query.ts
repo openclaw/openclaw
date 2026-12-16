@@ -17,6 +17,7 @@ import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
   isSubagentSessionKey,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import {
@@ -146,10 +147,6 @@ export function canApplySessionListSnapshot(
     if (ownerExecutionChanged) {
       return false;
     }
-    let existing =
-      result.sessions.find(
-        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
-      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
@@ -161,19 +158,30 @@ export function canApplySessionListSnapshot(
           !Array.isArray(source.childOwnerSessionKeys) ||
           (children !== undefined && !Array.isArray(children)) ||
           (source.isMain === true && children === undefined) ||
-          (children ?? []).length !== result.sessions.length ||
-          !result.sessions.every((row) =>
-            (children ?? []).some(
-              (key) => typeof key === "string" && areUiSessionKeysEquivalent(row.key, key),
-            ),
-          )
+          (children ?? []).length !== result.sessions.length
         ) {
           return false;
+        }
+        // Keep the raw length check above. Aliases can collapse to one lookup key.
+        const childKeys = new Set<string>();
+        for (const key of children ?? []) {
+          if (typeof key === "string" && key.trim()) {
+            childKeys.add(normalizeDefaultMainSessionAliasForUi(key));
+          }
+        }
+        for (const row of result.sessions) {
+          if (!childKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))) {
+            return false;
+          }
         }
       }
       covered = true;
       continue;
     }
+    let existing =
+      result.sessions.find(
+        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
+      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const subagentExcluded =
       (options.excludeSubagents === true || options.excludeSubagentKeys === true) &&
       isSubagentSessionKey(info.key);
