@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -21,6 +22,17 @@ import {
   initialAttemptOptions,
   makeResult,
 } from "./run-entry.test-support.js";
+
+const openaiManifest = JSON.parse(
+  readFileSync(new URL("../../../extensions/openai/openclaw.plugin.json", import.meta.url), "utf8"),
+) as { modelCatalog: { providers: { openai: { models: Array<{ id: string }> } } } };
+const OPENAI_DEVICE_MODEL =
+  openaiManifest.modelCatalog.providers.openai.models.find((model) =>
+    model.id.startsWith("gpt-6.3-"),
+  )?.id ?? "";
+if (!OPENAI_DEVICE_MODEL) {
+  throw new Error("OpenAI device model fixture is missing");
+}
 
 const state = setupRunEntryTestState();
 const sessionIdentity = { agentId: "main", sessionId: "session-1", sessionKey: "agent:main:chat" };
@@ -152,7 +164,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       prompt: "Continue",
       timeoutMs: 1_000,
       provider: "openai",
-      model: "gpt-6.3-astra",
+      model: OPENAI_DEVICE_MODEL,
       thinkLevel: "high" as const,
     };
     const error = "Cloud worker turns require the OpenClaw runtime, not codex";
@@ -187,7 +199,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
     ).toEqual({ provider: turn.provider, model: turn.model });
   });
 
-  it("keeps an explicit codex remote-exec candidate for openai/gpt-6.3-astra", async () => {
+  it(`keeps an explicit codex remote-exec candidate for openai/${OPENAI_DEVICE_MODEL}`, async () => {
     installCodexRemoteExecHarness();
     installPlacement(
       vi.fn(async () => undefined),
@@ -195,19 +207,19 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       "remote-exec",
     );
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
-      const result = await params.run("openai", "gpt-6.3-astra", {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
         ...initialAttemptOptions(params),
       });
       return {
         outcome: "completed",
         result,
         provider: "openai",
-        model: "gpt-6.3-astra",
+        model: OPENAI_DEVICE_MODEL,
         attempts: [],
       };
     });
     const entry = runEmbeddedAgentEntry({
-      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
       identity: { ...sessionIdentity, runId: "run-device-codex" },
       harness: createCodexSessionHarness(),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
@@ -217,29 +229,29 @@ describe("runEmbeddedAgentEntry worker placement", () => {
         return makeResult({ provider, model });
       },
     });
-    await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+    await expect(entry).resolves.toMatchObject({ model: OPENAI_DEVICE_MODEL });
   });
 
-  it("keeps an explicit openclaw worker-turn candidate for openai/gpt-6.3-astra", async () => {
+  it(`keeps an explicit openclaw worker-turn candidate for openai/${OPENAI_DEVICE_MODEL}`, async () => {
     installPlacement(
       vi.fn(async () => "openclaw"),
       false,
       "worker-turn",
     );
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
-      const result = await params.run("openai", "gpt-6.3-astra", {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
         ...initialAttemptOptions(params),
       });
       return {
         outcome: "completed",
         result,
         provider: "openai",
-        model: "gpt-6.3-astra",
+        model: OPENAI_DEVICE_MODEL,
         attempts: [],
       };
     });
     const entry = runEmbeddedAgentEntry({
-      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
       identity: { ...sessionIdentity, runId: "run-device-openclaw" },
       harness: createExplicitOpenclawSessionHarness(),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
@@ -249,7 +261,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
         return makeResult({ provider, model });
       },
     });
-    await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+    await expect(entry).resolves.toMatchObject({ model: OPENAI_DEVICE_MODEL });
   });
 
   it("admits explicit codex remote-exec before its harness plugin is registered", async () => {
@@ -259,19 +271,19 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       "remote-exec",
     );
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
-      const result = await params.run("openai", "gpt-6.3-astra", {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
         ...initialAttemptOptions(params),
       });
       return {
         outcome: "completed",
         result,
         provider: "openai",
-        model: "gpt-6.3-astra",
+        model: OPENAI_DEVICE_MODEL,
         attempts: [],
       };
     });
     const entry = runEmbeddedAgentEntry({
-      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
       identity: { ...sessionIdentity, runId: "run-device-codex-unloaded" },
       harness: createCodexSessionHarness(),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
@@ -281,7 +293,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
         return makeResult({ provider, model });
       },
     });
-    await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+    await expect(entry).resolves.toMatchObject({ model: OPENAI_DEVICE_MODEL });
   });
 
   it("rechecks placement mode before dispatch and rejects an incompatible queued candidate", async () => {
@@ -292,14 +304,14 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       async () => (++placementReads >= 2 ? "remote-exec" : undefined),
     );
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
-      const result = await params.run("openai", "gpt-6.3-astra", {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
         ...initialAttemptOptions(params),
       });
       return {
         outcome: "completed",
         result,
         provider: "openai",
-        model: "gpt-6.3-astra",
+        model: OPENAI_DEVICE_MODEL,
         attempts: [],
       };
     });
@@ -307,7 +319,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       makeResult({ provider, model }),
     );
     const entry = runEmbeddedAgentEntry({
-      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
       identity: { ...sessionIdentity, runId: "run-device-queued" },
       harness: createExplicitOpenclawSessionHarness(),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
@@ -329,7 +341,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       makeResult({ provider, model, classification: "empty" as const }),
     );
     const entry = runEmbeddedAgentEntry({
-      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
       identity: { ...sessionIdentity, runId: "run-device-fallback" },
       harness: createCodexSessionHarness(),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
