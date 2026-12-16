@@ -238,6 +238,7 @@ type ImportGraphEdges = {
   workerExports: [string, string][];
   mocks: string[];
   typeOnlySpecifiers: Set<string>;
+  pendingTypeOnlySpecifiers: string[];
   imports: Set<string>;
   references: Set<string>;
 };
@@ -2151,9 +2152,11 @@ function readImportGraphEdges(
   cwd: string,
   files: string[],
   fileSet: ReadonlySet<string>,
-  tooling = false,
+  options: Pick<ImportGraphOptions, "tooling" | "runtimeOnly"> = {},
   terms: string[] = [],
 ) {
+  const tooling = options.tooling === true;
+  const classifyTypes = options.runtimeOnly === true;
   const cacheKey = (file: string) => `${cwd}\0${tooling}\0${file}`;
   const extensions = tooling ? TOOLING_IMPORTABLE_FILE_EXTENSIONS : IMPORTABLE_FILE_EXTENSIONS;
   const resolve = (file: string, specifiers: string[]) =>
@@ -2175,27 +2178,54 @@ function readImportGraphEdges(
       });
     }
   }
-  const requests = files
-    .map((file) => ({ file, parseImports: !cachedImportGraphEdges.has(cacheKey(file)) }))
-    .filter(({ parseImports }) => parseImports || terms.length > 0);
+  const requests: Parameters<typeof readTestSelectorSourceFacts>[1] = [];
+  for (const file of files) {
+    const edges = cachedImportGraphEdges.get(cacheKey(file));
+    if (!edges) {
+      requests.push({ file, parseImports: true });
+    } else if (classifyTypes && edges.pendingTypeOnlySpecifiers.length > 0) {
+      requests.push({ file, classifyKnownImports: [...edges.pendingTypeOnlySpecifiers] });
+    } else if (terms.length > 0) {
+      requests.push({ file, parseImports: false });
+    }
+  }
   return readTestSelectorSourceFacts(cwd, requests, terms, SOURCE_FACTS_MAX_BUFFER_BYTES, {
     matchingOnly: terms.length > 0,
-  }).map(({ file, imports, typeOnlyImports, mocks, matches, references, workerExports }) => {
-    const edges = cachedImportGraphEdges.get(cacheKey(file)) ?? {
+    classifyTypes,
+  }).map(
+    ({
       file,
-      specifiers: imports,
-      workerExports,
+      imports,
+      typeOnlyImports,
+      pendingTypeOnlyImports,
       mocks,
-      typeOnlySpecifiers: new Set(typeOnlyImports),
-      imports: resolve(file, imports),
-      references: new Set<string>(),
-    };
-    for (const reference of references) {
-      edges.references.add(reference);
-    }
-    cachedImportGraphEdges.set(cacheKey(file), edges);
-    return { edges, matches };
-  });
+      matches,
+      references,
+      workerExports,
+    }) => {
+      const edges = cachedImportGraphEdges.get(cacheKey(file)) ?? {
+        file,
+        specifiers: imports,
+        workerExports,
+        mocks,
+        typeOnlySpecifiers: new Set(typeOnlyImports),
+        pendingTypeOnlySpecifiers: pendingTypeOnlyImports ?? [],
+        imports: resolve(file, imports),
+        references: new Set<string>(),
+      };
+      if (classifyTypes && edges.pendingTypeOnlySpecifiers.length > 0) {
+        for (const specifier of typeOnlyImports) {
+          edges.typeOnlySpecifiers.add(specifier);
+        }
+        edges.pendingTypeOnlySpecifiers.length = 0;
+      }
+      for (const reference of references) {
+        edges.references.add(reference);
+      }
+      cachedImportGraphEdges.set(cacheKey(file), edges);
+      return { edges, matches };
+    },
+  );
 }
 
 function listImportGraphGrepMatches(
@@ -2212,6 +2242,24 @@ function listImportGraphGrepMatches(
   const missing = [...new Set(terms)].filter(
     (term) => !cachedImportGraphGrepMatches.has(cacheKey(term)),
   );
+  if (options.runtimeOnly) {
+    const pendingFiles = new Set<string>();
+    for (const rows of matches.values()) {
+      for (const edges of rows ?? []) {
+        if (edges.pendingTypeOnlySpecifiers.length > 0) {
+          pendingFiles.add(edges.file);
+        }
+      }
+    }
+    if (pendingFiles.size > 0) {
+      readImportGraphEdges(
+        cwd,
+        [...pendingFiles],
+        new Set(listImportGraphFilesForCwd(cwd, { tooling })),
+        options,
+      );
+    }
+  }
   if (missing.length === 0) {
     return matches;
   }
@@ -2250,7 +2298,7 @@ function listImportGraphGrepMatches(
       cwd,
       candidates,
       trackedFiles,
-      tooling,
+      options,
       missing,
     )) {
       for (const term of fileTerms) {
@@ -2528,7 +2576,7 @@ function getImportGraph(
     files.filter((file) => isTestFileTarget(file) && !file.endsWith(".live.test.ts")),
   );
 
-  readImportGraphEdges(cwd, files, fileSet, options.tooling);
+  readImportGraphEdges(cwd, files, fileSet, options);
   const aliases = options.resolveAliases ? getImportGraphAliases(cwd) : [];
   const aliasResolutions = new Map<string, string[]>();
   const extensions = options.tooling
@@ -2648,7 +2696,7 @@ export function hasImportGraphImpactOnTargets(
   const aliasResolutions = new Map<string, string[]>();
   let frontier = targets;
   while (frontier.length > 0) {
-    readImportGraphEdges(cwd, frontier, fileSet, options.tooling);
+    readImportGraphEdges(cwd, frontier, fileSet, options);
     const dependencies = new Map<string, Set<string>>();
     for (const file of frontier) {
       const edges = cachedImportGraphEdges.get(`${cwd}\0${options.tooling === true}\0${file}`);
@@ -2677,7 +2725,7 @@ export function hasImportGraphImpactOnTargets(
         dependencyFiles.add(dependency);
       }
     }
-    readImportGraphEdges(cwd, [...dependencyFiles], fileSet, options.tooling);
+    readImportGraphEdges(cwd, [...dependencyFiles], fileSet, options);
     const next: string[] = [];
     for (const [file, resolved] of dependencies) {
       const fixtures = new Set<string>();
@@ -3658,6 +3706,7 @@ function newlyConsumedMockModules(
   const current = readTestSelectorImportNames(fs.readFileSync(path.join(cwd, changedPath), "utf8"));
   const files = new Set(graph.files);
   const aliases = getImportGraphAliases(cwd);
+  readImportGraphEdges(cwd, [changedPath], files, { tooling: true, runtimeOnly: true });
   const typeOnly = cachedImportGraphEdges.get(`${cwd}\0true\0${changedPath}`)?.typeOnlySpecifiers;
   const candidates = [...current].flatMap(([specifier, names]) => {
     if (typeOnly?.has(specifier)) {

@@ -77,6 +77,7 @@ async function runPluginEmbeddedAgentTurn(
     preparedRunAdmission = prepareAgentRunAdmission({
       cfg: config,
       operationalRunInstance: createOperationalRunInstanceRef(params.runId),
+      executionGrant: { permissionMode: params.permissionMode, sessionRoot: params.sessionRoot },
       facts: {
         runId: params.runId,
         agentId: params.sessionTarget?.agentId ?? params.agentId ?? "main",
@@ -129,7 +130,12 @@ async function runPluginEmbeddedAgentTurn(
   params.abortSignal?.addEventListener("abort", close, { once: true });
   try {
     params.abortSignal?.throwIfAborted();
-    const { githubPublicationAvailable: _, ...runParams } = params;
+    const {
+      githubPublicationAvailable: _,
+      permissionMode: _permissionMode,
+      sessionRoot: _sessionRoot,
+      ...runParams
+    } = params;
     const onBlockReply = runParams.onBlockReply;
     if (onBlockReply && !runParams.resolveReplyDelivery) {
       runParams.onBlockReply = async (payload, context) => {

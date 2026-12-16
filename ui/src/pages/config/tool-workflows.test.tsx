@@ -104,3 +104,14 @@ it("reflects live owner changes and respects mutation disablement", () => {
   }
   expect(onPatch).not.toHaveBeenCalled();
 });
+
+it("tells owners that QuickJS lets invited guests use Code Mode", () => {
+  const view = mount({});
+  const row = [...view.container.querySelectorAll<HTMLElement>(".settings-row")].find(
+    (candidate) =>
+      candidate.querySelector(".settings-row__title")?.textContent === "Code Mode executor",
+  )!;
+  expect(row.querySelector(".settings-row__desc")?.textContent).toContain(
+    "QuickJS is isolated and lets invited guests use Code Mode.",
+  );
+});

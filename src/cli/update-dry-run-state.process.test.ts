@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -16,6 +17,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
 import { updateExecutorNativeEntrypoints } from "./update-cli/update-command-executor-native-runtime.test-support.js";
@@ -112,8 +114,10 @@ function runUpdateProcess(
   args: string[],
   env: NodeJS.ProcessEnv = {},
   preload?: string,
+  nodeExecutable?: string,
 ) {
   return runCliProcessChild({
+    nodeExecutable,
     nodeArgs: [...(preload ? ["--import", preload] : []), path.resolve("openclaw.mjs"), ...args],
     env: {
       ...process.env,
@@ -160,6 +164,22 @@ async function expectImmutableRefusal(
 }
 
 describe("update process state", () => {
+  it("completes startup plugin maintenance on a fresh default configuration", async () => {
+    const { root } = await createStateFixture("openclaw-startup-plugin-maintenance-");
+    const result = await runUpdateProcess(root, [
+      "update",
+      "plugins",
+      "--json",
+      "--channel",
+      "stable",
+      "--timeout",
+      "5",
+    ]);
+    const failure = formatCliProcessFailure({ reason: "startup plugin maintenance", ...result });
+    expect(result, failure).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
+  });
+
   it("keeps registry timeout status byte-identical, including file logs", async () => {
     const { root } = await createStateFixture("openclaw-status-timeout-");
     const preload = path.join(root, "registry.mjs");
@@ -269,6 +289,71 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
       expect(await snapshotTree(root)).toEqual(before);
     },
   );
+
+  it("keeps installer implementations out of fresh startup plugin maintenance", async () => {
+    const { root } = await createStateFixture("openclaw-plugin-maintenance-imports-");
+    const maintenance = "src/update/plugins.ts";
+    const owners = [
+      maintenance,
+      "src/plugins/install-npm.ts",
+      "src/plugins/clawhub.ts",
+      "src/plugins/git-install.ts",
+      "src/plugins/marketplace.ts",
+    ];
+    const dist = await fs.realpath(path.resolve("dist"));
+    const chunks: Record<string, string[]> = {};
+    for (const entry of await fs.readdir(dist, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
+        continue;
+      }
+      const filename = path.join(dist, entry.name);
+      const source = await fs.readFile(filename, "utf8");
+      const regions = new Set(Array.from(bundledModuleRegions(source), ([, owner]) => owner));
+      const present = owners.filter((owner) => regions.has(owner));
+      if (present.length) {
+        chunks[pathToFileURL(filename).href] = present;
+      }
+    }
+    expect(new Set(Object.values(chunks).flat())).toEqual(new Set(owners));
+    const observations = path.join(root, "loads.jsonl");
+    const preload = path.join(root, "observe.mjs");
+    await fs.writeFile(
+      preload,
+      [
+        'import { registerHooks } from "node:module";',
+        'import { appendFileSync } from "node:fs";',
+        "const chunks = " + JSON.stringify(chunks) + ";",
+        "registerHooks({ load(url, context, nextLoad) {",
+        "  const result = nextLoad(url, context);",
+        "  if (chunks[url]) appendFileSync(" +
+          JSON.stringify(observations) +
+          ', JSON.stringify(chunks[url]) + "\\n");',
+        "  return result;",
+        "} });",
+      ].join("\n"),
+    );
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { NODE_OPTIONS: "--import=" + pathToFileURL(preload).href },
+      undefined,
+      resolveTestNodeExecPath(),
+    );
+    expect(
+      result,
+      formatCliProcessFailure({ reason: "plugin maintenance imports", ...result }),
+    ).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    const loaded = (await fs.readFile(observations, "utf8"))
+      .trim()
+      .split("\n")
+      .flatMap((line) => JSON.parse(line) as string[]);
+    expect(new Set(loaded)).toEqual(new Set([maintenance]));
+  });
 
   it.each([
     { initialized: false, json: false },

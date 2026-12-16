@@ -33,6 +33,8 @@ import { createProcessSessionFixture } from "../../bash-process-registry.test-he
 import * as referencePaths from "../../docs-path.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
+import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -187,7 +189,18 @@ async function preparePermissionPrompt({
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
     activeContextEngine: attempt.contextEngine,
-    bootstrap: { ...createEmptyPromptBootstrap(), contextFiles },
+    bootstrap: {
+      ...createEmptyPromptBootstrap(),
+      contextFiles,
+      bootstrapInjectionStats: contextFiles.map(({ path, content }) => ({
+        name: path,
+        path,
+        missing: false,
+        rawChars: content.length,
+        injectedChars: content.length,
+        truncated: false,
+      })),
+    },
     capabilityToolNames,
     effectiveTools,
     setup: createAttemptSetupFixture({
@@ -233,6 +246,32 @@ async function preparePermissionPrompt({
 
 describe("buildAttemptSystemPrompt", () => {
   registerParityHostLifecycle();
+
+  it("keeps the admitted profile on permission refresh after a config change", async () => {
+    const config = { agents: { defaults: { modelProfile: "openclaw/base" } } };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      provider: "openai",
+      modelId: "gpt-5.6-luna",
+      workspaceDir: "/tmp/openclaw",
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.6-luna",
+        workspaceDir: "/tmp/openclaw",
+        prepared: true,
+      },
+    });
+    config.agents.defaults.modelProfile = "fixture/not-installed";
+    const result = await preparePermissionPrompt({ attemptOverrides: { runtimePlan, config } });
+    const expected = {
+      status: "resolved",
+      profileId: "openclaw/base",
+      selectionSource: "defaults-explicit",
+    };
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+    await result.refreshSystemPrompt(result.prepared.systemPromptText, [result.read]);
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+  });
 
   it("prepares current public links without materializing saved prompt snapshots", async () => {
     await withOpenClawTestState({ label: "prompt-link-projection" }, async ({ env }) => {
@@ -422,6 +461,10 @@ describe("buildAttemptSystemPrompt", () => {
         });
       const empty = await prepare();
       const noWatches = [{ kind: "conversation-data", text: "## Watched Sessions\nnone" }];
+      const data = (result: { prepared: { runtimeContextFragments?: RuntimeContextFragment[] } }) =>
+        (result.prepared.runtimeContextFragments ?? []).filter(
+          (fragment) => fragment.kind === "conversation-data",
+        );
       expect(await registerMainSessionGroupWatch({ sessionKey: groupKey, agentId: "main" })).toBe(
         true,
       );
@@ -435,8 +478,8 @@ describe("buildAttemptSystemPrompt", () => {
       );
       const watched = await prepare();
       expect(watched.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(empty.prepared.runtimeContextFragments).toEqual(noWatches);
-      expect(watched.prepared.runtimeContextFragments).toEqual([
+      expect(data(empty)).toEqual(noWatches);
+      expect(data(watched)).toEqual([
         {
           kind: "conversation-data",
           text: expect.stringContaining(`${groupKey} — Original room`),
@@ -452,14 +495,14 @@ describe("buildAttemptSystemPrompt", () => {
       );
       const renamed = await prepare();
       expect(renamed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(renamed.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
+      expect(data(renamed)[0]?.text).toContain("Renamed room");
       const refresh = await watched.prepared.prepareToolPrompt!([watched.read]);
       expect(refresh(watched.prepared.systemPromptText)).not.toContain(groupKey);
-      expect(watched.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
+      expect(data(watched)[0]?.text).toContain("Renamed room");
       watched.capabilityToolNames.clear();
       const revoke = await watched.prepared.prepareToolPrompt!([watched.read]);
       revoke(watched.prepared.systemPromptText);
-      expect(watched.prepared.runtimeContextFragments).toEqual([]);
+      expect(data(watched)).toEqual([]);
       for (const options of [
         { isRawModelRun: true },
         { attemptOverrides: { promptMode: "minimal" as const } },
@@ -471,12 +514,12 @@ describe("buildAttemptSystemPrompt", () => {
           additionalToolNames: ["sessions_history"],
         });
         expect(excluded.prepared.systemPromptText).not.toContain(groupKey);
-        expect(excluded.prepared.runtimeContextFragments).toEqual([]);
+        expect(data(excluded)).toEqual([]);
       }
       await handleSessionStateSessionReset(sessionKey);
       const removed = await prepare();
       expect(removed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(removed.prepared.runtimeContextFragments).toEqual(noWatches);
+      expect(data(removed)).toEqual(noWatches);
     });
   });
 
@@ -673,6 +716,47 @@ describe("buildAttemptSystemPrompt", () => {
     const restore = await prepared.prepareToolPrompt!();
     expect(restore.freshlyRendered).toBe(true);
     expect(restore(restricted)).toBe(original);
+  });
+
+  it("measures the published prompt after additions, replacement and permission refresh", async () => {
+    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+      contextFiles: [{ path: "AGENTS.md", content: "Follow workspace rules." }],
+      skills: { prompt: skillsCatalog, toolsAllow: ["read"] },
+    });
+    const { systemPromptReport: report, systemPromptText } = prepared;
+    const tools = report?.tools;
+    const published = "Hook prefix\n\n" + systemPromptText + "\n\nHook suffix";
+    prepared.recordPublishedSystemPrompt!(`  ${published}\n`);
+    expect(report?.systemPrompt).toMatchObject({
+      chars: published.length,
+      hash: createHash("sha256").update(published).digest("hex"),
+    });
+    expect(report?.systemPrompt.projectContextChars).toBeGreaterThan(0);
+    expect(report?.skills.entries.map(({ name }) => name)).toEqual(["weather"]);
+    expect(report?.injectedWorkspaceFiles.map(({ name }) => name)).toEqual(["AGENTS.md"]);
+    expect(report?.bootstrapTruncation).toBeDefined();
+    expect(report?.tools).toBe(tools);
+    const replaced = "Only the replacement survives.";
+    prepared.registerSystemPromptTransform!(() => replaced, { replacesBase: true });
+    prepared.recordPublishedSystemPrompt!(replaced);
+    expect(report?.systemPrompt).toEqual({
+      chars: replaced.length,
+      hash: createHash("sha256").update(replaced).digest("hex"),
+      projectContextChars: 0,
+      nonProjectContextChars: replaced.length,
+    });
+    expect(report?.skills.entries).toEqual([]);
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    const refreshed = await refreshSystemPrompt(replaced, [read]);
+    expect(refreshed).toContain(replaced);
+    expect(report?.systemPrompt.chars).toBe(refreshed.trim().length);
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    const pinned = "Pinned prefix";
+    prepared.recordPublishedSystemPrompt!(pinned);
+    expect(report?.systemPrompt.hash).toBe(createHash("sha256").update(pinned).digest("hex"));
+    expect(report?.skills.entries).toEqual([]);
   });
 
   it("keeps literal workspace examples byte-stable across permission refreshes", async () => {
@@ -935,10 +1019,12 @@ describe("embedded session prompt delivery", () => {
       attemptOverrides: { ...shared, sourceReplyDeliveryMode: undefined },
     });
     expect(cli.prepared.systemPromptText).toBe(user.prepared.systemPromptText);
-    expect(cli.prepared.systemPromptText).toContain("MUST use `message(action=send)`");
-    expect(
-      cli.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
-    ).toContain("This turn's final text goes to the current source automatically.");
-    expect(user.prepared.runtimeContextFragments).toEqual([]);
+    const turnText = (result: typeof cli) =>
+      (result.prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text).join("\n");
+    const automatic = "This turn's final text goes to the current source automatically.";
+    const sessionDefault = turnText(cli).indexOf("MUST use `message(action=send)`");
+    expect(sessionDefault).toBeGreaterThanOrEqual(0);
+    expect(turnText(cli).indexOf(automatic)).toBeGreaterThan(sessionDefault);
+    expect(turnText(user)).not.toContain(automatic);
   });
 });

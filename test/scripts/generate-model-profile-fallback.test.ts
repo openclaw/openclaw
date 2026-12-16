@@ -251,9 +251,15 @@ function setBuiltinLevel(plugin: string, leafName: string, level: string) {
 it.each([
   ["google", "gemini-4-argon", "high"],
   ["google", "gemini-3-5-flash", "off"],
+  ["google", "gemini-3-6-flash", "high"],
   ["minimax", "m3", "max"],
+  ["mistral", "api-reasoning", "medium"],
+  ["ollama", "cloud-thinking", "minimal"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
+  ["zai", "glm-binary", "high"],
+  ["zai", "glm-5-2", "medium"],
+  ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
   ["meta", "muse-spark-standard", "max"],
@@ -275,6 +281,59 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   expect(outputs.get(muse)).toContain('"level":"minimal"');
   expect(outputs.get(flash)).toContain('"level":"high"');
 });
+
+it.each([
+  {
+    providerId: "mistral",
+    slug: "api-reasoning",
+    ids: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+  },
+  {
+    providerId: "ollama",
+    slug: "cloud-thinking",
+    ids: [
+      "kimi-k2.6",
+      "kimi-k2.7-code",
+      "kimi-k3",
+      "deepseek-v4-pro",
+      "deepseek-v4-pro:0813",
+      "gemma4",
+      "gemma4:31b",
+      "glm-5.2",
+      "gpt-oss:120b",
+      "gpt-oss:20b",
+      "minimax-m2.7",
+      "minimax-m3",
+      "nemotron-3-nano:30b",
+      "nemotron-3-super",
+      "nemotron-3-ultra",
+    ],
+  },
+  { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
+  { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
+  {
+    providerId: "zai",
+    slug: "glm-5-3",
+    ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+  },
+])(
+  "projects the same changed level to the $slug host and exact fallback models",
+  async ({ providerId, slug, ids }) => {
+    files.clear();
+    const original = await generateModelProfileModules();
+    const host = setBuiltinLevel(providerId, slug, "low");
+    const plugin = `extensions/${providerId}/model-profiles/${slug}.generated.ts`;
+    const outputs = await generateModelProfileModules();
+    expect(
+      [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
+    ).toEqual([plugin, host]);
+    expect(outputs.get(host)).toContain('"level":"low"');
+    const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
+    for (const model of ids) {
+      expect(fallback).toContain(`["${model}", "low"]`);
+    }
+  },
+);
 
 it("requires a scoped leaf from the owning plugin", async () => {
   put(cacheSource, { ...cacheLeaf, appliesTo: undefined });

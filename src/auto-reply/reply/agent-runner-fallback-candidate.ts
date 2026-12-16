@@ -1,5 +1,6 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
+import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -125,6 +126,29 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
+  const { effectiveRun, runtimeConfig } = params;
+  const trigger = resolveReplyRunTrigger(turn);
+  const pinnedHarnessId = resolveSessionPinnedHarnessId(runtimeSessionEntry);
+  const resolveRuntimeOverride = (provider: string) =>
+    resolveSessionRuntimeOverrideForProvider({
+      provider,
+      entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
+      cfg: runtimeConfig,
+    });
+  const explicitCli =
+    trigger === "user" &&
+    (effectiveRun.modelOverrideSource === "user" ||
+      speedEntry?.agentRuntimeOverrideSource === "user" ||
+      params.liveModelSwitchRuntimeEntry !== undefined) &&
+    resolveRunEntryCliRuntime({
+      config: runtimeConfig,
+      provider: effectiveRun.provider,
+      model: effectiveRun.model,
+      agentId: effectiveRun.agentId,
+      authProfileId: effectiveRun.authProfileId,
+      sessionRuntimeOverride: resolveRuntimeOverride(effectiveRun.provider),
+      pinnedHarnessId,
+    }).useCliExecution;
   const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       goalUsage: params.state.goalUsage,
@@ -136,21 +160,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked: turn.followupRun.run.modelSelectionLocked,
+        modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
         context: buildModelResolveContext({
           run: turn.followupRun.run,
           replyRoute: turn.followupRun,
           sessionCtx: turn.sessionCtx,
           hasRepliedRef: turn.opts?.hasRepliedRef,
-          trigger: resolveReplyRunTrigger(turn),
+          trigger,
         }),
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
-        pinnedHarnessId: resolveSessionPinnedHarnessId(
-          params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-        ),
+        pinnedHarnessId,
       },
       thinking: {
         ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),
@@ -171,12 +193,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           kind: "measured",
           run: (prepare) => params.timing.measure("fallback_prepare_harness", prepare),
         },
-        resolveRuntimeOverride: (provider) =>
-          resolveSessionRuntimeOverrideForProvider({
-            provider,
-            entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
-            cfg: params.runtimeConfig,
-          }),
+        resolveRuntimeOverride,
         resolveAuthProfileId: (provider, model) =>
           resolveRunAuthProfile(
             resolveFallbackCandidateRun(params.effectiveRun, provider, model),

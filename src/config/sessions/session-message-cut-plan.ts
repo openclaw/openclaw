@@ -8,6 +8,7 @@ import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
+import { buildSessionForkSource } from "./session-entry-lineage.js";
 import { buildSessionCreationStamp } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
@@ -385,11 +386,10 @@ function buildMessageCutSessionEntry(
     abortCutoffTimestamp: undefined,
     ...(forked
       ? {
-          forkSource: {
-            sessionKey: params.canonicalSourceKey,
-            sessionId: currentEntry.sessionId,
-            entryId: params.entryId,
-          },
+          forkSource: buildSessionForkSource(
+            { sessionKey: params.canonicalSourceKey, entry: currentEntry },
+            params.entryId,
+          ),
           parentSessionKey: params.canonicalSourceKey,
           ...(currentEntry.visibility === "draft" ? { visibility: "draft" as const } : {}),
           ...params.forkWorkspace,
