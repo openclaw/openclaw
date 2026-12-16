@@ -304,9 +304,21 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     JSON.stringify({
       ...cliResults,
       "config get": { tools: { alsoAllow: ["read"], deny: ["exec"] } },
+      "mcp list": {
+        pythonfile: { command: "uv", args: ["run", "server.py"] },
+        configpath: { command: "notes-client", args: ["--config=config/notes.json"] },
+      },
+      "plugins inspect": [{ plugin: { id: "local", enabled: true, origin: "global" } }],
     }),
   );
-  expect(run("--draft", draftId).warnings).toContainEqual(expect.stringContaining("extra tools"));
+  expect(run("--draft", draftId).warnings).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("extra tools"),
+      expect.stringContaining("Skipped plugins"),
+      expect.stringContaining("pythonfile"),
+      expect.stringContaining("configpath"),
+    ]),
+  );
   await using inherited = await prepareTemplateDraft(target);
   expect(reviewedManifest(inherited)).toMatchObject({
     value: { agent: { tools: { deny: ["exec"] } } },

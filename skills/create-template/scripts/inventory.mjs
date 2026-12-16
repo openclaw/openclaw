@@ -353,6 +353,7 @@ function copyConnection(name, server) {
     const python = /^python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i;
     if (
       interpreter.test(server.command) ||
+      (/^uv(?:\.exe)?$/i.test(server.command) && server.args?.includes("run")) ||
       (python.test(server.command) && server.args?.[0] !== "-m")
     ) {
       return localWarning;
@@ -364,11 +365,14 @@ function copyConnection(name, server) {
       }
       const value =
         arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
-      if (localPath(value)) {
+      const flag = value === arg ? server.args[index - 1] : arg.split("=")[0];
+      if (
+        localPath(value) ||
+        (flag === "--config" && !URL.canParse(value) && /\.(?:json|ya?ml|toml)$/i.test(value))
+      ) {
         return localWarning;
       }
       if (value === "__OPENCLAW_REDACTED__") {
-        const flag = value === arg ? server.args[index - 1] : arg.split("=")[0];
         const field = /^--[a-z][\w-]*$/i.test(flag ?? "") ? flag.slice(2) : `ARG_${index + 1}`;
         args.push(arg.replace(value, inputName(name + "_" + field)));
       } else {
@@ -606,6 +610,9 @@ if (source) {
         resolve(row.workspace) === resolve(options.workspace),
     );
   if (!identity) throw new Error("Couldn't match this workspace to the selected agent.");
+  if (dependencies.plugins.notPortable) {
+    warnings.push("Skipped plugins without a confirmed ClawHub version.");
+  }
   if (!jobs.ok) warnings.push("Automation settings could not be read.");
   if (!connections.ok) warnings.push("Connection settings could not be read.");
   if (!settings.ok) warnings.push("Agent-specific settings could not be read.");
