@@ -147,13 +147,11 @@ function runFuser(port: number, signal?: "SIGTERM" | "SIGKILL"): PortProcess[] {
   }
 }
 
-async function isPortBusy(port: number): Promise<boolean> {
-  // Route through probePortUsage which probes all four endpoints
-  // (127.0.0.1, 0.0.0.0, ::1, ::) instead of a single hostless bind
-  // that defaults to IPv6 wildcard and misses IPv4-only occupants.
-  // Treat "unknown" as busy — inconclusive probe failures must not cause
-  // forceFreePortAndWait to exit early before lsof/fuser can inspect.
-  return (await probePortUsage(port)) !== "free";
+async function isPortBusy(port: number, requiredHosts?: readonly string[]): Promise<boolean> {
+  const usage = requiredHosts
+    ? await probePortUsage(port, { requiredHosts })
+    : await probePortUsage(port);
+  return usage !== "free";
 }
 
 function parseLsofOutput(output: string): PortProcess[] {
@@ -271,6 +269,7 @@ export async function forceFreePortAndWait(
     sigtermTimeoutMs?: number;
     /** Last-moment ownership guard invoked before each destructive signal. */
     beforeSignal?: BeforePortSignal;
+    requiredHosts?: readonly string[];
   } = {},
 ) {
   const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 1500, 0);
@@ -303,7 +302,7 @@ export async function forceFreePortAndWait(
   }
 
   if (killed.length === 0) {
-    if (await isPortBusy(port)) {
+    if (await isPortBusy(port, useFuserFallback ? undefined : opts.requiredHosts)) {
       throw new Error(
         `port ${port} is still busy after --force, but no listener PID could be determined`,
       );

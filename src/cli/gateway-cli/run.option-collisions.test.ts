@@ -743,6 +743,7 @@ describe("gateway run option collisions", () => {
     ]);
 
     expect(callArg(forceFreePortAndWait, 0, 0)).toBe(18789);
+    expect(callArg(forceFreePortAndWait, 0, 1)).toMatchObject({ requiredHosts: ["0.0.0.0"] });
     expect(callArg(waitForPortBindable, 0, 0)).toBe(18789);
     expect(setGatewayWsLogStyle).toHaveBeenCalledWith("full");
     expect(gatewayStartOptions()).toMatchObject({
@@ -751,6 +752,17 @@ describe("gateway run option collisions", () => {
       ambientEnvTriggers: "allow",
     });
     expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);
+  });
+
+  it("includes the required loopback alias in custom force preflight", async () => {
+    configState.snapshot = configSnapshot({
+      gateway: { mode: "local", customBindHost: "192.0.2.1" },
+    });
+    await runGatewayCli(["gateway", "run", "--bind", "custom", "--token", "tok_run", "--force"]);
+    expect(callArg(forceFreePortAndWait, 0, 1)).toMatchObject({
+      requiredHosts: ["192.0.2.1", "127.0.0.1"],
+    });
+    expect(callArg(waitForPortBindable, 0, 1)).toMatchObject({ host: "192.0.2.1" });
   });
 
   it("refuses non-interactive --force when a verified gateway appears before signaling", async () => {
