@@ -859,6 +859,39 @@ gc_finalized_task() (
   fi
 )
 
+# Explicit selections authorize these current refs, not a historical branch
+# incarnation inferred from its reserved name or retained ancestry.
+gc_orphan_pr_refs() (
+  local dry_run="$1" pr="$2" expected="$3"
+  shift 3
+  local root existing lock_ref="" lock_oid=""
+  local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
+  local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_TRANSPORT MERGE_ENTRY_OBSERVATION
+  root=$(repo_root) || return 1
+  cd "$root" || return 1
+  if [ "$dry_run" = true ]; then
+    existing=$(pr_git for-each-ref --format='%(refname)' -- "refs/openclaw/pr-operation-locks/$pr" 2>&1) || return 1
+    [ -z "$existing" ] || { echo "Preserving orphan refs: native PR operation requires recovery or release." >&2; return 1; }
+  else
+    try_acquire_pr_operation_lock "$pr" || return 1
+    lock_ref="$PR_OPERATION_LOCK_REF"
+    lock_oid="$PR_OPERATION_LOCK_OWNER_OID"
+    trap release_pr_operation_lock EXIT
+  fi
+  merge_outcome_init "$pr" || return 1
+  [ "$MERGE_OUTCOME_OID" = "$expected" ] &&
+    printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '
+      .version == 1 and .accepted == true and (.phase | IN("merged","commented","complete"))
+    ' >/dev/null || { echo "Preserving orphan refs: select the exact accepted version-1 merged receipt." >&2; return 1; }
+  merge_outcome_read_remote "$pr" true || return 1
+  printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$MERGE_REMOTE_OBSERVATION" | jq -se '
+    .[0] as $record | .[1].pr |
+    .state == "MERGED" and .id == $record.prId and .baseRefName == $record.base and
+    .headRefOid == ($record.headDrift.mergedHead // $record.head) and .mergeCommit.oid == $record.landed
+  ' >/dev/null || { echo "Preserving orphan refs: live merged PR identity differs from the receipt." >&2; return 1; }
+  node "${BASH_SOURCE[0]%/*}/orphan-refs.mjs" "$root" "$pr" "$expected" "$dry_run" "$lock_ref" "$lock_oid" "$@"
+)
+
 gc_pr_worktrees() {
   local dry_run="${1:-false}" selected_pr="${2:-}"
   [ -z "$selected_pr" ] || is_canonical_pr_number "$selected_pr" || return 2
