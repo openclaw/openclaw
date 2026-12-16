@@ -892,8 +892,9 @@ it("resumes committed text but requires resending only the interrupted recording
       cancel: () => false,
     });
     try {
-      for (const runId of ["legacy-text", "recorded", "later-text"]) {
-        const recorded = runId === "recorded";
+      for (const runId of ["legacy-text", "recorded-tool", "recorded", "later-text"]) {
+        const recorded = runId.startsWith("recorded");
+        const outstanding = runId === "recorded";
         await appendTranscriptMessage(target, {
           message: {
             role: "user",
@@ -903,6 +904,26 @@ it("resumes committed text but requires resending only the interrupted recording
             ...(recorded ? { __openclaw: { requiresDictationAudio: true } } : {}),
           },
         });
+        if (recorded) {
+          await appendTranscriptMessage(target, {
+            message: {
+              role: "assistant",
+              timestamp: 111,
+              stopReason: "toolUse",
+              content: [{ type: "toolCall", id: `call-${runId}`, name: "read", arguments: {} }],
+              __openclaw: { runId: outstanding ? "other-run" : runId },
+            },
+          });
+          await appendTranscriptMessage(target, {
+            message: {
+              role: "assistant",
+              timestamp: 112,
+              stopReason: "error",
+              content: [],
+              __openclaw: { runId },
+            },
+          });
+        }
         replaceSessionEntrySync(target, {
           ...requester.entry,
           lifecycleRunId: runId,
@@ -919,8 +940,8 @@ it("resumes committed text but requires resending only the interrupted recording
           signal: new AbortController().signal,
           log: { warn },
         });
-        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledTimes(recorded ? 0 : 1);
-        if (recorded) {
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledTimes(outstanding ? 0 : 1);
+        if (outstanding) {
           expect(await loadTranscriptEvents(target)).toContainEqual(
             expect.objectContaining({
               customType: "run-failed-before-reply",

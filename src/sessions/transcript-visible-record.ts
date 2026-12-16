@@ -124,5 +124,18 @@ export function matchesTranscriptEvent(
         isOpenClawDeliveryMirrorAssistantMessage(message))
     );
   }
-  return message?.role === "assistant" && readSessionTranscriptRunId(message) === match.runId;
+  if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== match.runId) {
+    return false;
+  }
+  if (
+    projection === "navigation" ||
+    match.kind !== "active-assistant" ||
+    !match.completedModelStep
+  ) {
+    return true;
+  }
+  return (
+    !isOpenClawDeliveryMirrorAssistantMessage(message) &&
+    (message.stopReason === "stop" || message.stopReason === "toolUse")
+  );
 }

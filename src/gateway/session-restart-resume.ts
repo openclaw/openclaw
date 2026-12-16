@@ -16,7 +16,10 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
-import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
+import {
+  applySessionEntryReplacements,
+  findTranscriptEvent,
+} from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import {
@@ -673,11 +676,20 @@ async function resumeRestartStore(
             }
             if (inputRunId) {
               admissionStage = "submitted-input";
-              const input = await readSessionSubmittedInput(
-                { ...target, agentId, sessionKey, sessionId: entry.sessionId },
-                `${inputRunId}:user`,
-              );
-              if (input?.["__openclaw"]?.requiresDictationAudio === true) {
+              const scope = { ...target, agentId, sessionKey, sessionId: entry.sessionId };
+              const input = await readSessionSubmittedInput(scope, `${inputRunId}:user`);
+              if (
+                input?.["__openclaw"]?.requiresDictationAudio === true &&
+                !(await findTranscriptEvent(
+                  scope,
+                  {
+                    kind: "active-assistant",
+                    runId: inputRunId,
+                    completedModelStep: true,
+                  },
+                  signal,
+                ))
+              ) {
                 throw new Error(
                   "The original recording is no longer available. Please resend the recording.",
                 );

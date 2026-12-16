@@ -114,7 +114,7 @@ export type SessionTranscriptEventMatch =
       runId?: string;
       deliveryMirror?: boolean;
     }
-  | { kind: "active-assistant"; runId: string };
+  | { kind: "active-assistant"; runId: string; completedModelStep?: true };
 
 export type SessionTranscriptMatchCaller =
   | "background-result"
