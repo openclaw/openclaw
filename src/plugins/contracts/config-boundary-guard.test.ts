@@ -128,6 +128,26 @@ describe("config boundary guard", () => {
     expect(inactiveChecks).toBe(0);
   });
 
+  it("reports rule-group order when files are shared by multiple groups", () => {
+    const repoRoot = makeRepoFixture();
+    const extension = "extensions/example/src/runtime.ts";
+    const core = "src/runtime.ts";
+    for (const file of [extension, core]) {
+      writeFixture(repoRoot, file, "runtime.config.loadConfig();\n");
+    }
+    const current = "use runtime.config.current() or pass the already loaded config";
+    const extensionLoad = "use runtime.config.current(), getRuntimeConfig(), or passed config";
+    const processLoad =
+      "use a passed cfg, context.getRuntimeConfig(), or getRuntimeConfig() at an explicit process boundary";
+    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot })).toEqual([
+      `${extension}:1 ${current}`,
+      `${extension}:1 ${extensionLoad}`,
+      `${core}:1 ${current}`,
+      `${core}:1 ${processLoad}`,
+      `${extension}:1 ${processLoad}`,
+    ]);
+  });
+
   it("flags loadConfig in runtime channel action helpers only", () => {
     const repoRoot = makeRepoFixture();
     writeFixture(
