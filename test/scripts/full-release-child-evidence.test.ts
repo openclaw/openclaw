@@ -97,7 +97,15 @@ if (endpoint === "repos/openclaw/openclaw/actions/runs/101") {
 `,
   );
   chmodSync(gh, 0o755);
-  const result = spawnSync(process.execPath, [SCRIPT], {
+  const clock = join(root, "clock.mjs");
+  writeFileSync(
+    clock,
+    `import timers from "node:timers/promises";
+import { syncBuiltinESMExports } from "node:module";
+timers.setTimeout = async () => {};
+syncBuiltinESMExports();`,
+  );
+  const result = spawnSync(process.execPath, ["--import", clock, SCRIPT], {
     encoding: "utf8",
     timeout: 10_000,
     env: {
@@ -276,42 +284,32 @@ describe("full release child evidence producer", () => {
     ]);
   });
 
-  it("keeps a queued Docker job that finishes skipped out of executed evidence", () => {
-    const data = fixture("pluginPrereleaseCandidate");
-    const docker = data.jobs[1]!;
-    docker.name = "plugin-prerelease-docker-suite / OpenWebUI";
-    docker.conclusion = "skipped";
-    data.firstListing = structuredClone(data.jobs);
-    Object.assign(data.firstListing[1]!, { status: "queued", conclusion: null });
-    const { evidence } = sealed(data);
-    expect(evidence.workloadConclusion).toBe("success");
-    expect(evidence.jobs).toEqual([expect.objectContaining({ name: "resolve target" })]);
-  });
-
-  it.each([false, true])(
-    "waits for the exact prerelease Docker job before sealing (replaced=%s)",
-    (replaced) => {
-      const data = fixture("pluginPrereleaseCandidate");
-      const docker = data.jobs[1]!;
-      docker.name = "plugin-prerelease-docker-suite / Docker checks";
+  it.each(["normalCi", "pluginPrereleaseCandidate"])(
+    "waits for mixed predecessors in %s",
+    (role) => {
+      const data = fixture(role);
+      data.jobs[0]!.conclusion = "skipped";
+      data.jobs[1]!.conclusion = "failure";
       data.firstListing = structuredClone(data.jobs);
+      Object.assign(data.firstListing[0]!, { status: "queued", conclusion: null });
       Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
-      if (replaced) {
-        docker.id = 99;
-        const { result, receipt } = seal(data);
-        expect(result.status).toBe(1);
-        expect(result.stderr).toContain("job identity changed");
-        expect(existsSync(receipt)).toBe(false);
-      } else {
-        docker.conclusion = "failure";
-        const { evidence } = sealed(data);
-        expect(evidence.workloadConclusion).toBe("failure");
-        expect(evidence.jobs).toContainEqual(
-          expect.objectContaining({ name: docker.name, conclusion: "failure" }),
-        );
-      }
+      const { evidence } = sealed(data);
+      expect(evidence.workloadConclusion).toBe("failure");
+      expect(evidence.jobs).toEqual([
+        expect.objectContaining({ name: "node tests", conclusion: "failure" }),
+      ]);
     },
   );
+
+  it.each([0, 1, 2])("refuses to seal after job %i is replaced during settlement", (index) => {
+    const data = fixture();
+    data.firstListing = structuredClone(data.jobs);
+    Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
+    data.jobs[index]!.id = 99;
+    const { result, receipt } = seal(data);
+    expect(result.stderr).toContain("job identity changed");
+    expect(existsSync(receipt)).toBe(false);
+  });
 
   it("identifies nonterminal predecessors and leaves the receipt unwritten", () => {
     const data = fixture();

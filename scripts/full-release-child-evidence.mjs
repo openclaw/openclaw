@@ -35,47 +35,6 @@ function readJson(path, maxBytes) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-// The workflow already needs the Docker suite, but the attempt listing can lag
-// its completion. Never seal a smaller inventory just because a job vanished.
-async function readSealJobs(client, runId, attempt, current, role) {
-  const observed = new Map();
-  for (let poll = 0; ; poll += 1) {
-    const allJobs = await client.getRunAttemptJobs(runId, attempt, { requireComplete: true });
-    if (allJobs.some((job) => String(job.run_id) !== runId || job.run_attempt !== attempt)) {
-      throw new Error("Child evidence job inventory belongs to another attempt");
-    }
-    const namesById = new Map(allJobs.map((job) => [job.id, job.name]));
-    for (const [id, name] of observed) {
-      if (namesById.get(id) !== name) {
-        throw new Error(
-          `Child evidence job identity changed while waiting for Docker in attempt ${attempt}`,
-        );
-      }
-    }
-    const resolvedJobs = resolveReleaseAttemptJobs(allJobs, attempt, { allowRunning: current });
-    const publishers = resolvedJobs.filter((job) => job.name === PUBLISHER_JOB);
-    if (current && (publishers.length !== 1 || publishers[0].status !== "in_progress")) {
-      throw new Error("Child evidence publisher job identity is ambiguous or inactive");
-    }
-    const activeJobs = resolvedJobs.filter(
-      (job) => job.name !== PUBLISHER_JOB && job.status !== "completed",
-    );
-    if (
-      !current ||
-      !role.startsWith("pluginPrerelease") ||
-      poll >= 5 ||
-      !activeJobs.length ||
-      !activeJobs.every((job) => /^plugin-prerelease-docker-suite(?: \/ |$)/u.test(job.name))
-    ) {
-      return { allJobs, activeJobs, publisher: publishers[0] };
-    }
-    for (const job of resolvedJobs) {
-      observed.set(job.id, job.name);
-    }
-    await sleep(1000 * 2 ** poll);
-  }
-}
-
 async function seal() {
   const repository = required("GITHUB_REPOSITORY", /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u);
   const runId = required("GITHUB_RUN_ID", /^[1-9][0-9]*$/u);
@@ -136,16 +95,51 @@ async function seal() {
   }
   const attempts = [];
   let publisher;
-  for (let attempt = 1; attempt <= runAttempt; attempt += 1) {
-    const {
-      allJobs,
-      activeJobs,
-      publisher: currentPublisher,
-    } = await readSealJobs(client, runId, attempt, attempt === runAttempt, role);
-    if (attempt === runAttempt) {
-      publisher = currentPublisher;
+  const observed = new Map();
+  let retries = 0;
+  while (attempts.length < runAttempt) {
+    const attempt = attempts.length + 1;
+    const allJobs = await client.getRunAttemptJobs(runId, attempt, { requireComplete: true });
+    if (allJobs.some((job) => String(job.run_id) !== runId || job.run_attempt !== attempt)) {
+      throw new Error("Child evidence job inventory belongs to another attempt");
     }
+    if (observed.size) {
+      const byId = new Map(allJobs.map((job) => [job.id, job]));
+      for (const [id, prior] of observed) {
+        const job = byId.get(id);
+        if (
+          job?.name !== prior.name ||
+          (prior.status === "completed" && job.conclusion !== prior.conclusion)
+        ) {
+          throw new Error(`Child evidence job identity changed in attempt ${attempt}`);
+        }
+      }
+    }
+    const resolvedJobs = resolveReleaseAttemptJobs(allJobs, attempt, {
+      allowRunning: attempt === runAttempt,
+    });
+    const publishers = resolvedJobs.filter((job) => job.name === PUBLISHER_JOB);
+    if (attempt === runAttempt) {
+      if (publishers.length !== 1 || publishers[0].status !== "in_progress") {
+        throw new Error("Child evidence publisher job identity is ambiguous or inactive");
+      }
+      if (publisher && publisher.id !== publishers[0].id) {
+        throw new Error(`Child evidence publisher job identity changed in attempt ${attempt}`);
+      }
+      publisher = publishers[0];
+    }
+    const activeJobs = resolvedJobs.filter(
+      (job) => job.name !== PUBLISHER_JOB && job.status !== "completed",
+    );
     if (activeJobs.length > 0) {
+      if (attempt === runAttempt && retries < 5) {
+        for (const job of resolvedJobs) {
+          observed.set(job.id, job);
+        }
+        await sleep(1000 * 2 ** retries);
+        retries += 1;
+        continue;
+      }
       const examples = activeJobs
         .slice(0, 5)
         .map(
