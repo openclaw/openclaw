@@ -257,35 +257,35 @@ openclaw-pending-session-create {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--card);
-}
 
-.agent-chat__search-bar:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
 
-.agent-chat__search-bar svg {
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
+  & svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
 
-.agent-chat__search-bar input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 0.88rem;
-}
+  & input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.88rem;
+  }
 
-.agent-chat__search-bar input:focus-visible {
-  outline: none;
-}
+  & input:focus-visible {
+    outline: none;
+  }
 
-.agent-chat__search-bar input::placeholder {
-  color: var(--muted);
+  & input::placeholder {
+    color: var(--muted);
+  }
 }
 
 .chat-text::highlight(openclaw-chat-search) {
@@ -320,15 +320,14 @@ openclaw-pending-session-create {
 
 .chat-workspace-conflict-more,
 .chat-workspace-conflict-ref > span,
-.chat-workspace-conflict-commands span {
+.chat-workspace-conflict-commands span,
+.chat-workspace-conflict-command-help {
   color: var(--muted);
   font-size: 12px;
 }
 
 .chat-workspace-conflict-command-help {
   margin: 0;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .chat-workspace-conflict-ref,
@@ -929,21 +928,21 @@ openclaw-pending-session-create {
   outline-offset: 2px;
 }
 
+.context-usage,
+.context-usage details,
+.context-ring {
+  display: inline-flex;
+}
+
 .context-usage {
   position: relative;
-  display: inline-flex;
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
   color: var(--ctx-color, var(--muted));
 }
 
-.context-usage details {
-  display: inline-flex;
-}
-
 .context-ring {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 24px;
@@ -2251,14 +2250,13 @@ openclaw-chat-ci-details {
   white-space: nowrap;
 }
 
-.chat-pr__create:hover:not(:disabled) {
+.chat-pr__create:hover:not(:disabled),
+.chat-pr__create:focus-visible {
   background: var(--bg-hover);
   color: var(--text);
 }
 
 .chat-pr__create:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text);
   outline: none;
   box-shadow: var(--focus-ring);
 }
@@ -2281,33 +2279,33 @@ openclaw-chat-ci-details {
 
 .chat-pr__publication-status {
   min-width: 0;
-}
 
-.chat-pr__publication-status > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  cursor: var(--cursor-action);
-  list-style: none;
-}
+  > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    cursor: var(--cursor-action);
+    list-style: none;
+  }
 
-.chat-pr__publication-status > summary::-webkit-details-marker {
-  display: none;
-}
+  > summary::-webkit-details-marker {
+    display: none;
+  }
 
-.chat-pr__publication-status > summary:hover {
-  color: var(--text);
-}
+  > summary:hover {
+    color: var(--text);
+  }
 
-.chat-pr__publication-status > summary:focus-visible {
-  border-radius: 4px;
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
+  > summary:focus-visible {
+    border-radius: 4px;
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
 
-.chat-pr__publication-status [role="alert"] {
-  color: var(--danger);
+  [role="alert"] {
+    color: var(--danger);
+  }
 }
 
 .chat-pr__publication-chevron {
@@ -2771,81 +2769,83 @@ openclaw-chat-ci-details {
   color: var(--text);
   font-size: 14px;
   line-height: 1.5;
-}
 
-.chat-annotation-editor:has(textarea:focus) {
-  border-color: color-mix(in srgb, var(--border) 94%, var(--text-strong));
-}
+  &:has(textarea:focus) {
+    border-color: color-mix(in srgb, var(--border) 94%, var(--text-strong));
+  }
 
-.chat-annotation-editor textarea {
-  display: block;
-  min-width: 0;
-  width: 100%;
-  min-height: 1lh;
-  max-height: 5lh;
-  margin-block: 3px;
-  padding: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border: none;
-  border-radius: 0;
-  outline: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  resize: none;
-}
+  textarea {
+    display: block;
+    min-width: 0;
+    width: 100%;
+    min-height: 1lh;
+    max-height: 5lh;
+    margin-block: 3px;
+    padding: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: none;
+    border-radius: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    resize: none;
+  }
 
-.chat-annotation-editor textarea::placeholder {
-  color: var(--muted);
-}
+  textarea::placeholder {
+    color: var(--muted);
+  }
 
-.chat-annotation-editor .btn {
-  min-height: 28px;
-  padding: 3px 10px;
-  border-radius: var(--radius-full);
-  font-size: 12px;
-  line-height: 20px;
-}
+  .btn {
+    min-height: 28px;
+    padding: 3px 10px;
+    border-radius: var(--radius-full);
+    font-size: 12px;
+    line-height: 20px;
+  }
 
-.chat-annotation-editor .btn,
-.chat-annotation-editor .btn.primary,
-.chat-annotation-editor .btn.primary:hover,
-.chat-annotation-editor .btn:hover {
-  border: 0;
-  box-shadow: none;
-}
+  .btn,
+  .btn.primary,
+  .btn.primary:hover,
+  .btn:hover {
+    border: 0;
+    box-shadow: none;
+  }
 
-.chat-annotation-editor .btn:focus-visible {
-  outline: 1px solid var(--muted);
-  outline-offset: 2px;
-}
+  .btn:focus-visible {
+    outline: 1px solid var(--muted);
+    outline-offset: 2px;
+  }
 
-.chat-annotation-editor .chat-annotation-editor__confirm {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  padding: 6px;
-  corner-shape: round;
+  .chat-annotation-editor__confirm {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    padding: 6px;
+    corner-shape: round;
+  }
 }
 
 .chat-annotation-editor__controls {
   display: none;
 }
 
-.chat-annotation-editor--expanded textarea,
-.chat-annotation-editor--expanded .chat-annotation-editor__controls {
-  grid-column: 1 / -1;
-}
+.chat-annotation-editor--expanded {
+  textarea,
+  .chat-annotation-editor__controls {
+    grid-column: 1 / -1;
+  }
 
-.chat-annotation-editor--expanded .chat-annotation-editor__confirm {
-  display: none;
-}
+  .chat-annotation-editor__confirm {
+    display: none;
+  }
 
-.chat-annotation-editor--expanded .chat-annotation-editor__controls {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
+  .chat-annotation-editor__controls {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
 }
 
 .chat-annotation-editor .chat-annotation-editor__delete {

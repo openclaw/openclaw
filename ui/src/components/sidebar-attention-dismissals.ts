@@ -21,7 +21,8 @@ export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[nu
 export type SidebarAttentionDismissal = {
   kind: SidebarAttentionKind;
   signature: string;
-  previousSignature?: string;
+  agentSignature?: string;
+  legacySignature?: string;
 };
 
 const STORED_DISMISSAL_KINDS = [...SIDEBAR_ATTENTION_DISMISSAL_KINDS, "cronFailed"] as const;
@@ -183,11 +184,21 @@ export function isUpdateAttentionForced(tone: "danger" | "info" | "warn" | null 
   return tone === "warn" || tone === "danger";
 }
 
+function matchesDismissal(dismissal: SidebarAttentionDismissal, signature: string) {
+  return (
+    dismissal.signature === signature ||
+    dismissal.agentSignature === signature ||
+    dismissal.legacySignature === signature
+  );
+}
+
 export function isSidebarAttentionDismissed(
   dismissals: SidebarAttentionDismissals,
   dismissal: SidebarAttentionDismissal,
 ): boolean {
-  return dismissals[dismissal.kind]?.includes(dismissal.signature) === true;
+  return (
+    dismissals[dismissal.kind]?.some((signature) => matchesDismissal(dismissal, signature)) === true
+  );
 }
 
 export function accountScope(kind: "personal" | "shared", profileId: string) {
@@ -246,12 +257,17 @@ export function reconcileSidebarAttentionDismissals(params: {
         return [signature];
       }
       const match = active.find(
-        (dismissal) =>
-          dismissal.kind === kind &&
-          (dismissal.signature === signature || dismissal.previousSignature === signature),
+        (dismissal) => dismissal.kind === kind && matchesDismissal(dismissal, signature),
       );
-      changed ||= match?.signature !== signature;
-      return match ? [match.signature] : [];
+      if (!match) {
+        changed = true;
+        return [];
+      }
+      if (match.legacySignature === signature) {
+        changed = true;
+        return [match.agentSignature ?? match.signature];
+      }
+      return [signature];
     });
     if (current.length > 0) {
       next[kind] = current;

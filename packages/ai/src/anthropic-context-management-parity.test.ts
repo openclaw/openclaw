@@ -47,6 +47,55 @@ it.each<[string, CaptureOptions, boolean, number?, ("proxy" | "transport")?]>([
   }
 });
 
+it("omits context management and tool selection when neither was requested", async () => {
+  for await (const { payload, headers } of capturePaths()) {
+    expect(payload).not.toHaveProperty("context_management");
+    expect(payload).not.toHaveProperty("tool_choice");
+    expect(payload).not.toHaveProperty("parallel_tool_calls");
+    expect(headers.get("anthropic-beta") ?? "").not.toContain(contextBeta);
+  }
+});
+
+it.each([
+  ["direct API key", anthropicModel.baseUrl, "sk-test", "read", true],
+  ["direct OAuth", anthropicModel.baseUrl, "sk-ant-oat01-synthetic", "Read", false],
+  ["proxy API key", "https://proxy.example/v1", "sk-test", "read", false],
+  ["proxy OAuth", "https://proxy.example/v1", "sk-ant-oat01-synthetic", "Read", false],
+] as const)("projects tools for %s", async (_route, baseUrl, apiKey, name, clear) => {
+  const tools = context.tools.map((tool) => ({ ...tool, name: "read" }));
+  for await (const { payload, headers } of capturePaths({
+    apiKey,
+    model: { baseUrl },
+    context: { ...context, tools },
+    reasoning: "off",
+    toolChoice: { type: "tool", name: "read" },
+    cacheTtlPruning: {},
+  })) {
+    expect(payload.tools).toMatchObject([{ name }]);
+    expect(payload.tool_choice).toStrictEqual({ type: "tool", name });
+    expect(payload).not.toHaveProperty("parallel_tool_calls");
+    expect(payload.context_management).toEqual(clear ? { edits: [clearingEdit()] } : undefined);
+    expect(headers.get("anthropic-beta")?.includes(contextBeta) ?? false).toBe(clear);
+  }
+});
+
+it("derives the beta header after the payload hook removes clearing", async () => {
+  for await (const { payload, headers } of capturePaths({
+    cacheTtlPruning: {},
+    headers: { "anthropic-beta": "synthetic-beta" },
+    onPayloadPatch: (request) => {
+      expect(request.context_management).toEqual({ edits: [clearingEdit()] });
+      delete request.context_management;
+      request.tool_choice = { type: "auto", disable_parallel_tool_use: true };
+    },
+  })) {
+    expect(payload).not.toHaveProperty("context_management");
+    expect(payload.tool_choice).toEqual({ type: "auto", disable_parallel_tool_use: true });
+    expect(headers.get("anthropic-beta")).toContain("synthetic-beta");
+    expect(headers.get("anthropic-beta")).not.toContain(contextBeta);
+  }
+});
+
 it("derives thresholds and tool exclusions", async () => {
   const tools = context.tools.flatMap((tool) =>
     ["lookup", "read", "write", "exec", "search", "special+tool"].map((name) =>
@@ -135,6 +184,8 @@ it.each([
       tool_choice: haiku ? { type: "tool", name: "lookup" } : { type: "auto" },
     });
     expect(payload.output_config).toEqual(adaptive ? { effort } : undefined);
+    expect(payload).not.toHaveProperty("tool_choice.disable_parallel_tool_use");
+    expect(payload).not.toHaveProperty("parallel_tool_calls");
     expect(payload.thinking).toEqual(
       !adaptive
         ? { type: betweenTools ? "between_tools" : "disabled" }

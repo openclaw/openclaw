@@ -32,11 +32,13 @@ export function buildLoginProviders({
   pluginId,
   authStatus,
   allowQuickApiKey,
+  oauthOnly,
 }: {
   providers?: string[];
   pluginId?: string;
   authStatus?: ModelAuthStatusResult | null;
   allowQuickApiKey: boolean;
+  oauthOnly?: boolean;
 }): LoginProvider[] {
   const groups = new Map<string, LoginProvider>();
   const labels = new Map<string, Set<string>>();
@@ -66,7 +68,7 @@ export function buildLoginProviders({
     const groupId = capability.groupId?.trim();
     const loginOptions = capability.loginOptions ?? [];
     for (const option of loginOptions) {
-      if (pluginId && option.pluginId !== pluginId) {
+      if ((pluginId && option.pluginId !== pluginId) || (oauthOnly && option.kind === "secret")) {
         continue;
       }
       const group = ensureGroup(groupId || option.brandId, capability.provider, option.groupLabel);
@@ -80,7 +82,7 @@ export function buildLoginProviders({
         ? loginOptions.map((option) => option.brandId)
         : [groupId || capability.provider],
     );
-    if (!pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
+    if (!oauthOnly && !pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
       for (const id of brands) {
         const group = ensureGroup(id, capability.provider, capability.quickApiKeyGroupLabel);
         if (!group.apiKeyProviders.includes(capability.provider)) {
@@ -139,13 +141,12 @@ export function connectAction(
   login: Pick<import("./login-controller.ts").ModelProviderLogin, "busy" | "open">,
   search: HTMLInputElement | undefined,
   authStatus: ModelAuthStatusResult | null | undefined,
-  openApiKey: (provider: string, profile: { id: string; label: string }) => void,
+  openApiKey: (provider: string, profileId: string) => void,
 ): (() => void) | undefined {
   if (!intent) {
     return undefined;
   }
   const { pluginId, provider: providerId, connectProfile } = intent;
-  let account: string | undefined;
   if (connectProfile !== undefined) {
     if (login.busy || !authStatus || authStatus.unavailable) {
       return undefined;
@@ -158,21 +159,22 @@ export function connectAction(
       if (!profile || !needsAccountReconnect(profile)) {
         continue;
       }
-      const label = modelAccountLabel(
-        profile,
-        providers.flatMap((entry) => entry.profiles),
-      );
       if (profile.type !== "api_key") {
-        account = label;
-      } else if (profile.logoutSupported) {
-        return () => openApiKey(provider.provider, { id: profile.profileId, label });
+        const signInAs = modelAccountLabel(
+          profile,
+          providers.flatMap((entry) => entry.profiles),
+        );
+        return () => void login.open([provider.provider], { signInAs });
+      }
+      if (profile.logoutSupported) {
+        return () => openApiKey(provider.provider, profile.profileId);
       }
       break;
     }
   } else if (pluginId) {
     return login.busy ? undefined : () => void login.open(undefined, { pluginId });
   }
-  if (providerId && (connectProfile === undefined || account)) {
+  if (providerId && connectProfile === undefined) {
     const provider = canonicalModelAuthProviderId(providerId);
     const groups = buildLoginProviders({ authStatus, allowQuickApiKey: true });
     const group =
@@ -184,7 +186,7 @@ export function connectAction(
     if (group) {
       return login.busy
         ? undefined
-        : () => void login.open(group.authProviders, { select: group.id, account });
+        : () => void login.open(group.authProviders, { select: group.id });
     }
   }
   if (search) {

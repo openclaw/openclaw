@@ -17,6 +17,8 @@ import {
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { holdPackageReleaseLease } from "../infra/package-release-lease.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -588,6 +590,10 @@ export async function runCli(
   } = {},
 ) {
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
+  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  if (installRoot) {
+    holdPackageReleaseLease(installRoot);
+  }
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);

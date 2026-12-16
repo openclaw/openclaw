@@ -537,6 +537,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         authAliasLookupParams,
         apiKeys,
+        configuredProfileByProvider,
         explicitConfigApiKeyProviders,
         expectsOAuth,
         authHealth,
@@ -720,6 +721,12 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               }
               if (hasPermanentSignInFailure(usageStats)) {
                 profile.reconnectRequired = true;
+              }
+              if (
+                prof.type === "api_key" &&
+                configuredProfileByProvider.get(providerKey) === prof.profileId
+              ) {
+                profile.configuredForProvider = true;
               }
               const credential = store.profiles[prof.profileId];
               profile.refreshExpiresAt =

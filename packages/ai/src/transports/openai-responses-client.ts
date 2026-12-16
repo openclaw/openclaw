@@ -6,6 +6,7 @@ import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
+import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
@@ -33,7 +34,10 @@ import {
   safeDebugValue,
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  supportsNativeOpenAIResponsesEndpoint,
+  hasPersistentReasoningRoute,
+} from "./openai-responses-endpoint.js";
 import {
   isTimingItem,
   preserveCompactedTransition,
@@ -169,6 +173,7 @@ function createResponsesTransportExecutor(config: {
           options,
           websocketSessionPolicy?.headers,
         );
+        const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options);
         const websocketHeaders = websocketMode
           ? buildOpenAIClientHeaders(
               model,
@@ -176,7 +181,7 @@ function createResponsesTransportExecutor(config: {
               options?.headers,
               websocketTurnHeaders,
               options?.sessionId,
-              options?.cacheRetention,
+              cacheRetention,
             )
           : undefined;
         const httpHeaders = buildOpenAIClientHeaders(
@@ -185,7 +190,7 @@ function createResponsesTransportExecutor(config: {
           options?.headers,
           httpTurnHeaders,
           options?.sessionId,
-          options?.cacheRetention,
+          cacheRetention,
         );
         const fetchOverride = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {
@@ -234,17 +239,12 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
-          if (
-            !persistent &&
-            nativeEndpoint &&
-            Array.isArray(params.input) &&
-            params.input.some(isTimingItem)
-          ) {
+          if (!persistent && Array.isArray(params.input) && params.input.some(isTimingItem)) {
             params.input = params.input.filter((item) => !isTimingItem(item));
           }
           if (persistent) {
             if (
-              !nativeEndpoint ||
+              (!nativeEndpoint && !hasPersistentReasoningRoute(model)) ||
               params.model !== model.id ||
               params.previous_response_id ||
               params.multi_agent?.enabled ||
@@ -253,7 +253,7 @@ function createResponsesTransportExecutor(config: {
               "background" in params
             ) {
               throw new Error(
-                "Persistent requires direct GPT-6.3 Astra Responses. Choose a fixed effort for this route.",
+                "Persistent requires a supported GPT-6.3 Astra Responses route. Choose a fixed effort instead.",
               );
             }
             Object.assign(params, {
@@ -605,7 +605,7 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && nativeEndpoint) {
+          if (terminal && admitted && (nativeEndpoint || persistent)) {
             recordResponsesReasoningState(
               output,
               model,

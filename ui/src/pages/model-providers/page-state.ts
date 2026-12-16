@@ -13,7 +13,7 @@ export type ModelProvidersState = {
   keyDraft: string;
   profileOrders: Record<string, string[]>;
   profileNamePreviews: Record<string, string>;
-  addProvider: { provider: string; profile?: { id: string; label: string } } | null;
+  addProvider: { provider: string; profileId?: string } | null;
   addProviderKey: string;
   addStartChat: AddedChatModel | null;
   defaultsDraft: DefaultsDraft | null;

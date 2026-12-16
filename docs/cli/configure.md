@@ -64,7 +64,7 @@ Reconfiguring trusted-proxy mode defaults the loopback prompt to the existing op
 
 ## Model section
 
-The provider picker lists featured and detected providers first. **More…** opens a searchable list of every available provider, including the ones on the first screen, so typing `google` finds **Google** too.
+The provider picker lists featured providers first. **More…** opens a searchable list of every available provider, including the ones on the first screen, so typing `google` finds **Google** too.
 
 <Note>
 **Model** includes a multi-select of the provider's models. Configure never creates a model allowlist:

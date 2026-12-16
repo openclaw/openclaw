@@ -41,7 +41,8 @@ export function buildSidebarAttentionEntries(params: {
     signature: string,
     type: ModelAuthStatusProfile["type"],
     shared?: ModelAuthStatusProfile,
-    previousSignature?: string,
+    agentSignature?: string,
+    legacySignature?: string,
   ) => {
     const canConnect = shared?.type !== "api_key" || shared.logoutSupported;
     const { status, label: actionLabel } = accountRecovery(type);
@@ -49,7 +50,7 @@ export function buildSidebarAttentionEntries(params: {
       type: "attention",
       category: "system",
       kind: "modelAuthExpired",
-      dismissal: { kind: "modelAuthExpired", signature, previousSignature },
+      dismissal: { kind: "modelAuthExpired", signature, agentSignature, legacySignature },
       signature,
       requiresAction: true,
       severity: "error",
@@ -113,16 +114,25 @@ export function buildSidebarAttentionEntries(params: {
     }
     const missing = profiles.find((profile) => profile.status === "missing");
     for (const profile of reconnects) {
+      const account = profile.shared
+        ? accountScope("shared", profile.profileId) + (profile.lastUsedAt ?? "")
+        : JSON.stringify([profile.profileId, profile.lastUsedAt]);
+      const agentSignature = `${signature}\n${account}`;
       reconnect(
         provider.provider,
         provider.displayName,
         modelAccountLabel(profile, provider.profiles),
-        profile.shared
-          ? accountScope("shared", profile.profileId) + (profile.lastUsedAt ?? "")
-          : `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
+        profile.shared ? account : agentSignature,
         profile.type,
         profile,
-        reconnects.length === 1 && !missing && profile.status === "expired" ? signature : undefined,
+        profile.status === "expired" ? agentSignature : undefined,
+        provider.status === "expired" &&
+          profile.status === "expired" &&
+          !missing &&
+          (provider.profiles.length === 1 ||
+            (provider.profileOrder?.length === 1 && provider.profileOrder[0] === profile.profileId))
+          ? signature
+          : undefined,
       );
     }
     const actionable =
@@ -152,7 +162,11 @@ export function buildSidebarAttentionEntries(params: {
       type: "attention",
       category: "system",
       kind: "modelAuthExpired",
-      dismissal: { kind: "modelAuthExpired", signature },
+      dismissal: {
+        kind: "modelAuthExpired",
+        signature: `${signature}\nprovider:${JSON.stringify(failed?.profileId ?? null)}`,
+        legacySignature: signature,
+      },
       requiresAction: true,
       severity: "error",
       icon: "plug",

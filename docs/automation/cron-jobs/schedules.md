@@ -384,8 +384,17 @@ watcher keeps its usual `once` behavior; renaming it does not reset its conditio
 Changing only its polling interval while its payload is running does not rearm
 it: the first successful run still disables the watcher, whether you save the
 change in Control UI or use `--every`. You can change its display name in the same edit.
+Changing its name or execution settings likewise does not rearm it. This includes
+model and fallback preferences, thinking and context settings, timeouts and output
+limits, active hours, idle gating, wake mode, retention, and failure notifications.
+A single pacing-bounds edit follows the same completion rule as a polling-interval
+edit. The updated settings stay saved.
+Changing the task or its permissions protects that replacement from the old
+completion. When timing and successful delivery requirements both change, the
+replacement stays protected regardless of the order of those edits.
+Saving an explicit next check also keeps that check pending after the old run finishes.
 
-`fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
+`fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. For interval watchers, quiet checks keep the configured schedule instead of using the time of the last manual run. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
 
 Up to three conditions evaluate at once. Further checks stay queued, earliest due
 time first, and start as soon as a running check finishes or its condition fires.

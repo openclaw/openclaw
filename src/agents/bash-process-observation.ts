@@ -129,21 +129,21 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
 }
 
 export function describeEndedTaskCommands(
-  scopeKeys: ReadonlySet<string>,
+  matches: (session: ProcessSession) => boolean,
   endedAt: number,
 ): string | undefined {
   const sessions = listExecSessionsForCancellation()
-    .filter(
-      (session) =>
-        session.scopeKey !== undefined &&
-        scopeKeys.has(session.scopeKey) &&
-        session.startedAt <= endedAt,
-    )
+    .filter(matches)
     .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
   const stopped = sessions.filter(
-    (session) => !session.exited || session.finalizing || (session.endedAt ?? 0) >= endedAt,
+    (session) =>
+      !session.exited ||
+      ((session.endedAt ?? 0) >= endedAt &&
+        (session.startedAt <= endedAt ||
+          session.requestCancelled ||
+          session.cancellationRequested)),
   );
-  const unread = sessions.filter(
+  const results = sessions.filter(
     (session) =>
       !stopped.includes(session) &&
       session.backgrounded &&
@@ -157,7 +157,7 @@ export function describeEndedTaskCommands(
     detail: (s: ProcessSession) => string,
   ) =>
     rows.length === 0
-      ? []
+      ? undefined
       : [
           heading,
           ...rows
@@ -166,27 +166,34 @@ export function describeEndedTaskCommands(
           ...(rows.length > MAX_ENDED_TASK_COMMANDS
             ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
             : []),
-        ];
-  const lines = [
-    ...section(
-      "Commands still running when the task ended; OpenClaw stops them:",
-      stopped,
-      (session) =>
-        `ran ${formatDurationCompact(endedAt - session.startedAt) ?? "0s"}, ${
-          session.cleanupUncertain || session.finalizationFailed
-            ? "stop not confirmed"
-            : session.exited && !session.finalizing
+        ].join("\n");
+  const sections = [
+    section("Command status:", stopped, (session) => {
+      const ranUntil = session.endedAt ?? Date.now();
+      return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
+        session.cleanupUncertain || session.finalizationFailed
+          ? "stop not confirmed"
+          : session.exited
+            ? isConfirmedRequestedStop(session)
               ? "stopped"
-              : "stopping"
-        }`,
-    ),
-    ...section(
-      "Commands that exited before the task ended; the worker never received the result:",
-      unread,
+              : `exited, ${renderExecExitLabel(session)}`
+            : session.cancellationRequested
+              ? "stopping"
+              : "still running"
+      }`;
+    }),
+    section(
+      "Commands that exited; the worker never received the result:",
+      results.filter((session) => !session.durable?.restoredResult),
       renderExecExitLabel,
     ),
-  ];
-  return lines.length > 0 ? lines.join("\n") : undefined;
+    section(
+      "Commands that exited:",
+      results.filter((session) => session.durable?.restoredResult),
+      renderExecExitLabel,
+    ),
+  ].filter(Boolean);
+  return sections.length > 0 ? sections.join("\n\n") : undefined;
 }
 
 export function stopBackgroundProcess(

@@ -1,4 +1,5 @@
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -11,6 +12,7 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { resolveAgentWorkspaceDir } from "../agent-scope.js";
 import {
   type AgentWaitResult,
   isTerminalAgentWaitTimeout,
@@ -141,7 +143,27 @@ export async function runSessionsSendA2AFlow(params: {
           );
           return;
         }
-        const { text: message, mediaUrls, audioAsVoice } = splitMediaFromOutput(reply.trim());
+        const split = splitMediaFromOutput(reply.trim());
+        const { audioAsVoice } = split;
+        let { text: message, mediaUrls } = split;
+        const requesterOrigin = params.requester?.requesterOrigin;
+        if (mediaUrls?.length && requesterOrigin) {
+          // The Gateway `send` sees no requester, so read the reply's files under the turn's access here.
+          const { createReplyMediaPathNormalizer } =
+            await import("../../auto-reply/reply/reply-media-paths.js");
+          const cfg = getRuntimeConfig();
+          const normalized = await createReplyMediaPathNormalizer({
+            cfg,
+            agentId: params.targetAgentId,
+            sessionKey: params.targetSessionKey,
+            workspaceDir: resolveAgentWorkspaceDir(cfg, params.targetAgentId),
+            messageProvider: deliveryTarget.channel,
+            accountId: deliveryTarget.accountId,
+            requesterOrigin,
+          })({ text: message, mediaUrls });
+          message = normalized.text ?? "";
+          mediaUrls = normalized.mediaUrls;
+        }
         if (!message && !mediaUrls?.length) {
           return;
         }

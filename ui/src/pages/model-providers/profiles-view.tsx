@@ -73,8 +73,8 @@ export type ProviderProfilesViewProps = {
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
   loginBusy?: boolean;
-  canSignInAgain?: () => boolean;
-  onSignInAgain?: () => void;
+  canSignInAgain?: (provider: string, account: string) => boolean;
+  onSignInAgain?: (provider: string, account: string) => void;
 };
 
 export function apiKeySource(card: ModelProviderCard): string | undefined {
@@ -454,7 +454,8 @@ function ProviderProfileRow(
       ? logoutTarget()?.oauthAccountActions
       : undefined;
   const logoutLabel = () => t("modelProviders.logout.actionFor", { account: props.identity });
-  const canSignInAgain = () => needsOAuthSignIn(profile()) && props.canSignInAgain?.() === true;
+  const canSignInAgain = () =>
+    needsOAuthSignIn(profile()) && props.canSignInAgain?.(provider(), props.identity) === true;
   const logoutBlocked = () =>
     !props.canMutate ? (props.mutationBlockedReason ?? "") : logoutLabel();
   const logoutDisabled = () =>
@@ -609,7 +610,7 @@ function ProviderProfileRow(
             aria-label={t("modelProviders.profiles.signInAgainFor", { account: props.identity })}
             title={!props.canMutate ? (props.mutationBlockedReason ?? "") : ""}
             disabled={!props.canMutate || props.loginBusy}
-            onClick={() => props.onSignInAgain?.()}
+            onClick={() => props.onSignInAgain?.(provider(), props.identity)}
           >
             {t("modelProviders.profiles.signInAgain")}
           </button>

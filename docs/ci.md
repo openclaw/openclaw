@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](/ci/routing-costs#blacksmith-physical-allocation).
 
+Windows whole-file packing isolates the measured worker-deployment bottleneck
+within the existing five-row cap. Its current estimate and the passing source
+runs are recorded in [CI capacity](/ci/capacity).
+
 The five core lint stripes assign UI to stripe 4 so the Gateway and UI checks do
 not share the same row. All other targets keep their existing stripe assignment.
 The planner and executor use the same selector; three-stripe and seven-stripe
@@ -40,6 +44,14 @@ With Boat selected, the dependency publisher also seeds Blacksmith's pnpm store
 for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromium,
 and code warming. It uses the existing 2-class runner and 20-minute deadline;
 Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
+
+The standalone Testbox artifact-build workflow skips PRs limited to
+`scripts/lib/ci-node-test-plan.mts` and other paths outside its trigger. The planner
+does not run in the Testbox build or setup; listed build and setup inputs still
+trigger the workflow, including mixed PRs. The root and UI TypeScript configs
+and the AI package build config are explicit inputs. Manual dispatch and main CI
+coverage remain unchanged. Revisit this exact-file exclusion if the planner
+becomes a build or setup dependency.
 
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
@@ -581,6 +593,18 @@ When the public artifact build is already selected, current-target browser exten
 Build, QA and test orchestration restore the same [protected Node compile cache](/ci/scope-and-routing/node-test-lanes). The trusted warmer populates build tools before collecting test imports. Scheduled and push warming use ordinary CI's Bun policy, retaining the runtime owner's Node-only exceptions; explicit workflow dispatches prime both runtimes for full validation. Optional full Node runs may start colder between manual dual-runtime warmings. Both Linux cache backends retain the same seven Control UI seed files on Node and the pinned Bun fork, and hosted tooling and contract seeds keep their existing runtime owners. Ordinary CI remains restore-only.
 
 Scheduled current-main artifact builds also [publish their completed build-all cache](/ci/pipeline#job-ordering-and-failure-reporting) without another declaration compile. The full warmer keeps its release profile; PRs and manual runs do not publish this archive.
+
+SDK-only declaration builds on already-throttled Linux CI hosts use four Go workers
+and a 6 GiB soft memory limit when CPU affinity and fully visible cgroup CPU quotas admit
+four workers, at least 15 GiB of memory capacity is available, and the existing
+native-emission heap admission passes. The settings
+are paired: explicit `GOMAXPROCS` or `GOMEMLIMIT` tuning, an explicit low-memory
+mode, and smaller or unknown hosts retain their existing policy. Other declaration
+groups and build steps keep their budgets. `build-all` uses the same environment
+owner as the SDK compiler, preserving caller tuning and applying the budget to
+the writer's native preparation work too.
+
+Cold artifact builds that already select a same-revision published-driver candidate run the full build and verify its public SDK exports once. Packaging uses those completed declarations instead of first generating SDK-only declarations and then replacing them with the unified set. Dist-cache restores and other unmarked paths still generate unified declarations before packaging. Docker preparation, job dependencies, and test selection are unchanged.
 
 In-process Gateway test configs use [exclusive plan admission within existing packed jobs](/ci/capacity#measured-shard-weights).
 

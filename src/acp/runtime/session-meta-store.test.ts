@@ -32,7 +32,7 @@ function explicitFleet(owner?: string): OpenClawConfig {
 }
 
 const selectionError = expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" });
-const read = (cfg = explicitFleet(), agentId?: string, sessionKey = "global") =>
+const read = (cfg: OpenClawConfig, agentId?: string, sessionKey = "global") =>
   readSessionEntryFromStore({ cfg, agentId, sessionKey });
 
 beforeEach(() => {

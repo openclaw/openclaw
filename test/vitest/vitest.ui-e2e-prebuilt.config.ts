@@ -6,18 +6,20 @@ import {
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
 import { matchesVitestGlob } from "./vitest.pattern-file.ts";
 import { createUiE2eVitestConfig } from "./vitest.ui-e2e.config.ts";
-import { uiE2ePrebuiltParallelTestFiles, uiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
-
-const parallelFiles = new Set(uiE2ePrebuiltParallelTestFiles);
+import {
+  getUiE2ePrebuiltParallelTestFiles,
+  getUiE2eRealGatewayTestFiles,
+} from "./vitest.ui-paths.mjs";
 
 export function createPrebuiltUiE2eVitestConfig(
   env: Record<string, string | undefined> = process.env,
   argv: string[] = process.argv,
 ) {
   const base = createUiE2eVitestConfig(env, argv);
+  const parallelFiles = new Set(getUiE2ePrebuiltParallelTestFiles());
   const include =
     intersectIncludePatterns(
-      uiE2eRealGatewayTestFiles,
+      getUiE2eRealGatewayTestFiles(),
       base.test?.include ?? [],
       matchesVitestGlob,
     ) ?? [];

@@ -244,8 +244,8 @@ export function createModelProviders(
       }
     },
   });
-  function openApiKey(provider: string, profile?: { id: string; label: string }) {
-    state.addProvider = { provider, profile };
+  function openApiKey(provider: string, profileId?: string) {
+    state.addProvider = { provider, profileId };
     state.addProviderKey = "";
     state.addStartChat = null;
     setMessage("add", null);
@@ -692,9 +692,7 @@ export function createModelProviders(
       profileNamePreviews: state.profileNamePreviews,
       addProviderOpen: state.addProvider !== null,
       addProviderId: state.addProvider?.provider ?? "",
-      ...(state.addProvider?.profile && {
-        addProviderAccount: state.addProvider.profile.label,
-      }),
+      ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
       onRefresh: () =>
         void (rosterError
@@ -710,8 +708,8 @@ export function createModelProviders(
       },
       onCloseKeyEditor: () => closeKeyEditor(),
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
-      onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
+      onSaveKey: (provider: string, configKey: string, profileId?: string) =>
+        void mutateApiKey(provider, configKey, state.keyDraft.trim(), profileId),
       onProbe: (cardId: string, providerName: string, providers: string[]) =>
         void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>

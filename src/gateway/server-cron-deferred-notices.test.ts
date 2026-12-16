@@ -1027,6 +1027,47 @@ async function sendWebhook(cron: CronService, text = "Parcel arrived") {
   });
 }
 
+it("delivers a webhook at the first active slot after manual recovery shortens backoff", async () => {
+  const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
+  const turns: string[][] = [];
+  let now = at("08:59");
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  try {
+    await cron.start();
+    const { id } = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+        activeHours: { start: "14:30", end: "16:00", timezone: "Asia/Kolkata" },
+      }),
+    );
+    vi.spyOn(state.deps, "runSessionEvent").mockResolvedValueOnce({
+      status: "error",
+      error: "429 rate limited",
+      rateLimitResetAt: at("16:00"),
+    });
+    now = at("09:00");
+    await onTimer(state);
+    expect((await cron.readJob(id))?.state.nextRunAtMs).toBe(at("16:00"));
+    now = at("09:02");
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    now = at("09:05");
+    await cron.run(id, "force");
+    now = at("10:00");
+    await onTimer(state);
+    expect(turns).toEqual([[], ["Parcel arrived"]]);
+    expect(await noticeStore(id).count()).toBe(0);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
 it("keeps skipped and upcoming webhook batches separate when editing to a one-shot", async () => {
   const morning = Date.parse("2030-01-02T08:00:00Z");
   const evening = morning + 12 * 3_600_000;

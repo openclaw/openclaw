@@ -17,6 +17,7 @@ export type ModelAuthStatusProfile = Pick<
   logoutSupported?: boolean;
   externallyManaged?: boolean;
   source?: "config" | "external" | "inherited" | "saved";
+  configuredForProvider?: true;
   displayName?: string;
   planLabel?: string;
   renameSupported?: true;

@@ -882,6 +882,7 @@ describe("ModelProvidersPage agent scope", () => {
     );
     data.authStatus!.providerCapabilities![0]!.loginOptions = [
       loginOption("openai/login", "openai", "Sign in", "oauth"),
+      loginOption("openai/key", "openai", "OpenAI API Key", "secret"),
     ];
     page.routeData = {
       ...createEmptyModelProvidersRouteData(context),
@@ -895,7 +896,10 @@ describe("ModelProvidersPage agent scope", () => {
         page.querySelector(".model-provider-login .oc-dialog__description")?.textContent,
       ).toContain("Sign in again as Signed-in account 2"),
     );
-    expect(page.querySelector(".model-provider-login [title^='openai:']")).toBeNull();
+    const picker = page.querySelector(".model-provider-login")!;
+    expect(picker.querySelector("[title^='openai:']")).toBeNull();
+    expect(picker.querySelector("[data-models-login-api-key]")).toBeNull();
+    expect(picker.textContent).not.toContain("OpenAI API Key");
   });
 
   it("replaces only the rejected key named in a reconnect notice", async () => {

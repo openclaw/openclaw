@@ -232,6 +232,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     }
 
     func testReleaseChatScreenshot() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            self.assertProtectedQuestionKeepsFocus()
+        }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
             XCTAssertTrue(diagram.waitForExistence(timeout: 8))
@@ -293,23 +296,67 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
     }
 
-    func testIdleParentShowsRunningSubagentOnlyAboveComposer() throws {
+    func testIdleParentOpensTheOnlyWorkingSubagentFromTheTranscript() throws {
         for appearance in ["light", "dark"] {
             self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
                 "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
                 "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "1",
             ])
             let app = try XCTUnwrap(self.app)
-            let subagents = app.buttons["chat-activity-pill-subagents"]
-            XCTAssertTrue(subagents.waitForExistence(timeout: 8))
+            let wait = app.buttons["chat-subagent-wait"]
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            XCTAssertTrue(wait.wait(for: \.label, toEqual: "Waiting on Compare flight prices", timeout: 5))
             XCTAssertFalse(app.buttons["Stop response"].exists)
+            XCTAssertGreaterThanOrEqual(wait.frame.height, 44)
             self.attachScreenshot(named: "idle-parent-subagent-" + appearance)
-            XCTAssertFalse(app.staticTexts["Waiting on subagents"].exists)
-            XCTAssertFalse(app.buttons["chat-subagent-wait-child"].exists)
+            wait.tap()
+            XCTAssertTrue(app.staticTexts["Compare flight prices"].firstMatch.waitForExistence(timeout: 8))
+            let back = app.buttons["Back"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "subagent-chat-" + appearance)
+            back.tap()
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            let subagents = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(subagents.waitForExistence(timeout: 5))
             subagents.tap()
             XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
                 .waitForExistence(timeout: 5))
         }
+    }
+
+    func testIdleParentOpensSubagentsWithoutGuessingACount() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "2",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let wait = app.buttons["chat-subagent-wait"]
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            XCTAssertEqual(wait.label, "Waiting on subagents")
+            self.attachScreenshot(named: "idle-parent-multiple-" + appearance)
+            wait.tap()
+            for index in 0...1 {
+                XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-\(index)"]
+                    .waitForExistence(timeout: 5))
+            }
+            self.attachScreenshot(named: "subagents-sheet-" + appearance)
+        }
+    }
+
+    func testPartialRosterDoesNotLinkToTheOnlyVisibleSubagent() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-working", "1",
+            "--openclaw-activity-fixture-slow",
+        ])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.buttons["chat-activity-pill-subagents"].waitForExistence(timeout: 8))
+        let wait = app.buttons["chat-subagent-wait"]
+        XCTAssertTrue(wait.waitForExistence(timeout: 5))
+        XCTAssertEqual(wait.label, "Waiting on subagents")
+        wait.tap()
+        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+            .waitForExistence(timeout: 5))
     }
 
     func testAssistantRepliesNameTheSpeakerWhenTheAvatarIsHidden() throws {
@@ -326,6 +373,47 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         // The reply names the assistant exactly where no avatar does.
         XCTAssertEqual(named.label, avatar.exists ? "" : "Molty")
+    }
+
+    private func assertProtectedQuestionKeepsFocus() {
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            additionalArguments: [
+                "--openclaw-empty-chat-fixture",
+                "--openclaw-protected-question-fixture",
+            ])
+        guard let app = self.app else {
+            XCTFail("Protected-question fixture app is unavailable")
+            return
+        }
+
+        let protectedInput = app.secureTextFields["Secret value"]
+        XCTAssertTrue(protectedInput.waitForExistence(timeout: 8))
+        self.waitForHittable(true, of: protectedInput)
+        let submit = app.buttons["Submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 3))
+        XCTAssertFalse(submit.isEnabled)
+
+        protectedInput.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+
+        // Repositioning within an already-focused protected field must not let the
+        // message-list background gesture resign its first responder.
+        protectedInput.tap()
+        XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
+        self.attachScreenshot(named: "protected-question-focused")
+
+        protectedInput.typeText("synthetic-focus-probe")
+        XCTAssertTrue(keyboard.exists)
+        self.waitForEnabled(submit)
+        self.attachScreenshot(named: "protected-question-typed")
+
+        let passiveText = app.staticTexts["Verifies protected entry focus."]
+        self.waitForHittable(true, of: passiveText)
+        XCTAssertTrue(keyboard.exists)
+        passiveText.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
     func testReleaseAgentScreenshot() {

@@ -62,7 +62,7 @@ import {
 } from "../test/vitest/vitest.tooling-isolated-paths.mjs";
 import {
   isUiIsolatedTestFile,
-  uiIsolatedTestFiles,
+  getUiIsolatedTestFiles,
 } from "../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   getRepositoryFileInventory,
@@ -70,8 +70,9 @@ import {
   isPluginControlUiPath,
   isUiBrowserTestFile,
   isUiTestTarget,
-  uiE2eRealGatewayTestFiles,
-  uiTimingTestFiles,
+  isUiE2eRealGatewayTestFile,
+  getUiTimingTestFiles,
+  isUiTimingTestFile,
 } from "../test/vitest/vitest.ui-paths.mjs";
 import {
   getUnitFastIsolatedTestFiles,
@@ -1180,9 +1181,9 @@ function listUiFullSuiteTestTargets(cwd: string) {
       (file) =>
         isUiTestTarget(file) &&
         !isSharedVitestExcludedPath(file) &&
-        !isUiIsolatedTestFile(file) &&
+        !isUiIsolatedTestFile(file, cwd) &&
         !isUiBrowserTestFile(file) &&
-        !uiTimingTestFiles.includes(file),
+        !isUiTimingTestFile(file, cwd),
     )
     .toSorted((left, right) => left.localeCompare(right));
 }
@@ -2979,9 +2980,9 @@ function isVitestConfigTargetForKind(kind: string, targetArg: string, cwd: strin
   return resolveVitestConfigTargetKind(toRepoRelativeTarget(targetArg, cwd)) === kind;
 }
 
-function isControlUiE2eTarget(relative: string) {
+function isControlUiE2eTarget(relative: string, cwd: string) {
   return (
-    uiE2eRealGatewayTestFiles.includes(relative) ||
+    isUiE2eRealGatewayTestFile(relative, cwd) ||
     relative === "ui/src/test-helpers/control-ui-e2e.ts" ||
     relative === "ui/src/e2e" ||
     relative.startsWith("ui/src/e2e/") ||
@@ -3234,7 +3235,8 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     ],
   ],
   [".github/workflows/ci.yml", ["ci-platform-checkout", "ci-linux-git", "ci-git-owner"]],
-  [".github/actions/setup-android-toolchain/action.yml", [workflowPlanning]],
+  [".github/actions/setup-android-toolchain/action.yml", [workflowPlanning, "android-sdk-install"]],
+  [".github/actions/setup-android-toolchain/install-packages.sh", ["android-sdk-install"]],
   [".github/workflows/docs-sync-publish.yml", ["docs-sync-publish"]],
   [".github/workflows/docs-agent.yml", ["docs-agent-workflow"]],
   ["scripts/generate-ci-git-owner.mts", ["ci-git-owner"]],
@@ -5101,16 +5103,16 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (isAgentsSpawnProductionBoundaryTestFile(relative)) {
     return agentVitestProjectOwners.spawnProductionBoundary.kind;
   }
-  if (isControlUiE2eTarget(relative)) {
+  if (isControlUiE2eTarget(relative, cwd)) {
     return "uiE2e";
   }
   if (packageContractTestFiles.includes(relative)) {
     return "packageContract";
   }
-  if (isUiIsolatedTestFile(relative)) {
+  if (isUiIsolatedTestFile(relative, cwd)) {
     return "uiIsolated";
   }
-  if (uiTimingTestFiles.includes(relative)) {
+  if (isUiTimingTestFile(relative, cwd)) {
     return "uiTiming";
   }
   if (isUiBrowserTestFile(relative)) {
@@ -5624,7 +5626,9 @@ export function buildVitestRunPlans(
   const uiTargets = groupedTargets.get("ui") ?? [];
   const uiIncludePatterns = uiTargets.map((target) => toScopedIncludePattern(target, cwd));
   const matchesUiIncludePattern = createIncludePatternMatcher(uiIncludePatterns);
-  const impliedUiTimingTargets = uiTimingTestFiles.filter(matchesUiIncludePattern);
+  const impliedUiTimingTargets = uiIncludePatterns.length
+    ? getUiTimingTestFiles(cwd).filter(matchesUiIncludePattern)
+    : [];
   if (impliedUiTimingTargets.length > 0) {
     groupedTargets.set("uiTiming", [
       ...new Set([...(groupedTargets.get("uiTiming") ?? []), ...impliedUiTimingTargets]),
@@ -5649,7 +5653,9 @@ export function buildVitestRunPlans(
       ]);
     }
   }
-  const impliedUiIsolatedTargets = uiIsolatedTestFiles.filter(matchesUiIncludePattern);
+  const impliedUiIsolatedTargets = uiIncludePatterns.length
+    ? getUiIsolatedTestFiles(cwd).filter(matchesUiIncludePattern)
+    : [];
   if (impliedUiIsolatedTargets.length > 0) {
     const current = groupedTargets.get("uiIsolated") ?? [];
     for (const target of impliedUiIsolatedTargets) {

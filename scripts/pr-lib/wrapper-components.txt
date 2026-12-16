@@ -352,6 +352,7 @@ src/agents/model-compat-catalog.ts
 src/agents/model-cost-normalization.ts
 src/agents/model-extra-params.ts
 src/agents/model-fallback-stop.ts
+src/agents/model-profile-size.ts
 src/agents/model-ref-profile.ts
 src/agents/model-ref-shared.ts
 src/agents/model-runtime-policy.ts
@@ -451,6 +452,7 @@ src/agents/worktrees/registry-read.ts
 src/agents/worktrees/registry-run-end.ts
 src/agents/worktrees/registry-run-end.worker.ts
 src/agents/worktrees/registry.ts
+src/agents/worktrees/repository-errors.ts
 src/agents/worktrees/repository-paths.ts
 src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
@@ -1191,6 +1193,7 @@ src/infra/git-path-quote.ts
 src/infra/git-release-paths.ts
 src/infra/git-repository-repair.ts
 src/infra/git-root.ts
+src/infra/git-transport-policy.ts
 src/infra/git-worker-context.ts
 src/infra/git-worker-contract.ts
 src/infra/git-worker.ts
@@ -1611,6 +1614,7 @@ src/infra/worker-postgres-bridge-census.ts
 src/infra/worker-request-delivery-report.runtime.ts
 src/infra/worker-request-diagnostics.ts
 src/infra/worker-request-kind.ts
+src/infra/worker-route-drain.ts
 src/infra/worker-task-capacity.ts
 src/infra/worker-task-host.ts
 src/infra/worker-task-pool-registry.ts
@@ -2202,7 +2206,6 @@ src/state/agent-creation-claim.ts
 src/state/agent-database-admission-error.ts
 src/state/agent-database-admission.ts
 src/state/agent-database-preparation-context.ts
-src/state/agent-database-startup-integrity.ts
 src/state/agent-database-startup-observation.ts
 src/state/agent-database-startup.ts
 src/state/agent-deletion-cleanup-admission.ts
@@ -2484,7 +2487,6 @@ src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
 src/state/openclaw-state-schema.sql
 src/state/openclaw-state-schema.ts
-src/state/openclaw-state-startup-verification.ts
 src/state/openclaw-state-worker-context.capture.ts
 src/state/openclaw-state-worker-context.ts
 src/state/openclaw-state-worker-error-identity.ts
@@ -2503,7 +2505,6 @@ src/state/session-repository-workspaces.kernel.ts
 src/state/session-repository-workspaces.receipts.ts
 src/state/session-watch-cursor-provenance.ts
 src/state/sqlite-table-layout-migration.ts
-src/state/state-database-check-progress.ts
 src/state/worker-operation-registry.ts
 src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
@@ -2862,6 +2863,7 @@ src/agents/failover/context-overflow-tables.ts
 src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
+src/agents/failover/provider-access-failure.ts
 src/agents/failover/request-error-facets.ts
 src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts

@@ -138,9 +138,7 @@ export function createModelProviderConfigActions(deps: {
           params.action === "add"
             ? "modelProviders.add.verified"
             : "modelProviders.apiKey.verified",
-          {
-            provider: params.provider,
-          },
+          { provider: params.provider },
         ),
       };
     }
@@ -165,11 +163,12 @@ export function createModelProviderConfigActions(deps: {
     provider: string,
     configKey: string,
     apiKey: string,
+    profileId?: string,
     target: ModelProvidersState["addProvider"] = null,
     modelRequired = false,
   ) {
     const client = gateway.client;
-    const adding = target !== null && !target.profile;
+    const adding = target !== null && !target.profileId;
     const activate = adding && modelRequired;
     const key = target ? "add" : `key:${provider}`;
     if (!client || !canMutate() || state.busy[key] || apiKey === "") {
@@ -260,7 +259,7 @@ export function createModelProviderConfigActions(deps: {
             client,
             agentId,
             provider: configKey,
-            profileId: target?.profile?.id,
+            profileId,
             apiKey,
             success: t(adding ? "modelProviders.add.saved" : "modelProviders.apiKey.saved", {
               provider,
@@ -331,13 +330,14 @@ export function createModelProviderConfigActions(deps: {
       setMessage("add", null);
     },
     onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
-    onAddProvider: (modelRequired: boolean) => {
+    onAddProvider: (modelRequired: boolean, profileId?: string) => {
       const target = state.addProvider;
       if (target) {
         void mutateApiKey(
           target.provider,
           target.provider,
           state.addProviderKey.trim(),
+          profileId,
           target,
           modelRequired,
         );

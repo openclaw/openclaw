@@ -320,7 +320,6 @@ describe("sidebar attention source publication", () => {
   it("dismisses only the broken account until it recovers", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
     let accounts = ["work", "studio"];
-    let studioFailed = true;
     let lastUsedAt = 1;
     let workStatus: "failed" | "local" | "healthy" = "failed";
     const deadline = Date.now() + 3_600_000;
@@ -338,7 +337,7 @@ describe("sidebar attention source publication", () => {
             status: name === "work" ? (workStatus === "failed" ? "expired" : "ok") : "static",
             shared: name === "work" && workStatus !== "local" ? true : undefined,
             refreshExpiresAt: name === "work" && workStatus === "failed" ? deadline : undefined,
-            reconnectRequired: name === "studio" && studioFailed ? true : undefined,
+            reconnectRequired: name === "studio" ? true : undefined,
             logoutSupported: true,
             lastUsedAt,
           })),
@@ -399,21 +398,59 @@ describe("sidebar attention source publication", () => {
     workStatus = "failed";
     refresh();
     await waitLabels("OpenAI", "OpenAI");
+  });
 
-    store.dispose();
-    studioFailed = false;
+  it("keeps a provider dismissal on its agent and shows a different expired account", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const status: ModelAuthStatusResult = {
+      ...emptyAuth(),
+      providers: [
+        {
+          provider: "openai",
+          displayName: "OpenAI",
+          status: "expired",
+          profileOrder: ["openai:work"],
+          profiles: ["work", "studio"].map((name) => ({
+            profileId: `openai:${name}`,
+            email: `${name}@example.test`,
+            type: "oauth",
+            status: name === "work" ? "expired" : "ok",
+            reasonCode: name === "work" ? "refresh_failed" : undefined,
+            shared: true,
+          })),
+        },
+      ],
+    };
+    const harness = gateway(
+      inventoryRequest(
+        () => cronPage(),
+        () => status,
+      ),
+      true,
+    );
+    const key = resolveSidebarAttentionKey(harness.gateway);
+    const legacy = { kind: "modelAuthExpired", signature: "agent:main\nopenai" } as const;
     dismissSidebarAttention(key, legacy);
-    invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
     store = activate(harness);
     await waitForFast(() =>
-      expect(loadDismissals(key).modelAuthExpired).not.toEqual([legacy.signature]),
+      expect(loadDismissals(key).modelAuthExpired).toEqual([
+        expect.stringContaining(legacy.signature + "\n"),
+      ]),
     );
     expectLabels();
-    studioFailed = true;
-    refresh();
-    await waitForFast(() =>
-      expect(store?.entries).toMatchObject([{ meta: { context: "studio@example.test" } }]),
-    );
+    store.dispose();
+
+    const provider = status.providers[0]!;
+    provider.profiles[0]!.status = "ok";
+    provider.profiles[0]!.reasonCode = undefined;
+    provider.profiles[1]!.status = "expired";
+    provider.profiles[1]!.reasonCode = "refresh_failed";
+    provider.profileOrder = ["openai:studio"];
+    invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+    store = activate(harness);
+    await waitLabels("OpenAI");
+    expect(store.entries[0]).toMatchObject({ meta: { context: "studio@example.test" } });
+    expect(loadDismissals(key).modelAuthExpired).toBeUndefined();
   });
 
   it.each(["account", "reconnect", "tenant"] as const)(
