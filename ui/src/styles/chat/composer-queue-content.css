@@ -100,18 +100,18 @@
   height: calc(3.55 * var(--chat-queue-row-height));
   overflow-y: auto;
   overscroll-behavior: contain;
-}
 
-.chat-queue__scroll[data-scrollable="true"][data-at-start="true"][data-at-end="false"] {
-  mask-image: linear-gradient(to bottom, var(--chat-queue-fade-out));
-}
+  &[data-at-start="true"][data-at-end="false"] {
+    mask-image: linear-gradient(to bottom, var(--chat-queue-fade-out));
+  }
 
-.chat-queue__scroll[data-scrollable="true"][data-at-start="false"][data-at-end="true"] {
-  mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in));
-}
+  &[data-at-start="false"][data-at-end="true"] {
+    mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in));
+  }
 
-.chat-queue__scroll[data-scrollable="true"][data-at-start="false"][data-at-end="false"] {
-  mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in), var(--chat-queue-fade-out));
+  &[data-at-start="false"][data-at-end="false"] {
+    mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in), var(--chat-queue-fade-out));
+  }
 }
 
 .chat-queue__item {
@@ -191,7 +191,8 @@
   grid-column: 1;
 }
 
-.chat-queue__grip:focus-visible {
+.chat-queue__grip:focus-visible,
+.chat-queue__edit-input:focus {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
@@ -343,11 +344,6 @@
   line-height: 1.4;
   overflow-y: hidden;
   resize: none;
-}
-
-.chat-queue__edit-input:focus {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
 }
 
 .chat-queue__error {

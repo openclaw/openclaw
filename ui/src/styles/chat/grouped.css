@@ -1348,7 +1348,8 @@ button.chat-reply-attribution__target:disabled {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-:root .chat-group.assistant.chat-group--forwarded .chat-bubble {
+:root .chat-group.assistant.chat-group--forwarded .chat-bubble,
+.chat-group.user .chat-bubble:hover {
   border-color: transparent;
   box-shadow: none;
 }
@@ -1368,11 +1369,6 @@ button.chat-reply-attribution__target:disabled {
   > .chat-group-messages
   > .chat-bubble {
   --chat-text: color-mix(in srgb, var(--text) 65%, var(--text-strong));
-}
-
-.chat-group.user .chat-bubble:hover {
-  border-color: transparent;
-  box-shadow: none;
 }
 
 :root[data-theme-mode="light"] .chat-bubble {
