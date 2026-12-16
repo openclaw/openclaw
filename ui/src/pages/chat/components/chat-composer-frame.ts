@@ -258,9 +258,7 @@ export function createChatComposerContext(
     state.mentionMenu.close();
     const submittedDraft = target?.value ?? props.getDraft?.() ?? props.draft;
     const hostDraft = props.getDraft?.() ?? props.draft;
-    const clearedSubmittedDraft =
-      hostDraft === "" && submittedDraft !== "" && target?.value === submittedDraft;
-    if (clearedSubmittedDraft) {
+    if (target && submittedDraft && (hostDraft === "" || props.attachments?.length)) {
       consumeComposerInputIntent(state, draftKey);
       state.pendingClearedSubmittedDraft = {
         key: draftKey,
@@ -565,7 +563,10 @@ export function createChatComposerContext(
     sendShortcut,
     suggestionComposer: props.suggestionComposer,
     submissionLabel: replacingRunningGoal ? t("chat.goals.replace") : goalComposer.submissionLabel,
-    sending: props.sending && !replacingRunningGoal,
+    sending:
+      props.sending &&
+      !replacingRunningGoal &&
+      (!showAbortableUi || Boolean(props.suggestionComposer)),
     voiceActive: props.realtimeTalkActive,
     voiceStatus: props.realtimeTalkStatus,
     voiceDetail: props.realtimeTalkDetail,

@@ -214,7 +214,11 @@ export function renderChatAbortActionSolid(
           </span>
           <button
             class="chat-send-btn chat-send-btn--stop"
-            onClick={() => props.onAbort?.()}
+            onClick={(event) => {
+              if (event.detail <= 1) {
+                props.onAbort?.();
+              }
+            }}
             disabled={!props.onAbort}
             aria-label={label()}
           >

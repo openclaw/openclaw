@@ -101,6 +101,50 @@ it.each([false, true])("retains focus after activation (stop=%s)", (stop) => {
   }
 });
 
+it("keeps a follow-up sendable during delivery and ignores the rest of a multi-click on Stop", () => {
+  const onAbort = vi.fn();
+  const onSend = vi.fn();
+  const { button, container } = mount({
+    canAbort: true,
+    sending: true,
+    draft: "A",
+    onSend,
+    onAbort,
+  });
+  button().click();
+  expect(onSend).toHaveBeenCalledOnce();
+  renderComposerInto(container, createComposerProps({ canAbort: true, sending: true, onAbort }));
+  button(true).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  expect(onAbort).not.toHaveBeenCalled();
+  button(true).click();
+  expect(onAbort).toHaveBeenCalledOnce();
+});
+
+it("rejects a late editor replay when an attachment clears the draft asynchronously", async () => {
+  let draft = "Review this";
+  const props = createComposerProps({
+    draft,
+    attachments: [{ id: "palette", mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" }],
+    getDraft: () => draft,
+    onDraftChange: (value) => {
+      draft = value;
+    },
+    onSend: async () => {
+      await Promise.resolve();
+      draft = "";
+    },
+  });
+  const { button, container, input } = mount(props);
+  button().click();
+  await Promise.resolve();
+  renderComposerInto(container, { ...props, draft, attachments: [] });
+  expect(input.value).toBe("");
+  input.value = "Review this";
+  input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  expect(input.value).toBe("");
+  expect(draft).toBe("");
+});
+
 it("does not leave composition state stuck after pointer Send", () => {
   const { input, button, onSend } = editable("構成中");
   input.focus();

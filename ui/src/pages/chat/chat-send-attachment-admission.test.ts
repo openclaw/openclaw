@@ -85,6 +85,30 @@ async function expectPayload(
   ).toEqual(dataUrls);
 }
 
+it("admits one attachment submission per edit, even across distinct clicks and Enter", async () => {
+  let revision = 1;
+  const { host } = admissionFixture("Send the palette", {
+    getComposerDraftRevision: () => revision,
+  });
+  const gate = holdPayloadWrite();
+  const send = (type: string) => handleSendChat(host, undefined, undefined, new Event(type));
+  const first = send("click");
+  try {
+    await enteredBeforeSettling(gate.entered.promise, first);
+    await Promise.all([send("click"), send("keydown")]);
+    expect(host.chatQueue).toHaveLength(0);
+    revision += 1;
+  } finally {
+    gate.release.resolve();
+    await first;
+  }
+  expect(host.chatMessage).toBe("Send the palette");
+  expect(host.chatAttachments).toHaveLength(0);
+  await send("keydown");
+  expect(host.chatQueue.map((item) => item.text)).toEqual(["Send the palette", "Send the palette"]);
+  expect(host.chatMessage).toBe("");
+});
+
 it.each(["same owner", "same-account reconnect", "gateway", "recovery owner", "selected agent"])(
   "settles overlapping attachment admissions with %s",
   async (changedOwner) => {
