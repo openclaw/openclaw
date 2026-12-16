@@ -28,12 +28,20 @@ const sessionIdentity = { agentId: "main", sessionId: "session-1", sessionKey: "
 function installPlacement<TResolve extends () => Promise<string | undefined>>(
   resolveRuntimeOverride: TResolve,
   worker = false,
-  executionMode?: "worker-turn" | "remote-exec",
+  executionMode?:
+    | "worker-turn"
+    | "remote-exec"
+    | (() => Promise<"worker-turn" | "remote-exec" | undefined>),
 ) {
   const provider = {
     assertCompactionSuccessorAllowed: () => {},
     resolveRuntimeOverride,
-    ...(executionMode ? { resolvePlacementExecutionMode: async () => executionMode } : {}),
+    ...(executionMode
+      ? {
+          resolvePlacementExecutionMode: async () =>
+            typeof executionMode === "function" ? await executionMode() : executionMode,
+        }
+      : {}),
     ...(worker ? { usesWorkerInference: async () => true } : {}),
     executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
     executeTurn: vi.fn(),
@@ -242,6 +250,72 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       },
     });
     await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+  });
+
+  it("admits explicit codex remote-exec before its harness plugin is registered", async () => {
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", "gpt-6.3-astra", {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: "gpt-6.3-astra",
+        attempts: [],
+      };
+    });
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      identity: { ...sessionIdentity, runId: "run-device-codex-unloaded" },
+      harness: createCodexSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        expect(options.agentHarnessRuntimeOverride).toBe("codex");
+        return makeResult({ provider, model });
+      },
+    });
+    await expect(entry).resolves.toMatchObject({ model: "gpt-6.3-astra" });
+  });
+
+  it("rechecks placement mode before dispatch and rejects an incompatible queued candidate", async () => {
+    let placementReads = 0;
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      async () => (++placementReads >= 2 ? "remote-exec" : undefined),
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", "gpt-6.3-astra", {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: "gpt-6.3-astra",
+        attempts: [],
+      };
+    });
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: "gpt-6.3-astra" },
+      identity: { ...sessionIdentity, runId: "run-device-queued" },
+      harness: createExplicitOpenclawSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker/);
+    expect(runCandidate).not.toHaveBeenCalled();
   });
 
   it("fails instead of running an incompatible fallback locally on a remote-exec placement", async () => {

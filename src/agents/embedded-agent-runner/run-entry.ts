@@ -13,6 +13,7 @@ import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
@@ -185,6 +186,37 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     agentId: params.identity.agentId,
     sessionKey: params.harness.sessionKey,
   });
+  const assertRemoteExecRuntime = (
+    mode: "worker-turn" | "remote-exec" | undefined,
+    provider: string,
+    model: string,
+    runtime: string | undefined,
+  ) => {
+    if (mode !== "remote-exec") {
+      return;
+    }
+    const effectiveRuntime =
+      runtime ??
+      resolveEffectiveAgentRuntime({
+        cfg: params.selection.cfg,
+        provider,
+        modelId: model,
+        agentId: params.identity.agentId,
+        sessionKey: params.harness.sessionKey,
+        sessionEntry: params.selection.sessionEntry,
+      });
+    const executionMode = resolveWorkerPlacementCapabilities(effectiveRuntime).executionMode;
+    if (executionMode === "remote-exec") {
+      return;
+    }
+    // A plugin harness may not be registered until its candidate is prepared.
+    if (executionMode === undefined && effectiveRuntime !== OPENCLAW_AGENT_RUNTIME_ID) {
+      return;
+    }
+    throw new Error(
+      `This session is placed on a remote-exec worker. ${provider}/${model} requires runtime ${effectiveRuntime}, which cannot continue on that placement; select a compatible runtime or move the session back to the Gateway.`,
+    );
+  };
   const resolveRuntimeOverride = (provider: string, model: string) => {
     const requestedRuntime = params.harness.resolveRuntimeOverride(provider, model);
     assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
@@ -196,25 +228,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         : policy.runtimeSource === "implicit"
           ? placementRuntime
           : undefined;
-    if (placementExecutionMode === "remote-exec") {
-      // A remote-exec placement owns the host and workspace. Native Gateway turns ignore
-      // its node sandbox, so an incompatible fallback must fail instead of running locally.
-      const effectiveRuntime =
-        selectedRuntime ??
-        resolveEffectiveAgentRuntime({
-          cfg: params.selection.cfg,
-          provider,
-          modelId: model,
-          agentId: params.identity.agentId,
-          sessionKey: params.harness.sessionKey,
-          sessionEntry: params.selection.sessionEntry,
-        });
-      if (resolveWorkerPlacementCapabilities(effectiveRuntime).executionMode !== "remote-exec") {
-        throw new Error(
-          `This session is placed on a remote-exec worker. ${provider}/${model} requires runtime ${effectiveRuntime}, which cannot continue on that placement; select a compatible runtime or move the session back to the Gateway.`,
-        );
-      }
-    }
+    // A remote-exec placement owns the host and workspace. Native Gateway turns ignore
+    // its node sandbox, so an incompatible fallback must fail instead of running locally.
+    assertRemoteExecRuntime(placementExecutionMode, provider, model, selectedRuntime);
     return selectedRuntime;
   };
   const clearObservedModel = () => {
@@ -307,7 +323,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       } = {},
     ) => {
       const resolveCandidateRuntime = runOptions.forceFallbackRetry
-        ? () => "openclaw"
+        ? (provider: string, model: string) => {
+            assertRemoteExecRuntime(
+              placementExecutionMode,
+              provider,
+              model,
+              OPENCLAW_AGENT_RUNTIME_ID,
+            );
+            return OPENCLAW_AGENT_RUNTIME_ID;
+          }
         : resolveRuntimeOverride;
       let previousModel: string | undefined;
       let transition = 0;
@@ -485,10 +509,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
             | undefined;
           try {
+            const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
+            assertRemoteExecRuntime(
+              await resolveSessionPlacementExecutionMode(params.identity),
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+            );
             const result = await params.runCandidate(provider, model, {
               resolvedModelSelection,
               modelFallbacksOverride: selection.fallbacksOverride,
-              agentHarnessRuntimeOverride: resolveCandidateRuntime(provider, model),
+              agentHarnessRuntimeOverride,
               assistantErrorTranscript,
               // The original OpenAI refusal proves this turn's credential already
               // reached the provider. Keep a target-only entitlement rejection from
