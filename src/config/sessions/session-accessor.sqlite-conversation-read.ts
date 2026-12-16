@@ -54,10 +54,19 @@ export function selectConversationRowsFromDatabase(
       "sn.entry_json as current_entry_json",
       "sn.session_key as current_session_key",
     ])
-    .select((eb) => eb.case()
-      .when(eb.fn<number>("json_valid",["c.metadata_json"]), "=", 1)
-      .then(eb.fn<string | null>("json_extract", [eb.ref("c.metadata_json"), eb.val("$.threadSource")]))
-      .end().as("thread_source"));
+    .select((eb) =>
+      eb
+        .case()
+        .when(eb.fn<number>("json_valid", ["c.metadata_json"]), "=", 1)
+        .then(
+          eb.fn<string | null>("json_extract", [
+            eb.ref("c.metadata_json"),
+            eb.val("$.threadSource"),
+          ]),
+        )
+        .end()
+        .as("thread_source"),
+    );
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
     query = query.where("c.channel", "=", channel);

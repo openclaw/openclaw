@@ -85,7 +85,11 @@ export function readTelegramThreadControlTarget(
       "Select one Telegram forum topic with a numeric chat ID, for example -1001:topic:23.",
     );
   }
-  if (action === "thread-delete" && chatId.startsWith("-") && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
+  if (
+    action === "thread-delete" &&
+    chatId.startsWith("-") &&
+    threadId === TELEGRAM_GENERAL_TOPIC_ID
+  ) {
     throw new Error("Telegram does not support deleting General. Select a non-General topic.");
   }
   if (
@@ -106,7 +110,9 @@ export function assertTelegramTopicDeleteConfirmation(
 ) {
   const confirmation = `${accountId}:${target.chatId}:topic:${target.threadId}`;
   if (readStringParam(params, "confirmDelete") !== confirmation) {
-    throw new Error(`Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`);
+    throw new Error(
+      `Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`,
+    );
   }
 }
 

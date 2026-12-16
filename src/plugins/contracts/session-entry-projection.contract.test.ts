@@ -218,6 +218,8 @@ describe("plugin session extension SessionEntry projection", () => {
       "run-error": "lastRunError",
       "transcript-path": "transcriptPath",
       "custom-icon": "icon",
+      "topic-title-origin": "topicNameSource",
+      "topic-title-route": "topicNameRoute",
       "context-window-source": "contextTokensSource",
       "sandbox-policy": "sandbox",
       "pending-final-text": "pendingFinalDeliveryText",

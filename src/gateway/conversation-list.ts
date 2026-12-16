@@ -237,12 +237,30 @@ export async function runGatewayConversationList(params: {
           runtime: defaultRuntime,
         };
         const directory = plugin.directory;
+        if (threads?.notice === "acknowledge") {
+          if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
+            throw new Error(
+              "Acknowledge a thread notice as the same operator without a page token.",
+            );
+          }
+          assertMutationCurrent();
+          await directory.acknowledgeThreadNotice({
+            cfg: params.config,
+            accountId,
+            parent: threads.parent,
+            operatorId: params.operatorId,
+            assertCurrent: assertMutationCurrent,
+          });
+          assertMutationCurrent();
+          return { conversations: [] };
+        }
         if (threads) {
           listing = await directory.prepareThreadListing?.({
             cfg: params.config,
             accountId,
             agentId: params.agentId,
             parent: threads.parent,
+            assertCurrent: assertMutationCurrent,
           });
           assertScopeCurrent();
           if (!listing) {
@@ -267,11 +285,13 @@ export async function runGatewayConversationList(params: {
             return [];
           }
         };
-        const imported = batch && await listing?.resolveImport?.(batch.entries);
+        const imported = batch && (await listing?.resolveImport?.(batch.entries));
         if (batch && (!imported?.length || imported.length !== batch.entries.length)) {
           throw new Error("This conversation cannot import the selected threads.");
         }
-        const discovered = imported ?? listing?.entries ??
+        const discovered =
+          imported ??
+          listing?.entries ??
           (
             await Promise.all([
               directory?.listPeers?.(input) ?? [],
@@ -290,7 +310,7 @@ export async function runGatewayConversationList(params: {
             }
             continue;
           }
-          entries.set(key,entry);
+          entries.set(key, entry);
         }
         for (const entry of entries.values()) {
           const target = entry.id.trim();
@@ -333,7 +353,10 @@ export async function runGatewayConversationList(params: {
       try {
         if (batch && listing) {
           const requested = discoveredIdentities.map((identity) => {
-            const target = listing?.resolve({target:identity.deliveryTarget,threadId:identity.threadId})?.target;
+            const target = listing?.resolve({
+              target: identity.deliveryTarget,
+              threadId: identity.threadId,
+            })?.target;
             if (!target) {
               throw new Error("The requested thread changed during import. Preview it again.");
             }
@@ -343,25 +366,39 @@ export async function runGatewayConversationList(params: {
           const verify = () => {
             assertScopeCurrent();
             if (prepared.read().some((item) => item !== "eligible")) {
-              throw new Error("An imported thread is unavailable to this agent. Check its account and routing.");
+              throw new Error(
+                "An imported thread is unavailable to this agent. Check its account and routing.",
+              );
             }
           };
           verify();
-          const known = await listConversations(scope,{conversationRefs:refs});
+          const known = await listConversations(scope, { conversationRefs: refs });
           if (batch.apply) {
-            await registerConversationAddresses(scope,discoveredIdentities,Date.now(), (candidates) => {
-              assertMutationCurrent();
-              verify();
-              return candidates.map(()=>true);
-            },{query:{conversationRefs:refs},preserveExisting:true});
+            await registerConversationAddresses(
+              scope,
+              discoveredIdentities,
+              Date.now(),
+              (candidates) => {
+                assertMutationCurrent();
+                verify();
+                return candidates.map(() => true);
+              },
+              { query: { conversationRefs: refs }, preserveExisting: true },
+            );
           }
           verify();
           return {
             conversations: [],
             threads: {
-              parent: listing.parent, partial: true, hasMore: false,
-              import: {targets:requested, duplicates:batch.entries.length-requested.length,
-                alreadyKnown:new Set(known.map(row=>row.conversationRef)).size, applied:batch.apply},
+              parent: listing.parent,
+              partial: true,
+              hasMore: false,
+              import: {
+                targets: requested,
+                duplicates: batch.entries.length - requested.length,
+                alreadyKnown: new Set(known.map((row) => row.conversationRef)).size,
+                applied: batch.apply,
+              },
             },
           };
         }
@@ -438,18 +475,15 @@ export async function runGatewayConversationList(params: {
     const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
     const visible = new Set(eligible.map((row) => row.conversationRef));
     if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
-      await listing.onRegistered?.(assertMutationCurrent);
+      await listing.onRegistered?.();
     }
-    if (threads.notice && params.operatorId && listing.notice && result.threads) {
-      const notice = await listing.notice({
-        operatorId: params.operatorId,
-        acknowledge: threads.notice === "acknowledge",
-        assertCurrent: assertMutationCurrent,
-      });
+    if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
+      const notice = await listing.notice({ operatorId: params.operatorId });
       if (notice) {
         result.threads.notice = notice;
       }
     }
+    assertMutationCurrent();
     return result;
   }
   const selected = eligible.slice(0, params.limit);
