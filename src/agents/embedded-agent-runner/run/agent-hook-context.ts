@@ -10,6 +10,7 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type EmbeddedAgentHookRun = Pick<
   EmbeddedRunAttemptParams,
+  | "abortSignal"
   | "runId"
   | "jobId"
   | "sessionId"
@@ -41,11 +42,15 @@ export function buildEmbeddedAgentHookContext(
     ...buildAgentHookMemoryAudienceFields(run.memoryAudience, run.sessionKey),
     ...(run.privateSession ? { privateSession: true } : {}),
     sandboxed: run.sandbox?.enabled === true,
-    readOnly: resolveEffectiveSessionReadOnly({
-      sessionPermissionPolicy: run.permissionMode ? { mode: run.permissionMode } : undefined,
-      participationCeiling: readAdmittedRunOperatorAuthority(run.admittedRunContext)
-        ?.participationCeiling,
-    }),
+    // Cancellation can retire the operator lease before after-turn hooks settle.
+    // Never reacquire its authority or discard the attempt’s replay evidence.
+    readOnly:
+      run.abortSignal?.aborted === true ||
+      resolveEffectiveSessionReadOnly({
+        sessionPermissionPolicy: run.permissionMode ? { mode: run.permissionMode } : undefined,
+        participationCeiling: readAdmittedRunOperatorAuthority(run.admittedRunContext)
+          ?.participationCeiling,
+      }),
     workspaceDir: run.workspaceDir,
     trigger: run.trigger,
     ...(run.isTurnTainted ? { turnTainted: run.isTurnTainted() } : {}),

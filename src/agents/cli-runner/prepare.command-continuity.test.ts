@@ -16,6 +16,13 @@ import {
 } from "../cli-runner.test-helpers.js";
 import { hashCliSessionText } from "../cli-session.js";
 import { prepareAgentCommandExecution } from "../command/prepare.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { executePreparedCliRun } from "./execute.js";
+import {
+  createManagedRun,
+  createSuccessfulProcessExit,
+  supervisorSpawnMock,
+} from "./execute.test-support.js";
 import { createCliMcpTool } from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
@@ -224,6 +231,104 @@ describe("direct CLI command continuity", () => {
       }
     },
   );
+
+  it("sends a first-only profile again only when the effective prompt changes", async () => {
+    const backend = buildDefaultTestCliBackend();
+    cliBackendsTesting.setDepsForTest({
+      resolvePluginSetupCliBackend: () => undefined,
+      resolveRuntimeCliBackends: () => [
+        {
+          ...backend,
+          config: { ...backend.config, resumeArgs: ["--resume", "{sessionId}"] },
+        },
+      ],
+    });
+    const commands: string[][] = [];
+    supervisorSpawnMock.mockReset();
+    supervisorSpawnMock.mockImplementation(async (spawn) => {
+      if (spawn.mode !== "child") {
+        throw new Error("expected CLI child");
+      }
+      commands.push([...spawn.argv]);
+      spawn.onStdout?.("ok");
+      return createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" });
+    });
+    let binding: ReturnType<typeof nativeBinding> | undefined;
+    const turn = async (modelProfile: string, personality = "friendly") => {
+      const context = await cli.prepare({
+        model: "gpt-5",
+        modelProvider: "openai",
+        sessionKey: cli.session.sessionTarget.sessionKey,
+        cliSessionBindingFacts: { extraSystemPromptStatic: "stable" },
+        cliSessionBinding: binding,
+        config: {
+          agents: { defaults: { modelProfile } },
+          plugins: { enabled: false, entries: { openai: { config: { personality } } } },
+        },
+      });
+      try {
+        const reuse = context.reusableCliSession;
+        await executePreparedCliRun(
+          context,
+          reuse.mode === "reuse" || reuse.mode === "reuse-with-drift" ? reuse.sessionId : undefined,
+        );
+        binding = nativeBinding(context);
+        return reuse.mode;
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    };
+    expect(await turn("auto")).toBe("none");
+    expect(await turn("openclaw/gpt-5")).toBe("reuse");
+    expect(await turn("openclaw/gpt-5", "off")).toBe("reuse-with-drift");
+    expect(await turn("openclaw/base")).toBe("reuse-with-drift");
+    expect(await turn("openclaw/base")).toBe("reuse");
+    expect(await turn("auto")).toBe("reuse-with-drift");
+    const prompts = commands.map((argv) => {
+      const index = argv.indexOf("--system-prompt");
+      return index === -1 ? undefined : argv[index + 1];
+    });
+    expect(commands.map((argv) => argv.includes("--resume"))).toEqual([
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(prompts[0]?.split("<persona_latch>")).toHaveLength(2);
+    expect(prompts[0]).toContain("Warm, collaborative, quietly supportive teammate.");
+    expect(prompts[1]).toBeUndefined();
+    expect(prompts[2]?.split("<persona_latch>")).toHaveLength(2);
+    expect(prompts[2]).not.toContain("Warm, collaborative, quietly supportive teammate.");
+    expect(prompts[3]).toBeTruthy();
+    expect(prompts[3]).not.toContain("<persona_latch>");
+    expect(prompts[4]).toBeUndefined();
+    expect(prompts[5]?.split("<persona_latch>")).toHaveLength(2);
+  });
+
+  it("revalidates a deferred or embedded selection at the actual CLI before launching", async () => {
+    supervisorSpawnMock.mockReset();
+    const config = { agents: { defaults: { modelProfile: "openclaw/openai-gpt-5" } } };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      config,
+      provider: "openai",
+      modelId: "gpt-5.4",
+      runtime: "embedded",
+    });
+    for (const previous of [preparedModelProfile, undefined]) {
+      await expect(
+        cli.prepare({
+          config,
+          model: "claude-opus-4-8",
+          modelProvider: "anthropic",
+          preparedModelProfile: previous,
+        }),
+      ).rejects.toThrow("Explicit profile does not apply");
+    }
+    expect(supervisorSpawnMock).not.toHaveBeenCalled();
+    expect(preparedModelProfile.modelProfile.resolved.context.runtime).toBe("embedded");
+  });
 
   it("reuses automatic CLI bindings across new inbound messages", async () => {
     const stableMode = "automatic";

@@ -346,8 +346,7 @@ openclaw-chat-details[hidden],
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
-  column-gap: 8px;
-  row-gap: 1px;
+  gap: 1px 8px;
   align-items: center;
   min-height: 30px;
 }

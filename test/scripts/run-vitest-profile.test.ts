@@ -17,6 +17,7 @@ import { repoRoot, scriptFiles, waitAtGate } from "./run-vitest.test-support.js"
 import { createScriptTestHarness } from "./test-helpers.js";
 
 describe("scripts/run-vitest-profile", () => {
+  const controlUiSettingsTestName = "resolves items and other anchors";
   const { trackTempDir } = createScriptTestHarness();
   const lifetime = createFixtureLifetime();
   const { createTempDir } = lifetime;
@@ -113,7 +114,7 @@ process.on('exit',()=>{
           "--expect.requireAssertions",
           "src/shared/control-ui-settings/index.test.ts",
           "-ut",
-          "resolves items, former IDs and other anchors",
+          controlUiSettingsTestName,
           "--maxWorkers",
           "1",
           "--reporter",
@@ -236,7 +237,7 @@ registerHooks({load(url,context,next){
           root,
           "runner",
           "src/shared/control-ui-settings/index.test.ts",
-          "--testNamePattern=resolves items, former IDs and other anchors",
+          `--testNamePattern=${controlUiSettingsTestName}`,
         ),
         repoRoot,
         signal,
@@ -312,7 +313,7 @@ registerHooks({load(url,context,next){
           root,
           "runner",
           "src\\shared\\control-ui-settings\\index.test.ts",
-          "--testNamePattern=resolves items, former IDs and other anchors",
+          `--testNamePattern=${controlUiSettingsTestName}`,
         ),
         repoRoot,
         signal,
@@ -489,7 +490,23 @@ cp.spawn=function(command,args,options){
   }
   return spawn.call(this,command,args,options);
 };
-syncBuiltinESMExports();`,
+syncBuiltinESMExports();
+if(process.argv[1]===${JSON.stringify(path.join(repoRoot, "scripts/lib/vitest-worker-compiler.mts"))}) {
+  const {fixtureSourceFileFilter,registerFixtureSourceTransform}=await import(${JSON.stringify(new URL("./fixtures/ci-fixture-runtime.cjs", import.meta.url).href)});
+  const entries=${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-build-entries.mts")).href)};
+  const declarations=${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-declarations.mts")).href)};
+  registerFixtureSourceTransform({
+    name:'routed-profile-compiler',
+    filter:fixtureSourceFileFilter([entries,declarations]),
+    transform(url) {
+      const original=JSON.stringify(url+'?fixture-original');
+      return 'export * from '+original+';import * as original from '+original+';'+(url===entries
+        ? 'export const vitestWorkerBuildEntries={"logging/diagnostic-cpu-profile":original.vitestWorkerBuildEntries["logging/diagnostic-cpu-profile"]};'+
+          'export const preservedModuleBuildSources=original.preservedModuleBuildSources.filter(source=>source==="src/infra/runtime-process-entrypoints.ts");'
+        : 'export const vitestWorkerDeclarationEntries={"infra/runtime-process-entrypoints":original.vitestWorkerDeclarationEntries["infra/runtime-process-entrypoints"],"logging/diagnostic-profile-runtime.test-support":original.vitestWorkerDeclarationEntries["logging/diagnostic-profile-runtime.test-support"]};');
+    }
+  });
+}`,
         );
         const result = await runProfileProcess(
           profileArgs(

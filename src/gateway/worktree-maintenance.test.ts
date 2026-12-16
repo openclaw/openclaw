@@ -371,6 +371,33 @@ it("starts physical retirement while startup logical cleanup waits for I/O press
   expect(fixture.onError).not.toHaveBeenCalled();
 });
 
+it("repeats the bounded artifact sweep while logical cleanup stays busy", async () => {
+  await using fixture = maintenanceFixture();
+  const busy = createDeferred();
+  const gc = vi.spyOn(managedWorktrees, "gc").mockImplementation(async () => {
+    await busy.promise;
+    return completedResult();
+  });
+  const sweeps = vi
+    .spyOn(managedWorktrees, "collectArtifacts")
+    .mockResolvedValue(completedResult());
+  try {
+    fixture.start();
+    void fixture.run();
+    void fixture.run();
+    await vi.waitFor(() => expect(gc).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(sweeps).toHaveBeenCalledOnce());
+    for (let tick = 0; tick < 2; tick++) {
+      await fixture.clock.advanceBy(5 * 60_000);
+    }
+    expect(sweeps).toHaveBeenCalledTimes(3);
+    expect(gc).toHaveBeenCalledOnce();
+    expect(fixture.onError).not.toHaveBeenCalled();
+  } finally {
+    busy.resolve();
+  }
+});
+
 it("maintains Git while a cleanup sweep is still waiting under load", async () => {
   await using fixture = maintenanceFixture();
   const maintain = vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue();
