@@ -157,7 +157,7 @@ if (!onnxSelected && onnxPackages.length) {
   }
   assert(
     unowned.size === 0,
-    `unexpected onnxruntime-node without a runtime owner: ${[...unowned]}`,
+    `unexpected onnxruntime-node without a runtime owner: ${[...unowned].join(", ")}`,
   );
 }
 
