@@ -782,12 +782,12 @@ export async function projectUsageCostQuartersInWorker(params: {
               }
               continue;
             }
-            const slot = range.slotAt(row.quarter_time);
-            if (slot === SPLIT_QUARTER) {
+            const slot = range.slotAt(row.quarter_time, [row.first_offset_ms, row.last_offset_ms]);
+            if (slot === SPLIT_QUARTER || slot === undefined) {
               needsExact = true;
               break;
             }
-            if (slot !== undefined) {
+            if (slot >= 0) {
               slottedQuarters.push({ row, slot });
             }
           }

@@ -527,19 +527,26 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
         insert.run("session-cost-usage-rollup-v3", sessionFile, "{}", null, 1);
         insert.run(
           "session-cost-usage-projection-v2",
-          `${sessionFile}\u00002026-09-01`,
+          partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
           "{}",
           null,
           1,
         );
         insert.run(
           "session-cost-usage-quarters-v1",
-          `${sessionFile}\u00002026-09-01`,
+          partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
           "{}",
           null,
           1,
         );
         insert.run("session-cost-usage-rollup-v3", "unmigrated-key", "{}", null, 1);
+        insert.run(
+          "session-cost-usage-projection-v2",
+          partitions.usageCostPartitionKey("unmigrated-key", "2026-09-01"),
+          "{}",
+          null,
+          1,
+        );
         insert.run("unrelated-scope", "keep-me", "{}", null, 1);
         expect(hasRetiredSessionCostUsageCacheEntriesInDatabase(writeDb)).toBe(true);
         retireLegacySessionCostUsageCacheInDatabase(writeDb);
@@ -548,6 +555,10 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
       { agentId },
     );
     expect(cacheRows(db).map((row) => [row.scope, row.key])).toEqual([
+      [
+        "session-cost-usage-projection-v2",
+        partitions.usageCostPartitionKey("unmigrated-key", "2026-09-01"),
+      ],
       ["session-cost-usage-rollup-v3", "unmigrated-key"],
       ["unrelated-scope", "keep-me"],
     ]);

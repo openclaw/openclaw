@@ -2,6 +2,7 @@ import { sql, type ExpressionBuilder } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
+import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
   executeSqliteQuerySync,
@@ -45,11 +46,7 @@ const RETIRED_ROLLUP_SCOPES = [
   "session-cost-usage-rollup-v2",
   LEGACY_USAGE_COST_PARTITION_SCOPE,
 ];
-const SQLITE_MIGRATED_ROLLUP_SCOPES = [
-  ROLLUP_SCOPE,
-  USAGE_COST_PARTITION_SCOPE,
-  USAGE_COST_QUARTER_SCOPE,
-];
+const SQLITE_MIGRATED_PARTITION_SCOPES = [USAGE_COST_PARTITION_SCOPE, USAGE_COST_QUARTER_SCOPE];
 const ROLLUP_PRUNE_BATCH_SIZE = 32;
 
 type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries"> & {
@@ -390,33 +387,62 @@ function isRetiredSessionCostUsageCacheEntry(
   if (!sqlite) {
     return eb.or(base);
   }
-  const sep = eb.fn<number>("instr", [eb.ref("cache_entries.key"), eb.val("\0")]);
-  const sourceKey = eb
-    .case()
-    .when(sep, ">", 0)
-    .then(
-      eb.fn<string>("substr", [eb.ref("cache_entries.key"), eb.val(1), eb(sep, "-", eb.val(1))]),
-    )
-    .else(eb.ref("cache_entries.key"))
-    .end();
+  const keyLen = eb.fn<number>("length", [eb.ref("cache_entries.key")]);
   return eb.or([
     ...base,
     eb.and([
-      eb("scope", "in", SQLITE_MIGRATED_ROLLUP_SCOPES),
+      eb("scope", "=", ROLLUP_SCOPE),
       eb.exists(
         eb
           .selectFrom("session_usage_sources as s")
           .select("s.rollup_key")
           .where("s.rollup_facts", "is not", null)
-          .where("s.rollup_key", "=", sourceKey),
+          .whereRef("s.rollup_key", "=", "cache_entries.key"),
+      ),
+    ]),
+    eb.and([
+      eb("scope", "in", SQLITE_MIGRATED_PARTITION_SCOPES),
+      eb(
+        eb.fn<string>("substr", [
+          eb.ref("cache_entries.key"),
+          eb(keyLen, "-", eb.val(10)),
+          eb.val(1),
+        ]),
+        "=",
+        ":",
+      ),
+      eb.exists(
+        eb
+          .selectFrom("session_usage_sources as s")
+          .select("s.rollup_key")
+          .where("s.rollup_facts", "is not", null)
+          .where((sub) =>
+            sub(
+              sub.fn<string>("json_quote", [sub.ref("s.rollup_key")]),
+              "=",
+              eb.fn<string>("substr", [
+                eb.ref("cache_entries.key"),
+                eb.val(1),
+                eb(keyLen, "-", eb.val(11)),
+              ]),
+            ),
+          ),
       ),
     ]),
   ]);
 }
 
+function canRetireMigratedSqliteUsageCache(db: EngineConnection): boolean {
+  return (
+    !isPostgresSqlConnection(db) &&
+    hasSessionUsageTables(db) &&
+    tableHasColumn(db, "session_usage_sources", "rollup_facts")
+  );
+}
+
 export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConnection): boolean {
   const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
-  const sqlite = !isPostgresSqlConnection(db) && hasSessionUsageTables(db);
+  const sqlite = canRetireMigratedSqliteUsageCache(db);
   return (
     executeSqliteQuerySync(
       db,
@@ -430,7 +456,7 @@ export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConne
 }
 
 export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
-  const sqlite = !isPostgresSqlConnection(db) && hasSessionUsageTables(db);
+  const sqlite = canRetireMigratedSqliteUsageCache(db);
   return withSqliteDatabaseWriteScope(db, [], () => {
     executeSqliteQuerySync(
       db,
