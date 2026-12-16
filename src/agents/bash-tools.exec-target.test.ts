@@ -234,6 +234,15 @@ it("lets a remote placement reach another node but not the Gateway host", () => 
   expect(resolveExecHost({ host: "node", node: "device-b" }, placed)).toBe("node");
   expect(resolveExecHost({}, placed)).toBe("sandbox");
   expect(() => resolveExecHost({ host: "gateway" }, placed)).toThrow("exec host not allowed");
+  const gatewayHosted = { ...placed, host: "gateway" as const };
+  expect(resolveExecHost({}, gatewayHosted)).toBe("sandbox");
+  expect(resolveExecHost({ host: "gateway" }, gatewayHosted)).toBe("sandbox");
+  expect(() => resolveExecHost({ node: "device-b" }, gatewayHosted)).toThrow(
+    "exec host not allowed",
+  );
+  const elevated = { enabled: true, allowed: true, defaultLevel: "on" as const };
+  expect(resolveExecHost({ elevated: true }, { ...placed, elevated })).toBe("sandbox");
+  expect(resolveExecHost({ elevated: true }, { sandbox, elevated })).toBe("gateway");
   expect(() => resolveExecHost({ node: "device-b" }, { sandbox })).toThrow("exec host not allowed");
   expect(() => resolveExecHost({ node: "device-b" }, { ...placed, sandboxRequired: true })).toThrow(
     "this session requires a sandbox",

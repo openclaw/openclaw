@@ -158,7 +158,9 @@ export async function createPlacementSandbox(params: {
     }
     if (workerInferencePlacement(environment) === "worker") {
       throw new Error(
-        "This session was placed with worker-local inference, which OpenClaw sessions no longer support. Stop the cloud device from the placement chip, then dispatch the session to another cloud device or run it on the Gateway.",
+        params.config?.cloudWorkers?.requiredProfile === environment.profileId
+          ? `This session was placed with worker-local inference, which OpenClaw sessions no longer support. After an operator switches required profile "${environment.profileId}" to Gateway inference, stop the cloud device from the placement chip and send your message again.`
+          : "This session was placed with worker-local inference, which OpenClaw sessions no longer support. Stop the cloud device from the placement chip, then dispatch the session to another cloud device or run it on the Gateway.",
       );
     }
     if (!path.posix.isAbsolute(remoteWorkspaceDir)) {

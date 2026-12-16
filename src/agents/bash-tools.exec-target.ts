@@ -95,7 +95,11 @@ export function resolveExecTarget(params: {
       : "gateway"
     : selectedTarget;
   const effectiveHost =
-    resolvedTarget === "auto" ? (params.sandboxAvailable ? "sandbox" : "gateway") : resolvedTarget;
+    resolvedTarget === "auto" || (params.placementSandbox === true && resolvedTarget === "gateway")
+      ? params.sandboxAvailable
+        ? "sandbox"
+        : "gateway"
+      : resolvedTarget;
   return {
     configuredTarget,
     requestedTarget,

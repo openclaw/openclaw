@@ -158,7 +158,16 @@ it("refuses worker-local inference only for the native OpenClaw node sandbox", a
   });
   await expect(
     sandboxFor({ get: () => environment, openNodeSandboxProcess }, remoteExecPlacement(), true),
-  ).rejects.toThrow("worker-local inference, which OpenClaw sessions no longer support");
+  ).rejects.toThrow("dispatch the session to another cloud device or run it on the Gateway");
+  await expect(
+    createPlacementSandbox({
+      config: { cloudWorkers: { requiredProfile: environment.profileId } },
+      environments: { get: () => environment, openNodeSandboxProcess },
+      placement: remoteExecPlacement(),
+      workspaceDir: "/local/managed-worktree",
+      nativeTools: true,
+    }),
+  ).rejects.toThrow(`After an operator switches required profile "${environment.profileId}"`);
   expect(openNodeSandboxProcess).not.toHaveBeenCalled();
 });
 
