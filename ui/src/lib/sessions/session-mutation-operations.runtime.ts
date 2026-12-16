@@ -13,6 +13,7 @@ import {
   type SessionCreateRequestOptions,
 } from "./create.ts";
 import {
+  changesSessionPlacement,
   isPlacementExpectation,
   type SessionPatch,
   type SessionPatchOptions,
@@ -325,7 +326,9 @@ export async function runSessionPatch(
     }
     if (
       patchParams.category !== undefined &&
-      Object.keys(patchParams).every((name) => name === "category" || name === "pinned")
+      Object.keys(patchParams).every(
+        (name) => name === "category" || name === "pinned" || isPlacementExpectation(name),
+      )
     ) {
       settleOptimisticPatch(true);
       if (!options.deferListRefresh) {
@@ -362,9 +365,7 @@ export async function runSessionPatch(
       : result;
   } catch (error) {
     const uncertainPlacement =
-      (patchParams.category !== undefined || options.previewSidebarRoot === true) &&
-      !writeConfirmed &&
-      !isRejectedSessionMutation(error);
+      changesSessionPlacement(patchParams) && !writeConfirmed && !isRejectedSessionMutation(error);
     if (uncertainPlacement) {
       finishPreview?.(true);
       finishPreview = undefined;

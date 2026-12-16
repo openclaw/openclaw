@@ -72,7 +72,17 @@ describe("session category mutations", () => {
   it.each([false, true])(
     "settles a cleared category before its list refresh (pin=%s)",
     async (pin) => {
-      const changes = { category: null, ...(pin ? { pinned: true } : {}) };
+      const changes = {
+        category: null,
+        ...(pin
+          ? { pinned: true }
+          : {
+              expectedSidebarRoot: false,
+              expectedCategory: "Alpha",
+              expectedArchived: false,
+              expectedSidebarParentKey: null,
+            }),
+      };
       const pending = h.sessions.patch(initial.key, changes, options);
       if (pin) {
         expect(h.row()).toMatchObject({ pinned: true });
@@ -95,6 +105,38 @@ describe("session category mutations", () => {
         expect(h.sessions.state.error).toContain("The move was saved");
         expect(h.sessions.state.error).toContain("injected list failure");
       }
+    },
+  );
+
+  it("keeps the confirmed parent when the roster refresh fails", async () => {
+    const sidebarParentKey = "agent:main:dashboard:planning";
+    const pending = h.sessions.patch(initial.key, { sidebarParentKey }, options);
+    h.replies[0]!.resolve(receipt({ sidebarParentKey, category: undefined }));
+    await h.listStarted.promise;
+    h.list.reject(new Error("roster unavailable"));
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(h.row()?.sidebarParentKey).toBe(sidebarParentKey);
+    expect(h.category()).toBeUndefined();
+  });
+  it.each(["agent:main:dashboard:planning", null])(
+    "reconciles a lost parent reply without replaying %s",
+    async (sidebarParentKey) => {
+      const pending = h.sessions.patch(initial.key, { sidebarParentKey }, options);
+      h.replies[0]!.reject(new Error("connection lost"));
+      await expect(pending).rejects.toThrow("Couldn’t confirm the session move");
+      await h.listStarted.promise;
+      h.list.resolve(
+        result({
+          sidebarParentKey: sidebarParentKey ?? undefined,
+          category: undefined,
+          updatedAt: 2,
+        }),
+      );
+      await flushRead();
+      expect(h.row()?.sidebarParentKey).toBe(sidebarParentKey ?? undefined);
+      expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+        1,
+      );
     },
   );
 

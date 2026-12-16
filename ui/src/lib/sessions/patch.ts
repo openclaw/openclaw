@@ -84,6 +84,14 @@ export type SessionPatchOptions = {
 export type SessionPatchResult = SessionsPatchResult & { listRefreshError?: string };
 export type SessionPatchOutcome = SessionPatchResult | { queued: true };
 
+export function changesSessionPlacement(patch: SessionPatch) {
+  return (
+    patch.category !== undefined ||
+    patch.sidebarParentKey !== undefined ||
+    patch.sidebarRoot !== undefined
+  );
+}
+
 export function isPlacementExpectation(field: string) {
   return (
     field === "expectedSidebarRoot" ||

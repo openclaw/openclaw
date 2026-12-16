@@ -1330,7 +1330,7 @@ const startupEnglish = {
     sessionMoveRefreshFailed:
       "Couldn’t refresh sessions after the move. The move was saved. Try again. {error}",
     sessionMoveUncertain:
-      "Couldn’t confirm the session move. Refresh and check its group before retrying. {error}",
+      "Couldn’t confirm the session move. Refresh and check where the session appears before retrying. {error}",
     sessionOperationCompletedPreviousConnection:
       "The session operation completed on the previous connection. Check the current session list before continuing.",
     sessionOperationCompletedPreviousConnectionWithRefreshError:
