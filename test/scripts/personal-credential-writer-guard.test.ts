@@ -669,6 +669,41 @@ const authRuntime = "src/agents/auth-profiles/store-runtime.ts";
 const authStore = "src/agents/auth-profiles/store.ts";
 const authCells = "src/agents/auth-profiles/sqlite-json-write.ts";
 
+it("avoids materializing unrelated writer data while retaining escaped nested declarations", () => {
+  const source = (values: string, leak = "") => `export function createAuthProfileStoreRuntime() {
+    function s\\u0061veAuthProfileStoreInTransaction() {}
+    function saveAuthProfileStore() { saveAuthProfileStoreInTransaction(); }
+    const unrelated = [${values}];
+    ${leak}
+    return { saveAuthProfileStore };
+  }`;
+  const materialized = (text: string) => {
+    let nodes: number | undefined;
+    const result = inspectDatabaseWorkerBoundaries(
+      process.cwd(),
+      new Map(Object.entries({ [accounts]: owner, [authStore]: text })),
+      undefined,
+      undefined,
+      true,
+      (phase, facts) => {
+        if (phase === "credential-writers" && typeof facts?.nodesMaterialized === "number") {
+          nodes = facts.nodesMaterialized;
+        }
+      },
+    );
+    expect(result.violations).toEqual([]);
+    if (nodes === undefined) {
+      throw new Error("Missing native materialization count");
+    }
+    return nodes;
+  };
+  const values = Array.from({ length: 2_000 }, (_, index) => String(index)).join(",");
+  expect(materialized(source(values))).toBeLessThanOrEqual(materialized(source("")) + 10);
+  expectDenied({
+    [authStore]: source(values, "const escaped = saveAuthProfileStoreInTransaction;"),
+  });
+});
+
 it("tracks nested native writer declarations and permits only the reviewed factory return", () => {
   const source = `export function createAuthProfileStoreRuntime() {
     function saveAuthProfileStoreInTransaction() {}

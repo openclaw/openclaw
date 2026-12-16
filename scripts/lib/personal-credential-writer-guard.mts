@@ -1027,8 +1027,12 @@ export function inspectPersonalCredentialWriters(
     [...approvedCallers.keys()].map((entry) => entry.slice(0, entry.indexOf(":"))),
   );
   const moduleKeywords = /\b(?:import|export)\b/g;
+  const declarationNames = new Set([...names, "import", "export"]);
+  const declarationTokens = identifierTokens(declarationNames);
   for (const { file, source, text } of sources) {
-    const descend = approvedFiles.has(file) ? () => true : containsTrigger(text, moduleKeywords);
+    const descend = approvedFiles.has(file)
+      ? containsTrigger(text, declarationTokens, (token) => declarationNames.has(token))
+      : containsTrigger(text, moduleKeywords);
     const visit = (node: ts.Node, declaration = false) => {
       if (ts.isTypeNode(node)) {
         return;
