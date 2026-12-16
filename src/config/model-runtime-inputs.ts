@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
+import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
   listModelAliasCandidates,
   resolveConfiguredModelRef,
@@ -49,25 +51,37 @@ function aliasSelectionChanged(
   after: OpenClawConfig,
   refs: ReturnType<typeof collectConfiguredModelRefs>,
 ): boolean {
-  const shared = new Set<string>();
-  const local = new Map<string, Set<string>>();
+  const scope = () => ({ primary: false, other: new Set<string>() });
+  const shared = scope();
+  const local = new Map<string, ReturnType<typeof scope>>();
   for (const { kind, path, value } of refs) {
+    if (kind !== "selector") {
+      continue;
+    }
+    const { model } = splitTrailingAuthProfile(value);
     if (
-      kind !== "selector" ||
-      /^agents\.(defaults|entries\.[^.]+)\.model(\.primary)?$/.test(path)
+      hasConfiguredProviderModelRef(before, model, true) &&
+      hasConfiguredProviderModelRef(after, model, true)
     ) {
       continue;
     }
     const agentId = /^agents\.entries\.([^.]+)\./.exec(path)?.[1];
+    const target = agentId ? (local.get(agentId) ?? scope()) : shared;
     if (agentId) {
-      const selectors = local.get(agentId) ?? new Set<string>();
-      selectors.add(value);
-      local.set(agentId, selectors);
+      local.set(agentId, target);
+    }
+    if (/^agents\.(defaults|entries\.[^.]+)\.model(\.primary)?$/.test(path)) {
+      target.primary = true;
     } else {
-      shared.add(value);
+      target.other.add(value);
     }
   }
   const changed = (agentId?: string) => {
+    const entry = agentId ? local.get(agentId) : undefined;
+    const primary = shared.primary || entry?.primary;
+    if (!primary && !shared.other.size && !entry?.other.size) {
+      return false;
+    }
     if (
       isDeepStrictEqual(
         listModelAliasCandidates(before, agentId),
@@ -76,13 +90,13 @@ function aliasSelectionChanged(
     ) {
       return false;
     }
-    const selectors = new Set([...shared, ...(agentId ? (local.get(agentId) ?? []) : [])]);
+    const selectors = new Set([...shared.other, ...(entry?.other ?? [])]);
     const resolved = (cfg: OpenClawConfig) => {
       const params = { cfg, agentId, defaultProvider: DEFAULT_PROVIDER };
       return {
-        primary: resolveConfiguredModelRef(params),
+        primary: primary ? resolveConfiguredModelRef(params) : undefined,
         acp:
-          agentId && cfg.agents?.entries?.[agentId]?.runtime?.type === "acp"
+          primary && agentId && cfg.agents?.entries?.[agentId]?.runtime?.type === "acp"
             ? resolveConfiguredModelRef(params, "acp")
             : undefined,
         other: Array.from(
