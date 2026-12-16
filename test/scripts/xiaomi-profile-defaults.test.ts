@@ -4,6 +4,7 @@ import { assert, expect, it } from "vitest";
 import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
 import {
   resolveProviderThinkingLevel,
@@ -17,13 +18,17 @@ import {
 } from "../../src/test-utils/plugin-registration.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
-const modelId = "mimo-v2.6-pro";
-const profileId = "openclaw/xiaomi-mimo-2-6-pro";
-const plans = ["xiaomi", "xiaomi-token-plan"];
-const route = { modelId, wireModelId: modelId, runtime: "openclaw" };
+const pro = { modelId: "mimo-v2.6-pro", profileId: "openclaw/xiaomi-mimo-2-6-pro" };
+const flash = { modelId: "mimo-v2.6-flash", profileId: "openclaw/xiaomi-mimo-2-6-flash" };
+const routes = ["xiaomi", "xiaomi-token-plan"].flatMap((provider) => [
+  { provider, ...pro, sibling: flash },
+  { provider, ...flash, sibling: pro },
+]);
 
-it.each(plans)("binds the exact %s Pro model and inherits base tools", (provider) => {
-  const previous = prepareCandidateModelProfile({ ...route, provider });
+it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) => {
+  const { provider, modelId, profileId, sibling } = scenario;
+  const route = { provider, modelId, wireModelId: modelId, runtime: "openclaw" };
+  const previous = prepareCandidateModelProfile(route);
   const { resolved, codeMode, toolSearch } = previous.modelProfile;
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe("model");
@@ -37,20 +42,32 @@ it.each(plans)("binds the exact %s Pro model and inherits base tools", (provider
   const base = { profileId: "openclaw/base", inherited: true };
   expect(codeMode?.origins.enabled).toMatchObject(base);
   expect(toolSearch?.origins.searchDefaultLimit).toMatchObject(base);
+  const switched = prepareCandidateModelProfile({ ...route, previous, modelId: sibling.modelId });
+  expect(switched.modelProfile.resolved).toMatchObject({
+    profileId: sibling.profileId,
+    selection: { source: "model" },
+    context: { canonicalModelId: sibling.modelId, wireModelId: modelId },
+    origins: {
+      "/behavior/chat/defaults/reasoning/level": { profileId: sibling.profileId, inherited: false },
+    },
+  });
   for (const change of [
     { provider: "mimo" },
-    { modelId: "mimo-v2.6-flash" },
+    { modelId: "mimo-v2.6-flash-preview" },
     { modelId: "mimo-v2.6-pro-ultraspeed" },
     { modelId: "MIMO-V2.6-PRO" },
+    { modelId: "MIMO-V2.6-FLASH" },
     { runtime: "fixture-native" },
     { config: { agents: { defaults: { modelProfile: "openclaw/base" } } } },
   ]) {
-    const next = prepareCandidateModelProfile({ ...route, provider, previous, ...change });
+    const next = prepareCandidateModelProfile({ ...route, previous, ...change });
     expect(next.modelProfile.resolved.profileId).toBe("openclaw/base");
   }
 });
 
-it.each(plans)("keeps %s cold selection and sends the active profile default", async (provider) => {
+it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scenario) => {
+  const { provider, modelId, sibling } = scenario;
+  const route = { provider, modelId, wireModelId: modelId, runtime: "openclaw" };
   const plugin = await loadBundledProviderPlugin("xiaomi");
   const { providers } = await registerProviderPlugin({ plugin, id: "xiaomi", name: "Xiaomi" });
   const owner = requireRegisteredProvider(providers, provider);
@@ -69,21 +86,22 @@ it.each(plans)("keeps %s cold selection and sends the active profile default", a
   });
   expect(row.compat).not.toHaveProperty("defaultThinkingLevel");
   expect(row.compat).not.toHaveProperty("thinkingLevels");
-  const preparedModelProfile = prepareCandidateModelProfile({ ...route, provider });
+  const query = {
+    provider,
+    model: modelId,
+    agentRuntime: route.runtime,
+    providerPolicySource: { providers: [{ provider: owner }] },
+    catalog: [row],
+    preparedModelProfile: prepareCandidateModelProfile(route),
+  };
   const select = (overrides: Parameters<typeof resolveThinkingSelectionForModel>[0] = {}) =>
-    resolveThinkingSelectionForModel({
-      provider,
-      model: modelId,
-      agentRuntime: route.runtime,
-      providerPolicySource: { providers: [{ provider: owner }] },
-      catalog: [row],
-      preparedModelProfile,
-      ...overrides,
-    });
+    resolveThinkingSelectionForModel({ ...query, ...overrides });
   const high = { requestedLevel: "high", level: "high", supported: true };
   const medium = { requestedLevel: "medium", level: "medium", supported: true };
   expect(select({ providerPolicySource: { providers: [] } })).toStrictEqual(medium);
   expect(select({ preparedModelProfile: undefined })).toStrictEqual(high);
+  const stale = prepareCandidateModelProfile({ ...route, modelId: sibling.modelId });
+  expect(select({ preparedModelProfile: stale })).toStrictEqual(high);
   expect(select({ catalog: [{ ...row, thinkingLevelMap: { high: null } }] })).toStrictEqual(medium);
   expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual({
     requestedLevel: "low",
@@ -92,6 +110,15 @@ it.each(plans)("keeps %s cold selection and sends the active profile default", a
   });
   const ordinary = select();
   expect(ordinary).toStrictEqual({ ...high, requestedProfileDefault: true });
+  const namedPro = prepareCandidateModelProfile({
+    ...route,
+    config: { agents: { defaults: { modelProfile: pro.profileId } } },
+  });
+  expect(namedPro.modelProfile.resolved).toMatchObject({
+    profileId: pro.profileId,
+    selection: { source: "defaults-explicit" },
+  });
+  expect(select({ preparedModelProfile: namedPro })).toStrictEqual(ordinary);
   const alternate = (wireModelId: string, level: "max" | "adaptive" = "max") =>
     prepareThinkingProfileFixture({ provider, modelId, wireModelId, level });
   const preparedMax = alternate(modelId);
@@ -122,6 +149,14 @@ it.each(plans)("keeps %s cold selection and sends the active profile default", a
   const explicit = select({ level: "off", preparedModelProfile: preparedMax });
   expect(explicit).toStrictEqual(off);
   expect(select({ configuredReasoning: false })).toStrictEqual(off);
+  const configured = {
+    ...query,
+    cfg: { agents: { defaults: { thinkingDefault: "low" } } },
+    preparedModelProfile: preparedMax,
+  } as const;
+  const low = resolveThinkingSelection(configured);
+  expect(low).toStrictEqual({ requestedLevel: "low", level: "low", supported: true });
+  expect(resolveThinkingSelection({ ...configured, level: "off" })).toStrictEqual(off);
 
   const wire = makeProviderModelFixture<"openai-completions">({
     provider,
@@ -131,7 +166,7 @@ it.each(plans)("keeps %s cold selection and sends the active profile default", a
     reasoning: row.reasoning,
   });
   const requests: unknown[] = [];
-  for (const { level } of [ordinary, maximum, explicit]) {
+  for (const { level } of [ordinary, maximum, explicit, low]) {
     const wrapped = owner.wrapStreamFn?.({
       provider,
       modelId,
@@ -150,6 +185,7 @@ it.each(plans)("keeps %s cold selection and sends the active profile default", a
     { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
     { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "max" },
     { model: modelId, thinking: { type: "disabled" } },
+    { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
   ]);
   expect(requests[2]).not.toHaveProperty("reasoning_effort");
 });
