@@ -15,6 +15,7 @@ import { persistAccessProgramFallbackNotice } from "../access-program-notice.js"
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
@@ -178,8 +179,12 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     await resourceLoader.reload();
     const createCustomTools = () =>
       toToolDefinitions(
-        readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch]()) ??
-          effectiveTools,
+        // A fallback can select a tool-free model before the transcript records a model change.
+        // Restore the prior prefix only when this model can accept its tool schemas.
+        supportsModelTools(effectiveModel)
+          ? (readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch]()) ??
+              effectiveTools)
+          : [],
         {
           agentId: sessionAgentId,
           config: params.config,

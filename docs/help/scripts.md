@@ -17,7 +17,7 @@ title: "Scripts"
 ## Formatting and linting
 
 `pnpm format` writes formatting, `pnpm format:check` checks it, and `pnpm lint`
-runs the lint pipeline. The [local development tool selector](/reference/test/local#openclaw-bun-fork)
+runs the lint pipeline. The [local development tool selector](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork)
 reference explains the pinned OpenClaw Bun fork, installation cache, supported
 platforms, overrides, fallbacks, and CI parity. Use
 `OPENCLAW_FORMAT_TOOL=oxfmt pnpm format` to force oxfmt. The

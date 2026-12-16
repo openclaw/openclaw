@@ -15,7 +15,7 @@ import {
 import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 
 const defaultRoot = path.resolve(import.meta.dirname, "..");
-const outputPath = "docs/reference/database-schemas/worker-access-inventory.md";
+const outputPath = "contributing/reference/database-schemas/worker-access-inventory.md";
 const primitives = new Map([
   ["executeSqliteQuerySync", "Q"],
   ["executeSqliteQueryTakeFirstSync", "F"],
@@ -1225,6 +1225,17 @@ const reviewedOperations = new Map([
         operations: ["persistAgentSchemaMetadata"],
         evidence:
           "Only openclaw-agent-db-schema-helpers.ts and openclaw-agent-db-schema.ts call this schema admission/migration writer.",
+      },
+    ],
+  ],
+  [
+    "src/state/openclaw-agent-session-window-repair.ts",
+    [
+      {
+        tier: "T2",
+        operations: ["hasSessionWindowOrphans", "repairSessionWindowOrphans"],
+        evidence:
+          "Version migration and Doctor repair only: openclaw-agent-db-schema.ts ensureAgentSchema calls both only when a pending migration crosses the session_windows validation version; doctor-migration-backup.ts probes before its pre-migration backup; state-migrations.session-window-repair.ts and state-migrations.media-persistence.ts repair under Doctor maintenance.",
       },
     ],
   ],

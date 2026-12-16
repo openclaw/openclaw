@@ -240,6 +240,34 @@ describe("provider operation deadlines", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["completion beyond the attempt cap", 10_000, 4, 4, undefined],
+    [
+      "deadline expiry beyond the attempt cap",
+      4_500,
+      Infinity,
+      5,
+      `${pollLabel} timed out after 4500ms`,
+    ],
+    ["attempt cap without a deadline", undefined, Infinity, 3, "task timed out"],
+  ] as const)(
+    "polls until %s",
+    async (_scenario, timeoutMs, completedAt, expectedAttempts, error) => {
+      let attempts = 0;
+      const fetchFn = vi.fn<typeof fetch>(async () =>
+        jsonResponse({ status: ++attempts >= completedAt ? "completed" : "generating" }),
+      );
+      const result = poll(fetchFn, timeoutMs);
+      const assertion = error
+        ? expect(result).rejects.toThrow(error)
+        : expect(result).resolves.toEqual({ status: "completed" });
+
+      await vi.runAllTimersAsync();
+      await assertion;
+      expect(fetchFn).toHaveBeenCalledTimes(expectedAttempts);
+    },
+  );
+
   it("redacts the headers generated for the poll request", async () => {
     queueGuardedResponse(new Response("bad tenant studio", { status: 400 }));
     await expect(

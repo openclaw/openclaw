@@ -489,19 +489,6 @@ export function reconcileSessionRow(
   return { disposition: "accepted", row, admittedRow };
 }
 
-export function reconcileSessionChangedRow(
-  existing: GatewaySessionRow | undefined,
-  payload: unknown,
-  options: SessionReconcileOptions & { admitSnapshot?: boolean } = {},
-  project?: SessionChangedRowProjection,
-): SessionChangedRowResult {
-  const parsed = parseSessionChangedEvent(payload);
-  if (!parsed) {
-    return { applied: false, row: existing };
-  }
-  return reconcileParsedSessionChangedRow(existing, parsed, options, project);
-}
-
 export function reconcileParsedSessionChangedRow(
   existing: GatewaySessionRow | undefined,
   parsed: ParsedSessionChangedEvent,
