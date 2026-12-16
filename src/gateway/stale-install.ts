@@ -20,7 +20,6 @@ import {
   resolveOpenClawInstallationRootSync,
   resolveOpenClawPackageRootSync,
 } from "../infra/openclaw-root.js";
-import { acquirePackageReleaseLease } from "../infra/package-release-lease.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";
@@ -104,12 +103,6 @@ export function registerGatewayInstallationReplacementHandler(
     onReplacement,
   };
   installationState.observer = observer;
-  let releaseLease = () => {};
-  try {
-    releaseLease = gatewayInstallRoot
-      ? acquirePackageReleaseLease(gatewayInstallRoot)
-      : releaseLease;
-  } catch {}
   const releaseSuspension = onGatewaySuspendAdmissionChange((phase) => {
     if (phase !== "accepting") {
       observer.replacement = undefined;
@@ -117,9 +110,6 @@ export function registerGatewayInstallationReplacementHandler(
   });
   return () => {
     releaseSuspension();
-    try {
-      releaseLease();
-    } catch {}
     if (installationState.observer === observer) {
       installationState.observer = undefined;
     }

@@ -492,43 +492,43 @@
   background: color-mix(in srgb, var(--secondary) 54%, transparent);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
   overflow: hidden;
-}
 
-.sidebar-markdown-reader::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 32%);
-}
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 32%);
+  }
 
-.sidebar-markdown-reader > * {
-  position: relative;
-  z-index: 1;
-}
+  > * {
+    position: relative;
+    z-index: 1;
+  }
 
-.sidebar-markdown-reader.sidebar-markdown {
-  font-size: calc(14.5px * var(--control-ui-text-scale));
-  line-height: 1.72;
-}
+  &.sidebar-markdown {
+    font-size: calc(14.5px * var(--control-ui-text-scale));
+    line-height: 1.72;
 
-.sidebar-markdown-reader.sidebar-markdown :where(h1, h2) {
-  font-family: var(--md-preview-serif);
-  letter-spacing: -0.03em;
-}
+    :where(h1, h2) {
+      font-family: var(--md-preview-serif);
+      letter-spacing: -0.03em;
+    }
 
-.sidebar-markdown-reader.sidebar-markdown :where(h1) {
-  font-size: 1.95em;
-  line-height: 1.05;
-}
+    :where(h1) {
+      font-size: 1.95em;
+      line-height: 1.05;
+    }
 
-.sidebar-markdown-reader.sidebar-markdown :where(h2) {
-  font-size: 1.5em;
-}
+    :where(h2) {
+      font-size: 1.5em;
+    }
 
-.sidebar-markdown-reader.sidebar-markdown :where(p, ul, ol, pre, blockquote, table, details) {
-  margin-bottom: 0.95em;
+    :where(p, ul, ol, pre, blockquote, table, details) {
+      margin-bottom: 0.95em;
+    }
+  }
 }
 
 @media (max-width: 768px) {

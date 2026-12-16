@@ -167,7 +167,8 @@ describe("chat pane retained presentation lifecycle", () => {
     expect(context.agentSelection.state.selectedId).toBe("main");
   });
 
-  it("restores draft attachments and memory fallbacks after LRU eviction", () => {
+  it("restores the draft and fallback after eviction during prompt recall", async () => {
+    vi.stubGlobal("sessionStorage", undefined);
     const source = createTestChatPane({
       client: {} as GatewayBrowserClient,
       sessions: {} as SessionCapability,
@@ -176,7 +177,16 @@ describe("chat pane retained presentation lifecycle", () => {
     source.pane.presentationId = "p1:first";
     source.pane.sessionKey = "agent:main:first";
     source.state.sessionKey = "agent:main:first";
-    source.state.chatMessage = "draft kept across eviction";
+    const draft = "Ask @Sam tomorrow";
+    const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+    source.state.handleChatDraftChange(draft, mentions);
+    source.state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+    await source.state.handleChatInputHistoryKey({
+      key: "ArrowUp",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    expect(source.state.chatMessage).toBe("Earlier prompt");
     source.state.chatAttachments = [
       { id: "attachment", mimeType: "image/png", dataUrl: "data:image/png;base64,AAA" },
     ];
@@ -211,7 +221,11 @@ describe("chat pane retained presentation lifecycle", () => {
     destination.pane.presented = false;
     destination.pane.presented = true;
 
-    expect(destination.state.chatMessage).toBe("draft kept across eviction");
+    expect(destination.state.chatMessage).toBe(draft);
+    expect(destination.state.chatMentions).toEqual(mentions);
+    expect(Object.values(destination.state.chatComposerFallbackByScope)).toContainEqual(
+      expect.objectContaining({ message: draft, mentions }),
+    );
     expect(destination.state.chatAttachments).toEqual(source.state.chatAttachments);
     expect(destination.state.chatComposerFallbackByScope).toEqual(
       source.state.chatComposerFallbackByScope,
