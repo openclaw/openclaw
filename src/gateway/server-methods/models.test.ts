@@ -601,6 +601,7 @@ describe("models.list", () => {
             {
               ...GPT_TEST,
               agentRuntime: EXPECTED_IMPLICIT_OPENCLAW_RUNTIME,
+              family: "openai",
               local: false,
               available: false,
               unavailableReason: "missing-auth",
