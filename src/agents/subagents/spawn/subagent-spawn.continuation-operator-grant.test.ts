@@ -102,6 +102,11 @@ vi.mock("../../../auto-reply/continuation/delegate-dispatch-hedge.js", async (im
   >()),
   DELEGATE_DISPATCH_RETRY_MS: 50,
 }));
+// mock-isolation: This suite tests operator-grant delivery without browser tabs; isolate the
+// unrelated browser-maintenance surface lookup from the terminal return path.
+vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
+  cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => undefined),
+}));
 vi.mock("../registry/subagent-registry-state.js", { spy: true });
 vi.mock("../registry/subagent-registry-persistence.js", { spy: true });
 
