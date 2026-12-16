@@ -47,6 +47,8 @@ async function assembleWithCapturedHookCtx({
   hookResult?: PluginHookBeforePromptBuildResult;
   applyPromptBuildToolsAllow?: PromptAssemblyInput["applyPromptBuildToolsAllow"];
   prepareSystemPrompt?: PromptAssemblyInput["prepareSystemPrompt"];
+  permissionNotice?: PromptAssemblyInput["permissionNotice"];
+  pinnedSystemPrompt?: PromptAssemblyInput["pinnedSystemPrompt"];
   requiresToolAuthority?: true;
 } = {}) {
   const runId = "provenance-hook-test";
@@ -114,6 +116,8 @@ async function assembleWithCapturedHookCtx({
     sessionAgentId: "main",
     runtimeModel: testModel.id,
     systemPromptText: "Base system prompt",
+    permissionNotice: promptPolicy.permissionNotice,
+    pinnedSystemPrompt: promptPolicy.pinnedSystemPrompt,
     runAbortSignal: new AbortController().signal,
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
@@ -140,6 +144,19 @@ async function assembleWithCapturedHookCtx({
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it.each(["Pinned legacy prefix", "Pinned prefix\n\nPrevious permission guidance"])(
+    "keeps the admitted pin unchanged for observers: %s",
+    async (pinnedSystemPrompt) => {
+      const { systemPrompt } = await assembleWithCapturedHookCtx({
+        pinnedSystemPrompt,
+        permissionNotice: "Current permission guidance",
+        hookResult: { systemPrompt: "Hook replacement", appendSystemContext: "Hook suffix" },
+        prepareSystemPrompt: async () => "Fresh unpinned rendering",
+      });
+      expect(systemPrompt).toBe(pinnedSystemPrompt);
+    },
+  );
+
   it.each([
     { hookResult: { systemPrompt: "Standalone instructions" }, replaces: true },
     {

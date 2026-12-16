@@ -708,6 +708,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
 
   return {
     systemPrompt,
+    ...(prepareSystemPromptUpdate && forkPin ? { pinnedSystemPrompt: forkPin.prefix } : {}),
     agentSession: preparedAgentSession,
     anthropicPayloadLogger,
     boundary,

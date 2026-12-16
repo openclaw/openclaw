@@ -97,6 +97,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   runtimeModel?: string;
   systemPromptText: string;
   permissionNotice?: string;
+  pinnedSystemPrompt?: string;
   runAbortSignal?: AbortSignal;
   getPluginToolRoutes?: () => ReadonlyMap<string, PluginHookToolRoute> | undefined;
   workspaceMemoryPath?: string;
@@ -332,10 +333,12 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         });
   };
   input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
-  const composedSystemPrompt = composeSessionPermissionNotice(
-    compose(systemPromptText),
-    preserveExactPrompt ? undefined : input.permissionNotice,
-  );
+  const composedSystemPrompt =
+    input.pinnedSystemPrompt ??
+    composeSessionPermissionNotice(
+      compose(systemPromptText),
+      preserveExactPrompt ? undefined : input.permissionNotice,
+    );
   if (composedSystemPrompt !== systemPromptText) {
     setSystemPrompt(composedSystemPrompt);
   }
