@@ -21,7 +21,9 @@ openclaw message thread list --channel telegram --account work --target=456 --js
 
 The Gateway checks the selected account and agent before returning a page. It combines explicit configuration, active bindings, saved conversations and topics the bot has observed. It can include a topic with no title. Use the returned target to reply.
 
-Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there or add its ID under the chat's `topics` configuration. The terminal shows a reminder once per operator, account and chat. No reminder goes to Telegram.
+Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there or add its ID under the chat's `topics` configuration.
+
+The terminal shows a reminder once per operator, account and chat. Concurrent terminal requests share the same reminder. If the first request stops before the terminal acknowledges it, the reminder becomes available again after one minute. JSON output and dry runs leave it unread. No reminder goes to Telegram.
 
 The JSON response always includes `payload.partial: true`. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
 
@@ -126,7 +128,9 @@ openclaw message thread delete --channel telegram --account work --target=-1001:
 
 To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly.
 
-After Telegram confirms deletion, OpenClaw stops listing the topic for that account and releases the active thread binding. Local session history stays available. Follow any cleanup warning separately. If the connection drops before confirmation, check Telegram before running the command again.
+After Telegram confirms deletion, OpenClaw stops listing the topic for that account and releases the active thread binding. Local session history stays available. Follow any cleanup warning separately.
+
+If the connection drops after Telegram receives a create or delete request, OpenClaw reports the uncertain outcome. Check the topic in Telegram before trying again.
 
 ## Bot-created forum topics
 

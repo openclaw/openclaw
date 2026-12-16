@@ -130,6 +130,12 @@ export function prepareSessionMetaPatch(params: {
     params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
   );
   const caps = params.ctx.GatewayClientCaps;
+  const privateTitle =
+    params.ctx.ChatType === "direct" &&
+    params.ctx.MessageThreadId != null &&
+    sourceChannel === "telegram"
+      ? normalizeOptionalString(params.ctx.ThreadLabel)
+      : undefined;
   return {
     clientCapabilities:
       caps !== undefined &&
@@ -148,12 +154,9 @@ export function prepareSessionMetaPatch(params: {
           ].toSorted()
         : undefined,
     group: prepareGroupSessionPatch(params),
-    privateTelegramTopicName:
-      params.ctx.ChatType === "direct" &&
-      params.ctx.MessageThreadId != null &&
-      sourceChannel === "telegram"
-        ? normalizeOptionalString(params.ctx.ThreadLabel)
-        : undefined,
+    privateThreadTitle: privateTitle
+      ? { name: privateTitle, source: params.ctx.ThreadLabelSource }
+      : undefined,
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: params.keepDeliveryRoute
       ? undefined

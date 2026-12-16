@@ -22,7 +22,14 @@ import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js
 
 type SessionMetaSource = Pick<
   SessionEntry,
-  "delivery" | "displayName" | "label" | "subject" | "topicName" | "groupChannel" | "space"
+  | "delivery"
+  | "displayName"
+  | "label"
+  | "subject"
+  | "topicName"
+  | "topicNameSource"
+  | "groupChannel"
+  | "space"
 >;
 
 export type PreparedSessionMetaPatch = {
@@ -38,7 +45,7 @@ export type PreparedSessionMetaPatch = {
   origin: SessionOrigin | undefined;
   internalTurn: boolean;
   clearAvatar: boolean;
-  privateTelegramTopicName?: string;
+  privateThreadTitle?: { name: string; source?: SessionEntry["topicNameSource"] };
 };
 
 export function isRouteIdentityOriginLabel(
@@ -259,13 +266,17 @@ export function projectSessionMetaPatch(params: {
     ...groupPatch,
     ...clientPatch,
   };
-  if (params.prepared.privateTelegramTopicName) {
-    patch.topicName = params.prepared.privateTelegramTopicName;
+  const title = params.prepared.privateThreadTitle;
+  if (title) {
+    patch.topicName = title.name;
+    patch.topicNameSource =
+      title.source ??
+      (params.existing?.topicName === title.name ? params.existing.topicNameSource : undefined);
   }
   const existingTelegramTopicName = normalizeOptionalString(params.existing?.topicName);
   const keepExistingTelegramTopicOriginLabel =
     origin?.threadId != null &&
-    !params.prepared.privateTelegramTopicName &&
+    !title &&
     existingTelegramTopicName !== undefined &&
     existingOrigin?.provider === "telegram" &&
     existingOrigin.chatType === "direct" &&
