@@ -1853,7 +1853,6 @@
                 "zh-TW/reference/database-schemas/layout",
                 "zh-TW/reference/database-schemas/versioning",
                 "zh-TW/reference/database-schemas/personal-data",
-                "zh-TW/reference/database-schemas/storage-changes",
                 "zh-TW/reference/database-schemas/agent-schema-history",
                 "zh-TW/reference/database-schemas/state-schema-history",
                 "zh-TW/reference/database-schemas/integrity-and-recovery"
@@ -1968,18 +1967,6 @@
         {
           "group": "測試與 CI",
           "pages": [
-            "zh-TW/reference/test",
-            {
-              "group": "測試",
-              "pages": [
-                "zh-TW/reference/test/local",
-                "zh-TW/reference/test/lanes",
-                "zh-TW/reference/test/docker",
-                "zh-TW/reference/test/performance",
-                "zh-TW/reference/test/runner-internals",
-                "zh-TW/reference/test/remote-proof"
-              ]
-            },
             "zh-TW/ci",
             {
               "group": "CI",

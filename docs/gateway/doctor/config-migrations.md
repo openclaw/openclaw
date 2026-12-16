@@ -1009,21 +1009,15 @@ does not reopen its old port. Existing listener-only source configurations gain
 
 ## Talk realtime inheritance
 
-Doctor copies previously inherited Voice Call realtime provider settings into
-`talk.realtime` through its normal validated, backed-up config write. Explicit
-Talk settings win, including whole provider blocks and a sole configured Talk
-provider. SecretRefs remain references. Voice Call's own realtime and streaming
-settings stay unchanged for telephony and Talk transcription.
+Doctor fills missing `talk.realtime` settings from Voice Call with validation
+and backup. Explicit Talk settings win, including whole provider blocks and a
+sole configured provider. SecretRefs stay references. Voice Call keeps its
+telephony and Talk transcription settings.
 
-After repair, realtime Talk reads only `talk.realtime`; changing Voice Call
-settings no longer changes Talk sessions. A sole migrated provider follows Talk's
-normal single-provider selection rule. Doctor fills missing Talk provider settings
-when the Voice Call inputs remain, and repeated repair is unchanged until those
-inputs or missing destinations change. This repair also runs during updates driven
-by a published updater that invokes Doctor without `--fix`.
-Voice Call-only settings remain valid configuration. Doctor detects this pending
-inheritance repair independently of schema errors; ordinary config reads never
-copy the settings into Talk.
+Doctor detects inheritance even in valid configs. Published updaters that run
+Doctor without `--fix` also migrate. Repeating the repair only fills missing
+destinations from remaining inputs. Realtime Talk reads only `talk.realtime`.
+Ordinary config reads never copy settings.
 
 ## ACP session metadata
 
@@ -1413,7 +1407,11 @@ against the current SQLite owners before the import can rename profiles.
   <Accordion title="1. Config normalization">
     GitHub Copilot now requires explicit provider config, a saved Copilot auth profile, or `COPILOT_GITHUB_TOKEN`. Generic `GH_TOKEN` and `GITHUB_TOKEN` no longer activate it. Doctor reports this change once when only a generic GitHub token is present. Doctor removes the retired `plugins.entries.github-copilot.config.discovery.enabled` setting, including malformed values, before validating and saving the config. Ordinary config reads require the repaired config.
 
-    Doctor normalizes legacy value shapes into the current schema. Current Talk speech config is `talk.provider` + `talk.providers.<provider>`, with realtime voice config under `talk.realtime.*`. Doctor rewrites old `talk.voiceId` / `talk.voiceAliases` / `talk.modelId` / `talk.outputFormat` / `talk.apiKey` shapes into the provider map. Top-level realtime selectors are retired under the retention policy above.
+    Doctor trims Talk provider IDs. The ElevenLabs plugin fills missing speech
+    fields using `talk.provider`, the sole provider, or `elevenlabs` if none
+    exists. With several providers and no selection, Doctor leaves the old fields
+    in place. First set `talk.provider` to a key in `talk.providers`, then run
+    `openclaw doctor --fix`. Keep realtime settings under `talk.realtime.*`.
 
     Doctor also warns when `plugins.allow` is non-empty and tool policy uses wildcard or plugin-owned tool entries. `tools.allow: ["*"]` only matches tools from plugins that actually load; it does not bypass the exclusive plugin allowlist.
 
@@ -1427,7 +1425,7 @@ against the current SQLite owners before the import can rename profiles.
 
     Older Git updaters can keep an in-memory config snapshot and write it after Doctor exits. When that parent marks the update in progress without advertising support for Doctor config writes, Doctor preserves the config, including with `--fix`. A supported fresh update continuation runs Doctor before plugin convergence and rereads the repaired config. An older Git updater without that continuation requires `openclaw doctor --fix` after the update; Gateway startup does not finish its legacy repair.
 
-    Gateway and local CLI startup validate current config without rewriting legacy keys. Invalid legacy config remains unchanged and startup prints the `openclaw doctor --fix` hint. An interactive terminal can offer to run Doctor and retry once; headless services stop with the hint. Doctor preserves the original in the five-slot `openclaw.json.bak` / `.bak.1` through `.bak.4` backup ring before writing a validated repair. Includes, externally managed config, newer-written config, and unresolved validation errors retain their existing repair and recovery safeguards.
+    Gateway and local CLI startup validate current config without rewriting legacy keys. Exception: on a writable, unmanaged node config without `gateway.mode: "local"`, `openclaw node run` and the macOS node worker save this repair with a backup when it yields fully valid config. Other invalid legacy config remains unchanged and startup prints the `openclaw doctor --fix` hint. An interactive terminal can offer to run Doctor and retry once; headless services stop with the hint. Doctor preserves the original in the five-slot `openclaw.json.bak` / `.bak.1` through `.bak.4` backup ring before writing a validated repair. Includes, externally managed config, newer-written config, and unresolved validation errors retain their existing repair and recovery safeguards.
 
     Ordinary config recovery can restore an already valid backup without changing its authored bytes. A backup that needs legacy transformations must be recovered through Doctor, which applies the same shared migration transforms before validation and restoration.
 
@@ -1441,7 +1439,7 @@ against the current SQLite owners before the import can rename profiles.
 
     Utility-model separation preserves an older config's implicit primary before recording `meta.migrations.utilityModelSeparation: true`. Doctor and normal config writes use the previous config to save that primary explicitly; existing primary selections, fallbacks, and credential bindings stay authoritative. This keeps regular chat available when the old implicit primary also served utility tasks. Fresh utility setup records the separation without choosing a primary, and a provider added during utility setup is not mistaken for the previous primary. See [agent model configuration](/gateway/config-agents/models#agents.defaults.model).
 
-    Other commands that encounter legacy keys still ask you to run `openclaw doctor`. Doctor explains the issues, shows its migrations, and rewrites `~/.openclaw/openclaw.json` with the updated schema. Cron job store migrations are also handled by `openclaw doctor --fix`; automatic config-key migration does not import legacy session stores or repair services.
+    Other commands that encounter legacy keys ask you to run `openclaw doctor`, which explains and migrates them. `openclaw doctor --fix` also migrates cron job stores; automatic config-key migration does not import legacy session stores or repair services.
 
     When a readable active config can be fully migrated, Doctor preserves it before considering last-known-good recovery. This includes legacy multi-agent rosters with a `default: true` owner: unrelated settings and the original agent ownership survive the migration.
 
@@ -1456,6 +1454,12 @@ against the current SQLite owners before the import can rename profiles.
       format, follow Doctor's intermediate-upgrade instructions before retrying.
     </Note>
 
+    Flat TTS provider settings move into `tts.providers` at the top level and in
+    Voice Call defaults. For channel and account overrides, use the channel's
+    supported schema. Feishu accepts `tts.providers.<provider>`. For old Discord
+    `voice.tts.<provider>` blocks, follow the
+    [intermediate upgrade steps](/gateway/doctor/config-migrations#retention-policy).
+
     Active migrations:
 
     | Legacy key                                                                                    | Current key                                                                 |
@@ -1465,18 +1469,18 @@ against the current SQLite owners before the import can rename profiles.
     | `tools.toolSearch.codeTimeoutMs` | removed (Tool Search activation is preserved) |
     | `tools.codeMode.runtime: "quickjs-wasi"` (global and per-agent)                                | `tools.codeMode.executor: "quickjs"` (an existing executor selection wins) |
     | `tools.codeMode.languages`, `agents.entries.*.tools.codeMode.languages`                         | removed (Code Mode executes JavaScript; activation and limits are preserved) |
-    | legacy `talk.voiceId`/`talk.voiceAliases`/`talk.modelId`/`talk.outputFormat`/`talk.apiKey`        | `talk.provider` + `talk.providers.<provider>`                               |
+    | legacy `talk.voiceId`/`talk.voiceAliases`/`talk.modelId`/`talk.outputFormat`/`talk.apiKey` | ElevenLabs fills missing `talk.providers.<provider>` fields |
     | `messages.tts`                                                                                  | top-level `tts`                                                              |
     | `messages.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)                             | `tts.providers.<provider>`                                                   |
     | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                  | `tts.provider: "microsoft"` / `tts.providers.microsoft`                    |
+    | `tts.enabled` (root, agents, supported channels/accounts, Discord `voice.tts`, Voice Call defaults) | Local `auto` wins. `true` → `"always"`, `false` → `"off"`. Omit both to inherit a parent mode. |
     | `tools.exec.security` + `tools.exec.ask`                                                         | `tools.exec.mode`                                                            |
     | `session.idleMinutes`                                                                            | `session.reset.idleMinutes`                                                  |
+    | `threadBindings.spawnSubagentSessions` and `threadBindings.spawnAcpSessions` | Doctor keeps an explicit `spawnSessions` at each session, channel or account scope. Otherwise it uses the supplied booleans. Any `false` wins, including when the flags disagree. |
     | `messages.responsePrefix` with explicit channel blocks                                           | copied to configured channel/account `responsePrefix`; global fallback retained for implicit/custom channels |
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
     | TTS speaker fields `voice`/`voiceName`/`voiceId`                                                 | `speakerVoice`/`speakerVoiceId`                                              |
-    | `channels.<id>.tts.<provider>` / `channels.<id>.accounts.<accountId>.tts.<provider>` (all channels except Discord)                                          | `...tts.providers.<provider>`                                                |
-    | `channels.<id>.voice.tts.<provider>` / `channels.<id>.accounts.<accountId>.voice.tts.<provider>` (all channels except Discord)                          | `...voice.tts.providers.<provider>`                                          |
     | `plugins.entries.voice-call.config.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)     | `plugins.entries.voice-call.config.tts.providers.<provider>`                |
     | `plugins.entries.voice-call.config.tts.provider: "edge"` / `...tts.providers.edge`                | `provider: "microsoft"` / `...tts.providers.microsoft`                      |
     | `plugins.entries.voice-call.config.provider: "log"`                                              | `"mock"`                                                                      |
@@ -1485,9 +1489,11 @@ against the current SQLite owners before the import can rename profiles.
     | `plugins.entries.voice-call.config.streaming.openaiApiKey`/`sttModel`/`silenceDurationMs`/`vadThreshold` | `plugins.entries.voice-call.config.streaming.providers.openai.*`             |
     | `models.providers.*.api: "openai"`                                                               | `"openai-completions"` (gateway startup also skips providers whose `api` is a future/unknown enum value rather than refusing to start) |
     | `mcp.servers.*.type`, `nodeHost.mcp.servers.*.type` (CLI-native aliases)                           | corresponding `transport` field                                            |
-    | `mcp.servers.*.disabled`                                                                         | inverse `mcp.servers.*.enabled`                                              |
+    | `disabled` in `mcp.servers.*` and `nodeHost.mcp.servers.*` | Invert the boolean to set `enabled`. An existing `enabled` boolean wins. |
     | MCP timeout aliases `connectTimeout`/`connect_timeout`/`timeout`                                 | `connectionTimeoutMs`/`requestTimeoutMs`                                    |
-    | MCP snake-case server fields                                                                     | camelCase MCP server fields                                                   |
+    | `workingDirectory` in either MCP server map | `cwd` |
+    | `supports_parallel_tool_calls`, `ssl_verify`, `client_cert` and `client_key` in either MCP server map | `supportsParallelToolCalls`, `sslVerify`, `clientCert` and `clientKey` |
+    | `codex.default_tools_approval_mode` in either MCP server map | `codex.defaultToolsApprovalMode` |
     | `tools.media.image/audio/video.models`                                                           | capability-tagged `tools.media.models`                                        |
     | `tools.media.asyncCompletion`                                                                    | removed                                                                       |
     | `tools.message.allowCrossContextSend`                                                            | `tools.message.crossContext`                                                  |
@@ -1510,6 +1516,7 @@ against the current SQLite owners before the import can rename profiles.
     | `cron.failureDestination`                                                                        | destination fields on `cron.failureAlert`                                     |
     | `gateway.controlUi.chatMessageMaxWidth`, presentation-only `ui.prefs` keys                       | removed (text scale, chat width, and live sidebar activity are browser-local) |
     | `agents.list`                                                                                    | keyed `agents.entries`                                                        |
+    | `bindings[].match.peer.kind: "dm"` | `"direct"` for route and ACP bindings. Only the exact lowercase value changes. Existing `"direct"` and `"group"` matches keep their peer IDs. |
     | top-level `defaultModel`                                                                         | `agents.defaults.model`                                                      |
     | `session.maintenance.pruneDays`, `session.resetByType.dm`                                        | `session.maintenance.pruneAfter`, `session.resetByType.direct`               |
     | top-level `tui`                                                                                  | removed (the TUI footer uses the compact default)                            |
@@ -1521,13 +1528,16 @@ against the current SQLite owners before the import can rename profiles.
     | `memorySearch.provider: "auto"`                                                                  | `"openai"`                                                                    |
     | `plugins.openai-codex` policy ids                                                                | `plugins.openai`                                                             |
     | `tools.web.x_search.apiKey`                                                                      | `plugins.entries.xai.config.webSearch.apiKey`                               |
-    | `session.maintenance.rotateBytes`                                 | removed (deprecated)                                                        |
+    | `tools.web.x_search` settings (`enabled`, `model`, `inlineCitations`, `maxTurns`, `timeoutSeconds`, `cacheTtlMinutes`) | `plugins.entries.xai.config.xSearch` (existing plugin settings win) |
+    | `session.maintenance.rotateBytes` | The current schema rejects this setting. `openclaw doctor --fix` removes it without replacement and keeps other valid [session maintenance settings](/gateway/config-agents/sessions#session), including `pruneAfter` and `maxEntries`. |
     | Runtime and channel tuning knobs retired in 2026.7                                               | removed (built-in production defaults apply)                               |
     | `diagnostics.memoryPressureSnapshot`, legacy `diagnostics.memoryPressureBundle`                  | removed (automatic critical-memory snapshots were retired; no replacement automatic capture) |
     | `skills.workshop.autonomous.enabled`, `skills.workshop.approvalPolicy`, `skills.workshop.maxPending` | `autonomous.mode` (`true` → `"propose"`, `false` → `"off"`); proposal queue settings removed |
     | `skills.workshop` (`autonomous.mode`, `autonomous.channelNotices`, `maxSkillBytes`)                 | `plugins.entries.skill-workshop.config`; existing plugin settings win |
 
     Doctor renames `gateway.controlUi.experimental.claws` to `templates`, preserving the boolean. If both keys exist, `templates` wins and `claws` is removed. Candidate update admission previews this repair without changing the config; the update-time Doctor pass persists it with the normal backup. External deployments that only run `openclaw config validate` must run the candidate's `openclaw doctor --fix` through their maintenance workflow before validation.
+
+    In `mcp.servers` and `nodeHost.mcp.servers`, Doctor keeps existing, correctly typed options when it removes their old spellings. For example, `cwd` wins over `workingDirectory` and `codex.defaultToolsApprovalMode` wins over `codex.default_tools_approval_mode`.
 
     Doctor migrates MCP `type: "http"` to `transport: "streamable-http"` and `type: "sse"` to `transport: "sse"` in both server maps. An existing `transport` wins. For command-based servers, Doctor removes `type: "stdio"`; the command still selects stdio. The update-time Doctor pass uses the same backed-up config repair. Plugin bundle files keep their external `type` format: bundle loading translates recognized types, and CLI exports use the destination's required format. An unknown bundle HTTP transport is rejected instead of being treated as SSE; its original `type` remains available to the destination CLI.
 

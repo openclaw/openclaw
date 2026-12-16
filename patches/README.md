@@ -199,7 +199,7 @@ dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
 
-`baileys@7.0.0-rc14` contains two independent repairs. Its adapter for `audio-decode@3.12.0` must
+`baileys@7.0.0-rc14` contains three independent repairs. Its adapter for `audio-decode@3.12.0` must
 read the first decoded channel from `channelData[0]` and require the matching
 3.x peer. Version 3 returns raw channel arrays instead of an AudioBuffer;
 Baileys otherwise catches the missing `getChannelData()` method and silently
@@ -207,7 +207,7 @@ omits voice-note waveforms. The existing Baileys owner retains waveform
 normalization, media preparation, and best-effort decoding errors.
 
 The patch SHA-256 is
-`c3c4601486630c689ffd1a0e7a34f4b8cf8e7231e41c312ad33afdf4487d8ded`.
+`efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a`.
 The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
 real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
@@ -220,7 +220,12 @@ uploader on Bun, preserving configured proxy agents and replayable redirect
 bodies, and keeps diagnostics for upload errors without a stack. Retire that
 part only when unpatched Baileys passes
 `extensions/whatsapp/src/session.media-upload.test.ts` on Node and supported Bun;
-an audio-only upstream fix does not replace the upload contract.
+an audio-only upstream fix does not replace the upload contract. The download
+repair connects the media response body to the decrypt stream with `pipeline()`
+instead of `pipe()`, so a body that ends early fails the download instead of
+raising an unhandled stream error that ends the Gateway. Retire that part only
+when unpatched Baileys passes the cut-short body case in
+`extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
 `ghostty-web@0.4.0` releases the selection manager’s document mousedown
 listener and retained target on disposal. It also adds an optional terminal

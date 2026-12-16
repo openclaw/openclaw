@@ -8,7 +8,10 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
-import { formatPermissionApprovalDescription as formatPermissionApprovalDescriptionForTests } from "./native-hook-relay-approval-presentation.js";
+import {
+  formatNativeHookRelayApprovalPresentation as formatNativeHookRelayApprovalPresentationForTests,
+  formatPermissionApprovalDescription as formatPermissionApprovalDescriptionForTests,
+} from "./native-hook-relay-approval-presentation.js";
 import {
   clearNativeHookRelayBridgesForTests,
   handleNativeHookRelayBridgeRequest,
@@ -687,6 +690,7 @@ export const testing = {
     const record = await readNativeHookRelayBridgeRecordIfExists(relayId);
     return record ? { ...record } : undefined;
   },
+  formatNativeHookRelayApprovalPresentationForTests,
   formatPermissionApprovalDescriptionForTests,
   permissionRequestContentFingerprintForTests,
   setNativeHookRelayPermissionApprovalRequesterForTests,

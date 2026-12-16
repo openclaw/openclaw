@@ -79,7 +79,7 @@ Use the 32-class only for a named command with measured memory need, a verified
 smaller-runner OOM, or a controlled comparison showing lower total billed cost.
 Record the evidence before allocation. The explicit full-suite Testbox PR gate
 retains this exception; ordinary remote commands and changed gates use 16-class.
-See [remote proof](/reference/test/remote-proof#testbox-runner-sizing) for selection.
+See [remote proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#testbox-runner-sizing) for selection.
 A failed test, queue delay, or generic timeout does not justify promotion.
 
 General proof defaults to 60 minutes including hydration. The existing
@@ -422,12 +422,13 @@ for its decision or drain job, and removes both after the job finishes or fails.
 It retains the `runner_label` input for caller compatibility. Native Boat CI has
 a six-hour limit, so these watchers use regular VMs instead.
 
-Both release callers still pin the earlier Blacksmith watcher definition and run
-without Boat provisioning or cleanup jobs. Activation requires advancing both
-caller pins together, passing the two Boat secrets, and setting `source_admitted`
-from successful target resolution after qualification. Provisioning requires the
-execution-plan artifact before any Boat allocation. Historical immutable
-watcher pins retain their original routing. The nightly watcher is unchanged:
+Both release callers pin the managed Boat watcher definition, pass the two Boat
+secrets, and set `source_admitted` from successful target resolution after
+qualification. Each watcher owns its provisioning and cleanup; the callers retain
+their existing preparation prerequisites and qualification SHA bindings.
+Provisioning requires the execution-plan artifact before any Boat allocation.
+Historical immutable watcher pins retain their original routing. The nightly
+watcher is unchanged:
 when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
 a short hosted job provisions its Boat VM and registers an ephemeral runner.
 

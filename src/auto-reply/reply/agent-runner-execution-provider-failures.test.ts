@@ -415,6 +415,8 @@ describe("executeAgentTurn: provider failures", () => {
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
+    { source: "live-switch", explicit: undefined, expected: ["high", "medium"] },
+    { source: "live-switch", explicit: "high", expected: ["high", "high"] },
   ] as const)(
     "carries selected profiles and thinking intent through fallback ($source, $explicit)",
     async ({ source, explicit, expected }) => {
@@ -433,7 +435,7 @@ describe("executeAgentTurn: provider failures", () => {
         id,
         input: ["text"] as const,
         reasoning: true,
-        thinkingLevelMap: id === primary ? { high: null } : undefined,
+        thinkingLevelMap: id === primary && source !== "live-switch" ? { high: null } : undefined,
         [PREPARED_THINKING_POLICY]: owner,
       }));
       const profile = (modelId: string, level: "high" | "medium") =>
@@ -449,7 +451,7 @@ describe("executeAgentTurn: provider failures", () => {
           expectDefined(profiles.get(modelId), `prepared profile for ${modelId}`),
         );
       const requestedThinkLevel =
-        source === "admission"
+        source !== "queue-reset" && explicit === undefined
           ? resolveThinkingDefault({
               cfg: {},
               provider,
@@ -472,11 +474,17 @@ describe("executeAgentTurn: provider failures", () => {
       state.runEmbeddedAgentMock.mockImplementation(async (params) => {
         seen.push(params);
         if (params.model === primary) {
+          if (source === "live-switch") {
+            throw new LiveSessionModelSwitchError({ provider, model: fallback });
+          }
           throw new FailoverError("fixture overload", { reason: "overloaded" });
         }
         return { payloads: [{ text: "fallback answer" }], meta: {} };
       });
       state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+        if (source === "live-switch") {
+          return runFallbackCandidate(params);
+        }
         const options = initialFallbackAttemptOptions(params);
         await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
         return {
@@ -488,6 +496,12 @@ describe("executeAgentTurn: provider failures", () => {
       });
       await executeTestTurn({ followupRun });
       expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
+      if (source === "live-switch") {
+        expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
+          explicit !== undefined,
+          explicit !== undefined,
+        ]);
+      }
       expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
       expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
         initial,

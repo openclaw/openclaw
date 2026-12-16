@@ -403,6 +403,12 @@ export async function tryReuseCodexLiveThread(
         kind: "ready",
         binding: {
           ...binding,
+          admittedModelIdentity: options.admittedNativeThread
+            ? {
+                model: options.admittedNativeThread.model ?? undefined,
+                modelProvider: options.admittedNativeThread.modelProvider ?? undefined,
+              }
+            : undefined,
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
           preparedInstructionSources: reuseInstructionSources(creationPolicy?.instructionSources),
           lifecycle: { action: "resumed" },
@@ -733,6 +739,12 @@ export async function tryReuseCodexLiveThread(
       binding: {
         ...binding,
         ...(!incognito ? bindingPatch : {}),
+        admittedModelIdentity: nativeThread
+          ? {
+              model: nativeThread.model ?? undefined,
+              modelProvider: nativeThread.modelProvider ?? undefined,
+            }
+          : undefined,
         liveThreadConfigFingerprint,
         liveThreadEphemeralPolicy,
         liveThreadOwnership: retainedThread,

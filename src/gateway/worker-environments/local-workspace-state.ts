@@ -174,25 +174,39 @@ export function projectionOperations(
         : undefined,
     });
   };
-  const capture = async (target: Direction, preserveDirectories?: ReadonlySet<string>) => {
+  const captureWithPathSelection = async (
+    target: Direction,
+    preserveDirectories: ReadonlySet<string> | undefined,
+    selectPaths: (inputs: string[]) => Promise<Set<string>> | undefined,
+  ) => {
     const root = sourcePath(target);
     await assertLocalWorkspaceDirectory(root);
-    const paths = await canonicalPaths();
+    const inputs = await buildCacheInputs();
+    const pendingPaths = selectPaths(inputs);
+    const paths = pendingPaths === undefined ? undefined : await pendingPaths;
+    if (paths === undefined && (target !== "canonical" || owner.worktree.removedAt === undefined)) {
+      throw new Error("Workspace path selection is required for a live capture");
+    }
+    const captureInputs = paths === undefined ? inputs : await buildCacheInputs();
+    signal.throwIfAborted();
+    current();
     const snapshot = await captureWorkspaceManifestDocument({
       root,
       baseCommit: current().base_commit,
       includePaths: target === "projection" ? paths : undefined,
       gitIgnore:
-        target === "canonical" && owner.worktree.removedAt === undefined
+        paths !== undefined && target === "canonical" && owner.worktree.removedAt === undefined
           ? await readLocalWorkspaceGitExclusions(owner.worktree.path, root, paths)
           : undefined,
-      buildCacheInputs: new Set(await buildCacheInputs()),
+      buildCacheInputs: new Set(captureInputs),
       preserveDirectories,
       signal,
     });
     current();
     return snapshot;
   };
+  const capture = (target: Direction, preserveDirectories?: ReadonlySet<string>) =>
+    captureWithPathSelection(target, preserveDirectories, canonicalPaths);
   const scan = async (
     target: Direction,
     source?: LocalWorkspaceCapture,
@@ -696,12 +710,24 @@ export function projectionOperations(
         }
       }
       if (accepted) {
-        const acceptedManifest = parseWorkerWorkspaceManifest(
-          accepted.raw,
-          accepted.ref,
-          await buildCacheInputs(),
+        const validatedAccepted = accepted;
+        const validatedInputs = buildCacheInputs();
+        const inputs = await validatedInputs;
+        const acceptedManifest = parseWorkerWorkspaceManifest(accepted.raw, accepted.ref, inputs);
+        const actual = await captureWithPathSelection(
+          "canonical",
+          new Set(acceptedManifest.directories),
+          (captureInputs) =>
+            owner.worktree.removedAt !== undefined &&
+            baseline !== undefined &&
+            validatedAccepted.raw === baseline.rawManifest &&
+            validatedAccepted.ref === baseline.manifestRef &&
+            current().revision === selected.revision &&
+            inputPaths === validatedInputs &&
+            captureInputs === inputs
+              ? undefined
+              : canonicalPaths(),
         );
-        const actual = await capture("canonical", new Set(acceptedManifest.directories));
         if (actual.rawManifest !== serializeWorkerWorkspaceManifest(acceptedManifest)) {
           throw new Error(
             "Local sandbox has unaccepted edits; restore its worktree before cleanup",
