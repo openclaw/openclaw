@@ -324,6 +324,7 @@ const TalkCatalogProviderGroupSchema = closedObject(TalkCatalogProviderGroupProp
 
 const TalkCatalogTranscriptionGroupSchema = closedObject({
   keyOwnerAgentId: Type.Optional(NonEmptyString),
+  mediaOwnerAgentId: Type.Optional(NonEmptyString),
   ...TalkCatalogProviderGroupProperties,
   source: Type.Optional(
     stringLiteralUnion([

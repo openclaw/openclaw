@@ -44,7 +44,6 @@ function resolveTalkTranscriptionSelection(configObject: Record<string, unknown>
     modelCount: rawModels.length,
     entries,
     preferredModel: readTrimmedString(readRecord(media?.audio)?.preferredModel),
-    talkAgentId: readTrimmedString(readRecord(configObject.talk)?.agentId),
   };
 }
 
@@ -63,6 +62,8 @@ type TranscriptionProps = {
   catalog: TalkTranscriptionCatalog | "loading" | "unavailable" | { failed: unknown };
   modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
   retrySetup?: () => void;
+  retryMediaSetup?: () => void;
+  mediaCapabilities?: ModelAuthStatusResult["providerCapabilities"];
   configBusy: boolean;
   showTalkRows: boolean;
   showVoiceNotes: boolean;
@@ -525,10 +526,10 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
     if (!provider || provider.configured) {
       return undefined;
     }
-    if (!props.modelCapabilities) {
-      return props.retrySetup ? "retry" : "loading";
+    if (!props.mediaCapabilities) {
+      return props.retryMediaSetup ? "retry" : "loading";
     }
-    const capability = providerCapability(props.modelCapabilities, provider.id);
+    const capability = providerCapability(props.mediaCapabilities, provider.id);
     if (capability?.quickApiKeySetup) {
       return "key";
     }
@@ -635,9 +636,9 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
                   type="button"
                   class="btn"
                   disabled={props.configBusy}
-                  onClick={() => props.retrySetup?.()}
+                  onClick={() => props.retryMediaSetup?.()}
                 >
-                  {t("talkPage.transcription.retrySetup")}
+                  {t("talkPage.transcription.retryVoiceNotes")}
                 </button>
               </Show>
               <Show
@@ -648,9 +649,14 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
                     type="button"
                     class="btn"
                     onClick={() =>
-                      navigateToModelProvider(context, selection().talkAgentId, provider().id, {
-                        connect: true,
-                      })
+                      navigateToModelProvider(
+                        context,
+                        loadedCatalog(props.catalog)?.mediaOwnerAgentId ?? null,
+                        provider().id,
+                        {
+                          connect: true,
+                        },
+                      )
                     }
                   >
                     {t("talkPage.transcription.openModels")}

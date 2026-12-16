@@ -163,6 +163,7 @@ export async function buildTalkTranscriptionCatalog(
   );
   return {
     source: transcriptionConfig.source,
+    ...(mediaConfig?.providers.length ? { mediaOwnerAgentId: mediaConfig.agentId } : {}),
     ...(registered.length > 0 ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) } : {}),
     ...(useMedia ? { streamingProviders } : {}),
     ...(!useMedia && mediaConfig

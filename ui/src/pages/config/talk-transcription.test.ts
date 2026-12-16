@@ -36,6 +36,8 @@ function mountTalkWithTranscriptionFallback() {
       ...catalog,
       transcription: {
         source: "media-understanding",
+        keyOwnerAgentId: "ops",
+        mediaOwnerAgentId: "writer",
         ready: true,
         activeProvider: "openai",
         providers: [
@@ -75,7 +77,13 @@ it("reports the chosen speech-to-text provider as not ready and links to Models"
   const open = [...page.querySelectorAll("button")].find(
     (button) => button.textContent === t("talkPage.transcription.openModels"),
   );
+  page.configObject = {
+    ...page.configObject,
+    talk: { realtime: { mode: "stt-tts" }, agentId: "research" },
+  };
+  await waitForSolid(() => expect(page.configObject.talk).toMatchObject({ agentId: "research" }));
   open!.click();
+  expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("writer");
   expect(navigate).toHaveBeenCalledWith("model-providers", {
     search: "?provider=openrouter&connect=1",
   });

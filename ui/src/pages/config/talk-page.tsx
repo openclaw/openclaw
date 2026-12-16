@@ -385,6 +385,9 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const [modelCapabilities, setModelCapabilities] =
     createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
   const [setupFailed, setSetupFailed] = createSignal(false);
+  const [mediaCapabilities, setMediaCapabilities] =
+    createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
+  const [mediaSetupFailed, setMediaSetupFailed] = createSignal(false);
   let lastCatalogConfigRevision: string | null | undefined;
 
   const refreshOnFocus = () => {
@@ -460,29 +463,35 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     loaded: TalkCatalogState,
     refresh = false,
   ) {
-    const agentId =
-      (loaded.kind === "ready" && loaded.transcription?.keyOwnerAgentId) ||
-      context.gateway.snapshot.assistantAgentId;
+    const group = loaded.kind === "ready" ? loaded.transcription : undefined;
+    const streaming = group?.keyOwnerAgentId || context.gateway.snapshot.assistantAgentId;
+    const media = group?.mediaOwnerAgentId || streaming;
     setModelCapabilities(undefined);
-    setSetupFailed(false);
-    if (!agentId) {
-      setSetupFailed(true);
-      return;
+    setMediaCapabilities(undefined);
+    setSetupFailed(!streaming);
+    setMediaSetupFailed(!media);
+    for (const agentId of new Set([streaming, media])) {
+      if (!agentId) {
+        continue;
+      }
+      const publish = (capabilities: ModelAuthStatusResult["providerCapabilities"]) => {
+        if (catalogState.connection !== connection || catalogState.value !== loaded) {
+          return;
+        }
+        if (agentId === streaming) {
+          setModelCapabilities(capabilities);
+          setSetupFailed(!capabilities);
+        }
+        if (agentId === media) {
+          setMediaCapabilities(capabilities);
+          setMediaSetupFailed(!capabilities);
+        }
+      };
+      void loadModelAuthStatus(client, { agentId, refresh }).then(
+        (result) => publish(result.providerCapabilities),
+        () => publish(undefined),
+      );
     }
-    const current = () => catalogState.connection === connection && catalogState.value === loaded;
-    void loadModelAuthStatus(client, { agentId, refresh }).then(
-      (modelAuth) => {
-        if (current()) {
-          setModelCapabilities(modelAuth.providerCapabilities);
-          setSetupFailed(!modelAuth.providerCapabilities);
-        }
-      },
-      () => {
-        if (current()) {
-          setSetupFailed(true);
-        }
-      },
-    );
   }
 
   function retrySetup() {
@@ -656,6 +665,8 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     modelDefaultResetIntent,
     modelCapabilities,
     setupFailed,
+    mediaCapabilities,
+    mediaSetupFailed,
     retrySetup,
     changeModel,
     changeVoice,
@@ -747,6 +758,8 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
             configObject={props.configObject ?? {}}
             catalog={transcriptionCatalog(catalog())}
             modelCapabilities={settings.modelCapabilities()}
+            mediaCapabilities={settings.mediaCapabilities()}
+            retryMediaSetup={settings.mediaSetupFailed() ? settings.retrySetup : undefined}
             retrySetup={settings.setupFailed() ? settings.retrySetup : undefined}
             configBusy={configBusy()}
             showTalkRows={parts.talk}
