@@ -445,7 +445,9 @@ protected. If the receipt arrives later, use the per-ID recovery command below.
 When that writer runs a provider with SSH transport on a lease that can outlive
 the run (`--id`, `--keep`, `--keep-on-failure`, `--pool`, or a `--stop-after`
 policy other than `always`), the wrapper first starts the selected Crabbox
-binary's SSH transport owner outside the writer. Persistent lease SSH
+binary's SSH transport owner outside the writer, in the run's working directory
+and environment, with the run's own provider and target options that the owner
+accepts. Persistent lease SSH
 connections then belong to that owner instead of the writer, so later runs on
 the lease can reuse them without delaying the closure receipt. The owner stops
 after the writer closes; the connections keep their normal idle expiry and lease

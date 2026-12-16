@@ -26,6 +26,7 @@ export const sshTransportOwnerEnv = "CRABBOX_SSH_TRANSPORT_OWNER";
 
 export async function startSshTransportOwner(
   invocation: { command: string; args: string[] },
+  cwd: string,
   env: NodeJS.ProcessEnv,
   readyTimeoutMs: number,
   graceMs: number,
@@ -33,6 +34,7 @@ export async function startSshTransportOwner(
   const ownerEnv = { ...env };
   delete ownerEnv[sshTransportOwnerEnv];
   const child = spawn(invocation.command, invocation.args, {
+    cwd,
     detached: true,
     env: ownerEnv,
     stdio: ["pipe", "pipe", "inherit"],

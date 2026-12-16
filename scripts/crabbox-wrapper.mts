@@ -2680,6 +2680,25 @@ function leaseMayOutliveRun(commandArgs: string[]) {
   );
 }
 
+function sshTransportOwnerArgs(commandArgs: string[]) {
+  const accepted = new Set(
+    checkedOutput(binary, ["__ssh-transport-owner", "--help"])
+      .text.split(/\r?\n/u)
+      .map((line) => line.match(/^\s+-{1,2}([a-z0-9][a-z0-9-]*)\b/u)?.[1])
+      .filter((name) => name !== undefined && name !== "help"),
+  );
+  const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
+  return optionEntries.flatMap(({ name, index }) => {
+    const arg = commandArgs[index] ?? "";
+    if (!accepted.has(name)) {
+      return [];
+    }
+    return arg.includes("=") || !commandValueOptionsFromHelp.has(name)
+      ? [arg]
+      : [arg, commandArgs[index + 1] ?? ""];
+  });
+}
+
 function mayCreateLeaseSshMasters(commandArgs: string[], providerName: string) {
   if (isWindowsRemoteTarget(commandArgs) || !leaseMayOutliveRun(commandArgs)) {
     return false;
@@ -4447,7 +4466,13 @@ if (sourceStaging?.recorded) {
   if (process.platform === "linux") {
     if (mayCreateLeaseSshMasters(normalizedArgs, provider)) {
       sshTransportOwner = await startSshTransportOwner(
-        spawnInvocation(binary, ["__ssh-transport-owner"], childEnv, process.platform),
+        spawnInvocation(
+          binary,
+          ["__ssh-transport-owner", ...sshTransportOwnerArgs(childArgs)],
+          childEnv,
+          process.platform,
+        ),
+        childCwd,
         childEnv,
         resolveMetadataProbeTimeoutMs(process.env),
         childKillGraceMs,

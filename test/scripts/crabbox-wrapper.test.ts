@@ -247,6 +247,8 @@ async function main() {
   }
   if (args[0] === "__ssh-transport-owner") {
     if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_UNSUPPORTED === "1") { process.stderr.write("unexpected argument __ssh-transport-owner\n"); process.exit(2); }
+    if (args[1] === "--help") { process.stderr.write("usage: crabbox __ssh-transport-owner [provider and target flags]\n  -provider string\n  -static-host string\n"); process.exit(2); }
+    if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH) fs.writeFileSync(process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH, JSON.stringify({ args: args.slice(1), cwd: process.cwd() }));
     const dir = fs.mkdtempSync("/tmp/cbx-transport-");
     const server = require("node:net").createServer((socket) => {
       socket.resume();
@@ -7671,6 +7673,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
       mkdirSync(path.dirname(fixtureWrapper), { recursive: true });
       copyBundledScript(fixtureWrapper);
       const masterPidPath = path.join(root, "lease-master.pid");
+      const ownerInvocationPath = path.join(root, "owner-invocation.json");
       const env = {
         ...sourceFixtureEnv(path.join(root, "home"), path.join(root, "sync")),
         XDG_STATE_HOME: path.join(root, "home", ".local", "state"),
@@ -7684,6 +7687,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
         ...fakeCrabboxEnv({
           LEASE_MASTER_PID_PATH: retained ? masterPidPath : "",
           TRANSPORT_OWNER_UNSUPPORTED: ownerSupported ? "" : "1",
+          TRANSPORT_OWNER_INVOCATION_PATH: ownerInvocationPath,
         }),
       };
       const git = (...args: string[]) => {
@@ -7723,9 +7727,14 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           return;
         }
         expect(result.status, result.stderr).toBe(0);
-        expect(parseFakeCrabboxOutput(result).args[0]).toBe("run");
+        const run = parseFakeCrabboxOutput(result);
+        expect(run.args[0]).toBe("run");
         if (retained) {
           expect(isProcessAlive(Number(readFileSync(masterPidPath, "utf8")))).toBe(true);
+          expect(readJson(ownerInvocationPath)).toEqual({
+            args: ["--provider", "aws"],
+            cwd: run.cwd,
+          });
         }
       } finally {
         if (existsSync(masterPidPath)) {
