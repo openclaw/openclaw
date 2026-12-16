@@ -485,17 +485,25 @@ async function maintainLogs(
       registeredThrough = status.registeredThrough;
     }
   }
-  let totalBytes = runs.reduce(
-    (sum, run) => sum + (changed.has(run.sessionId) ? 0 : run.logicalBytes),
-    0,
-  );
-  if (changed.size) {
-    const pending = [...changed];
-    changed.clear();
-    for (const id of pending) {
-      assertCurrent();
-      const current = await scanTrajectoryLog(trajectoryLogPath(database, id), encoding);
-      totalBytes += current.reduce((sum, run) => sum + run.logicalBytes, 0);
+  const pending = new Map([...changed].map((id) => [id, new Set<string | null>()] as const));
+  changed.clear();
+  let totalBytes = 0;
+  for (const run of runs) {
+    const seen = pending.get(run.sessionId);
+    if (seen) {
+      seen.add(run.runId);
+    } else {
+      totalBytes += run.logicalBytes;
+    }
+  }
+  for (const [id, seen] of pending) {
+    assertCurrent();
+    const current = await scanTrajectoryLog(trajectoryLogPath(database, id), encoding);
+    for (const run of current) {
+      totalBytes += run.logicalBytes;
+      if (!seen.has(run.runId)) {
+        runs.push(run);
+      }
     }
   }
   const maxBytes = Math.max(1, Math.floor(policy.maxGlobalRuntimeBytes ?? GLOBAL_MAX_BYTES));

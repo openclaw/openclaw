@@ -219,6 +219,9 @@ it("counts a concurrent flush that puts an otherwise idle sweep over budget", as
     appendSqliteTrajectoryRuntimeEvents(history, [recent]);
     setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryMaxBytes: "2kb" } } });
     const recorder = await createRecorder(target);
+    const other = { ...target, sessionId: "other", sessionKey: "agent:main:other" };
+    await replaceSessionEntry(other, { sessionId: other.sessionId, updatedAt: 1 });
+    const concurrent = await createRecorder(other);
     const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
     const visit = logs.visitTrajectoryLog;
     let appended = false;
@@ -228,6 +231,8 @@ it("counts a concurrent flush that puts an otherwise idle sweep over budget", as
         appended = true;
         recorder.recordEvent("growth", { text: "x".repeat(2200) });
         await recorder.flush();
+        concurrent.recordEvent("first");
+        await concurrent.flush();
       }
       return log;
     });
@@ -236,6 +241,7 @@ it("counts a concurrent flush that puts an otherwise idle sweep over budget", as
     await retention.accepted;
     expect(await eventTypes(target)).toEqual(["trigger", "growth"]);
     expect(await eventTypes(history)).toEqual([]);
+    expect(await eventTypes(other)).toEqual([]);
   });
 });
 
