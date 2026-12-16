@@ -2,8 +2,8 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import {
+  isProviderRefusalFailoverCode,
   MODEL_FALLBACK_SKIPPED_CODE,
-  PROVIDER_REFUSAL_FAILOVER_CODE,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
   type FallbackAttempt,
   type ModelCandidate,
@@ -95,9 +95,7 @@ export function takeStickySessionFallback(
         (attempt) =>
           attempt !== skippedAttempt && modelKey(attempt.provider, attempt.model) === requestedKey,
       );
-      const cause = requestedFailures.some(
-        (attempt) => attempt.code === PROVIDER_REFUSAL_FAILOVER_CODE,
-      )
+      const cause = requestedFailures.some((attempt) => isProviderRefusalFailoverCode(attempt.code))
         ? "refusal"
         : requestedFailures.some((attempt) => attempt.reason === "rate_limit")
           ? "rate_limit"

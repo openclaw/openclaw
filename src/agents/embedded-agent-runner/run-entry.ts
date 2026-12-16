@@ -30,7 +30,7 @@ import { clearLiveModelSwitchPending } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
 import {
-  PROVIDER_REFUSAL_FAILOVER_CODE,
+  isProviderRefusalFailoverCode,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
   type FallbackAttempt,
   type ModelFallbackResultClassification,
@@ -475,7 +475,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               const refusalFailover =
                 classification &&
                 "code" in classification &&
-                classification.code === PROVIDER_REFUSAL_FAILOVER_CODE;
+                isProviderRefusalFailoverCode(classification.code);
               const allowedClassification =
                 refusalFailover && cyberFailover.mode === "off" ? undefined : classification;
               const effectiveClassification =
@@ -757,14 +757,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               assertCurrent,
             ))
           ) {
-            recordedFallbackTarget = undefined;
+            recordedFallbackTarget = selectedModel;
           }
           fallbackResult = {
             ...targetFallbackResult,
             attempts: [
               ...originalFallbackResult.attempts.filter(
                 (attempt) =>
-                  attempt.code !== PROVIDER_REFUSAL_FAILOVER_CODE ||
+                  !isProviderRefusalFailoverCode(attempt.code) ||
                   attempt.provider !== target.provider ||
                   attempt.model !== target.model,
               ),

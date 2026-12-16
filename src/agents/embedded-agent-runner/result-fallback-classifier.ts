@@ -5,6 +5,7 @@ import { classifyFailoverReason, isProviderRequestSizeCeilingError } from "../fa
 import type { FailoverReason } from "../failover/signal.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import {
+  OPENAI_CYBER_REFUSAL_FAILOVER_CODE,
   PROVIDER_REFUSAL_FAILOVER_CODE,
   type ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
@@ -172,7 +173,10 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return {
       message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
       reason: "unknown",
-      code: PROVIDER_REFUSAL_FAILOVER_CODE,
+      code:
+        params.provider === "openai" && category === "cyber"
+          ? OPENAI_CYBER_REFUSAL_FAILOVER_CODE
+          : PROVIDER_REFUSAL_FAILOVER_CODE,
       preserveResultOnExhaustion: true,
       preserveResultPriority: 100,
     };

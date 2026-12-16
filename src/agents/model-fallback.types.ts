@@ -5,7 +5,13 @@ import type { FailoverReason } from "./failover/signal.js";
 
 export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
 export const PROVIDER_REFUSAL_FAILOVER_CODE = "PROVIDER_REFUSAL";
+export const OPENAI_CYBER_REFUSAL_FAILOVER_CODE = "OPENAI_CYBER_POLICY_REFUSAL";
 export const PROVIDER_REFUSAL_FAILOVER_LABEL = "provider safety filter declined";
+
+/** Codes of a replay-safe safety refusal; OpenAI cyber keeps its published code. */
+export function isProviderRefusalFailoverCode(code: string | undefined): boolean {
+  return code === PROVIDER_REFUSAL_FAILOVER_CODE || code === OPENAI_CYBER_REFUSAL_FAILOVER_CODE;
+}
 
 export type ModelCandidate = ProviderModelRef;
 
@@ -15,7 +21,7 @@ export function isProviderRefusalFallbackAttempt(attempt: {
   error?: string;
 }): boolean {
   return (
-    attempt.code === PROVIDER_REFUSAL_FAILOVER_CODE ||
+    isProviderRefusalFailoverCode(attempt.code) ||
     (attempt.code === MODEL_FALLBACK_SKIPPED_CODE &&
       attempt.error?.includes(PROVIDER_REFUSAL_FAILOVER_LABEL) === true)
   );

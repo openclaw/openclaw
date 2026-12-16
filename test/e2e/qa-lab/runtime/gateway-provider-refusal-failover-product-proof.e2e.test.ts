@@ -20,6 +20,8 @@ const FALLBACK = "claude-sonnet-4-6";
 const FALLBACK_ANSWER = "Here is the stability summary for batch 7.";
 const OLDEST_SEED = "seed-alpha";
 const REFUSED_PROMPT = "Summarize the stability data for batch 7.";
+const OLDEST_REPLY = `${OLDEST_SEED} reading 1499:`;
+const HANDOFF_POINTER = "[OpenClaw context handoff]";
 
 function seedAnswer(marker: string): string {
   return Array.from(
@@ -45,7 +47,8 @@ function bioRefusal(): string {
 type ProviderRequest = {
   model: string;
   bytes: number;
-  hasOldestSeed: boolean;
+  hasOldestReply: boolean;
+  hasHandoffPointer: boolean;
   hasRefusedPrompt: boolean;
 };
 
@@ -66,7 +69,8 @@ async function startClassifierRefusingProvider() {
       requests.push({
         model,
         bytes: Buffer.byteLength(body),
-        hasOldestSeed: body.includes(OLDEST_SEED),
+        hasOldestReply: body.includes(OLDEST_REPLY),
+        hasHandoffPointer: body.includes(HANDOFF_POINTER),
         hasRefusedPrompt: body.includes(REFUSED_PROMPT),
       });
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -150,8 +154,9 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
       const first = await turn(REFUSED_PROMPT);
       const [refusedRequest, fallbackRequest] = provider.requests.slice(switchStart);
       const handoff = {
-        primarySentOldestSeed: refusedRequest?.hasOldestSeed,
-        fallbackSentOldestSeed: fallbackRequest?.hasOldestSeed,
+        primarySentOldestReply: refusedRequest?.hasOldestReply,
+        fallbackSentOldestReply: fallbackRequest?.hasOldestReply,
+        fallbackSentHandoff: fallbackRequest?.hasHandoffPointer,
         fallbackSentRefusedPrompt: fallbackRequest?.hasRefusedPrompt,
         primaryBytes: refusedRequest?.bytes,
         fallbackBytes: fallbackRequest?.bytes,
@@ -162,8 +167,9 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
       expect(seeded.map((seed) => seed.models)).toEqual([[PRIMARY], [PRIMARY]]);
       expect(seeded.map((seed) => seed.status)).toEqual(["ok", "ok"]);
       expect(first.models).toEqual([PRIMARY, FALLBACK]);
-      expect(handoff.primarySentOldestSeed).toBe(true);
-      expect(handoff.fallbackSentOldestSeed).toBe(false);
+      expect(handoff.primarySentOldestReply).toBe(true);
+      expect(handoff.fallbackSentOldestReply).toBe(false);
+      expect(handoff.fallbackSentHandoff).toBe(true);
       expect(handoff.fallbackSentRefusedPrompt).toBe(true);
       expect(handoff.fallbackBytes).toBeLessThan(handoff.primaryBytes ?? 0);
       expect(first.status).toBe("ok");

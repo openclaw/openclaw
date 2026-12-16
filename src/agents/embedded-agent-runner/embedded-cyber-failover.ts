@@ -1,12 +1,15 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { markFallbackCandidateSkipped } from "../fallback-skip-cache.js";
-import type { FallbackAttempt } from "../model-fallback.types.js";
+import {
+  OPENAI_CYBER_REFUSAL_FAILOVER_CODE,
+  type FallbackAttempt,
+} from "../model-fallback.types.js";
 import type { ModelRef } from "../model-ref-shared.js";
 import { hasCommittedOutboundDeliveryEvidence } from "./delivery-evidence.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
-export const EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE = "OPENAI_CYBER_POLICY_REFUSAL";
+export const EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE = OPENAI_CYBER_REFUSAL_FAILOVER_CODE;
 
 export type EmbeddedCyberFailoverConfig = {
   mode: "auto" | "off";

@@ -164,9 +164,12 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   });
 
-  it.each(["openai", "anthropic"])(
-    "sends a replay-safe %s cyber refusal to the configured fallback",
-    (provider) => {
+  it.each([
+    { provider: "openai", code: "OPENAI_CYBER_POLICY_REFUSAL" },
+    { provider: "anthropic", code: "PROVIDER_REFUSAL" },
+  ])(
+    "sends a replay-safe $provider cyber refusal to the configured fallback as $code",
+    ({ provider, code }) => {
       const result = cyberRefusalResult();
       result.meta.agentMeta.provider = provider;
       result.meta.agentMeta.providerRefusal.provider = provider;
@@ -178,7 +181,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         }),
       ).toMatchObject({
         reason: "unknown",
-        code: "PROVIDER_REFUSAL",
+        code,
         preserveResultOnExhaustion: true,
       });
     },
