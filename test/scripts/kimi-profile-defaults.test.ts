@@ -47,22 +47,28 @@ const expectedDefaults = {
 const installedProfiles = {
   k3: "openclaw/kimi-k3",
   "k3-256k": "openclaw/kimi-k3-256k",
+  "k3.1-pro": "openclaw/kimi-k3-1-pro",
+  "k3.1-pro-highspeed": "openclaw/kimi-k3-1-pro",
 };
 const leaves = Object.entries(installedProfiles);
 const ids = Object.keys(installedProfiles).toSorted();
 
-it.each(leaves)("publishes and installs %s without changing siblings", async (modelId) => {
-  await expectPublishedProfileDefaults({
-    pluginDir: "kimi-coding",
-    provider: "kimi",
-    profileFile: `model-profiles/${modelId}.yml`,
-    modelId,
-    providerCatalogEntry: null,
-    installedProfiles,
-    alternate: "off",
-    expectedDefaults,
-  });
-});
+it.each(leaves)(
+  "publishes and installs %s without changing siblings",
+  async (modelId, profileId) => {
+    const pro = profileId === "openclaw/kimi-k3-1-pro";
+    await expectPublishedProfileDefaults({
+      pluginDir: "kimi-coding",
+      provider: "kimi",
+      profileFile: pro ? "model-profiles/k3-1-pro.yml" : `model-profiles/${modelId}.yml`,
+      modelId,
+      providerCatalogEntry: null,
+      installedProfiles,
+      alternate: pro ? "low" : "off",
+      expectedDefaults,
+    });
+  },
+);
 
 it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (modelId, profileId) => {
   await using cache = createPluginCache();
@@ -210,9 +216,10 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             config: { agents: { defaults: { modelProfile: profileId } } },
           }).modelProfile.resolved.profileId,
         ).toBe(profileId);
+        const alternate = profileId === "openclaw/kimi-k3-1-pro" ? "low" : "off";
         for (const [preparedModelProfile, expected] of [
           [authored, "high"],
-          [prepareThinkingProfileFixture({ ...route, level: "off" }), "off"],
+          [prepareThinkingProfileFixture({ ...route, level: alternate }), alternate],
         ] as const) {
           const selection = resolveThinkingSelectionForModel({
             provider: ref.provider,
@@ -273,7 +280,7 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             } else {
               expect(payload).toMatchObject({
                 thinking: { type: "adaptive", display: "summarized" },
-                output_config: { effort: "high" },
+                output_config: { effort: expected },
               });
             }
           }
