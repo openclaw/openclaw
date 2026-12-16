@@ -14,6 +14,13 @@ import {
 } from "./pid-alive.js";
 
 const nativeIdentity = vi.hoisted(() => vi.fn());
+const census = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/inspect").listProcesses>(),
+);
+vi.mock("@openclaw/proc-safe/inspect", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/inspect")>()),
+  listProcesses: census,
+}));
 vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
   readProcessIdentity: nativeIdentity,
@@ -35,12 +42,6 @@ vi.mock("../infra/windows-process-start.js", async (importOriginal) => ({
   readWindowsProcessStartTimeSync: readWindowsProcessStartTimeSyncMock,
 }));
 
-const windowsAbsentMock = vi.hoisted(() => vi.fn<(pid: number) => boolean>(() => false));
-vi.mock("./windows-process-absent.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./windows-process-absent.ts")>()),
-  isWindowsProcessDefinitelyAbsent: windowsAbsentMock,
-}));
-
 // Portable cases disable native inspection; the native suite opts back in.
 beforeEach(() => {
   vi.stubGlobal("SEALED_RUNTIME_BUILD", true);
@@ -54,7 +55,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   readWindowsProcessStartTimeSyncMock.mockReset();
   readFreeBsdProcessStartTimeMock.mockReset();
-  windowsAbsentMock.mockReset().mockReturnValue(false);
 });
 
 function mockProcReads(entries: Record<string, string | (() => string)>) {
@@ -244,6 +244,7 @@ describe("native process identity policy", () => {
     vi.stubGlobal("SEALED_RUNTIME_BUILD", undefined);
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     nativeIdentity.mockReset().mockReturnValue(identity());
+    census.mockReset();
   });
 
   it("keeps legacy seconds and fresh custody precision", () => {
@@ -293,7 +294,7 @@ describe("native process identity policy", () => {
     },
   );
 
-  it.each(["darwin", "freebsd"] as const)(
+  it.each(["darwin", "freebsd", "win32"] as const)(
     "never declares a hidden %s process dead",
     async (platform) => {
       vi.spyOn(process, "platform", "get").mockReturnValue(platform);
@@ -304,112 +305,76 @@ describe("native process identity policy", () => {
       });
       mockKill("ESRCH");
       expect(liveness(42)).toEqual([true, false]);
+      expect(census).not.toHaveBeenCalled();
     },
   );
 
-  // Windows reports ACCESS_DENIED for nonexistent PIDs as well (kernel
-  // PID-reuse protection, issue #198757), so there it is ambiguity rather than
-  // liveness evidence: the signal-missing path reclassifies it as dead.
-  it("treats Windows access-denied as ambiguity, letting ESRCH prove death", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    nativeIdentity.mockImplementation(() => {
-      throw new ProcSafeError("access-denied", "hidden", {
-        details: { reason: "visibility-policy" },
-      });
-    });
-    mockKill("ESRCH");
-    expect(liveness(42)).toEqual([false, true]);
-  });
-
   it.each([
+    { owner: "absent", value: null, rows: undefined, stale: true },
+    { owner: "exited", value: { ...identity(), exited: true }, rows: undefined, stale: true },
+    { owner: "live", value: identity(), rows: undefined, stale: false },
     {
-      name: "helper unavailable and Windows confirms absence (issue #198757 reporter state)",
-      native: () => {
-        throw new ProcSafeError("helper-unavailable", "missing");
-      },
-      absent: true,
-      dead: true,
-    },
-    {
-      name: "access-denied and Windows confirms absence",
-      native: () => {
-        throw new ProcSafeError("access-denied", "hidden");
-      },
-      absent: true,
-      dead: true,
-    },
-    {
-      name: "helper unavailable but probe cannot confirm (conservative)",
-      native: () => {
-        throw new ProcSafeError("helper-unavailable", "missing");
-      },
-      absent: false,
-      dead: false,
-    },
-    {
-      name: "access-denied for a protected live owner stays alive",
-      native: () => {
-        throw new ProcSafeError("access-denied", "hidden");
-      },
-      absent: false,
-      dead: false,
-    },
-  ])("Windows EPERM recovery: $name", async ({ native, absent, dead }) => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    mockKill("EPERM");
-    nativeIdentity.mockImplementation(native);
-    windowsAbsentMock.mockReturnValue(absent);
-    expect(isPidDefinitelyDead(42)).toBe(dead);
-    expect(windowsAbsentMock).toHaveBeenCalledWith(42);
-  });
-
-  it("does not consult the Windows absence oracle when the signal probe succeeds", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    nativeIdentity.mockImplementation(() => {
-      throw new ProcSafeError("helper-unavailable", "missing");
-    });
-    mockKill("success");
-    // A successful signal probe already proves the PID exists on Windows.
-    expect(liveness(42)).toEqual([true, false]);
-    expect(windowsAbsentMock).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { owner: "absent", value: null, stale: true },
-    { owner: "exited", value: { ...identity(), exited: true }, stale: true },
-    { owner: "live", value: identity(), stale: false },
-    { owner: "protected", value: new ProcSafeError("access-denied", "hidden"), stale: false },
-    {
-      owner: "unavailable",
-      value: new ProcSafeError("helper-unavailable", "missing"),
+      owner: "protected",
+      value: new ProcSafeError("access-denied", "hidden"),
+      rows: [{ pid: 42, owner: "unknown" as const }],
       stale: false,
     },
     {
-      owner: "unavailable but confirmed absent",
-      value: new ProcSafeError("helper-unavailable", "missing"),
-      confirmedAbsent: true,
+      owner: "denied but absent",
+      value: new ProcSafeError("access-denied", "hidden"),
+      rows: [],
       stale: true,
+    },
+    {
+      owner: "incomplete census",
+      value: new ProcSafeError("access-denied", "hidden"),
+      rows: undefined,
+      stale: false,
+    },
+    {
+      owner: "unavailable",
+      value: new ProcSafeError("helper-unavailable", "missing"),
+      rows: undefined,
+      stale: false,
     },
   ])(
     "recovers only a proven dead Windows EPERM lock owner ($owner)",
-    async ({ value, stale, confirmedAbsent }) => {
+    async ({ value, rows, stale }) => {
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       mockKill("EPERM");
-      if (confirmedAbsent) {
-        windowsAbsentMock.mockReturnValue(true);
-      }
       nativeIdentity.mockImplementation(() => {
         if (value instanceof Error) {
           throw value;
         }
         return value;
       });
+      census.mockImplementation(() => {
+        if (!rows) {
+          throw new ProcSafeError("incomplete", "partial enumeration");
+        }
+        return rows;
+      });
       const { isLockOwnerDefinitelyStale } = await import("../infra/stale-lock-file.js");
-      expect(
-        isLockOwnerDefinitelyStale({ payload: { pid: 42, createdAt: "2000-01-01T00:00:00Z" } }),
-      ).toBe(stale);
+      expect(liveness(42)).toEqual([!stale, stale]);
+      expect(await isPidDefinitelyDeadAsync(42)).toBe(stale);
+      expect(isLockOwnerDefinitelyStale({ payload: { pid: 42 } })).toBe(stale);
+      if (value instanceof ProcSafeError && value.code === "access-denied") {
+        expect(census).toHaveBeenCalledWith({ pids: [42], timeoutMs: 1000 });
+      } else {
+        expect(census).not.toHaveBeenCalled();
+      }
     },
   );
+
+  it("skips the Windows census when the signal probe succeeds", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    mockKill();
+    nativeIdentity.mockImplementation(() => {
+      throw new ProcSafeError("access-denied", "hidden");
+    });
+    expect(liveness(42)).toEqual([true, false]);
+    expect(census).not.toHaveBeenCalled();
+  });
 
   it("keeps sealed helpers on the bounded shell path", () => {
     vi.stubGlobal("SEALED_RUNTIME_BUILD", true);

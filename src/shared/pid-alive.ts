@@ -1,13 +1,12 @@
-// Native Node callers load this source closure without a TypeScript import resolver.
 import childProcess from "node:child_process";
 import fsSync from "node:fs";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
-import { hasErrnoCode, isErrno } from "../infra/errno.ts";
+import { listProcesses } from "@openclaw/proc-safe/inspect";
+import { isErrno } from "../infra/errno.ts";
 import { resolveDiagnosticProcessEnv } from "../infra/process-env.ts";
 import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.ts";
 import { readFreeBsdProcessStartTime } from "./freebsd-process-identity.ts";
-import { isWindowsProcessDefinitelyAbsent } from "./windows-process-absent.ts";
 
 const PROCESS_START_TIMEOUT_MS = 1000;
 declare const SEALED_RUNTIME_BUILD: boolean;
@@ -36,8 +35,19 @@ function readDarwinNativeIdentity(
   }
 }
 
-/** Unknown observations never prove death; Linux keeps its thread-aware procfs policy. */
-function readNativeLiveness(pid: number): boolean | undefined {
+type SignalProbe = "success" | "EPERM" | "ESRCH" | "unknown";
+
+function probePid(pid: number): SignalProbe {
+  try {
+    process.kill(pid, 0);
+    return "success";
+  } catch (error) {
+    const code = isErrno(error) ? error.code : undefined;
+    return code === "EPERM" || code === "ESRCH" ? code : "unknown";
+  }
+}
+
+function readNativeLiveness(pid: number, probe: SignalProbe): boolean | undefined {
   if (
     !["darwin", "win32", "freebsd"].includes(process.platform) ||
     (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD)
@@ -48,72 +58,43 @@ function readNativeLiveness(pid: number): boolean | undefined {
     const identity = readProcessIdentity(pid);
     return identity !== null && !identity.exited;
   } catch (error) {
-    // Visibility policy can hide an existing PID even from kill(pid, 0).
-    if (
-      error instanceof ProcSafeError &&
-      (error.code === "helper-unavailable" || error.code === "unsupported-platform")
-    ) {
+    if (!(error instanceof ProcSafeError)) {
+      return true;
+    }
+    if (error.code === "helper-unavailable" || error.code === "unsupported-platform") {
       return undefined;
     }
-    // Windows reports ACCESS_DENIED for nonexistent PIDs as well (kernel
-    // PID-reuse protection keeps "missing" and "hidden" indistinguishable), so
-    // there the code is ambiguity rather than liveness evidence. POSIX EPERM
-    // still means an existing process the caller may not signal.
-    if (
-      error instanceof ProcSafeError &&
-      error.code === "access-denied" &&
-      process.platform === "win32"
-    ) {
-      return undefined;
+    if (probe === "EPERM" && process.platform === "win32" && error.code === "access-denied") {
+      try {
+        return listProcesses({ pids: [pid], timeoutMs: PROCESS_START_TIMEOUT_MS }).length > 0;
+      } catch {}
     }
     return true;
   }
 }
-// Bound corrupted/cyclic ancestry while allowing nested service supervisors.
 export const MAX_ANCESTOR_WALK_DEPTH = 32;
 
-// Cache only a successful self read: this identity lasts for the process.
-// Failed reads must retry, and foreign PIDs must stay fresh to detect PID reuse.
 let selfStartTime: number | null = null;
 
 function isValidPid(pid: number): boolean {
   return Number.isInteger(pid) && pid > 0;
 }
 
-// Android (Termux) runs the Linux kernel and reports its own process.platform.
 function hasLinuxProcfs(): boolean {
   return process.platform === "linux" || process.platform === "android";
 }
 
-/**
- * Reject recycled worker TIDs and terminal leaders without live sibling threads.
- * Missing or reaped procfs snapshots require a fresh existence probe.
- */
 function exitedLinuxStatus(pid: number, status: string): boolean | undefined {
   const state = status.match(/^State:\s+(\S)/m)?.[1];
   const threads = status.match(/^Threads:[ \t]+(\d+)[ \t]*$/m)?.[1];
   if (threads === "0") {
-    // A read can outlive signal metadata; PID reuse or a nonleader exec may
-    // still leave a live owner. The caller must repeat the kernel probe.
     return undefined;
   }
-  // process.pid records a leader; kill(pid, 0) also accepts recycled worker TIDs.
   const tgid = status.match(/^Tgid:[ \t]+(\d+)[ \t]*$/m)?.[1];
-  // pthread_exit can leave a terminal leader with live workers. Reaping also
-  // moves the last retained task from Z to X before removing its PID.
   return (
     (tgid !== undefined && Number(tgid) !== pid) ||
     ((state === "Z" || state === "X") && threads === "1")
   );
-}
-
-function isMissingPid(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
-  }
-  return false;
 }
 
 function isExitedLinuxProcess(pid: number): boolean {
@@ -125,13 +106,10 @@ function isExitedLinuxProcess(pid: number): boolean {
     if (exited !== undefined) {
       return exited;
     }
-  } catch {
-    // Reaping can remove procfs after the caller's existence probe.
-  }
-  return isMissingPid(pid);
+  } catch {}
+  return probePid(pid) === "ESRCH";
 }
 
-/** Async Linux transport retains the same terminal-leader and live-thread policy. */
 export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
   if (!hasLinuxProcfs()) {
     return isPidDefinitelyDead(pid);
@@ -139,10 +117,9 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
   if (!isValidPid(pid)) {
     return true;
   }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
+  const probe = probePid(pid);
+  if (probe !== "success") {
+    return probe === "ESRCH";
   }
   try {
     const exited = exitedLinuxStatus(
@@ -152,61 +129,33 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
     if (exited !== undefined) {
       return exited;
     }
-  } catch {
-    // A missing or unclassifiable row requires a fresh kernel absence probe.
-  }
-  return isMissingPid(pid);
+  } catch {}
+  return probePid(pid) === "ESRCH";
 }
 
-/** Returns true only when a positive PID exists and is not a known terminal task. */
 export function isPidAlive(pid: number): boolean {
   if (!isValidPid(pid)) {
     return false;
   }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    const code = isErrno(error) ? error.code : undefined;
-    if (code !== "EPERM") {
-      // A visibility policy can hide a live process even from the signal probe.
-      return code === "ESRCH" ? (readNativeLiveness(pid) ?? false) : false;
-    }
+  const probe = probePid(pid);
+  if (probe === "unknown") {
+    return false;
   }
-  return readNativeLiveness(pid) ?? !isExitedLinuxProcess(pid);
+  return readNativeLiveness(pid, probe) ?? (probe !== "ESRCH" && !isExitedLinuxProcess(pid));
 }
 
-/** Returns true only when the PID is invalid, missing, or a known terminal task. */
 export function isPidDefinitelyDead(pid: number): boolean {
   if (!isValidPid(pid)) {
     return true;
   }
-  let missing = false;
-  let deniedToSignal = false;
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    const code = isErrno(error) ? error.code : undefined;
-    if (code !== "ESRCH" && !(process.platform === "win32" && code === "EPERM")) {
-      return false;
-    }
-    missing = code === "ESRCH";
-    deniedToSignal = code === "EPERM";
+  const probe = probePid(pid);
+  if (probe === "unknown" || (probe === "EPERM" && process.platform !== "win32")) {
+    return false;
   }
-  const native = readNativeLiveness(pid);
-  if (native !== undefined) {
-    return !native;
-  }
-  if (missing) {
-    // FreeBSD ESRCH may hide a live PID behind a visibility policy.
-    return process.platform !== "freebsd";
-  }
-  // A Windows signal probe answers EPERM for dead PIDs while native evidence
-  // is unavailable (missing helper, access-denied ambiguity): ask Windows
-  // itself before giving up, so stale lock holders can still be recovered.
-  if (process.platform === "win32" && deniedToSignal) {
-    return isWindowsProcessDefinitelyAbsent(pid);
-  }
-  return isExitedLinuxProcess(pid);
+  const native = readNativeLiveness(pid, probe);
+  return native === undefined
+    ? (probe === "ESRCH" && process.platform !== "freebsd") || isExitedLinuxProcess(pid)
+    : !native;
 }
 
 function getDarwinProcessStartTime(
