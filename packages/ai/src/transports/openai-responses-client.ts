@@ -34,7 +34,10 @@ import {
   safeDebugValue,
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  supportsNativeOpenAIResponsesEndpoint,
+  supportsPersistentOpenAIResponsesEndpoint,
+} from "./openai-responses-endpoint.js";
 import {
   isTimingItem,
   preserveCompactedTransition,
@@ -201,6 +204,7 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
+        const persistentEndpoint = supportsPersistentOpenAIResponsesEndpoint(model);
         const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&
@@ -238,7 +242,7 @@ function createResponsesTransportExecutor(config: {
           params = sanitizeResponsesImagePayload(params);
           if (
             !persistent &&
-            nativeEndpoint &&
+            persistentEndpoint &&
             Array.isArray(params.input) &&
             params.input.some(isTimingItem)
           ) {
@@ -246,7 +250,7 @@ function createResponsesTransportExecutor(config: {
           }
           if (persistent) {
             if (
-              !nativeEndpoint ||
+              !persistentEndpoint ||
               params.model !== model.id ||
               params.previous_response_id ||
               params.multi_agent?.enabled ||
@@ -255,7 +259,7 @@ function createResponsesTransportExecutor(config: {
               "background" in params
             ) {
               throw new Error(
-                "Persistent requires direct GPT-6.3 Astra Responses. Choose a fixed effort for this route.",
+                "Persistent requires a supported GPT-6.3 Astra Responses route. Choose a fixed effort instead.",
               );
             }
             Object.assign(params, {
@@ -607,7 +611,7 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && nativeEndpoint) {
+          if (terminal && admitted && (nativeEndpoint || persistent)) {
             recordResponsesReasoningState(
               output,
               model,

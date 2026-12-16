@@ -662,6 +662,20 @@ describe("Persistent turn selection", () => {
     },
   );
 
+  it("offers Persistent only when ClawRouter Responses advertises the deadline", () => {
+    const routed = {
+      ...row,
+      provider: "clawrouter",
+      id: `openai/${model}`,
+      baseUrl: "https://router.example/v1/native/openai/v1",
+    };
+    const levels = (entry: typeof routed & { compat?: typeof compat }) =>
+      listThinkingLevels(routed.provider, routed.id, [entry], "openclaw");
+    expect(levels({ ...routed, compat })).toContain("persistent");
+    expect(levels(routed)).not.toContain("persistent");
+    expect(levels({ ...routed, api: "openai-completions", compat })).not.toContain("persistent");
+  });
+
   it("uses Codex account capabilities without making ChatGPT a Platform endpoint", () => {
     const catalog = [
       {

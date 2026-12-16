@@ -30,3 +30,10 @@ export function resolveOfficialOpenAIResponsesApi(params: ResponsesEndpoint): st
 export function supportsNativeOpenAIResponsesEndpoint(params: ResponsesEndpoint): boolean {
   return resolveOfficialOpenAIResponsesApi(params) === "openai-responses";
 }
+
+export function supportsPersistentOpenAIResponsesEndpoint(params: ResponsesEndpoint): boolean {
+  return (
+    supportsNativeOpenAIResponsesEndpoint(params) ||
+    (params.api === "openai-responses" && params.provider.trim().toLowerCase() === "clawrouter")
+  );
+}

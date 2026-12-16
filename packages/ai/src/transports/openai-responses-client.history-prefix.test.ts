@@ -175,6 +175,78 @@ it.each([true, false])(
   },
 );
 
+it("replays an unstored ClawRouter Persistent tool turn and drops timing on fixed effort", async () => {
+  const astra = createModel({
+    provider: "clawrouter",
+    baseUrl: "https://clawrouter.example/v1",
+    id: "openai/gpt-6.3-astra",
+    reasoning: true,
+  });
+  const deadline = {
+    type: "reasoning_deadline",
+    id: "rd_1",
+    deadline: "2026-12-12T12:00:00Z",
+    reason: "activated",
+  };
+  const host = getAiTransportHost();
+  const requests: Record<string, unknown>[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (input, init) => {
+      expect(String(input)).toBe(`${astra.baseUrl}/responses`);
+      requests.push(await requestBody(init));
+      const output =
+        requests.length === 1
+          ? [deadline, reasoningItem("rs_1", "encrypted_1"), wireCall("lookup", "cache_probe")]
+          : [outputMessage("Done.", `msg_${requests.length}`)];
+      return sseResponse([
+        ...output.map((item, index) => outputItem("done", item, index)),
+        completedResponse<unknown>(`resp_${requests.length}`, output, { store: false }),
+      ]);
+    },
+  });
+  try {
+    const messages: Context["messages"] = [userMessage("Look up the result.", 1)];
+    const send = async (persistentReasoning?: PersistentResponsesTurn) => {
+      const stream = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "synthetic-history-key",
+        reasoningEffort: "high",
+        persistentReasoning,
+      } satisfies OpenAIResponsesOptions;
+      return (await stream(astra, { messages }, options)).result();
+    };
+    const turn = new PersistentResponsesTurn();
+    const first = await send(turn);
+    expect(first.errorMessage).toBeUndefined();
+    const call = first.content.find((item) => item.type === "toolCall");
+    assert(call);
+    messages.push(first, makeTextToolResult(call.id, call.name, "Done.", false, 2));
+    const answer = await send(turn);
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(request.model).toBe(astra.id);
+      expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
+      expect(request.tools).toContainEqual({ type: "clock" });
+      expect(request.include).toContain("reasoning.encrypted_content");
+    }
+    expect(requests[1]?.input).toMatchObject([
+      { role: "user" },
+      deadline,
+      { type: "reasoning", encrypted_content: "encrypted_1" },
+      { type: "function_call" },
+      { type: "function_call_output" },
+    ]);
+    messages.push(answer, userMessage("Back to high.", 3));
+    expect((await send()).stopReason).toBe("stop");
+    expect(requests[2]?.input).not.toContainEqual(deadline);
+    expect(requests[2]?.reasoning).toMatchObject({ effort: "high" });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
 it("replays Persistent timing around encrypted reasoning after hosted search and transcript reopen", async () => {
   const sessionId = "persistent-timing-history";
   const astra = { ...model, id: "gpt-6.3-astra", reasoning: true };
