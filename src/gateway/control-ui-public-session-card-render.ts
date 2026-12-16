@@ -395,8 +395,8 @@ function customHeadline(
   const firstBaseline = (quote ? 257 : 325) - (rows.length - 1) * size * 0.55;
   const name = cappedText(card.agentName ?? "", 100) || "OpenClaw";
   const footer = [
-    cappedText(card.repoSlug ?? "", 120),
     `${integer(card.messageCount)} ${card.messageCount === 1 ? "message" : "messages"}`,
+    cappedText(card.repoSlug ?? "", 120),
   ]
     .filter(Boolean)
     .join(" · ");

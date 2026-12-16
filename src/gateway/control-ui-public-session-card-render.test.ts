@@ -105,6 +105,7 @@ describe("public session preview card", () => {
     const card = {
       ...CARD,
       agentName: "Scout & Co",
+      repoSlug: "example-org/" + "long-repository-".repeat(8),
       publicCard: { backgroundColor: "#fafafa" },
       status: "Failed" as const,
       worktree: { branch: "feature", files: 0, prState: "Merged" as const },
@@ -114,7 +115,7 @@ describe("public session preview card", () => {
       "Scout & Co",
       CARD.title,
       CARD.quote,
-      "18 messages",
+      "18 messages · example-org/",
       CARD.host,
       "Failed",
     ]) {
