@@ -8,7 +8,6 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { MediaFact } from "../media/media-facts.js";
 import {
@@ -63,6 +62,8 @@ export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
   inputs?: readonly MediaFact[];
+  channel?: string;
+  accountId?: string;
   carrySource:
     | CarrySource
     | ((scope: {
@@ -235,8 +236,7 @@ export async function moveSessionIntoProject(params: {
           throw new ProjectMoveDeclinedError(prepared.error.message, prepared.capacityRefusal);
         }
         const { worktree, sessionRoot, spawnedCwd } = prepared.value;
-        const stagingDir = spawnedCwd ?? sessionRoot;
-        if (!worktree || !stagingDir) {
+        if (!worktree) {
           await prepared.value.rollback?.();
           throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
         }
@@ -265,12 +265,16 @@ export async function moveSessionIntoProject(params: {
         emitSessionsChanged(context, { ...target, reason: "project" });
         let attachments: { fileName?: string; path: string; previousPath?: string }[] | undefined;
         let attachmentError: string | undefined;
-        if (params.inputs?.length) {
+        const nextWorkspaceDir = spawnedCwd ?? sessionRoot;
+        if (params.inputs?.length && nextWorkspaceDir) {
           try {
             const { stageSandboxMedia } =
               await import("../auto-reply/reply/stage-sandbox-media.js");
             const ctx = {
               media: params.inputs.map((fact) => ({ ...fact, path: fact.url })),
+              Provider: params.channel,
+              Surface: params.channel,
+              AccountId: params.accountId,
             };
             const { staged } = await stageSandboxMedia({
               ctx,
@@ -278,7 +282,7 @@ export async function moveSessionIntoProject(params: {
               cfg,
               agentId: target.agentId,
               sessionKey: target.sessionKey,
-              workspaceDir: stagingDir,
+              workspaceDir: nextWorkspaceDir,
               abortSignal: signal,
               assertCurrent,
             });
@@ -295,7 +299,9 @@ export async function moveSessionIntoProject(params: {
             if (signal?.aborted) {
               throw error;
             }
-            attachmentError = formatErrorMessage(error);
+            log.warn(`project move attachment staging failed: ${String(error)}`);
+            attachmentError =
+              "The conversation moved to the project, but the current request's attachments could not be transferred into the new workspace. Attach them again if they are still needed.";
           }
         }
         return {

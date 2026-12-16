@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveAgentWorkspaceDir } from "../agent-scope.js";
 import {
   buildCliMcpDelegationCapabilityBinding,
   buildCliMcpGrantContext,
@@ -137,5 +138,26 @@ describe("buildCliMcpGrantContext", () => {
     }
     expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
+  });
+
+  it("snapshots projectMoveMedia when eligible and omits it otherwise", () => {
+    const workspaceDir = resolveAgentWorkspaceDir({}, "main");
+    const media = [{ staged: true, path: "a.txt", url: "media://inbound/a" }];
+    const hydrated = [{ staged: true, path: "b.txt", url: "media://inbound/b" }];
+    const grant = buildGrant({
+      workspaceDir,
+      sessionEntry: session,
+      media,
+      inputAttachmentMedia: hydrated,
+    });
+    hydrated[0]!.path = "mutated.txt";
+    expect(grant.sessionProjectMoveEligible).toBe(true);
+    expect(grant.projectMoveMedia).toEqual([
+      { staged: true, path: "b.txt", url: "media://inbound/b" },
+    ]);
+    expect(buildGrant({ workspaceDir, sessionEntry: session })).not.toHaveProperty(
+      "projectMoveMedia",
+    );
+    expect(buildGrant({ sessionEntry: session, media })).not.toHaveProperty("projectMoveMedia");
   });
 });

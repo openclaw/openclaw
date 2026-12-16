@@ -298,17 +298,17 @@ it.each([
           let moveMedia: Awaited<ReturnType<typeof stageUploadFixture>> = [];
           if (withUpload) {
             const uploadTarget = { ...target, workspaceDir: state.workspaceDir };
-            earlierPath = (
-              await stageUploadFixture(cfg, uploadTarget, "move-earlier", [
-                ["earlier.txt", "earlier turn"],
-              ])
-            )[0]?.path;
+            const [earlier] = await stageUploadFixture(cfg, uploadTarget, "move-earlier", [
+              ["earlier.txt", "earlier turn"],
+            ]);
+            earlierPath = earlier?.path;
             const projected = await stageUploadFixture(cfg, uploadTarget, "move-input", [
               ["report.txt", "DUP_ONE"],
               ["report.txt", "DUP_TWO"],
             ]);
             moveMedia = [
               ...projected,
+              ...(earlier ? [{ ...earlier, source: "quote" as const }] : []),
               {
                 staged: true,
                 workspaceDir: projected[0]?.workspaceDir,
@@ -579,9 +579,11 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
     const { target, moved } = await runHostMove("host-ok");
     const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
     assert(worktree);
+    const [staged] = moved.attachments ?? [];
+    assert(staged);
     expect(moved.status).toBe("moved");
-    expect(moved.attachments?.[0]?.path.startsWith(worktree.path)).toBe(true);
-    expect(await fs.readFile(moved.attachments![0]!.path, "utf8")).toBe("HOST_host-ok");
+    expect(staged.path.startsWith(worktree.path)).toBe(true);
+    expect(await fs.readFile(staged.path, "utf8")).toBe("HOST_host-ok");
 
     const expired = await runHostMove("host-expired", async (inputs) => {
       const ref = await resolveInboundMediaReference(inputs[0]?.url ?? "");
@@ -591,7 +593,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
     expect(expired.moved).toMatchObject({
       status: "moved",
       projectId: project.id,
-      attachmentError: expect.any(String),
+      attachmentError: expect.stringContaining("Attach them again"),
     });
     expect(expired.moved.attachments).toBeUndefined();
   });

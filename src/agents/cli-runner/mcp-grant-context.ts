@@ -214,7 +214,16 @@ export function buildCliMcpGrantContext(params: {
       params.run.sessionEntry,
       params.run.cwd?.trim() || params.run.workspaceDir,
     )
-      ? { sessionProjectMoveEligible: true }
+      ? {
+          sessionProjectMoveEligible: true,
+          ...((params.run.inputAttachmentMedia ?? params.run.media)?.length
+            ? {
+                projectMoveMedia: structuredClone(
+                  params.run.inputAttachmentMedia ?? params.run.media,
+                ),
+              }
+            : {}),
+        }
       : {}),
     runId: normalizeOptionalString(params.run.runId),
     workspaceDir: params.run.workspaceDir,

@@ -120,7 +120,9 @@ export function createSessionProjectTool(
       }
       const inputs = options.projectMoveMedia?.filter(
         (fact) =>
-          fact.staged === true && Boolean(fact.path && fact.url?.startsWith("media://inbound/")),
+          fact.staged === true &&
+          fact.source !== "quote" &&
+          Boolean(fact.path && fact.url?.startsWith("media://inbound/")),
       );
       const carrySandbox =
         input.checkout && initialSandbox?.enabled
@@ -157,6 +159,8 @@ export function createSessionProjectTool(
             context,
             session,
             inputs,
+            channel: caller.turnSourceChannel,
+            accountId: caller.turnSourceAccountId,
             carrySource: carrySandbox
               ? async ({ assertCurrent: assertCarryCurrent, skillsSnapshot }) => {
                   const { resolveSandboxContext } = await import("../sandbox/context.js");

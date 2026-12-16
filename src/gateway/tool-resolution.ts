@@ -412,6 +412,7 @@ export async function resolveGatewayScopedTools(
       : {}),
     execSession: params.execSession,
     sessionProjectMoveEligible: params.sessionProjectMoveEligible,
+    projectMoveMedia: params.projectMoveMedia,
     execOverrides: { ...params.execOverrides, ...delegatedExecPolicy },
     approvalReviewerDeviceIds: params.approvalReviewerDeviceId
       ? [params.approvalReviewerDeviceId]

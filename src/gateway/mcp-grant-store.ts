@@ -107,6 +107,7 @@ export type McpLoopbackRequestContext = {
   nodeExecAllowed?: boolean;
   execSession?: ExecSessionDefaults;
   sessionProjectMoveEligible?: boolean;
+  projectMoveMedia?: OpenClawSharedToolsOptions["projectMoveMedia"];
   execOverrides?: ExecPolicyOverrides & { mode?: ExecMode };
   bashElevated?: ExecElevatedDefaults;
   trigger?: string;
@@ -659,6 +660,7 @@ export function resolveMcpLoopbackClientGrant(params: {
               }
             : {}),
           sessionProjectMoveEligible: false,
+          projectMoveMedia: undefined,
         }),
         row,
         isCurrent: workspaceIsCurrent,
