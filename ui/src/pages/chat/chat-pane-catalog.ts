@@ -9,6 +9,7 @@ import { projectCatalogItemForDisplay } from "../../../../src/chat/session-catal
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { downloadBlobFile } from "../../lib/download.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   lookupCatalogSession,
@@ -46,8 +47,9 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
   private catalogReadPending = false;
   private catalogReadRefreshPending = false;
 
-  private clearCatalogPreviewImage(): void {
+  private clearCatalogAttachments(): void {
     const preview = this.history.catalogPreviewImage;
+    this.history.catalogAttachments = undefined;
     this.history.catalogPreviewImage = undefined;
     const state = this.state;
     if (preview && state?.imageLightbox?.src === `data:image/png;base64,${preview.data}`) {
@@ -89,7 +91,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         this.retireCatalogRead();
         this.catalogAccess.route = undefined;
         this.history.catalogMessages = [];
-        this.clearCatalogPreviewImage();
+        this.clearCatalogAttachments();
         this.history.catalogHost = null;
         this.history.catalogSession = null;
         this.history.catalogCursor = undefined;
@@ -117,7 +119,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     this.catalogLoadGeneration += 1;
     this.catalogRequestedSessionKey = this.sessionKey;
     this.history.catalogMessages = [];
-    this.clearCatalogPreviewImage();
+    this.clearCatalogAttachments();
     this.history.catalogCursor = undefined;
     this.history.catalogSession = null;
     this.history.catalogHost = null;
@@ -182,6 +184,67 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       return false;
     }
     return this.loadCatalogSession(key, false, false, true);
+  }
+
+  protected async downloadCatalogAttachment(
+    file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+  ) {
+    const scope = this.captureConnectionScope();
+    const sessionKey = this.sessionKey;
+    const key = parseCatalogSessionKey(sessionKey);
+    const route = this.catalogAccess.route;
+    if (
+      !scope ||
+      !key ||
+      !route?.methods.read ||
+      !this.history.catalogAttachments?.includes(file)
+    ) {
+      return;
+    }
+    const relation = this.catalogProfileRelation;
+    const agentId = resolveChatAgentId(scope.state);
+    // A pending download belongs to this reader and thread, including across reconnects.
+    const isCurrent = () =>
+      this.isConnectionScopeCurrent(scope) &&
+      scope.context.gateway.snapshot.hello === route.hello &&
+      this.catalogAccess.route === route &&
+      this.sessionKey === sessionKey &&
+      resolveChatAgentId(scope.state) === agentId &&
+      JSON.stringify(this.catalogProfileRelation) === JSON.stringify(relation) &&
+      this.history.catalogAttachments?.some((item) => item.digest === file.digest);
+    try {
+      const page = await scope.client.request<SessionsCatalogReadResult>(route.methods.read, {
+        agentId,
+        catalogId: key.catalogId,
+        hostId: key.hostId,
+        threadId: key.threadId,
+        ...(relation ? { profileRelation: relation } : {}),
+        ...(this.history.catalogSession?.sourceHomeId
+          ? { sourceHomeId: this.history.catalogSession.sourceHomeId }
+          : {}),
+        limit: 1,
+        downloadAttachmentDigest: file.digest,
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      const payload = page.downloadedAttachment;
+      if (
+        payload?.digest !== file.digest ||
+        payload.data.length !== Math.ceil(file.sizeBytes / 3) * 4
+      ) {
+        throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+      }
+      const bytes = Uint8Array.from(atob(payload.data), (char) => char.charCodeAt(0));
+      if (bytes.byteLength !== file.sizeBytes) {
+        throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+      }
+      downloadBlobFile(file.name, new Blob([bytes], { type: file.mimeType }));
+    } catch (error) {
+      if (isCurrent()) {
+        scope.state.lastError = formatUiError(error);
+      }
+    }
   }
 
   protected async loadCatalogSession(
@@ -253,7 +316,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         this.catalogAccess.route = undefined;
         this.history.catalogSession = null;
         this.history.catalogMessages = [];
-        this.clearCatalogPreviewImage();
+        this.clearCatalogAttachments();
         state.lastError = t("chat.sessionRoute.catalogShareUnavailable");
         return false;
       }
@@ -277,12 +340,12 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
           (!lookup.session || !lookup.host?.connected || lookup.host.error)
         ) {
           this.history.catalogSession = null;
-          this.clearCatalogPreviewImage();
+          this.clearCatalogAttachments();
           state.lastError = t("chat.sessionRoute.catalogShareUnavailable");
           return false;
         }
         if (lookup.session?.previewImageDigest !== this.history.catalogPreviewImage?.digest) {
-          this.clearCatalogPreviewImage();
+          this.clearCatalogAttachments();
         }
         if (metadataOnly) {
           return true;
@@ -312,6 +375,15 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       );
       if (!isCurrent()) {
         return false;
+      }
+      // Providers can return file metadata with an explicit preview read, then omit it on refresh.
+      if (
+        !older &&
+        (wantImage ||
+          page.attachments !== undefined ||
+          !this.history.catalogSession?.previewImageDigest)
+      ) {
+        this.history.catalogAttachments = page.attachments;
       }
       if (wantImage) {
         this.history.catalogPreviewImage = page.previewImage;
@@ -366,7 +438,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         if (older) {
           this.history.olderError = { message: formatUiError(error) };
         } else {
-          this.clearCatalogPreviewImage();
+          this.clearCatalogAttachments();
           state.lastError = formatUiError(error);
         }
       }

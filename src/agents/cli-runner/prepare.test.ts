@@ -18,6 +18,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -135,6 +136,7 @@ import {
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
+import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
@@ -3012,7 +3014,11 @@ describe("prepareCliRunContext", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it("projects only the personal skill library for node-placed Claude", async () => {
+  it.each([false, true])("limits node Claude to skill_library (%s)", async (intersected) => {
+    using prepareSandbox = vi
+      .spyOn(workspaceSandbox, "preparePluginHarnessWorkspace")
+      .mockRejectedValue(new Error("host sandbox requested"));
+    const native = intersected ? [] : ["Read"];
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {
       target: "personal",
       defaultTarget: "workspace",
@@ -3022,9 +3028,15 @@ describe("prepareCliRunContext", () => {
     };
     const resolveMcpLoopbackScopedTools = vi.fn(() => ({
       agentId: "main",
-      tools: [createCliMcpTool("skill_library", "Skill Library", "Manage personal skills")],
+      tools: [
+        createCliMcpTool("skill_library", "Skill Library", "Manage personal skills"),
+        createCliMcpTool("read", "Read", "Read a host file"),
+      ],
     }));
-    setCliRunnerPrepareTestDeps({ resolveMcpLoopbackScopedTools });
+    setCliRunnerPrepareTestDeps({
+      resolveMcpLoopbackScopedTools,
+      resolveMcpLoopbackPolicyTools: resolveMcpLoopbackScopedTools,
+    });
     const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
     setRawCliBackendForPrepareTest({
       id: "claude-cli",
@@ -3039,17 +3051,23 @@ describe("prepareCliRunContext", () => {
     const context = await fixture.prepare({
       provider: "claude-cli",
       sessionEntry: { execHost: "node", execNode: "node-a" } as never,
-      cliToolAvailability: { native: ["Read"], openClaw: ["skill_workshop", "skill_library"] },
+      ...(intersected
+        ? {
+            sessionKey: fixture.session.sessionTarget.sessionKey,
+            config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+            toolsAllow: intersectSessionEventToolsAllow(["skill_*", "read"], ["*_library", "read"]),
+          }
+        : { cliToolAvailability: { native, openClaw: ["skill_workshop", "skill_library"] } }),
       skillLibraryAuthoring,
     });
 
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolAvailability: { native: ["Read"], openClaw: ["skill_library"] },
+        toolAvailability: { native, openClaw: ["skill_library"] },
       }),
     );
     expect(context.params.cliToolAvailability).toEqual({
-      native: ["Read"],
+      native,
       openClaw: ["skill_library"],
     });
 
@@ -3058,6 +3076,7 @@ describe("prepareCliRunContext", () => {
         skillLibraryAuthoring: { ...skillLibraryAuthoring, defaultTarget: "personal" },
       }),
     );
+    expect(prepareSandbox).not.toHaveBeenCalled();
     expect(context.nodeSkillWorkshop?.name).toBe("skill_library");
     expect(context.systemPromptReport.tools.entries.map((tool) => tool.name)).toContain(
       "skill_library",

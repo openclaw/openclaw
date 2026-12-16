@@ -138,7 +138,7 @@ describe("profile-owned catalog defaults", () => {
   function markedDefault(
     provider: string,
     model: string,
-    defaultThinkingLevel: "off" | "high",
+    defaultThinkingLevel: "off" | "high" | "max",
     selection?: ModelProfileSelection,
   ) {
     const modelProfile = resolveBuiltInModelProfile(
@@ -192,6 +192,50 @@ describe("profile-owned catalog defaults", () => {
     expect(resolveThinkingSelectionForModel(supported)).toStrictEqual({
       requestedLevel: "off",
       level: "off",
+      supported: true,
+      requestedProfileDefault: true,
+    });
+    expect(mocks.profile).not.toHaveBeenCalled();
+  });
+
+  it("preserves the catalog fallback when an excluded automatic maximum would raise effort", () => {
+    const automatic = markedDefault("zai", "glm-5.3", "max");
+    const { profileId } = automatic.preparedModelProfile.modelProfile.resolved;
+    const row = automatic.catalog[0]!;
+    const catalog = [
+      {
+        ...row,
+        compat: { ...row.compat, thinkingLevels: ["off", "low", "high", "max"] },
+      },
+    ];
+    const select = (selection?: ModelProfileSelection, level?: ThinkLevel) =>
+      resolveThinkingSelectionForModel({
+        ...markedDefault("zai", "glm-5.3", "max", selection),
+        catalog,
+        level,
+      });
+    const fallback = { requestedLevel: "low", level: "low", supported: true };
+    expect(
+      resolveThinkingSelectionForModel({
+        ...automatic,
+        catalog: structuredClone(catalog),
+      }),
+    ).toStrictEqual(fallback);
+    expect(select()).toStrictEqual(fallback);
+    expect(select({ defaults: profileId, agent: "auto" })).toStrictEqual(fallback);
+    const clamped = { requestedLevel: "max", level: "high", supported: false };
+    expect(select(undefined, "max")).toStrictEqual(clamped);
+    for (const named of [{ agent: profileId }, { defaults: profileId }]) {
+      expect(select(named)).toStrictEqual({ ...clamped, requestedProfileDefault: true });
+    }
+    expect(
+      resolveThinkingSelectionForModel({
+        ...automatic,
+        catalog: [{ ...catalog[0]!, thinkingLevelMap: {} }],
+      }),
+    ).toStrictEqual({
+      requestedLevel: "max",
+      level: "max",
       supported: true,
       requestedProfileDefault: true,
     });
@@ -737,6 +781,30 @@ describe("Persistent turn selection", () => {
       expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("max");
     },
   );
+
+  it("offers Persistent only when ClawRouter Responses advertises the deadline", () => {
+    const routed = {
+      ...row,
+      provider: "clawrouter",
+      id: `openai/${model}`,
+      baseUrl: "https://router.example/v1/native/openai/v1",
+      params: {
+        persistentReasoning: {
+          api: "openai-responses",
+          baseUrl: "https://router.example/v1/native/openai/v1",
+          deadline: "24h",
+        },
+      },
+    };
+    const levels = (entry: typeof routed & { compat?: typeof compat }) =>
+      listThinkingLevels(routed.provider, routed.id, [entry], "openclaw");
+    expect(levels({ ...routed, compat })).toContain("persistent");
+    expect(levels(routed)).not.toContain("persistent");
+    expect(levels({ ...routed, baseUrl: "https://other.example/v1", compat })).not.toContain(
+      "persistent",
+    );
+    expect(levels({ ...routed, api: "openai-completions", compat })).not.toContain("persistent");
+  });
 
   it("uses Codex account capabilities without making ChatGPT a Platform endpoint", () => {
     const catalog = [
