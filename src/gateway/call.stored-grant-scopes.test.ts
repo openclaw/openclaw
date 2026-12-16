@@ -96,6 +96,8 @@ it.each([
     "sessions.list",
     ["operator.sessions.read"],
   ],
+  ["a cron owner uses write", ["operator.write"], "cron.run", ["operator.write"]],
+  ["an admin can run another owner's job", ["operator.admin"], "cron.run", ["operator.admin"]],
   ["a read grant keeps operator.read", ["operator.read"], "sessions.list", ["operator.read"]],
   [
     "a method without a session scope keeps its upgrade",

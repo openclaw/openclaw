@@ -81,6 +81,9 @@ export async function fitScopesToStoredDeviceGrant(params: {
     return scopes;
   }
   const grantedScopes = (await params.loadGrant())?.scopes;
+  if (isOwnerCronCliMethod(opts.method) && grantedScopes?.includes(ADMIN_SCOPE)) {
+    return [ADMIN_SCOPE];
+  }
   return grantedScopes?.length ? await fitScopesToGrant(opts, scopes, grantedScopes) : scopes;
 }
 
