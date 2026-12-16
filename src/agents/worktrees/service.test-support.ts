@@ -5,8 +5,9 @@ import fs from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { captureFullEnv } from "../../test-utils/env.js";
 import { withWorktreeMutationLease } from "./allocation.js";
@@ -27,6 +28,21 @@ import type { ManagedWorktreeRecord } from "./types.js";
 const execFileAsync = promisify(execFile);
 
 export { git } from "./git-fixture.test-support.js";
+
+export async function waitForRetiredCheckoutCleanup(
+  record: Pick<ManagedWorktreeRecord, "id" | "path">,
+) {
+  await expect
+    .poll(
+      async () => {
+        const siblings =
+          (await fs.readdir(path.dirname(record.path)).catch(ignoreMissingPath)) ?? [];
+        return siblings.filter((name) => name.startsWith(`.openclaw-removing-${record.id}.`));
+      },
+      { timeout: 65_000 },
+    )
+    .toEqual([]);
+}
 
 export function makeWorktreeRecord(
   repoRoot: string,
