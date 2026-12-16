@@ -517,7 +517,9 @@ describe("Telegram recorded session destinations", () => {
       match: { channel: "telegram", accountId },
     }));
     cfg.channels!.telegram!.autoTopicLabel = true;
-    const label = vi.spyOn(replyRuntime, "generateConversationLabel").mockResolvedValue("Discarded");
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockResolvedValue("Discarded");
     onTestFinished(() => label.mockRestore());
     const atlas = await createBot(false, true, cfg, true, "atlas");
     const skynet = await createBot(false, true, cfg, true, "skynet");

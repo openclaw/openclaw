@@ -19,7 +19,9 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.otherThreadTitles ? { otherThreadTitles: existingEntry.otherThreadTitles } : {}),
+    ...(existingEntry.otherThreadTitles
+      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+      : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),

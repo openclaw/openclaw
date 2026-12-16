@@ -38,7 +38,9 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
     : undefined;
 }
 
-export function deliveryWithoutMirroredTitle(entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">) {
+export function deliveryWithoutMirroredTitle(
+  entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">,
+) {
   const delivery = entry?.delivery;
   if (
     delivery?.kind !== "external" ||

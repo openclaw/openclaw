@@ -19,7 +19,12 @@ import {
 } from "../../utils/message-channel-constants.js";
 import { buildGroupDisplayName } from "./group-display.js";
 import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
-import type { GroupKeyResolution, InternalSessionEntry, SessionEntry, SessionOrigin } from "./types.js";
+import type {
+  GroupKeyResolution,
+  InternalSessionEntry,
+  SessionEntry,
+  SessionOrigin,
+} from "./types.js";
 
 type SessionMetaSource = Pick<
   InternalSessionEntry,
@@ -233,7 +238,9 @@ export function projectSessionDeliveryChange(
     const owner = sessionThreadTitleRoute(existing);
     if (owner !== sessionThreadTitleRoute({ delivery })) {
       return {
-        delivery: freshLabel ? delivery : deliveryWithoutMirroredTitle({delivery, topicName: existing.topicName}),
+        delivery: freshLabel
+          ? delivery
+          : deliveryWithoutMirroredTitle({ delivery, topicName: existing.topicName }),
         topicNameRoute: owner ?? null,
       };
     }
@@ -265,20 +272,26 @@ export function projectSessionMetaPatch(params: {
     const stored = title.route ? existing?.otherThreadTitles?.[title.route] : undefined;
     const matches = !stored && activeRoute === title.route;
     const prior = matches ? existing : stored;
-    const replacement = title.name &&
+    const replacement =
+      title.name &&
       (!prior?.topicName ||
         title.source === "explicit" ||
         (title.source === undefined && prior.topicNameSource !== "explicit"))
         ? {
             topicName: title.name,
-            topicNameSource: title.source === "created"
-              ? ("explicit" as const)
-              : (title.source ?? (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
+            topicNameSource:
+              title.source === "created"
+                ? ("explicit" as const)
+                : (title.source ??
+                  (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
           }
         : undefined;
     if (title.matchExisting && (!title.route || !matches)) {
       return title.route && stored && replacement
-        ? { ...clientPatch, otherThreadTitles: { ...existing?.otherThreadTitles, [title.route]: replacement } }
+        ? {
+            ...clientPatch,
+            otherThreadTitles: { ...existing?.otherThreadTitles, [title.route]: replacement },
+          }
         : clientPatch;
     }
     if (replacement || stored || (!matches && existing?.topicName)) {
@@ -296,7 +309,10 @@ export function projectSessionMetaPatch(params: {
       if (!matches && (stored || (activeRoute && existing?.topicName))) {
         const other = { ...existing?.otherThreadTitles };
         if (activeRoute && existing?.topicName) {
-          other[activeRoute] = {topicName: existing.topicName, topicNameSource: existing.topicNameSource};
+          other[activeRoute] = {
+            topicName: existing.topicName,
+            topicNameSource: existing.topicNameSource,
+          };
         }
         if (title.route) {
           delete other[title.route];

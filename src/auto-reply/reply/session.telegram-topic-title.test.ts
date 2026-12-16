@@ -90,7 +90,9 @@ it.each([
     expect(saved?.sessionId).toBe(state.sessionId);
     expect(saved).not.toHaveProperty("otherThreadTitles");
     const alerts = await getSessionEntryAsync({
-      storePath, sessionKey, readConsistency: "latest",
+      storePath,
+      sessionKey,
+      readConsistency: "latest",
       threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "42001", threadId: "77" },
     });
     expect(alerts?.topicName).toBe(owner === "alerts" ? "Budget" : undefined);

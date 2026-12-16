@@ -504,7 +504,10 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
   };
   titleFallbackReady?: true;
-  otherThreadTitles?: Record<string, { topicName: string; topicNameSource?: SessionEntryCore["topicNameSource"] }>;
+  otherThreadTitles?: Record<
+    string,
+    { topicName: string; topicNameSource?: SessionEntryCore["topicNameSource"] }
+  >;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
   localWorkspaceHandoff?: {

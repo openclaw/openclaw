@@ -222,7 +222,7 @@ const closedAcpKeys = () =>
 test("sessions.reset preempts the controller run and clears queues", async () => {
   const { activeRun, storePath } = await seedWaitingActiveMainSession();
   const parentGrant = RESET_PARENT_GRANT_FIXTURE;
-  const otherThreadTitles = { other: {topicName: "Trip", topicNameSource: "explicit"} } as const;
+  const otherThreadTitles = { other: { topicName: "Trip", topicNameSource: "explicit" } } as const;
   const preferences = {
     responseUsage: "tokens",
     pinnedAt: 123,
