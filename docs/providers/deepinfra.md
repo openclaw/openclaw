@@ -63,7 +63,10 @@ Without credentials, the bundled catalog is used without fetching. With
 credentials, live discovery does not append bundled models missing from the
 response, and a successful empty response clears discovered chat models. A
 failed request marks chat discovery unavailable and keeps the last successful
-catalog for the same configuration and credentials.
+catalog for the same configuration and credentials. (The plugin's public
+`buildDeepInfraProvider` API keeps an advisory default that retains bundled
+choices on failure; OpenClaw's registered catalog hook uses
+`discoveryMode: "strict"`.)
 
 ## Thinking
 

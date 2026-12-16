@@ -43,9 +43,11 @@ DeepSeek retired `deepseek-chat` and `deepseek-reasoner` on July 24, 2026 at
 `deepseek/deepseek-v4-pro` (for example `openclaw models set deepseek/deepseek-flash`).
 </Warning>
 
-DeepSeek routes both legacy aliases to V4.1 Flash and bills them at Flash
-rates; OpenClaw gives them the same prices and image support, and existing
-selections stay valid. For images, select `deepseek/deepseek-flash` (PNG, JPEG,
+DeepSeek routes the legacy aliases `deepseek-v4-flash` and
+`deepseek-v4-flash-vision-exp` to V4.1 Flash and bills them at Flash rates;
+OpenClaw gives them the same prices and image support, and existing selections
+stay valid. Exact older bundled pricing snapshots are refreshed; custom prices
+and token limits are kept. For images, select `deepseek/deepseek-flash` (PNG, JPEG,
 GIF, WebP; see [DeepSeek vision](https://api-docs.deepseek.com/guides/vision)).
 
 Local cost estimates use peak rates, per million tokens (off-peak is half):
@@ -113,8 +115,9 @@ or on `https://api.deepseek.com` (any path); a key for another base URL is not
 sent and does not enable auto-detection. Only `models.providers` routes count,
 not routes only in an agent's `models.json`, and keys stored only in model auth
 profiles are not reused. The plugin key and provider fallback accept
-SecretRefs. Changing the search key or SecretRef hot-applies without a plugin
-reload.
+SecretRefs. With DeepSeek selected as the search provider, changing its search
+key or SecretRef hot-applies without a plugin reload; plugin enablement and
+explicit reloads still use normal lifecycle settlement.
 
 With no explicit search provider, auto-detection tries DeepSeek after Parallel
 (order 80), before configured endpoint providers. Set `provider: "deepseek"` to
@@ -125,7 +128,8 @@ base URL does not redirect it. When chat uses a proxy, store the proxy key in a
 DeepSeek auth profile or in `models.providers.deepseek.apiKey` with
 `auth: "api-key"` (otherwise auth profiles and `DEEPSEEK_API_KEY` win over the
 config key), and give search a real DeepSeek key through the plugin key or
-`DEEPSEEK_API_KEY`.
+`DEEPSEEK_API_KEY`. A proxy that forwards a DeepSeek key also needs that key
+set for search.
 
 - `query`: 1–128 Unicode characters; longer queries are rejected, not
   truncated.

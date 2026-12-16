@@ -26,7 +26,8 @@ and config; Arcee-specific values are below.
 Onboarding saves the connection without adding rows to
 `models.providers.arcee.models`; existing rows and aliases stay. With
 `models.mode: "replace"`, onboarding also adds the route's catalog defaults,
-because that mode disables automatic discovery.
+because that mode disables automatic discovery. The public `applyArceeConfig`
+and `applyArceeOpenRouterConfig` helpers add catalog defaults in every mode.
 
 ## Models
 
