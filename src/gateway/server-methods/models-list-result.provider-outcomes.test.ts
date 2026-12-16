@@ -538,7 +538,7 @@ it.each([
     };
     const snapshot = markPreparedModelCatalogFull({ entries: [entry], routeVariants: [entry] });
     const pluginRegistry = createEmptyPluginRegistry();
-    const createStreamFn = vi.fn(() => undefined);
+    const createStreamFn = () => undefined;
     const registered: ProviderPlugin =
       provider === "google"
         ? (
@@ -556,6 +556,11 @@ it.each([
                 ? createApiScopedProviderStream(["ollama"], createStreamFn)
                 : createStreamFn,
           };
+    assert(registered.createStreamFn);
+    const startStream = vi.fn(() => {
+      throw new Error("Model listing must not start a stream");
+    });
+    registered.createStreamFn = new Proxy(registered.createStreamFn, { apply: startStream });
     pluginRegistry.providers = [{ pluginId: provider, source: "test", provider: registered }];
     const projector = createModelCatalogDecisions({
       cfg,
@@ -571,6 +576,6 @@ it.each([
     const { models } = await buildModelsListResult(preloaded(cfg, snapshot, projector));
     expect(models[0]).toMatchObject({ provider, available: true });
     expect(models[0]?.dictationAudio).toBe(supported ? true : undefined);
-    expect(createStreamFn).not.toHaveBeenCalled();
+    expect(startStream).not.toHaveBeenCalled();
   },
 );
