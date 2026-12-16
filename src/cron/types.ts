@@ -233,13 +233,7 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    scriptEvidence?: CronScriptEvidence;
   };
-
-export type CronScriptEvidence = {
-  definition: string;
-  reading?: { args: Record<string, unknown>; value: number };
-};
 
 export type CronNextCheckProposal = {
   delayMs: number;
@@ -420,7 +414,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
-    | "scriptOffer"
+    | "review"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"

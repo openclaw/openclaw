@@ -968,7 +968,7 @@
     },
     {
       "source": "/test",
-      "destination": "/reference/test"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md"
     },
     {
       "source": "/thinking",
@@ -1341,6 +1341,50 @@
     {
       "source": "/providers/liquid-inference",
       "destination": "/providers/architect-inference"
+    },
+    {
+      "source": "/reference/test",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md"
+    },
+    {
+      "source": "/reference/test/docker",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/docker.md"
+    },
+    {
+      "source": "/reference/test/lanes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/lanes.md"
+    },
+    {
+      "source": "/reference/test/local",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md"
+    },
+    {
+      "source": "/reference/test/performance",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md"
+    },
+    {
+      "source": "/reference/test/remote-proof",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md"
+    },
+    {
+      "source": "/reference/test/runner-internals",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/runner-internals.md"
+    },
+    {
+      "source": "/reference/database-schemas/code-change-rules",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/code-change-rules.md"
+    },
+    {
+      "source": "/reference/database-schemas/storage-changes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md"
+    },
+    {
+      "source": "/reference/database-schemas/worker-access",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md"
+    },
+    {
+      "source": "/reference/database-schemas/worker-access-inventory",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md"
     }
   ],
   "navigation": {
@@ -2316,7 +2360,13 @@
                   },
                   {
                     "group": "Decision models",
-                    "pages": ["providers/celeris", "providers/fastino", "providers/liquid-ai", "providers/nace", "providers/rerank"]
+                    "pages": [
+                      "providers/celeris",
+                      "providers/fastino",
+                      "providers/liquid-ai",
+                      "providers/nace",
+                      "providers/rerank"
+                    ]
                   },
                   {
                     "group": "Speech and audio",
@@ -3233,7 +3283,6 @@
                       "reference/database-schemas/layout",
                       "reference/database-schemas/versioning",
                       "reference/database-schemas/personal-data",
-                      "reference/database-schemas/storage-changes",
                       "reference/database-schemas/agent-schema-history",
                       "reference/database-schemas/state-schema-history",
                       "reference/database-schemas/integrity-and-recovery"
@@ -3263,6 +3312,7 @@
                     "pages": [
                       "reference/scripts/pr-preparation",
                       "reference/scripts/pr-tooling",
+                      "reference/scripts/pr-orphan-refs",
                       "reference/scripts/remote-gates",
                       "reference/scripts/github-transport",
                       "reference/scripts/prior-ci",
@@ -3281,6 +3331,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.13",
                   "releases/2026.12.12",
                   "releases/2026.12.11",
                   "releases/2026.12.10",
@@ -3297,8 +3348,8 @@
                   "releases/2026.11.12",
                   "releases/2026.11.11",
                   "releases/2026.11.10",
-              "releases/2026.11.9",
-              "releases/2026.11.8",
+                  "releases/2026.11.9",
+                  "releases/2026.11.8",
                   "releases/2026.11.7",
                   "releases/2026.11.6",
                   "releases/2026.11.5",
@@ -3367,18 +3418,6 @@
               {
                 "group": "Testing and CI",
                 "pages": [
-                  "reference/test",
-                  {
-                    "group": "Tests",
-                    "pages": [
-                      "reference/test/local",
-                      "reference/test/lanes",
-                      "reference/test/docker",
-                      "reference/test/performance",
-                      "reference/test/runner-internals",
-                      "reference/test/remote-proof"
-                    ]
-                  },
                   "ci",
                   {
                     "group": "CI",

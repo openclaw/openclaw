@@ -288,13 +288,16 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "capability-tagged tools.media.models",
     docsPath: "/tools/media-overview",
   }),
-  compatRecord("doctor-channel-thread-binding-ttl", "removal-pending", {
+  compatRecord("doctor-channel-thread-binding-ttl", "removed", {
     owner: "channel",
     introduced: "2026-04-26",
-    source: "threadBindings.ttlHours",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.channels.ts",
+    source:
+      "threadBindings.ttlHours in session and Discord, LINE, Matrix and Telegram channel and account settings",
+    migration: "src/commands/doctor/shared/retired-config-formats.ts",
     replacement: "threadBindings.idleHours",
-    docsPath: "/channels/channel-routing",
+    docsPath: "/gateway/doctor/config-migrations#retired-state-and-config-formats",
+    notes:
+      "Current Doctor refuses these inputs. Run OpenClaw 2026.9.5 Doctor with --fix before upgrading. Other plugins own their thread binding settings.",
   }),
   compatRecord("doctor-channel-dm-aliases", "removal-pending", {
     owner: "channel",
@@ -347,11 +350,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     owner: "tts",
     introduced: "2026-04-29",
     source:
-      "messages.tts.enabled, agents.list[].tts.enabled, supported channel TTS enabled fields, and voice-call plugin tts.enabled",
+      "tts.enabled (formerly messages.tts.enabled), agent entries, supported channel or account TTS blocks and Voice Call defaults",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
-    replacement:
-      'supported top-level/agents/channels/plugins TTS auto mode, for example auto: "always" or auto: "off"',
+    replacement: 'tts.auto in the same block ("always" for true, "off" for false)',
     docsPath: "/tools/tts",
+    notes:
+      "2026.12.12 still accepts enabled. Keep this repair while supported versions can write the toggle. An explicit auto in the same block wins. Review inherited modes before upgrading.",
   }),
   compatRecord("doctor-tts-speaker-selection-fields", "removal-pending", {
     owner: "tts",
@@ -427,10 +431,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-talk-provider-shape", "removal-pending", {
     owner: "tts",
     introduced: "2026-04-26",
-    source: "legacy talk provider scalar fields and provider/provider ids",
+    source: "legacy talk speech fields and unnormalized provider ids",
     migration: "src/commands/doctor/shared/legacy-talk-config-normalizer.ts",
-    replacement: "talk.providers.<provider>",
-    docsPath: "/tools/tts",
+    replacement: "talk.providers.<provider> for speech settings and talk.provider to select one",
+    docsPath: "/gateway/doctor/config-migrations",
+    notes:
+      "v2026.4.2 could persist the five speech fields directly under talk. Preserve them until the ElevenLabs plugin can fill missing provider values. Ambiguous maps require a provider choice.",
   }),
   compatRecord("doctor-legacy-tools-by-sender", "removal-pending", {
     owner: "tools",

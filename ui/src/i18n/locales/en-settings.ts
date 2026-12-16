@@ -1356,10 +1356,7 @@ const enSettings = {
     },
     profiles: {
       title: "Accounts",
-      kindApiKey: "API key",
-      kindToken: "Access token",
-      kindOauth: "Signed-in account",
-      kindNumbered: "{kind} {number}",
+      ...registerModelProviderAuthEnglish.catalog.modelProviders.profiles,
       accounts: "{count} accounts",
       reorderHint: "Drag to reorder",
       reorder: "Reorder {account}, position {position}",

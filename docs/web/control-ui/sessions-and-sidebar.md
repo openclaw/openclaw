@@ -106,9 +106,10 @@ On desktop, opening Home or a rail shortcut for a session, page, plugin, or pers
 the list while leaving the rail available. The mobile drawer keeps its normal
 navigation behavior.
 
-The rail starts without personal shortcuts, including after an upgrade from the
-older sidebar. Older sidebar order and pins are not carried over. Drag a page, dashboard, session, or
-person into its empty space to add one; a drop target appears while you drag.
+The default rail shortcuts are **Automations**, **Customize**, and **Usage**.
+Your saved list replaces these defaults, even if you unpin every shortcut.
+Upgrading from the older sidebar doesn’t carry over its pins or their order.
+Drag a page, dashboard, session, or person onto the rail to see the drop target.
 Drag shortcuts directly to reorder them. Right-click or touch and hold a shortcut, or focus it and
 press the Context Menu key or Shift+F10, to move or unpin it without dragging. Unpinning removes the shortcut, not the session, dashboard,
 or person. Pinning a session does not change its owner, sharing, archive state,
@@ -629,7 +630,7 @@ conversations. Select the separate **Users** view in the rail to see who is
 online. Category, person, and project grouping controls remain in chip mode;
 team mode keeps empty agent rows visible.
 
-The sidebar uses a window of at most 300 sessions across agents for activity and previews. For a writable signed-in profile, eligible saved pins take priority before the Gateway cuts the page. Browser-local pins do not reserve a place in that window. The window does not limit saved rail shortcuts, and the open conversation can remain visible outside it. **Involving me** loads the same bounded window filtered by the Gateway; the other filters apply to the loaded sessions.
+The sidebar lists up to 300 chats across agents. Working indicators and assistant reply previews also include older visible, non-archived chats. For writable profiles, eligible saved pins take priority. Browser-local pins do not reserve space. Saved rail shortcuts are separate, and the open chat can stay visible outside the window. The Gateway applies **Involving me** before paging. Other filters apply to loaded chats.
 
 With **Group by → None**, scrolling to the end of the flat list reveals more of
 the sessions already loaded. **Collapse** returns to the first page without
