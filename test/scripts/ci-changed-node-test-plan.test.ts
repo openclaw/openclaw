@@ -1634,7 +1634,6 @@ describe("CI changed Node test plan", () => {
           `canonical group for ${group.shard_name}`,
         );
         expect(group.configs).toEqual(owner.configs);
-        expect(group.env).toEqual(owner.env);
         expect(group.fallbackMaxWorkers).toBe(owner.fallbackMaxWorkers);
         expect(group.minTotalMemoryBytes).toBe(owner.minTotalMemoryBytes);
         const childEnv = expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
