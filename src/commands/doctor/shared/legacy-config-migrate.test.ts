@@ -50,8 +50,14 @@ it("removes cron.runLog while preserving current cron config", () => {
 it("collapses split spawn flags per scope and resolves conflicts conservatively", () => {
   const bindings = { spawnSubagentSessions: true, spawnAcpSessions: true };
   const res = migratePaths({
+    "session.threadBindings": { spawnAcpSessions: true },
     "channels.discord.threadBindings": { enabled: true, ...bindings },
     "channels.discord.accounts.work.threadBindings": { ...bindings, spawnAcpSessions: false },
+    "channels.discord.accounts.other.threadBindings": { ...bindings, spawnSessions: false },
+  });
+  expect(res.config).toHaveProperty("session.threadBindings", { spawnSessions: true });
+  expect(res.config).toHaveProperty("channels.discord.accounts.other.threadBindings", {
+    spawnSessions: false,
   });
   expect(res.config).toHaveProperty("channels.discord.threadBindings", {
     enabled: true,
@@ -60,6 +66,7 @@ it("collapses split spawn flags per scope and resolves conflicts conservatively"
   expect(res.config).toHaveProperty("channels.discord.accounts.work.threadBindings", {
     spawnSessions: false,
   });
+  expect(migrate(res.config)).toEqual({ config: null, changes: [] });
 });
 
 it("strips explicit bundled discovery mode after machine-state capture", () => {
