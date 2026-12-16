@@ -8,6 +8,10 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { type ClientOptions, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import {
+  assertCodexAppServerConnectionSecurity,
+  inferCodexAppServerConnectionClass,
+} from "./config-security.js";
 import { resolveCodexAppServerUserHomeDir, type CodexAppServerStartOptions } from "./config.js";
 import type { CodexAppServerTransport } from "./transport.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
@@ -16,6 +20,30 @@ const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 10_000;
 const WEBSOCKET_PING_INTERVAL_MS = 20_000;
 const WEBSOCKET_PONG_TIMEOUT_MS = 20_000;
 const MAX_CONSECUTIVE_MISSED_WEBSOCKET_PONGS = 5;
+// A remote plugin/list can return the entire marketplace in one JSON-RPC
+// response. ws rejects it at 100 MiB, before the catalog decoder can run.
+// Keep a finite receive limit; the outgoing request budget remains 16 MiB.
+const REMOTE_APP_SERVER_MAX_RESPONSE_BYTES = 192 * 1024 * 1024;
+
+export function codexWebSocketClientOptions(
+  options: Pick<CodexAppServerStartOptions, "transport" | "url" | "authToken" | "headers">,
+): ClientOptions {
+  assertCodexAppServerConnectionSecurity(options);
+  return {
+    headers: {
+      ...options.headers,
+      ...(options.authToken ? { Authorization: `Bearer ${options.authToken}` } : {}),
+    },
+    // Codex app-server closes Unix upgrade handshakes that offer compression.
+    perMessageDeflate: false,
+    ...(options.transport === "websocket"
+      ? { handshakeTimeout: WEBSOCKET_HANDSHAKE_TIMEOUT_MS }
+      : {}),
+    ...(inferCodexAppServerConnectionClass(options) === "remote"
+      ? { maxPayload: REMOTE_APP_SERVER_MAX_RESPONSE_BYTES }
+      : {}),
+  };
+}
 
 /** Only the transport can prove that its buffered initialize never reached a peer. */
 export function isCodexWebSocketOpenFailure(error: unknown): boolean {
@@ -43,18 +71,7 @@ export function createWebSocketTransport(
   const events = new EventEmitter();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  const headers = {
-    ...options.headers,
-    ...(options.authToken ? { Authorization: `Bearer ${options.authToken}` } : {}),
-  };
-  const websocketOptions: ClientOptions = {
-    headers,
-    // Codex app-server closes Unix upgrade handshakes that offer compression.
-    perMessageDeflate: false,
-    ...(options.transport === "websocket"
-      ? { handshakeTimeout: WEBSOCKET_HANDSHAKE_TIMEOUT_MS }
-      : {}),
-  };
+  const websocketOptions = codexWebSocketClientOptions(options);
   const unixSocketPath = resolveCodexAppServerUnixSocketPath(options);
   const socket = unixSocketPath
     ? new WebSocket("ws://localhost/", {
