@@ -403,14 +403,9 @@ async function readSystemdManagerCommand(
         snapshot.environment = { ...snapshot.environment, HOME: home };
       }
     }
-    if (opts?.inspectStateIdentity && !snapshot.stateIdentityUnverified) {
+    if (systemScope && opts?.inspectStateIdentity && !snapshot.stateIdentityUnverified) {
       snapshot.stateIdentityUnverified =
-        !(await canResolveSystemdStateFromHost(
-          query,
-          destination,
-          unitPath,
-          systemScope ? undefined : os.userInfo().homedir,
-        )) || undefined;
+        !(await canResolveSystemdStateFromHost(query, destination, unitPath)) || undefined;
     }
     effectiveExecutable = execution[0];
     return {

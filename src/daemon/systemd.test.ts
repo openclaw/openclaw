@@ -301,7 +301,7 @@ function unitProperties(
 }
 
 function mockProperties(
-  output: string | Error | ((args: readonly string[]) => string),
+  output: string | Error,
   unitOutput: string | Error = unitProperties({}),
 ): void {
   vi.spyOn(systemdExec, "execBusctlUser").mockRestore();
@@ -315,46 +315,16 @@ function mockProperties(
           })
         : args.includes("org.freedesktop.systemd1.Unit")
           ? unitOutput
-          : typeof output === "function"
-            ? output(args)
-            : output;
+          : output;
     return propertyOutput instanceof Error
       ? failure(propertyOutput.message)
       : nativeExit(propertyOutput);
   });
 }
 
-function mockManager(
-  overrides: Partial<SystemdManagerSnapshotFixture> & {
-    bindPaths?: Array<[string, string, boolean, number]>;
-    managerEnvironment?: string[];
-  },
-): void {
+function mockManager(overrides: Partial<SystemdManagerSnapshotFixture>): void {
   const snapshot = { programArguments: gatewayArguments, ...overrides };
-  mockProperties((args) => {
-    if (args.includes("org.freedesktop.systemd1.Manager")) {
-      return JSON.stringify({ type: "as", data: overrides.managerEnvironment ?? [] });
-    }
-    if (!args.includes("PAMName")) {
-      return serviceProperties(snapshot);
-    }
-    return [
-      { type: "s", data: "" },
-      { type: "s", data: "" },
-      { type: "s", data: "" },
-      { type: "a(ssbt)", data: overrides.bindPaths ?? [] },
-      { type: "a(ssbt)", data: [] },
-      { type: "a(ss)", data: [] },
-      { type: "a(ssba(ss))", data: [] },
-      { type: "a(sba(ss))", data: [] },
-      { type: "as", data: [] },
-      { type: "b", data: false },
-      { type: "s", data: "no" },
-      { type: "as", data: [] },
-    ]
-      .map((property) => JSON.stringify(property))
-      .join("\n");
-  }, unitProperties(snapshot));
+  mockProperties(serviceProperties(snapshot), unitProperties(snapshot));
 }
 
 function mockNodeManager(unitPath: string, dropInPaths: string[] = [], inspect = () => {}) {
@@ -1783,6 +1753,7 @@ describe("systemd service install and uninstall", () => {
     ["profile-xdg", false],
     ["default-xdg", false],
     ["default-stale-xdg", false],
+    ["default-old-properties", false],
     ["default-active-file", false],
     ["default-inactive-file", false],
     ["default-runtime-env", false],
@@ -1794,6 +1765,7 @@ describe("systemd service install and uninstall", () => {
     ["default-launch-options", false],
     ["default-argv-zero", false],
     ["default-bind-paths", false],
+    ["default-extension-dirs", false],
     ["inherited-state", true],
     ["also", true],
     ["lookup-timeout", true],
@@ -1815,7 +1787,8 @@ describe("systemd service install and uninstall", () => {
       const { env, unitPath } = await fixture("user");
       const namedProfile = kind === "profile-xdg";
       const defaultProfile = kind.startsWith("default-");
-      const defaultRemoval = kind === "default-xdg" || kind === "default-stale-xdg";
+      const defaultRemoval =
+        kind === "default-xdg" || kind === "default-stale-xdg" || kind === "default-old-properties";
       const externalConfig = namedProfile || kind === "default-xdg";
       const activeFile = kind === "active-file" || kind === "default-active-file";
       const name = namedProfile
@@ -1931,6 +1904,7 @@ describe("systemd service install and uninstall", () => {
           ? `BindPaths=${env.HOME}/other-state:${env.HOME}/.openclaw\n`
           : "") +
         (kind === "default-inactive-file" ? `EnvironmentFile=${serviceEnvFile}\n` : "") +
+        (kind === "default-extension-dirs" ? "ExtensionDirectories=/other/extension\n" : "") +
         (kind === "default-unset-home"
           ? "Environment=USERPROFILE=/other/home\nUnsetEnvironment=HOME\n"
           : kind === "default-manager-home"
@@ -1946,15 +1920,6 @@ describe("systemd service install and uninstall", () => {
       mockManager({
         programArguments: effective,
         executable: kind === "default-argv-zero" ? "/usr/bin/true" : undefined,
-        managerEnvironment: [
-          `HOME=${env.HOME}`,
-          ...(kind === "default-manager-home" ? ["USERPROFILE=/other/home"] : []),
-          ...(kind === "default-manager-options" ? [`NODE_OPTIONS=--import=${runtimeModule}`] : []),
-        ],
-        bindPaths:
-          kind === "default-bind-paths"
-            ? [[`${env.HOME}/other-state`, `${env.HOME}/.openclaw`, false, 0]]
-            : [],
         fragmentPath: legacy,
         environmentFiles: kind === "default-inactive-file" ? [[serviceEnvFile, false]] : [],
         environment:
@@ -2014,6 +1979,26 @@ describe("systemd service install and uninstall", () => {
               `EnvironmentFiles=${kind === "default-inactive-file" ? serviceEnvFile : activeFile ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
+              ...(defaultProfile
+                ? [
+                    "PAMName=",
+                    "RootDirectory=",
+                    "RootImage=",
+                    `BindPaths=${kind === "default-bind-paths" ? `${env.HOME}/other-state:${env.HOME}/.openclaw` : ""}`,
+                    "BindReadOnlyPaths=",
+                    "TemporaryFileSystem=",
+                    "MountImages=",
+                    "ExtensionImages=",
+                    ...(kind === "default-old-properties"
+                      ? []
+                      : [
+                          `ExtensionDirectories=${kind === "default-extension-dirs" ? "/other/extension" : ""}`,
+                        ]),
+                    "PrivateTmp=no",
+                    "ProtectHome=no",
+                    "PassEnvironment=",
+                  ]
+                : []),
             ].join("\n"),
           );
         }

@@ -71,6 +71,7 @@ import {
   resolveSystemdServiceName,
   resolveSystemdUnitPathForName,
 } from "./systemd-service-files.js";
+import { SYSTEMD_FILESYSTEM_MAPPINGS } from "./systemd-state-identity.js";
 import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
@@ -409,6 +410,8 @@ export async function resolveLegacySystemdUninstallTarget(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<SystemdServiceReadTarget | "running" | "kept" | undefined> {
+  const defaultGateway = unitName === "openclaw.service";
+  const selector = /^(?:OPENCLAW|CLAWDBOT)_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/u;
   const result = await execSystemctlUser(
     env,
     [
@@ -417,6 +420,11 @@ export async function resolveLegacySystemdUninstallTarget(
       "--all",
       "--property=FragmentPath,ConsistsOf,RequiredBy,RequisiteOf,BoundBy,PropagatesStopTo,OnSuccess,SuccessAction,FailureAction",
       "--property=ActiveState,SubState,MainPID,EnvironmentFiles,OnFailure,ExecStop,ExecStopPost",
+      ...(defaultGateway
+        ? [
+            `--property=PAMName,${Object.keys(SYSTEMD_FILESYSTEM_MAPPINGS).join(",")},PrivateTmp,ProtectHome,PassEnvironment`,
+          ]
+        : []),
     ],
     5000,
   );
@@ -429,7 +437,6 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   const unit = parseKeyValueOutput(result.stdout, "=");
   const unitPath = unit.fragmentpath;
-  const defaultGateway = unitName === "openclaw.service";
   const pid = parseStrictPositiveInteger(unit.mainpid);
   const retained =
     unit.substate === "running" ||
@@ -453,7 +460,21 @@ export async function resolveLegacySystemdUninstallTarget(
     unit.execstop ||
     unit.execstoppost ||
     unit.successaction !== "none" ||
-    unit.failureaction !== "none"
+    unit.failureaction !== "none" ||
+    (defaultGateway &&
+      (unit.pamname !== "" ||
+        Object.keys(SYSTEMD_FILESYSTEM_MAPPINGS).some((name) => {
+          const value = unit[name.toLowerCase()];
+          return ["MountImages", "ExtensionImages", "ExtensionDirectories"].includes(name)
+            ? Boolean(value)
+            : value !== "";
+        }) ||
+        unit.privatetmp !== "no" ||
+        (unit.protecthome !== "no" && unit.protecthome !== "read-only") ||
+        unit.passenvironment === undefined ||
+        unit.passenvironment
+          .split(/\s+/u)
+          .some((name) => name === "HOME" || name === "USERPROFILE" || selector.test(`${name}=`))))
   ) {
     return retained;
   }
@@ -495,7 +516,6 @@ export async function resolveLegacySystemdUninstallTarget(
     target,
     defaultGateway
       ? {
-          inspectStateIdentity: true,
           onEffectiveExecutable: (executable) => {
             effectiveExecutable = executable;
           },
@@ -533,7 +553,6 @@ export async function resolveLegacySystemdUninstallTarget(
     cwd: workingDirectory,
     requirePackageIdentity: true,
   });
-  const selector = /^(?:OPENCLAW|CLAWDBOT)_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/u;
   const serviceEnv: GatewayServiceEnv = { HOME: home, ...command.environment };
   if (identity.kind !== "openclaw") {
     const script = programArguments[entry];
@@ -609,7 +628,10 @@ export async function resolveLegacySystemdUninstallTarget(
       .some(
         (line) =>
           selector.test(line) ||
-          (defaultGateway && line.startsWith("NODE_OPTIONS=")) ||
+          (defaultGateway &&
+            (line.startsWith("NODE_OPTIONS=") ||
+              (!normalizeHomeDirValue(command.environment.HOME) &&
+                line.startsWith("USERPROFILE=")))) ||
           (!command.environment.HOME && line.startsWith("HOME=") && line !== `HOME=${home}`),
       )
   ) {
