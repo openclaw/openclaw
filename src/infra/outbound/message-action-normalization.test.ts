@@ -73,6 +73,19 @@ describe("normalizeMessageActionInput", () => {
     },
   );
 
+  it("keeps guild queries untargeted and passes an explicit parent through for a topic listing", () => {
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeMessageActionInput({
+        action: "thread-list",
+        args,
+        toolContext: routedThreadContext,
+      });
+    const scoped = normalize({ guildId: "G", channelId: "C" });
+    expect(scoped).toMatchObject({ guildId: "G", channelId: "C" });
+    expect(scoped).not.toHaveProperty("to");
+    expect(normalize({ target: "parent" })).toMatchObject({ to: "parent", target: "parent" });
+  });
+
   it.each(["read", "react", "edit", "delete"] as const)(
     "keeps the native message conversation for an implicit %s",
     (action) => {

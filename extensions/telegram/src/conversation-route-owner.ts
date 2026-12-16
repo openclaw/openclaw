@@ -5,10 +5,7 @@ import {
 } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import { resolveThreadBindingSpawnPolicy } from "openclaw/plugin-sdk/conversation-runtime";
 import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
-import {
-  parseStrictNonNegativeInteger,
-  parseStrictPositiveInteger,
-} from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { hasTelegramAccountConfig, mergeTelegramAccountConfig } from "./account-config.js";
 import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
@@ -22,7 +19,7 @@ import {
   parseTelegramTarget,
 } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
-import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 import { buildTelegramConversationId, resolveTelegramTargetThread } from "./topic-conversation.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
@@ -41,17 +38,16 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     if (!chatId) {
       return null;
     }
-    let threadSpec: TelegramThreadSpec;
-    if (target.directMessagesTopicId != null) {
-      threadSpec = { id: target.directMessagesTopicId, scope: "direct-messages" };
-    } else if (target.messageThreadId != null) {
-      threadSpec = { id: target.messageThreadId, scope: "forum" };
-    } else {
-      const id = parseStrictNonNegativeInteger(conversation.threadId);
-      threadSpec =
-        id == null
-          ? { scope: "none" }
-          : { id, scope: conversation.kind === "direct" ? "dm" : "forum" };
+    const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
+    const peer =
+      conversation.kind === "direct" ? parseTelegramTarget(conversation.peerId) : undefined;
+    if (
+      peer?.messageThreadId !== undefined &&
+      (peer.chatId !== chatId ||
+        peer.messageThreadId !== threadSpec.id ||
+        threadSpec.scope !== "dm")
+    ) {
+      return null;
     }
     const accountId = normalizeAccountId(params.accountId);
     const accountConfig = mergeTelegramAccountConfig(params.cfg, accountId);
@@ -69,7 +65,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       chatId,
       isGroup: conversation.kind !== "direct",
       threadSpec,
-      senderId: conversation.kind === "direct" ? conversation.peerId : undefined,
+      senderId: peer?.chatId,
       topicAgentId: topicConfig?.agentId,
     });
     return {

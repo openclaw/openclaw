@@ -1,4 +1,5 @@
 import type { ChatType as ConversationKind } from "../../channels/chat-type.js";
+import type { ConversationIdentity } from "./conversation-identity.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
 
 export type ConversationRecord = {
@@ -32,6 +33,13 @@ export type ConversationReadQuery = {
   primarySession?: { sessionId: string; sessionKey: string };
   currentBindingOnly?: boolean;
   currentSession?: { sessionKey: string; sessionId: string };
+};
+
+export type ConversationRegistration = {
+  identities: readonly ConversationIdentity[];
+  discoveredAt: number;
+  query?: ConversationReadQuery;
+  preserveExisting?: boolean;
 };
 
 export type ConversationRowsWorkerInput = {

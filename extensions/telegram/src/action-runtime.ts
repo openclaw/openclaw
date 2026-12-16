@@ -179,7 +179,12 @@ export async function handleTelegramAction(
     return scope;
   };
 
-  if (action === "read") {
+  if (action === "thread-list" && options?.conversationReadOrigin === "direct-operator") {
+    throw new Error(
+      "Use message thread list with a parent target or conversations.list with a thread scope for operator discovery.",
+    );
+  }
+  if (action === "read" || action === "thread-list") {
     return await readTelegramHistoryAction(params, cfg, options);
   }
 

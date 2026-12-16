@@ -157,17 +157,16 @@ export const buildTelegramMessageContext = async ({
       accountId: account.accountId,
       direct,
     });
-    return resolveTelegramForumTopicMetadata({ msg, threadId, scope });
+    return resolveTelegramForumTopicMetadata({
+      msg,
+      threadId,
+      scope,
+      observedBy: account.accountId,
+    });
   };
   let topicName: string | undefined;
   let implicitTopicName: boolean | undefined;
   let isBotOwnedThread = false;
-  if (isForum && resolvedThreadId != null) {
-    const topic = await resolveTopicMetadata(resolvedThreadId);
-    topicName = topic.topicName;
-    isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
-  }
-
   const threadIdForConfig = resolvedThreadId ?? dmThreadId;
   const { groupConfig, topicConfig } = resolveTelegramGroupConfig(chatId, threadIdForConfig, cfg);
   const directConfig = !isGroup ? (groupConfig as TelegramDirectConfig | undefined) : undefined;
@@ -306,6 +305,11 @@ export const buildTelegramMessageContext = async ({
     (msg.is_topic_message === true ||
       isTelegramForumServiceMessage(msg) ||
       getTelegramAdoptedDmThreadId(msg) !== undefined);
+  if (isForum && threadSpec.scope === "forum" && resolvedThreadId != null) {
+    const topic = await resolveTopicMetadata(resolvedThreadId);
+    topicName = topic.topicName;
+    isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
+  }
   if (!isGroup && isDmTopic && dmThreadId != null) {
     const topic = await resolveTopicMetadata(dmThreadId, true);
     topicName = topic.topicName;

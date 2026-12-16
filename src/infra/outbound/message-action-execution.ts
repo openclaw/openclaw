@@ -206,6 +206,14 @@ export async function executeGatewayAction(
   const conversationReadOrigin = normalizeConversationReadInvocationOrigin(
     ctx.input.conversationReadOrigin,
   );
+  if (
+    params.action === "thread-list" &&
+    conversationReadOrigin === "direct-operator" &&
+    channelPlugin.directory?.prepareThreadListing
+  ) {
+    const { listKnownThreads } = await import("./message-thread-directory.js");
+    return listKnownThreads({ ...ctx, gateway: ctx.gateway });
+  }
   const idempotencyKey = await resolveGatewayIdempotencyKey(
     normalizeOptionalString(ctx.params.idempotencyKey),
   );

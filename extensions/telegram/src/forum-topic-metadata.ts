@@ -26,6 +26,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
   scope: string;
+  observedBy?: string;
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
@@ -52,7 +53,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const reply = msg.reply_to_message;
   const replyCreated = reply?.forum_topic_created;
   const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
-  const current = replyCreated ? await getTopicMetadata(chatId, threadId, scope) : undefined;
+  const current = replyCreated
+    ? await getTopicMetadata(chatId, threadId, scope, params.observedBy)
+    : undefined;
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.message_id === threadId ? reply.from?.id : undefined;
@@ -73,7 +76,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
     topic = undefined;
   }
 
-  topic ??= await getTopicMetadata(chatId, threadId, scope);
+  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observedBy);
   const legacyDmPlaceholder = msg.chat.type === "private" && topic?.name === "New Thread";
   return {
     topicName: topic?.name,

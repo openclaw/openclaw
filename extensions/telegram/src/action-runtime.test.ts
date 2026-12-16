@@ -31,7 +31,13 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import { getTopicMetadata, resolveTelegramDirectTopicNameCacheScope } from "./topic-name-cache.js";
+import { prepareTelegramThreadListing } from "./thread-directory.js";
+import {
+  getTopicMetadata,
+  resolveTelegramDirectTopicNameCacheScope,
+  updateTopicMetadata,
+  readTelegramTopicSnapshot,
+} from "./topic-name-cache.js";
 
 describe("Telegram registered action authority and input contracts", () => {
   const fixture = useTelegramHttpFixture();
@@ -465,6 +471,111 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
     await invoke("delete", params, trusted);
     expect(requests.map(({ method }) => method)).toEqual(["deleteMessage"]);
+  });
+
+  it("uses account-attributed forum evidence, skips disabled topics, and does not touch the cache when listing", async () => {
+    const scope = resolveStorePath(cfg.session?.store, { agentId: "main" });
+    cfg.channels!.telegram!.groups = {
+      "-1001": { topics: { "11": {}, "34": { enabled: false } } },
+    };
+    fixture.responseFor = () => ({ id: -1001, type: "supergroup", is_forum: true });
+    await updateTopicMetadata(
+      "-1001",
+      22,
+      { name: "Seen", closed: true },
+      scope,
+      "edit",
+      "default",
+    );
+    await updateTopicMetadata("-1001", 33, { name: "Other account" }, scope, "edit", "other");
+    await updateTopicMetadata("-1001", 34, { name: "Disabled" }, scope, "edit", "default");
+    await updateTopicMetadata("-1002", 55, { name: "Elsewhere" }, scope, "edit", "default");
+    const before = await readTelegramTopicSnapshot("-1001", scope);
+    const input = { cfg, agentId: "main", accountId: "default", parent: "-1001" };
+    const page = await prepareTelegramThreadListing(input);
+    expect(page.entries.map((entry) => entry.id)).toEqual(["-1001:topic:11", "-1001:topic:22"]);
+    expect(page.resolve({ target: "telegram:-1001", threadId: "22" })).toMatchObject({
+      source: "observed",
+      target: "-1001:topic:22",
+      name: "Seen",
+      closed: true,
+      observedAt: expect.any(Number),
+    });
+    expect(page.resolve({ target: "telegram:-1001", threadId: "1" })?.target).toBe("-1001:topic:1");
+    expect(page.resolve({ target: "telegram:-1001:topic:34" })).toBeUndefined();
+    expect(page.resolve({ target: "telegram:-1001:topic:22", threadId: "23" })).toBeUndefined();
+    expect(page.resolve({ target: "telegram:-1001:direct-topic:22" })).toBeUndefined();
+    expect(page.resolve({ target: "-1002:topic:55" })).toBeUndefined();
+    expect(await readTelegramTopicSnapshot("-1001", scope)).toEqual(before);
+    await page.onRegistered?.(() => {});
+    resetTelegramTopicNameCacheForTest();
+    const reopened = await prepareTelegramThreadListing(input);
+    expect(reopened.onRegistered).toBeUndefined();
+    expect(reopened.entries.map((entry) => entry.id)).toEqual(["-1001:topic:11", "-1001:topic:22"]);
+  });
+
+  it("acknowledges the operator notice independently of backfill, by account, user and chat", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      resolveStorePath(cfg.session?.store, { agentId: "main" }),
+      "default",
+    );
+    await updateTopicMetadata("456", 77, { name: "Prior DM" }, scope);
+    const input = { cfg, agentId: "main", accountId: "default", parent: "456" };
+    const first = await prepareTelegramThreadListing(input);
+    expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
+    const view = { operatorId: "operator-a", acknowledge: false, assertCurrent: () => {} };
+    expect(await first.notice?.(view)).toContain("known Telegram topics");
+    await first.onRegistered?.(view.assertCurrent);
+    const next = await prepareTelegramThreadListing(input);
+    expect(next.entries).toEqual([]);
+    expect(await next.notice?.(view)).toContain("known Telegram topics");
+    await next.notice?.({ ...view, acknowledge: true });
+    resetTelegramTopicNameCacheForTest();
+    const reopened = await prepareTelegramThreadListing(input);
+    expect(await reopened.notice?.(view)).toBeUndefined();
+    expect(await reopened.notice?.({ ...view, operatorId: "operator-b" })).toContain(
+      "known Telegram topics",
+    );
+    for (const override of [{ parent: "457" }, { accountId: "other" }]) {
+      const other = await prepareTelegramThreadListing({ ...input, ...override });
+      expect(await other.notice?.(view)).toContain("known Telegram topics");
+      expect(other.entries).toEqual([]);
+    }
+  });
+
+  it("keeps a delegated listing within the exact authenticated DM topic", async () => {
+    const current = {
+      ...trusted,
+      requesterSenderId: "456",
+      sessionKey: "agent:main:telegram:direct:456:topic:77",
+      toolContext: {
+        ...trusted.toolContext,
+        currentChannelId: "telegram:456:topic:77",
+        currentChatType: "direct" as const,
+      },
+    };
+    const page = await invoke("thread-list", {}, current);
+    expect(page.details).toEqual({
+      ok: true,
+      scope: "current",
+      parent: "456",
+      partial: true,
+      hasMore: false,
+      threads: [expect.objectContaining({ target: "456:topic:77", threadId: "77" })],
+    });
+    for (const args of [{ threadId: "78" }, { target: "457" }, { to: "456:topic:78" }]) {
+      await expect(invoke("thread-list", args, current)).rejects.toThrow(/exact topic/);
+    }
+    await expect(invoke("thread-list", {}, { ...current, accountId: "other" })).rejects.toThrow(
+      /exact topic/,
+    );
+    await expect(
+      invoke("thread-list", {}, { ...current, requesterSenderId: "999" }),
+    ).rejects.toThrow(/exact topic/);
+    await expect(invoke("thread-list", { to: "456" })).rejects.toThrow(/conversations.list/);
+    cfg.channels!.telegram!.direct = { "456": { topics: { "77": { enabled: false } } } };
+    await expect(invoke("thread-list", {}, current)).rejects.toThrow(/disabled/);
+    expect(requests).toEqual([]);
   });
 
   it("retains account- and topic-bound historical authority after the cache restarts", async () => {

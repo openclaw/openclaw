@@ -109,11 +109,16 @@ export async function editForumTopicTelegram(
         ? { iconCustomEmojiId: trimmedIconCustomEmojiId }
         : {}),
     };
-    await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
-      (err: unknown) => {
-        logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
-      },
-    );
+    await updateTopicMetadata(
+      chatId,
+      messageThreadId,
+      changes,
+      topicScope(context, chatId),
+      "edit",
+      context.account.accountId,
+    ).catch((err: unknown) => {
+      logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
+    });
     return { ok: true as const, chatId, messageThreadId, ...changes };
   });
 }
@@ -143,7 +148,14 @@ export async function controlForumTopicTelegram(
     const change = topicControlMetadata(action);
     const result = { ok: true, chatId, threadId, ...change };
     try {
-      await updateTopicMetadata(chatId, threadId, change, topicScope(context, chatId));
+      await updateTopicMetadata(
+        chatId,
+        threadId,
+        change,
+        topicScope(context, chatId),
+        "edit",
+        context.account.accountId,
+      );
       return result;
     } catch (err) {
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
@@ -236,6 +248,7 @@ export async function createForumTopicTelegram(
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
         topicScope(context, normalizedChatId),
+        account.accountId,
       ).catch((err: unknown) => {
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });

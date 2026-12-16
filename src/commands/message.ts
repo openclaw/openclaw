@@ -232,6 +232,11 @@ export async function messageCommand(
       agentId,
       senderIsOwner: LOCAL_HOST.grant.owner,
       conversationReadOrigin: "direct-operator",
+      interactiveThreadListing:
+        action === "thread-list" &&
+        process.stdout.isTTY === true &&
+        opts.json !== true &&
+        opts.dryRun !== true,
       broadcastAccountPlan,
       ...(owner
         ? { assertDirectAdapterHandoff: owner.assertCurrent, abortSignal: owner.signal }
@@ -294,6 +299,9 @@ async function reportMessageCommandResult(
   const displayLimit = parseStrictPositiveInteger(opts.limit);
   for (const line of formatMessageCliText(result, { displayLimit })) {
     runtime.log(line);
+  }
+  if (result.kind === "action" && result.acknowledgeThreadNotice) {
+    await result.acknowledgeThreadNotice();
   }
   return result;
 }

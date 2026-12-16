@@ -251,6 +251,30 @@ export function formatMessageCliText(
   }
 
   const payload = result.payload;
+  if (
+    result.action === "thread-list" &&
+    isRecord(payload) &&
+    Array.isArray(payload.threads) &&
+    payload.partial === true
+  ) {
+    const lines = payload.threads.filter(isRecord).map((item) => {
+      const details = asOptionalObjectRecord(item.thread);
+      const status = details?.hidden === true ? "hidden" : details?.closed === true ? "closed" : "";
+      return sanitizeTerminalText([item.target, item.label, status].filter(Boolean).join("  "));
+    });
+    if (!lines.length) {
+      lines.push("No known threads in this conversation.");
+    }
+    if (typeof payload.nextPageToken === "string") {
+      lines.push(
+        muted(sanitizeTerminalText(`Continue with --page-token ${payload.nextPageToken}`)),
+      );
+    }
+    if (typeof payload.notice === "string") {
+      lines.push(muted(sanitizeTerminalText(payload.notice)));
+    }
+    return lines;
+  }
   if (result.action === "react") {
     const added = (payload as { added?: unknown }).added;
     const removed = (payload as { removed?: unknown }).removed;

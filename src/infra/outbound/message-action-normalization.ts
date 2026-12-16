@@ -158,10 +158,10 @@ export function normalizeMessageActionInput(params: {
   }
 
   if (target) {
-    if (mode === "none") {
+    if (mode === "none" && !facts?.optionalTarget) {
       throw new Error(`Action ${action} does not accept a target.`);
     }
-    normalizedArgs[mode] = target;
+    normalizedArgs[mode === "none" ? "to" : mode] = target;
   }
   const hasCanonicalTarget = [
     normalizedArgs.target,

@@ -24,7 +24,11 @@ import {
   isUnobservedDirectParticipant,
   normalizeStoredConversationRef,
 } from "./conversation-record-policy.js";
-import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
+import type {
+  ConversationReadQuery,
+  ConversationRecord,
+  ConversationRegistration,
+} from "./conversation-registry.types.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { withConversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import { selectConversationRowsFromDatabase } from "./session-accessor.sqlite-conversation-read.js";
@@ -280,11 +284,12 @@ export async function registerConversationAddresses(
   discoveredAt = Date.now(),
   selectEligible: (identities: readonly ConversationIdentity[]) => readonly boolean[] = (values) =>
     values.map(() => true),
-  query?: ConversationReadQuery,
+  registration: Pick<ConversationRegistration, "query" | "preserveExisting"> = {},
 ): Promise<ConversationRecord[] | undefined> {
   if (identities.length === 0) {
     return undefined;
   }
+  const input: ConversationRegistration = { identities, discoveredAt, ...registration };
   const memory = captureSessionActorStorageOwner(
     {
       agentId: scope.databaseAgentId ?? scope.agentId,
@@ -305,7 +310,7 @@ export async function registerConversationAddresses(
         memory.owner ??
         memorySessionActorOwners.get({ agentId: memory.agentId, path: memory.path });
       return owner.mutateConversation(
-        { type: "session.conversation.register", input: { identities, discoveredAt, query } },
+        { type: "session.conversation.register", input },
         memory.authority,
         selectEligible,
       );
@@ -314,7 +319,7 @@ export async function registerConversationAddresses(
       await binding.actor.storage!.mutate(
         {
           type: "session.conversation.register",
-          input: { identities, discoveredAt, query },
+          input,
         },
         {
           ...memory.authority,
@@ -331,11 +336,6 @@ export async function registerConversationAddresses(
     );
   }
   const { options } = pinConversationDatabaseScope(scope);
-  const input = {
-    identities,
-    discoveredAt,
-    query,
-  };
   const selectCurrent = () => {
     const selected = selectEligible(input.identities);
     if (selected.length !== input.identities.length) {

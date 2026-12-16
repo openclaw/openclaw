@@ -19,6 +19,7 @@ export const TELEGRAM_MESSAGE_ACTION_MAP = {
   poll: "poll",
   react: "react",
   read: "read",
+  "thread-list": "thread-list",
   send: "sendMessage",
   sticker: "sendSticker",
   "sticker-search": "searchSticker",

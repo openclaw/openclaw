@@ -595,6 +595,10 @@ export const telegramPlugin = createChatChannelPlugin({
       listPeers: async (params) => listTelegramDirectoryPeersFromConfig(params),
       listGroups: listTelegramDirectoryGroupsFromConfig,
       listGroupsLive: listTelegramDirectoryGroupsLive,
+      prepareThreadListing: async (params) => {
+        const { prepareTelegramThreadListing } = await import("./thread-directory.js");
+        return prepareTelegramThreadListing(params);
+      },
     }),
     actions: telegramMessageActions,
     message: telegramMessageAdapter,

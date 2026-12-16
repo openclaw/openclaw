@@ -10,6 +10,23 @@ sidebarTitle: "Threads and sessions"
 
 How forum topics map to sessions, agents, and ACP bindings.
 
+## Find a topic
+
+Use the account that owns the chat. Pass the numeric group or private chat ID without a topic suffix.
+
+```bash
+openclaw message thread list --channel telegram --account work --target=-1001 --limit 20
+openclaw message thread list --channel telegram --account work --target=456 --json
+```
+
+The Gateway checks the selected account and agent before returning a page. It combines explicit configuration, active bindings, saved conversations and topics the bot has observed. It can include a topic with no title. Use the returned target to reply.
+
+Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there or add its ID under the chat's `topics` configuration. The terminal shows a reminder once per operator, account and chat. No reminder goes to Telegram.
+
+The JSON response always includes `payload.partial: true`. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
+
+The agent's `thread-list` action only describes its current authenticated topic. Cross-topic listings require operator access to `conversations.list`.
+
 ## Find configured topics
 
 List the topic IDs configured for one Telegram account. Replace `work` with the account ID.

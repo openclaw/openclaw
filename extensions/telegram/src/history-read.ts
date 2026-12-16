@@ -12,6 +12,8 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import { resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import {
   isTelegramHistoryNodeAllowed,
   isTelegramHistorySenderAllowed,
@@ -20,6 +22,11 @@ import {
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
+import { buildTelegramConversationId } from "./topic-conversation.js";
+import {
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 type TelegramHistoryReadContext = Pick<
   ChannelMessageActionContext,
@@ -38,6 +45,7 @@ function resolveReadScope(
   context: TelegramHistoryReadContext | undefined,
 ) {
   const toolContext = context?.toolContext;
+  const listing = params.action === "thread-list";
   const accountId = normalizeOptionalAccountId(context?.requesterAccountId);
   const requestedAccount = normalizeOptionalAccountId(readStringOrNumberParam(params, "accountId"));
   const senderId = context?.requesterSenderId?.trim();
@@ -48,7 +56,9 @@ function resolveReadScope(
     !senderId ||
     !/^\d+$/.test(senderId) ||
     toolContext?.currentChannelProvider?.trim().toLowerCase() !== "telegram" ||
-    (toolContext.currentChatType !== undefined && toolContext.currentChatType !== "group")
+    (toolContext.currentChatType !== undefined &&
+      toolContext.currentChatType !== "group" &&
+      !(listing && toolContext.currentChatType === "direct"))
   ) {
     throw new Error(HISTORY_SCOPE_ERROR);
   }
@@ -65,9 +75,10 @@ function resolveReadScope(
     contextThread,
   ].filter((value): value is number => value !== undefined);
   const threadId = threadIds[0];
+  const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
   if (
     !chatId ||
-    !/^-\d+$/.test(chatId) ||
+    (!direct && !/^-\d+$/.test(chatId)) ||
     currentTargets.some(
       (target) => target.chatId !== chatId || target.directMessagesTopicId !== undefined,
     ) ||
@@ -101,6 +112,7 @@ function resolveReadScope(
     threadId,
     senderId,
     sessionKey: context.sessionKey,
+    direct,
     currentMessageId: parseStrictPositiveInteger(toolContext.currentMessageId),
   };
 }
@@ -150,8 +162,82 @@ export async function readTelegramHistoryAction(
     botUserId: parseStrictPositiveInteger(account.token.split(":", 1)[0]),
     assertCurrent,
   };
-  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-    throw new Error("Telegram history read is not permitted by the current group policy.");
+  if (scope.direct) {
+    const { groupConfig, topicConfig } = resolveTelegramScopedGroupConfig(
+      account.config,
+      scope.chatId,
+      scope.threadId,
+    );
+    if (
+      topicConfig?.enabled === false ||
+      groupConfig?.enabled === false ||
+      resolveTelegramEffectiveDmPolicy({
+        isGroup: false,
+        groupConfig,
+        dmPolicy: account.config.dmPolicy,
+      }) === "disabled"
+    ) {
+      throw new Error("This private topic is disabled for the current Telegram account.");
+    }
+  }
+  const assertAllowed = async () => {
+    if (
+      !scope.direct &&
+      !(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))
+    ) {
+      throw new Error("Telegram history read is not permitted by the current group policy.");
+    }
+    assertCurrent();
+  };
+  await assertAllowed();
+  if (params.action === "thread-list") {
+    if (
+      params.pageToken ||
+      params.guildId ||
+      params.includeArchived ||
+      params.before ||
+      params.after
+    ) {
+      throw new Error(
+        "Telegram can only list your current topic in this session. Omit paging and guild filters.",
+      );
+    }
+    const cacheScope = resolveTelegramTopicNameCacheScope({
+      cfg: currentConfig,
+      accountId: scope.accountId,
+      direct: scope.direct,
+    });
+    const topic =
+      scope.threadId === undefined
+        ? undefined
+        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope)).get(scope.threadId);
+    assertCurrent();
+    return jsonResult({
+      ok: true,
+      parent: scope.chatId,
+      partial: true,
+      hasMore: false,
+      scope: "current",
+      threads:
+        scope.threadId === undefined
+          ? []
+          : [
+              {
+                threadId: String(scope.threadId),
+                target: buildTelegramConversationId({
+                  chatId: scope.chatId,
+                  thread: { id: scope.threadId, scope: scope.direct ? "dm" : "forum" },
+                }),
+                label: topic?.name,
+                thread: {
+                  source: "session",
+                  closed: topic?.closed,
+                  hidden: topic?.hidden,
+                  observedAt: topic?.observedBy?.[scope.accountId],
+                },
+              },
+            ],
+    });
   }
   const cache = createTelegramMessageCache({
     scope: resolveTelegramMessageCacheScope(
@@ -191,10 +277,7 @@ export async function readTelegramHistoryAction(
       limit,
     });
   }
-  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-    throw new Error("Telegram history read is not permitted by the current group policy.");
-  }
-  assertCurrent();
+  await assertAllowed();
   return jsonResult({
     ok: true,
     chatId: scope.chatId,

@@ -27,6 +27,8 @@ import {
   type GatewayInflightResult,
 } from "./inflight.js";
 import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -164,8 +166,10 @@ export const conversationHandlers: GatewayRequestHandlers = {
   "conversations.list": defineValidatedGatewayMethod(
     "conversations.list",
     validateConversationListParams,
-    async ({ params: request, respond, context }) => {
+    async (options) => {
+      const { params: request, respond, context, client } = options;
       const readCurrentConfig = () => context.getRuntimeConfig();
+      const owner = request.threads?.notice && resolveSystemAgentSessionOwnerKey({ client });
       respond(
         true,
         await runGatewayConversationList({
@@ -174,6 +178,13 @@ export const conversationHandlers: GatewayRequestHandlers = {
           agentId: request.agentId,
           ...(request.channel ? { channel: request.channel } : {}),
           ...(request.query ? { query: request.query } : {}),
+          ...(request.threads
+            ? {
+                threads: request.threads,
+                assertMutationCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+                operatorId: owner?.startsWith("connection:") ? undefined : owner,
+              }
+            : {}),
           limit: request.limit ?? 50,
         }),
         undefined,

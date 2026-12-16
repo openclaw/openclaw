@@ -10,6 +10,7 @@ export type ChannelMessageActionReadPolicy =
 type ChannelMessageActionFacts = {
   readonly readPolicy: ChannelMessageActionReadPolicy;
   readonly targetMode: "to" | "channelId" | "none";
+  readonly optionalTarget?: true;
   readonly fencedRead?: true;
   readonly readOnly?: true;
   readonly sendsContent?: true;
@@ -81,7 +82,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
   { name: "thread-create", ...GUARDED_ACTION, preferChannelId: true },
-  { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit" },
+  { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
   { name: "thread-reopen", ...THREAD_CONTROL },

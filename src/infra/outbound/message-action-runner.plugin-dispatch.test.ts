@@ -114,6 +114,76 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
+    const channel = "gatewaychat";
+    const plugin = createActionPlugin(channel, {
+      actions: ["thread-list"],
+      handleAction: vi.fn(async () => jsonResult({ ok: true })),
+    });
+    const prepareThreadListing = vi.fn(async () => ({
+      parent: "chat",
+      entries: [],
+      resolve: () => undefined,
+    }));
+    setTestPlugin({ ...plugin, directory: { prepareThreadListing } }, channel);
+    const run = (interactive: boolean, dryRun = false) =>
+      runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-list",
+        agentId: "main",
+        defaultAccountId: "default",
+        conversationReadOrigin: "direct-operator",
+        interactiveThreadListing: interactive,
+        dryRun,
+        gateway: { clientName: "cli", mode: "cli" },
+        params: { channel, target: "chat", limit: "2", pageToken: "cursor" },
+      });
+    const page = { conversations: [], threads: { parent: "chat", partial: true, hasMore: false } };
+    mocks.callGatewayLeastPrivilege.mockResolvedValue(page);
+    await run(true, true);
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    const json = await run(false);
+    expect(json).not.toHaveProperty("acknowledgeThreadNotice");
+    const base = {
+      agentId: "main",
+      channel,
+      limit: 2,
+      threads: {
+        accountId: "default",
+        parent: "chat",
+        pageToken: "cursor",
+      },
+    };
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "conversations.list",
+        params: base,
+      }),
+    );
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({
+      ...page,
+      threads: { ...page.threads, notice: "Missing topics" },
+    });
+    const view = await run(true);
+    expect(view).toMatchObject({
+      payload: { notice: "Missing topics", partial: true, threads: [] },
+    });
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
+    if (view.kind !== "action" || !view.acknowledgeThreadNotice) {
+      throw new Error("Expected a notice acknowledgement");
+    }
+    await view.acknowledgeThreadNotice();
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "conversations.list",
+        params: { ...base, threads: { ...base.threads, notice: "acknowledge" } },
+      }),
+    );
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ conversations: [] });
+    await expect(run(true)).rejects.toThrow(/scoped thread page/);
+    expect(prepareThreadListing).not.toHaveBeenCalled();
+  });
+
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const accountError = "requires the exact current conversation and account";
