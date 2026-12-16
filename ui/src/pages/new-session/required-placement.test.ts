@@ -402,9 +402,10 @@ describe("worker inference New Session scope", () => {
     "checks worker-inference profiles against the %s runtime before creating",
     async (id, reason) => {
       const { flow, place } = await inferenceFixture("available", nativeRuntime(id, "remote-exec"));
+      place.selectCloudProfile("direct");
       place.modelControl.selected = "openai/gpt-4.1-mini";
       place.modelControl.agentRuntime = id;
-      place.selectCloudProfile("direct");
+      expect(place.modelControl.resolveAgentRuntime()?.id).toBe(id);
       expect(flow.submitBlock()?.reason).toEqual(
         reason ? expect.stringContaining(reason) : undefined,
       );
