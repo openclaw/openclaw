@@ -104,7 +104,7 @@ export function serializeSystemdEnvironmentFile(environment: Record<string, stri
     .join("\n");
 }
 
-export async function readSystemdEnvironmentFile(pathname: string) {
+export async function readSystemdEnvironmentFile(pathname: string, onIncomplete?: () => void) {
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   const content = await fs.readFile(pathname, "utf8");
@@ -183,7 +183,7 @@ export async function readSystemdEnvironmentFile(pathname: string) {
       decoded += char;
     }
     if (state !== "pre" && state !== "unquoted") {
-      throw new Error("systemd EnvironmentFile values must be single-line");
+      onIncomplete?.();
     }
     if (state === "unquoted" && trailingWhitespaceStart !== undefined) {
       decoded = decoded.slice(0, trailingWhitespaceStart);
@@ -226,7 +226,10 @@ export async function resolveSystemdEnvironmentFiles(
     for (const filePath of pathnames) {
       params.checkDeadline?.();
       try {
-        Object.assign(resolved, (await readSystemdEnvironmentFile(filePath)).environment);
+        Object.assign(
+          resolved,
+          (await readSystemdEnvironmentFile(filePath, params.onUnavailable)).environment,
+        );
       } catch (error) {
         failIfUnavailable(error, optional);
         continue;

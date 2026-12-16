@@ -487,7 +487,9 @@ export async function resolveLegacySystemdUninstallTarget(
   if (
     command?.sourcePath !== unitPath ||
     command.stateIdentityUnverified ||
-    hasGatewayServiceLauncherOverride(command)
+    hasGatewayServiceLauncherOverride(command) ||
+    (!normalizeHomeDirValue(command.environment?.HOME) &&
+      normalizeHomeDirValue(command.environment?.USERPROFILE))
   ) {
     return retained;
   }
@@ -495,6 +497,9 @@ export async function resolveLegacySystemdUninstallTarget(
   const entry = resolveServiceEntrypointIndex(programArguments);
   if (
     entry === undefined ||
+    programArguments
+      .slice(0, entry)
+      .some((arg) => /^--env-file(?:-if-exists)?(?:=|$)/u.test(arg)) ||
     !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)])
   ) {
     return retained;
