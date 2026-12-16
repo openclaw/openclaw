@@ -1,9 +1,9 @@
-import { deepStrictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { loadavg } from "node:os";
+import { availableParallelism, loadavg } from "node:os";
 
 type ManifestModule = typeof import("../src/gateway/worker-environments/workspace-manifest.js");
 const sourcePath = "src/gateway/worker-environments/workspace-manifest.ts";
@@ -16,10 +16,16 @@ const samples = 12;
 const iterations = 5;
 const warmup = 5;
 const leafCount = 10_000;
-const baselineSource = execFileSync("git", ["show", `${baselineRef}:${sourcePath}`], {
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const baselineCommit = git("rev-parse", "--verify", `${baselineRef}^{commit}`);
+const candidateCommit = git("rev-parse", "HEAD");
+const baselineSource = execFileSync("git", ["show", `${baselineCommit}:${sourcePath}`], {
   encoding: "utf8",
 });
 const candidateSource = await readFile(sourceUrl, "utf8");
+strictEqual(candidateSource, execFileSync("git", ["show", `${candidateCommit}:${sourcePath}`], { encoding: "utf8" }));
+git("diff", "--exit-code", "HEAD");
+const sourceHash = (value: string) => createHash("sha256").update(value).digest("hex");
 
 async function load(source: string, instrument = false) {
   let code = stripTypeScriptTypes(source).replaceAll(/from "([^"]+)"/gu, (_match, specifier: string) => {
@@ -100,4 +106,7 @@ for (const depth of [1, 4, 8, 32]) {
   }
   results.push({ depth, leafCount, entries: entries.length, rawBytes: Buffer.byteLength(raw), parentChecks: { baseline: checks[0], candidate: checks[1] }, baseline: { wallMs: summary(measurements.baseline.map((m) => m.wallMs)), cpuMs: summary(measurements.baseline.map((m) => m.cpuMs)) }, candidate: { wallMs: summary(measurements.candidate.map((m) => m.wallMs)), cpuMs: summary(measurements.candidate.map((m) => m.cpuMs)) }, samples: measurements });
 }
-console.log(JSON.stringify({ baselineRef, runtime: process.version, platform: process.platform, arch: process.arch, hostLoad, finalHostLoad: loadavg(), samples, iterations, warmup, results }, null, 2));
+strictEqual(await readFile(sourceUrl, "utf8"), candidateSource);
+strictEqual(git("rev-parse", "HEAD"), candidateCommit);
+git("diff", "--exit-code", "HEAD");
+console.log(JSON.stringify({ baselineCommit, candidateCommit, baselineSourceSha256: sourceHash(baselineSource), candidateSourceSha256: sourceHash(candidateSource), runtime: process.version, platform: process.platform, arch: process.arch, cpuCount: availableParallelism(), hostLoad, finalHostLoad: loadavg(), samples, iterations, warmup, results }, null, 2));
