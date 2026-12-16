@@ -3,6 +3,7 @@ import path from "node:path";
 import type { BuildContext, UserConfig, Rolldown } from "tsdown";
 import { createDeclarationInputBoundary, resolveRepoToolBinPath } from "./local-check-runtime.mts";
 import type { NativeDeclaration } from "./native-declaration-emitter.mts";
+import { createDeclarationNativeScratch } from "./tsdown-declaration-inputs.mts";
 
 type Plugin = Rolldown.Plugin;
 type PluginOption = Rolldown.RolldownPluginOption;
@@ -159,11 +160,17 @@ function createNativeDeclarationPlugin(
           config = path.join(boundary.root, "tsconfig.json");
         }
         const { emitNativeDeclarations } = await import("./native-declaration-emitter.mts");
+        const configFile = boundary.assert(config);
         const result = await emitNativeDeclarations({
           cwd: boundary.root,
           compilerRoot: boundary.root,
           assertInput: (file) => boundary.assert(file),
-          configFile: boundary.assert(config),
+          configFile,
+          scratch: createDeclarationNativeScratch(
+            boundary.root,
+            boundary.resolve(options.outDir),
+            configFile,
+          ),
           roots,
           compilerOptions: dts.compilerOptions,
         });
