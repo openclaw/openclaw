@@ -381,11 +381,12 @@ suite.define(() => {
       await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}new`);
+      const composer = page.locator(".new-session-page textarea");
+      await composer.waitFor();
       await page.route(retiredRecoveryAssets, (route) =>
         route.fulfill({ status: 404, body: "Old build asset removed" }),
       );
       await page.getByRole("switch", { name: "Incognito", exact: true }).click();
-      const composer = page.locator(".new-session-page textarea");
       const text = "Private New Session draft — café 雪 🦞";
       await composer.fill(text);
       await page.locator(".new-session-page .agent-chat__file-input").setInputFiles({
