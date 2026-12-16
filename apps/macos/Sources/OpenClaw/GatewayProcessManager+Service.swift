@@ -178,7 +178,7 @@ extension GatewayProcessManager {
         if GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true {
             return try self.serviceCLIForResume()
         }
-        return try self.retainedServiceIntent()
+        return try? self.retainedServiceIntent()
     }
 
     func serviceCLIForResume() throws -> GatewayLaunchAgentManager.InstalledServiceCLI? {
