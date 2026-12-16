@@ -39,9 +39,10 @@ export async function readCodexSupervisionHistory(
     if (requiresIdle && !turns.length && current.status?.type !== "active") {
       for await (const page of turnPages()) {
         if (page.length) {
-          throw new Error(
-            "Codex source changed during the history read. Reopen the source session and retry.",
-          );
+          if (typeof purpose === "object") {
+            return { thread: { ...current, turns: page }, latestUserMessageCount };
+          }
+          throw new Error("Codex source changed during the history read. Retry Continue.");
         }
       }
     }

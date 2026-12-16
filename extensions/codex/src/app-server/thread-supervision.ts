@@ -130,29 +130,34 @@ export async function materializePendingSupervisionBranch(
   params.throwIfAborted();
 
   const historyDeadline = performance.now() + params.appServer.requestTimeoutMs;
+  const remainingHistoryMs = () => {
+    params.throwIfAborted();
+    const timeoutMs = Math.ceil(historyDeadline - performance.now());
+    if (timeoutMs <= 0) {
+      throw new Error("Codex supervision history read timed out");
+    }
+    return timeoutMs;
+  };
   const { thread: sourceThread } = await params.lifecycleTiming.measure(
     "supervision-source-read",
     () =>
       readCodexSupervisionHistory(
-        clientHistorySource(params.client, () => {
-          params.throwIfAborted();
-          const timeoutMs = Math.ceil(historyDeadline - performance.now());
-          if (timeoutMs <= 0) {
-            throw new Error("Codex supervision history read timed out");
-          }
-          return { ...requestOptions, timeoutMs };
-        }),
+        clientHistorySource(params.client, () => ({
+          ...requestOptions,
+          timeoutMs: remainingHistoryMs(),
+        })),
         pending.sourceThreadId,
         { throughTurnId: pending.lastTurnId ?? null },
       ),
   );
-  params.throwIfAborted();
+  // The request waiter has a 100 ms floor. A late final page must not authorize a fork.
+  remainingHistoryMs();
   if (
     !pending.lastTurnId &&
     (sourceThread.status?.type === "active" || (sourceThread.turns?.length ?? 0) > 0)
   ) {
     throw new Error(
-      "Codex source changed after Continue; reopen the source session before sending a message",
+      "Codex source changed after Continue. This chat has a fixed, empty history. Continue in the original Codex session or start a new thread.",
     );
   }
   const history = projectBoundedCodexThreadHistory({

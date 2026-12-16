@@ -1329,6 +1329,51 @@ describe("Codex app-server supervised branch lifecycle", () => {
     }
   });
 
+  it("rejects a final item page received after the history deadline", async () => {
+    const attempt = createThreadLifecycleParams();
+    const lastTurnId = "frozen";
+    const identity = await seedPendingSupervisionBinding(attempt, { sourceThreadId, lastTurnId });
+    const before = testCodexAppServerBindingStore.read(identity);
+    const harness = createClientHarness();
+    const appServer = createThreadLifecycleAppServerOptions();
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      const result = startOrResumeThread({
+        ...lifecycleOptions(attempt),
+        client: harness.client,
+        appServer: { ...appServer, requestTimeoutMs: 100 },
+      }).catch((error: unknown) => error);
+      const reply = async (index: number, method: string, value: unknown, delay = 0) => {
+        const request = JSON.parse(await harness.waitForWrite(index));
+        expect(request.method).toBe(method);
+        if (delay) {
+          await vi.advanceTimersByTimeAsync(delay);
+        }
+        harness.send({ id: request.id, result: value });
+      };
+      await reply(0, "config/read", { config: {}, origins: {}, layers: [] });
+      await reply(1, "configRequirements/read", { requirements: null });
+      await reply(2, "thread/read", {
+        thread: { ...sourceThread({ threadId: sourceThreadId }), historyMode: "paginated" },
+      });
+      await reply(
+        3,
+        "thread/turns/list",
+        { data: [{ id: lastTurnId, status: "completed", items: [] }] },
+        80,
+      );
+      // The transport gives each waiter at least 100 ms. Only 20 ms remain for history.
+      await reply(4, "thread/items/list", { data: [] }, 60);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.writes).toHaveLength(5);
+      expect(await result).toMatchObject({ message: "Codex supervision history read timed out" });
+      expect(testCodexAppServerBindingStore.read(identity)).toEqual(before);
+    } finally {
+      harness.client.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["active", "completed"])(
     "does not fork an empty source when a turn becomes %s during pagination",
     async (status) => {
@@ -1351,7 +1396,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       });
       await expect(
         startOrResumeThread({ ...lifecycleOptions(attempt), client: { request } as never }),
-      ).rejects.toThrow("source changed");
+      ).rejects.toThrow("Continue in the original Codex session");
       expect(testCodexAppServerBindingStore.read(identity)).toEqual(before);
       expect(request.mock.calls.map(([method]) => method)).toEqual([
         "config/read",

@@ -355,6 +355,27 @@ it("releases a queued Continue after a page deadline without importing partial h
   expect(listTurnPage).toHaveBeenCalledTimes(3);
 });
 
+it("preserves a frozen empty boundary when reopening after the source advances", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  let advanced = false;
+  const listTurnPage = vi.fn(async () => ({
+    data: advanced ? [{ id: "later", status: "completed", items: [] }] : [],
+  }));
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  const first = await f.continue();
+  advanced = true;
+  await expect(f.continue()).resolves.toEqual({
+    sessionKey: first.sessionKey,
+    disposition: "existing",
+  });
+  const pending = f.bindingStore.read(f.identity(first.sessionKey))?.pendingSupervisionBranch;
+  expect(pending?.sourceThreadId).toBe(THREAD_ID);
+  expect(pending?.lastTurnId).toBeUndefined();
+  expect(f.createSessionEntry).toHaveBeenCalledOnce();
+  expect(importHistory).toHaveBeenCalledOnce();
+});
+
 it.each(["legacy", "paginated"] as const)(
   "refuses a nonempty %s source without a terminal turn",
   async (historyMode) => {
