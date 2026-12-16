@@ -748,6 +748,7 @@ describe("gateway run option collisions", () => {
         ]);
 
         expect(callArg(forceFreePortAndWait, 0, 0)).toBe(18789);
+        expect(callArg(forceFreePortAndWait, 0, 1)).toMatchObject({ bindHost: "0.0.0.0" });
         expect(callArg(waitForPortBindable, 0, 0)).toBe(18789);
         expect(setGatewayWsLogStyle).toHaveBeenCalledWith("full");
         expect(gatewayStartOptions()).toMatchObject({

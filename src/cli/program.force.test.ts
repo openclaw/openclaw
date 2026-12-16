@@ -83,6 +83,32 @@ describe("gateway --force helpers", () => {
     expect(probePortUsageMock).toHaveBeenCalledWith(18789);
   });
 
+  it("allows the requested loopback bind when only an unrelated address is inconclusive", async () => {
+    execFileSyncMock.mockReturnValue("");
+    probePortUsageMock.mockImplementation(async (_port, hosts) =>
+      hosts?.length === 1 && hosts[0] === "127.0.0.1" ? "free" : "unknown",
+    );
+
+    await expect(forceFreePortAndWait(18789, { bindHost: "127.0.0.1" })).resolves.toEqual({
+      killed: [],
+      waitedMs: 0,
+      escalatedToSigkill: false,
+    });
+    expect(probePortUsageMock).toHaveBeenCalledExactlyOnceWith(18789, ["127.0.0.1"]);
+    expect(defaultKillMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["busy", "unknown"])("rejects when the requested bind is %s", async (status) => {
+    execFileSyncMock.mockReturnValue("");
+    probePortUsageMock.mockResolvedValue(status);
+
+    await expect(forceFreePortAndWait(18789, { bindHost: "127.0.0.1" })).rejects.toThrow(
+      /still busy.*no listener PID/i,
+    );
+    expect(probePortUsageMock).toHaveBeenCalledExactlyOnceWith(18789, ["127.0.0.1"]);
+    expect(defaultKillMock).not.toHaveBeenCalled();
+  });
+
   it("fails closed for a later malformed PID when fuser cannot identify a listener", async () => {
     execFileSyncMock.mockImplementation((cmd: string) => {
       if (cmd.includes("lsof")) {

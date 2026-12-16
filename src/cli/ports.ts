@@ -140,8 +140,8 @@ function runFuser(port: number, signal?: "SIGTERM" | "SIGKILL"): PortProcess[] {
   }
 }
 
-async function isPortBusy(port: number): Promise<boolean> {
-  return (await probePortUsage(port)) !== "free";
+async function isPortBusy(port: number, bindHost?: string): Promise<boolean> {
+  return (await (bindHost ? probePortUsage(port, [bindHost]) : probePortUsage(port))) !== "free";
 }
 
 function parseLsofOutput(output: string): PortProcess[] {
@@ -255,6 +255,7 @@ export async function forceFreePortAndWait(
     intervalMs?: number;
     sigtermTimeoutMs?: number;
     beforeSignal?: BeforePortSignal;
+    bindHost?: string;
   } = {},
 ) {
   const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 1500, 0);
@@ -284,7 +285,9 @@ export async function forceFreePortAndWait(
   }
 
   if (killed.length === 0) {
-    if (await isPortBusy(port)) {
+    // When listener enumeration succeeded, check the requested address rather than
+    // letting an unrelated interface's inconclusive probe veto the bind.
+    if (await isPortBusy(port, useFuserFallback ? undefined : opts.bindHost)) {
       throw new Error(
         `port ${port} is still busy after --force, but no listener PID could be determined`,
       );
