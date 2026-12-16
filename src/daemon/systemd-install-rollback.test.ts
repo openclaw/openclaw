@@ -5,6 +5,7 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { auditGatewayServiceConfig } from "./service-audit.js";
 import { captureGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
@@ -166,6 +167,11 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
         refuseRestart = false;
         return { ...nativeExit(), code: 1, stderr: "start refused" };
       }
+      if (args.some((arg) => arg.includes("TimeoutStopUSec"))) {
+        return nativeExit(
+          "LoadState=loaded\nAfter=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n",
+        );
+      }
       return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
     });
     const before = await fs.readFile(legacy);
@@ -189,30 +195,32 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
-    if (kind === "canonical") {
-      const capture = await captureGatewayServiceDefinitionBackup({
-        env,
-        command: {
-          programArguments,
-          environment: profile,
-          sourcePath: legacy,
-          definitionPaths: [legacy],
-        },
-        assertCurrent: () => {},
-      });
-      expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
-      await stageSystemdService({
-        ...input,
-        description: "transactional replacement",
-        environment: { ...input.environment, SERVICE_VALUE: "transaction" },
-        definitionTransaction: capture.hooks,
-      });
-      expect(await fs.readFile(legacy)).not.toEqual(staged);
-      expect(await fs.readFile(environment)).not.toEqual(stagedEnvironment);
-      await expect(capture.compensate()).resolves.toBe(true);
-      expect(await fs.readFile(legacy)).toEqual(staged);
-      expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
-    }
+    const observed = {
+      programArguments,
+      environment: profile,
+      sourcePath: legacy,
+      definitionPaths: [legacy],
+    };
+    const capture = await captureGatewayServiceDefinitionBackup({
+      env,
+      command: observed,
+      assertCurrent: () => {},
+    });
+    expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
+    const audit = await auditGatewayServiceConfig({ env, command: observed, platform: "linux" });
+    expect(audit.definitionUnmanaged).toBeUndefined();
+    expect(audit.definitionDriftError).toBeUndefined();
+    await stageSystemdService({
+      ...input,
+      description: "transactional replacement",
+      environment: { ...input.environment, SERVICE_VALUE: "transaction" },
+      definitionTransaction: capture.hooks,
+    });
+    expect(await fs.readFile(legacy)).not.toEqual(staged);
+    expect(await fs.readFile(environment)).not.toEqual(stagedEnvironment);
+    await expect(capture.compensate()).resolves.toBe(true);
+    expect(await fs.readFile(legacy)).toEqual(staged);
+    expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
   },
 );
 

@@ -29,6 +29,7 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { getMinimalServicePathPartsFromEnv, SERVICE_PROXY_ENV_KEYS } from "./service-env.js";
+import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import { resolveServiceEntrypoint } from "./service-layout.js";
 import {
   collectInlineManagedServiceEnvKeys,
@@ -43,6 +44,7 @@ import {
 } from "./service-managed-env.js";
 import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
+import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 
 export type {
   GatewayServiceCommand,
@@ -503,27 +505,29 @@ export async function auditGatewayServiceConfig(params: {
     }
   }
 
-  if (platform === "linux") {
-    const { resolveSystemdManagedDefinitionTarget } = await import("./systemd-scope.js");
-    const target = await resolveSystemdManagedDefinitionTarget(
-      params.env,
-      params.command?.sourcePath,
-      { timeoutMs: params.timeoutMs },
-    );
-    definitionDriftError = await auditSystemdUnit(
-      params.env,
-      issues,
-      params.timeoutMs,
-      params.command,
-      definitionDrift,
-      Boolean(params.expectedCommand),
-      target.unitPath,
-    );
-    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command, target.unitPath);
-  }
-
   try {
-    if (platform === "darwin") {
+    if (platform === "linux") {
+      const { resolveSystemdManagedDefinitionTarget } = await import("./systemd-scope.js");
+      const target = await resolveSystemdManagedDefinitionTarget(
+        params.env,
+        params.command?.sourcePath,
+        { timeoutMs: params.timeoutMs },
+      );
+      definitionDriftError = await auditSystemdUnit(
+        params.env,
+        issues,
+        params.timeoutMs,
+        params.command,
+        definitionDrift,
+        Boolean(params.expectedCommand),
+        target.unitPath,
+      );
+      definitionUnmanaged = isUnmanagedSystemdDefinition(
+        params.env,
+        params.command,
+        target.unitPath,
+      );
+    } else if (platform === "darwin") {
       await auditLaunchdDefinition(
         params.env,
         issues,
@@ -545,7 +549,13 @@ export async function auditGatewayServiceConfig(params: {
         params.windowsTaskAutoStartSuspended,
       );
     }
-  } catch {
+  } catch (error) {
+    if (platform === "linux") {
+      if (error instanceof GatewayServiceAuthorityError) {
+        throw error;
+      }
+      assertServiceInspectionFallbackAllowed(error);
+    }
     definitionDriftError = "Service definition inspection could not be completed.";
   }
 

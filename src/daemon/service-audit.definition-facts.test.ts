@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { buildLaunchAgentEnvironmentWrapper } from "./launchd-env-wrapper.js";
 import { buildLaunchAgentPlist } from "./launchd-plist.js";
 import "./test-helpers/service-audit-mocks.js";
@@ -23,6 +24,7 @@ import { auditGatewayInstallPreservation } from "./service-audit-preservation.js
 import type { ServiceDefinitionDrift } from "./service-audit-types.js";
 import { auditGatewayServiceConfig as inspectGatewayServiceConfig } from "./service-audit.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
+import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 import * as systemdQuery from "./systemd-command-query.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { buildSystemdUnit } from "./systemd-unit.js";
@@ -193,63 +195,102 @@ it.each(["drop-in-dependency", "description"])(
   },
 );
 
-it.each(["other-source", "package-owned", "user-manager-unavailable", "unreadable-drop-in"])(
-  "does not report a complete definition inspection when %s",
-  async (state) => {
-    const fixture = await systemdFixture();
-    if (state === "unreadable-drop-in") {
-      fixture.command.definitionPaths.push(`${fixture.sourcePath}.d/unreadable.conf`);
-    } else if (state === "other-source") {
-      fixture.command.sourcePath = path.join(fixture.env.HOME, "system.service");
-      fixture.command.definitionPaths = [fixture.command.sourcePath];
-      await fs.unlink(fixture.sourcePath);
-    }
-    const packagePath = path.join(
-      fixture.env.HOME,
-      ".local/share/systemd/user/openclaw-gateway.service",
-    );
-    if (state === "package-owned" || state === "user-manager-unavailable") {
-      await fs.mkdir(path.dirname(packagePath), { recursive: true });
-      await fs.rename(fixture.sourcePath, packagePath);
-      fixture.command.sourcePath = packagePath;
-      fixture.command.definitionPaths = [packagePath];
-      if (state === "package-owned") {
-        execSystemctlUserMock.mockResolvedValue(nativeExit());
-      }
-    }
-    const query =
-      state === "package-owned" || state === "user-manager-unavailable"
-        ? vi.spyOn(systemdQuery, "createSystemdCommandQuery").mockImplementation(async () => {
-            if (state === "user-manager-unavailable") {
-              throw new ServiceInspectionError("systemd-user-bus-unavailable");
-            }
-            return {
-              query: async () => [[path.dirname(packagePath)]],
-              close: async () => {},
-              destination: "org.freedesktop.systemd1",
-              binding: undefined,
-            };
-          })
+it.each([
+  "other-source",
+  "package-owned",
+  "user-manager-unavailable",
+  "manager-env-unavailable",
+  "manager-env-cleanup",
+  "manager-env-authority",
+  "unreadable-drop-in",
+])("does not report a complete definition inspection when %s", async (state) => {
+  const fixture = await systemdFixture();
+  if (state === "unreadable-drop-in") {
+    fixture.command.definitionPaths.push(`${fixture.sourcePath}.d/unreadable.conf`);
+  } else if (state === "other-source") {
+    fixture.command.sourcePath = path.join(fixture.env.HOME, "system.service");
+    fixture.command.definitionPaths = [fixture.command.sourcePath];
+    await fs.unlink(fixture.sourcePath);
+  }
+  const classificationFailure = state.startsWith("manager-env-");
+  const relocated =
+    state === "package-owned" || state === "user-manager-unavailable" || classificationFailure;
+  const fatal =
+    state === "manager-env-cleanup"
+      ? new CommandProcessCleanupError()
+      : state === "manager-env-authority"
+        ? new GatewayServiceAuthorityError("read access revoked")
         : undefined;
-    try {
-      const result = await auditGatewayServiceConfig({
-        ...fixture,
-        env: { ...fixture.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus" },
-      });
-      expect(result.definitionDrift).toBeUndefined();
-      expect(result.definitionDriftError).toEqual(expect.any(String));
-      expect(result.definitionUnmanaged).toBe(state !== "unreadable-drop-in" ? true : undefined);
-      if (state === "unreadable-drop-in") {
-        expect(result.issues).toEqual([]);
-        expect(result.definitionDriftError).toContain("inspection could not be completed");
-      } else if (state === "package-owned" || state === "user-manager-unavailable") {
-        expect(await fs.readFile(packagePath, "utf8")).toBe(fixture.content);
-      }
-    } finally {
-      query?.mockRestore();
+  const packagePath = path.join(
+    fixture.env.HOME,
+    ".local/share/systemd/user/openclaw-gateway.service",
+  );
+  if (relocated) {
+    await fs.mkdir(path.dirname(packagePath), { recursive: true });
+    await fs.rename(fixture.sourcePath, packagePath);
+    fixture.command.sourcePath = packagePath;
+    fixture.command.definitionPaths = [packagePath];
+    if (state === "package-owned") {
+      execSystemctlUserMock.mockResolvedValue(nativeExit());
     }
-  },
-);
+  }
+  if (classificationFailure) {
+    execSystemctlUserMock.mockImplementation(async (_env, args) => {
+      if (args[0] === "show-environment") {
+        if (fatal) {
+          throw fatal;
+        }
+        return nativeExit("", "operator-secret", 1);
+      }
+      return nativeExit();
+    });
+  }
+  const query = relocated
+    ? vi.spyOn(systemdQuery, "createSystemdCommandQuery").mockImplementation(async () => {
+        if (state === "user-manager-unavailable") {
+          throw new ServiceInspectionError("systemd-user-bus-unavailable");
+        }
+        return {
+          query: async () => [[path.dirname(packagePath)]],
+          close: async () => {},
+          destination: "org.freedesktop.systemd1",
+          binding: undefined,
+        };
+      })
+    : undefined;
+  try {
+    const env = { ...fixture.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus" };
+    const inspecting = auditGatewayServiceConfig({ ...fixture, env });
+    if (fatal) {
+      await expect(inspecting).rejects.toBe(fatal);
+      return;
+    }
+    const result = await inspecting;
+    expect(result.definitionDrift).toBeUndefined();
+    expect(result.definitionDriftError).toEqual(expect.any(String));
+    expect(result.definitionUnmanaged).toBe(
+      state !== "unreadable-drop-in" && !classificationFailure ? true : undefined,
+    );
+    if (classificationFailure) {
+      expect(result.definitionDriftError).toBe(
+        "Service definition inspection could not be completed.",
+      );
+      expect(JSON.stringify(result)).not.toContain("operator-secret");
+      const { resolveSystemdInstallUnit } = await import("./systemd-scope.js");
+      await expect(resolveSystemdInstallUnit(env)).rejects.toThrow(
+        "The user service manager configuration could not be inspected",
+      );
+    }
+    if (state === "unreadable-drop-in") {
+      expect(result.issues).toEqual([]);
+      expect(result.definitionDriftError).toContain("inspection could not be completed");
+    } else if (relocated) {
+      expect(await fs.readFile(packagePath, "utf8")).toBe(fixture.content);
+    }
+  } finally {
+    query?.mockRestore();
+  }
+});
 
 it.each(["base", "drop-in"])("recognizes standard systemd directives in %s", async (location) => {
   const custom = [

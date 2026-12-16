@@ -694,17 +694,10 @@ export async function resolveSystemdManagedDefinitionTarget(
     unitName: `${resolveSystemdServiceName(env)}.service`,
     unitPath: resolveSystemdUnitPath(env),
   };
-  if (
-    !sourcePath ||
-    path.resolve(sourcePath) === path.resolve(expected.unitPath) ||
-    path.basename(sourcePath) !== expected.unitName
-  ) {
+  if (!sourcePath || path.resolve(sourcePath) === path.resolve(expected.unitPath)) {
     return expected;
   }
-  const selected = await inspectSystemdInstallUnit(
-    { ...env, OPENCLAW_SYSTEMD_UNIT: expected.unitName },
-    options,
-  );
+  const selected = await inspectSystemdInstallUnit(env, options);
   return selected?.managed && path.resolve(selected.target.unitPath) === path.resolve(sourcePath)
     ? selected.target
     : expected;
