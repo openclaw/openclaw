@@ -39,6 +39,8 @@ function expectedDiscordActions(omitted: string[] = []): string[] {
     "voice-status",
     "event-list",
     "event-create",
+    "thread-archive",
+    "thread-reopen",
   ].filter((action) => !omitted.includes(action));
 }
 
@@ -90,6 +92,18 @@ describe("discordMessageActions", () => {
     });
   });
 
+  it("requires both thread and channel management in a single Discord account",()=>{
+    const cfg=discordCfg({accounts:{
+      a:{token:"Bot token-a",actions:{threads:false}},
+      b:{token:"Bot token-b",actions:{channels:false}},
+    }});
+    for (const accountId of [undefined,"a","b"]) {
+      const actions=discordMessageActions.describeMessageTool?.({cfg,accountId})?.actions;
+      expect(actions).not.toContain("thread-archive");
+      expect(actions).not.toContain("thread-reopen");
+    }
+  });
+
   it("describes actions when the Discord token is an unresolved SecretRef", () => {
     const discovery = discordMessageActions.describeMessageTool?.({
       cfg: discordCfg({
@@ -100,6 +114,9 @@ describe("discordMessageActions", () => {
 
     expect(discovery?.capabilities).toEqual(["presentation"]);
     expect(discovery?.actions).toEqual(expectedDiscordActions());
+    const fields=schemaForAction(discovery,"thread-create")?.properties;
+    expect(fields).toHaveProperty("autoArchiveMin");
+    expect(fields).toHaveProperty("appliedTags");
   });
 
   it("requires trusted requester sender for privileged guild admin actions from tool contexts", () => {
@@ -110,7 +127,7 @@ describe("discordMessageActions", () => {
       action: TrustedInput["action"],
       toolContext?: TrustedInput["toolContext"],
     ) => discordMessageActions.requiresTrustedRequesterSender?.({ action, toolContext });
-    for (const action of ["channel-delete", "timeout", "kick", "ban"] as const) {
+    for (const action of ["channel-delete", "thread-archive","thread-reopen","timeout", "kick", "ban"] as const) {
       expect(requiresTrusted(action, { currentChannelProvider: "discord" })).toBe(true);
       expect(requiresTrusted(action)).toBe(false);
     }

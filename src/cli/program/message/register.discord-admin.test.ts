@@ -16,6 +16,8 @@ const cases: AdminCase[] = [
   ],
   ["delete", "delete", { messageId: "message-1", target: "channel:123" }],
   ["thread list", "thread-list", guild, { channelId: "channel-1" }, { includeArchived: false }],
+  ["thread archive","thread-archive",{target:"channel:123"}],
+  ["thread reopen","thread-reopen",{target:"channel:123"}],
   [
     "thread reply",
     "thread-reply",
@@ -113,6 +115,12 @@ describe("message action registration", () => {
       }
     },
   );
+
+  it("preserves every requested forum tag",async()=>{
+    messageCliMocks.command.mockClear();
+    await createMessageCliProgram().parseAsync(["message","thread","create","--target","channel:123","--thread-name","Updates","--applied-tags","456","--applied-tags","789"],{from:"user"});
+    expectAction("thread-create",{target:"channel:123",threadName:"Updates"},{appliedTags:["456","789"]});
+  });
 
   it("keeps guild and conversation optional for member info", async () => {
     await run("member info", { userId: "user-1" });

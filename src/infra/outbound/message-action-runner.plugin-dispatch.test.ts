@@ -114,6 +114,37 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each([
+    ["direct-operator",true,true,true],
+    ["direct-operator",false,true,false],
+    ["direct-operator",true,false,false],
+    ["delegated",true,true,false],
+  ] as const)("requests owner authority only for an admitted direct action (%s, owner %s, required %s)",async(conversationReadOrigin,senderIsOwner,required,ownerCall)=>{
+    const channel="gatewaychat";
+    const plugin=createActionPlugin(channel,{
+      actions:["thread-archive"],
+      messaging:{targetResolver:{looksLikeId:(value)=>value==="chat"}},
+      handleAction:vi.fn(async()=>jsonResult({ok:true})),
+    });
+    plugin.actions.requiresDirectOperatorOwner=()=>required;
+    setTestPlugin(plugin,channel);
+    mocks.callGateway.mockResolvedValue({ok:true});
+    mocks.callGatewayLeastPrivilege.mockResolvedValue({ok:true});
+    await runMessageAction({
+      cfg:createEnabledMessageActionConfig(channel),
+      action:"thread-archive",
+      agentId:"main", defaultAccountId:"default",
+      senderIsOwner,conversationReadOrigin,
+      gateway:{clientName:"cli",mode:"cli"},
+      params:{channel,target:"chat"},
+    });
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(ownerCall ? 0:1);
+    expect(mocks.callGateway).toHaveBeenCalledTimes(ownerCall ? 1:0);
+    if (ownerCall) {
+      expect(mocks.callGateway).toHaveBeenCalledWith(expect.objectContaining({method:"message.action",scopes:["operator.admin"]}));
+    }
+  });
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {

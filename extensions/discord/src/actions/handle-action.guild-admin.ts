@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/param-readers";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { handleDiscordAction } from "../../action-runtime-api.js";
+import { resolveDiscordChannelId } from "../target-parsing.js";
 import { isTrustedRequesterGuildAdminAction } from "../trusted-requester-actions.js";
 import type { DiscordMessagingActionOptions } from "./runtime.messaging.shared.js";
 import {
@@ -160,6 +161,25 @@ export async function tryHandleDiscordMessageActionGuildAdmin(params: {
       guildId: readStringParam(actionParams, "guildId", { required: true }),
       userId: readStringParam(actionParams, "userId", { required: true }),
       roleId: readStringParam(actionParams, "roleId", { required: true }),
+      ...sender,
+    });
+  }
+
+  if (action === "thread-archive" || action === "thread-reopen") {
+    if (!senderUserId && !ctx.senderIsOwner) {
+      throw new Error("Thread management requires a Discord sender or a direct operator.");
+    }
+    const targets = ["channelId", "to", "target", "threadId"].flatMap((key) => {
+      const target = readStringParam(actionParams,key);
+      return target ? [resolveDiscordChannelId(target)] : [];
+    });
+    if (new Set(targets).size !== 1) {
+      throw new Error("Choose one explicit Discord thread ID to archive or reopen.");
+    }
+    return await runAction("channelEdit", {
+      channelId:targets[0],
+      archived:action==="thread-archive",
+      requireThread:true,
       ...sender,
     });
   }

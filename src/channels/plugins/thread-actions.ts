@@ -7,6 +7,7 @@ const threadCommands = {
   reply: "thread-reply",
   edit: "topic-edit",
   close: "thread-close",
+  archive: "thread-archive",
   reopen: "thread-reopen",
   hide: "thread-hide",
   unhide: "thread-unhide",

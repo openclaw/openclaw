@@ -146,48 +146,49 @@ async function resolveGuildIdForGuildAdminAction(
   return "guild_id" in channel ? channel.guild_id : undefined;
 }
 
-async function resolveGuildAdminActionPermissions(
-  params: GuildActionParams & { guard: GuildAdminActionGuard },
-) {
+async function resolveGuildActionTarget(params: GuildActionParams & { guard: GuildAdminActionGuard }) {
   if (params.action !== "channelEdit") {
-    return params.guard.permissions;
-  }
-
-  const channelId = readStringParam(params.values, "channelId");
-  if (!channelId) {
-    return params.guard.permissions;
-  }
-
-  const channel = await discordGuildActionRuntime.fetchChannelInfoDiscord(
-    channelId,
-    guildActionOptions(params),
-  );
-  const channelType = "type" in channel ? channel.type : undefined;
-  if (!isDiscordThreadChannelType(channelType)) {
-    return params.guard.permissions;
+    return { guildId: await resolveGuildIdForGuildAdminAction(params), permissions: params.guard.permissions };
   }
 
   const edit = readDiscordChannelEditParams(params.values);
+  const channel = await discordGuildActionRuntime.fetchChannelInfoDiscord(
+    edit.channelId,
+    guildActionOptions(params),
+  );
+  const guildId = "guild_id" in channel ? channel.guild_id : undefined;
+  if (!isDiscordThreadChannelType(channel.type)) {
+    if (params.values.requireThread === true) {
+      throw new Error("Choose a Discord thread ID instead of the parent channel.");
+    }
+    return {guildId, permissions:params.guard.permissions};
+  }
+
   const onlyReopen =
     edit.archived === false &&
     Object.entries(edit).every(
       ([field, value]) => value === undefined || field === "channelId" || field === "archived",
     ) &&
     !isLockedThreadChannel(channel);
-  return onlyReopen
-    ? [PermissionFlagsBits.ManageThreads, PermissionFlagsBits.SendMessagesInThreads]
-    : [PermissionFlagsBits.ManageThreads];
+  return {
+    guildId,
+    permissions: onlyReopen
+      ? [PermissionFlagsBits.ManageThreads, PermissionFlagsBits.SendMessagesInThreads]
+      : [PermissionFlagsBits.ManageThreads],
+  };
 }
 
 async function verifySenderGuildAdminPermission(params: GuildActionParams) {
   const guard = guildActionGuards[params.action];
   const senderUserId = readStringParam(params.values, "senderUserId");
-  if (!guard?.permissions.length || !senderUserId) {
+  const requireThread = params.action === "channelEdit" && params.values.requireThread === true;
+  if (!guard?.permissions.length || (!senderUserId && !requireThread)) {
     return;
   }
-  const requiredPermissions = await resolveGuildAdminActionPermissions({ ...params, guard });
-
-  const guildId = await resolveGuildIdForGuildAdminAction(params);
+  const {permissions:requiredPermissions, guildId} = await resolveGuildActionTarget({ ...params, guard });
+  if (!senderUserId) {
+    return;
+  }
   if (!guildId) {
     throw new Error(`Guild id required to authorize Discord guild action: ${params.action}`);
   }
@@ -276,6 +277,9 @@ export async function handleDiscordGuildAction(
 ): Promise<AgentToolResult<unknown>> {
   const accountId = readStringParam(params, "accountId");
   const assertActionEnabled = () => {
+    if (action === "channelEdit" && params.requireThread === true && !isActionEnabled("threads")) {
+      throw new Error("Discord threads are disabled.");
+    }
     const guard = guildActionGuards[action];
     if (guard && !isActionEnabled(guard.gate, guard.defaultEnabled)) {
       throw new Error(guard.disabledMessage);

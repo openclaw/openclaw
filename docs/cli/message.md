@@ -325,11 +325,27 @@ A Telegram thread reply requires a topic address. Use [configured topics](/chann
 Discord supports the following commands.
 
 - `thread create`: channels Discord. Required: `--thread-name`, `--target`
-  (channel id). Optional: `--message-id`, `--message`, `--auto-archive-min`.
+  (channel id). Optional: `--message-id`, `--message`, `--auto-archive-min` and
+  `--applied-tags <id>` (repeat for each forum tag).
 - `thread list`: channels Discord. Required: `--guild-id`. Optional:
   `--channel-id`, `--include-archived`, `--before`, `--limit`.
 - `thread reply`: channels Discord. Required: `--target` (thread id),
   `--message`. Optional: `--media`, `--reply-to`.
+
+Use the Discord thread's own ID as the target for replies, archiving and
+reopening. OpenClaw checks the destination before sending a reply. An
+inaccessible thread or a parent channel stops the reply.
+
+```bash
+openclaw message thread archive --channel discord --target channel:123456789
+openclaw message thread reopen --channel discord --target channel:123456789
+```
+
+Keep both `actions.threads` and `actions.channels` enabled on the selected
+Discord account. Archiving and reopening locked threads require Manage Threads.
+For an unlocked thread, a Discord sender with access and Send Messages in
+Threads can reopen it. Private threads still require access. See
+[Discord's permissions](https://docs.discord.com/developers/resources/channel#modify-channel).
 
 Discord `thread list` returns active threads by default. `--include-archived`
 selects public archived threads in the parent specified by `--channel-id`, which

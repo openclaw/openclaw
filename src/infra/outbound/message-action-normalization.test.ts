@@ -57,7 +57,7 @@ describe("normalizeMessageActionInput", () => {
     expect(canonical).not.toHaveProperty("thread_id");
   });
 
-  it.each(["thread-close", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
+  it.each(["thread-close", "thread-archive", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
     "requires explicit and consistent destinations for %s",
     (action) => {
       const normalize = (args: Record<string, unknown>) =>

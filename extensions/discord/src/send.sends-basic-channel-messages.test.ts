@@ -550,6 +550,19 @@ it.each([
   });
 });
 
+it.each([ChannelType.GuildText,ChannelType.GuildForum,ChannelType.GuildMedia,undefined])("refuses thread replies to an unconfirmed destination of type %s",async(type)=>{
+  const {send, postMock}=sendHarness([],type);
+  await expect(send("answer",{requireThread:true})).rejects.toThrow(/confirm this thread/);
+  expect(postMock).not.toHaveBeenCalled();
+});
+
+it.each([ChannelType.PublicThread,ChannelType.PrivateThread,ChannelType.AnnouncementThread])("records verified Discord thread type %s on the delivery receipt", async(type)=>{
+  const {send, postMock}=sendHarness(["answer"],type);
+  const result = await send("answer",{requireThread:true});
+  expect(result.receipt?.threadId).toBe("789");
+  expect(postMock).toHaveBeenCalledTimes(1);
+});
+
 function missingFile() {
   vi.mocked(loadWebMedia).mockRejectedValueOnce(
     new MediaFetchError("http_error", "missing", { status: 404 }),

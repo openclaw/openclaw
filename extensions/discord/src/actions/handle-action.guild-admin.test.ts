@@ -6,16 +6,14 @@ import { createDiscordLoopbackRest } from "../send.test-harness.js";
 import { handleDiscordMessageAction } from "./handle-action.js";
 
 const cfg = { channels: { discord: { token: "token", groupPolicy: "open" } } } as OpenClawConfig;
-const { ViewChannel, SendMessages, SendMessagesInThreads } = PermissionFlagsBits;
+const { ViewChannel, SendMessages, SendMessagesInThreads, ManageThreads } = PermissionFlagsBits;
 
 const defaultScenario = {
   denyView: false,
   guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
   privateMember: true,
-  type: ChannelType.GuildPublicThread as
-    | ChannelType.GuildPrivateThread
-    | ChannelType.GuildPublicThread,
+  type: ChannelType.GuildPublicThread as ChannelType,
 };
 const scenario = { ...defaultScenario };
 
@@ -33,6 +31,16 @@ function runReopen(params: Record<string, unknown> = {}) {
 
 function patchRequests() {
   return loopback.requests.filter((request) => request.method === "PATCH");
+}
+
+function control(action: "thread-archive"|"thread-reopen",params: Record<string,unknown>={},config=cfg) {
+  return handleDiscordMessageAction({
+    action,
+    params:{to:"channel:1701",...params},
+    cfg:config,
+    requesterSenderId:"sender-1",
+    toolContext:{currentChannelProvider:"discord"},
+  });
 }
 
 beforeAll(async () => {
@@ -61,16 +69,16 @@ beforeAll(async () => {
         return { user: { id: "sender-1" }, roles: [] };
       }
       return {
-        id: "T1",
+        id: request.path?.endsWith(Routes.channel("1701")) ? "1701" : "T1",
         type: scenario.type,
         guild_id: "G1",
         parent_id: "P1",
-        thread_metadata: { archived: true, locked: scenario.locked },
+        thread_metadata: { archived: isGet || JSON.parse(request.body ?? "{}").archived, locked: scenario.locked },
       };
     },
     status: (request) =>
       request.method === "GET" &&
-      request.path?.endsWith(Routes.threadMembers("T1", "sender-1")) &&
+      ["T1","1701"].some((id)=>request.path?.endsWith(Routes.threadMembers(id, "sender-1"))) &&
       !scenario.privateMember
         ? 404
         : 200,
@@ -91,6 +99,36 @@ beforeEach(() => {
 });
 
 describe("registered Discord channel-edit thread permissions", () => {
+  it.each(["thread-archive","thread-reopen"] as const)("performs only the selected %s operation",async(action)=>{
+    if (action==="thread-archive") {
+      scenario.guildPermissions=ViewChannel | ManageThreads;
+    }
+    const archived=action==="thread-archive";
+    const result=await control(action,{locked:true,name:"ignored",archived:!archived});
+    expect(result.details).toMatchObject({ok:true,channel:{id:"1701",thread_metadata:{archived}}});
+    expect(patchRequests()).toHaveLength(1);
+    expect(JSON.parse(patchRequests()[0]?.body ?? "{}")).toEqual({archived});
+  });
+
+  it.each(["threads","channels"])("respects the %s switch for the selected account",async(key)=>{
+    const config = {channels:{discord:{token:"token",actions:{[key]:false}}}};
+    await expect(control("thread-reopen",{},config)).rejects.toThrow(/disabled/);
+    expect(loopback.requests).toHaveLength(0);
+  });
+
+  it("requires one explicit, accessible native thread", async()=>{
+    await expect(control("thread-reopen",{threadId:"1702"})).rejects.toThrow(/one explicit/);
+    await expect(control("thread-reopen",{to:undefined})).rejects.toThrow(/one explicit/);
+    await expect(control("thread-archive")).rejects.toThrow(/permissions/);
+    scenario.type=ChannelType.GuildPrivateThread;
+    scenario.privateMember=false;
+    await expect(control("thread-reopen")).rejects.toThrow(/permissions/);
+    scenario.type=ChannelType.GuildText;
+    await expect(control("thread-reopen")).rejects.toThrow(/parent channel/);
+    await expect(handleDiscordMessageAction({action:"thread-reopen",params:{to:"channel:1701"},cfg,senderIsOwner:true})).rejects.toThrow(/parent channel/);
+    expect(patchRequests()).toHaveLength(0);
+  });
+
   it("reopens an accessible unlocked thread through the Discord PATCH owner", async () => {
     await expect(runReopen()).resolves.toMatchObject({ details: { ok: true } });
 

@@ -86,6 +86,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
+  { name: "thread-archive", ...THREAD_CONTROL },
   { name: "thread-reopen", ...THREAD_CONTROL },
   { name: "thread-hide", ...THREAD_CONTROL },
   { name: "thread-unhide", ...THREAD_CONTROL },

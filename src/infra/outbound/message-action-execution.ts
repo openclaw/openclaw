@@ -24,6 +24,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
@@ -251,8 +252,12 @@ export async function executeGatewayAction(
       ...(conversationReadOrigin === "direct-operator" ? { conversationReadOrigin } : {}),
       idempotencyKey,
     };
-    const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
+    const runtime = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
+    const asOwner = conversationReadOrigin === "direct-operator" &&
+      gateway.mode === "cli" && gateway.clientName === "cli" &&
+      !ctx.input.toolContext && !agentRuntimeIdentityToken &&
+      ctx.input.senderIsOwner === true && channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
     const timeoutMs =
       actionParams.action === "send"
         ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
@@ -270,7 +275,7 @@ export async function executeGatewayAction(
     ) =>
       messageGateway?.request
         ? messageGateway.request<R>(options, requestContext)
-        : callGatewayLeastPrivilege<R>(options);
+        : asOwner ? runtime.callGateway<R>({...options,scopes:[ADMIN_SCOPE]}) : runtime.callGatewayLeastPrivilege<R>(options);
     try {
       payload = await runWithSessionSourceScope(
         assertDirectAdapterHandoff,

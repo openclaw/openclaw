@@ -8,6 +8,7 @@ import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime"
 import { resolveChunkMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { isDiscordThreadChannelType } from "./channel-type.js";
 import { createChannelMessage, createThread } from "./internal/api.messages.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
 import { rewriteDiscordKnownMentions } from "./mentions.js";
@@ -56,6 +57,7 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
     embeds?: DiscordSendEmbeds;
     silent?: boolean;
     threadId?: string | number;
+    requireThread?: boolean;
     suppressEmbeds?: boolean;
     allowedMentions?: DiscordAllowedMentions;
     onDeliveryResult?: (result: DiscordSendResult) => Promise<void> | void;
@@ -116,8 +118,12 @@ export async function sendMessageDiscord(
     const { channelId } = await resolveChannelId(rest, recipient, request);
 
     const channel = await resolveDiscordChannel(rest, channelId);
+    const thread = isDiscordThreadChannelType(channel?.type);
+    if (opts.requireThread && !thread) {
+      throw new Error("Discord could not confirm this thread. Check its ID and the bot’s access before replying.");
+    }
     const deliveredResults: DiscordSendResult[] = [];
-    let deliveryThreadId: string | undefined;
+    let deliveryThreadId = thread ? channelId : undefined;
     const deliveryReceipt = () =>
       createDiscordSendReceiptFromResults({
         results: deliveredResults,
@@ -170,7 +176,7 @@ export async function sendMessageDiscord(
           await sendDiscordText({
             ...textSendOptions,
             channelId: deliveryThreadId ?? channelId,
-            reply: deliveryThreadId ? undefined : opts.reply,
+            reply: isForumLikeChannel(channel) ? undefined : opts.reply,
             text: chunk,
           });
         }

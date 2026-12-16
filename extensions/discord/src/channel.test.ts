@@ -330,6 +330,17 @@ describe("discordPlugin outbound", () => {
     expect(resolve(reply)).toBeNull();
   });
 
+  it("keeps thread addresses distinct from DMs and conflicting targets",()=>{
+    const threading=discordPlugin.threading;
+    expect(threading?.discovery).toEqual({source:"native",scope:"guild"});
+    const reply=threading?.operations?.reply;
+    assert(reply);
+    expect(reply.resolveTarget({target:"456"})).toEqual({target:"channel:456"});
+    expect(reply.resolveTarget({target:"channel:456",threadId:"456"})).toEqual({target:"channel:456"});
+    expect(()=>reply.resolveTarget({target:"user:456"})).toThrow(/thread ID/);
+    expect(()=>reply.resolveTarget({target:"channel:123",threadId:"456"})).toThrow(/thread ID/);
+  });
+
   it("resolves the conversation selected by an attached thread", () => {
     const resolve = discordPlugin.threading?.resolveCurrentChannelId;
     assert(resolve);

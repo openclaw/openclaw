@@ -587,7 +587,8 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     )
     .option("--message-id <id>", "Message id (optional)")
     .option("-m, --message <text>", "Initial thread message text")
-    .option("--auto-archive-min <n>", "Thread auto-archive minutes")
+    .option("--auto-archive-min <n>", "Discord auto-archive minutes")
+    .option("--applied-tags <id>", "Discord forum tag ID (repeatable)", collectOption)
     .option("--icon-color <number>", "Topic color (Telegram)")
     .option("--icon-custom-emoji-id <id>", "Topic emoji ID (Telegram)")
     .action((opts) => helpers.runMessageAction("thread-create", opts));
@@ -597,6 +598,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--icon-custom-emoji-id <id>", "Topic emoji ID, or an empty string to remove it");
 
   register(thread, "close", "Close a thread", "thread-close", ["target"]);
+  register(thread, "archive", "Archive a thread", "thread-archive", ["target"]);
   register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
   register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
   register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);

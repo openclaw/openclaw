@@ -335,6 +335,7 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         content,
         {
           ...ctx.withOpts(),
+          requireThread:true,
           mediaUrl,
           mediaAccess: ctx.options?.mediaAccess,
           mediaLocalRoots: ctx.options?.mediaLocalRoots,

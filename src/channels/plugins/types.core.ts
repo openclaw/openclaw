@@ -673,6 +673,7 @@ export type ChannelMessageActionAdapter = {
       }
     >
   >;
+  requiresDirectOperatorOwner?: (action: ChannelMessageActionName) => boolean;
   requiresTrustedRequesterSender?: (params: {
     action: ChannelMessageActionName;
     toolContext?: ChannelThreadingToolContext;

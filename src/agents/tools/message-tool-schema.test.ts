@@ -23,6 +23,8 @@ describe("message schema variants", () => {
     const schema=buildMessageToolSchemaFromActions(["thread-create"],options);
     expect(schema.properties).toHaveProperty("messageId");
     expect(schema.properties).toHaveProperty("threadName");
+    expect(schema.properties).not.toHaveProperty("autoArchiveMin");
+    expect(schema.properties).not.toHaveProperty("appliedTags");
     expect(schema.properties).not.toHaveProperty("trackToolCalls");
   });
 

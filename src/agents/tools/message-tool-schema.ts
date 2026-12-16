@@ -434,8 +434,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   {
     build: () => ({
       threadName: optionalStringSchema(),
-      autoArchiveMin: optionalPositiveIntegerSchema(),
-      appliedTags: Type.Optional(Type.Array(Type.String())),
     }),
     actions: ["thread-create"],
   },
