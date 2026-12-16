@@ -389,7 +389,7 @@ export function hasBotMention(msg: Message, botUsername: string, botId?: number)
 }
 
 export function hasLeadingBotCommandAddressedToOtherBot(
-  msg: Message,
+  msg: Pick<Message, "text" | "caption" | "entities" | "caption_entities">,
   botUsername: string,
 ): boolean {
   const { text, entities } = getTelegramTextParts(msg);

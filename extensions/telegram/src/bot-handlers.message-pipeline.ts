@@ -37,6 +37,7 @@ import {
   type TelegramSpooledReplayDeferredParticipant,
   type TelegramSpooledReplaySettlementHold,
 } from "./bot-processing-outcome.js";
+import { hasLeadingBotCommandAddressedToOtherBot } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   describeReplyTarget,
@@ -229,7 +230,14 @@ export function createTelegramMessagePipeline({
       const text = projectChannelCommandText(
         renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
       );
-      if (await hasExecutableCommand(text, readConfig(), commandOptions)) {
+      if (
+        (botUsername &&
+          hasLeadingBotCommandAddressedToOtherBot(
+            { text: parts.text, entities: parts.entities },
+            botUsername,
+          )) ||
+        (await hasExecutableCommand(text, readConfig(), commandOptions))
+      ) {
         return entries;
       }
     }

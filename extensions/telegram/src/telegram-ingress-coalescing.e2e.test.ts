@@ -517,6 +517,7 @@ describe("Telegram durable ingress coalescing", () => {
 
   it.for([
     "command",
+    "other bot",
     "inline directive",
     "routed model alias",
     "group prefix",
@@ -573,33 +574,37 @@ describe("Telegram durable ingress coalescing", () => {
           text:
             kind === "command"
               ? "/reset"
-              : kind === "inline directive"
-                ? "/etc/openclaw /think high"
-                : kind === "group prefix"
-                  ? "RoboClaw /think high"
-                  : kind === "routed model alias"
-                    ? `${mention} /route-model`
-                    : "Monday",
+              : kind === "other bot"
+                ? "/start@OtherBot"
+                : kind === "inline directive"
+                  ? "/etc/openclaw /think high"
+                  : kind === "group prefix"
+                    ? "RoboClaw /think high"
+                    : kind === "routed model alias"
+                      ? `${mention} /route-model`
+                      : "Monday",
           ...(kind === "command"
             ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
-            : kind === "unauthorized sender"
-              ? { from: { id: 222, is_bot: false, first_name: "Other" } }
-              : kind === "routed model alias"
-                ? { entities: [{ type: "mention" as const, offset: 0, length: mention.length }] }
-                : {}),
+            : kind === "other bot"
+              ? { entities: [{ type: "bot_command" as const, offset: 0, length: 15 }] }
+              : kind === "unauthorized sender"
+                ? { from: { id: 222, is_bot: false, first_name: "Other" } }
+                : kind === "routed model alias"
+                  ? { entities: [{ type: "mention" as const, offset: 0, length: mention.length }] }
+                  : {}),
         },
       });
       await monitor.waitForIdle();
       const dispatched = captureNextDownstreamTurn();
       await vi.advanceTimersByTimeAsync(300);
-      const turn = await withinTest(dispatched, signal);
       await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      const turn = await withinTest(dispatched, signal);
       expect(turn.RawBody).toBe("Friday");
       if (kind === "routed model alias" || kind === "group prefix") {
         expect(turn.SessionKey).toMatch(/^agent:routed:/);
       }
       expect(turn.CommandSource).toBeUndefined();
-      expect(downstreamTurns).toHaveBeenCalledOnce();
       expect(runtimeErrors).toEqual([]);
     } finally {
       await monitor.stop();
