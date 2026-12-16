@@ -79,17 +79,26 @@ describe("npm project install env", () => {
   );
 
   it.each([
-    ["before", "before=2026-01-01T00:00:00.000Z", { npm_config_before: FROZEN_NOW.toISOString() }],
-    ["min-release-age", "min-release-age=7", { npm_config_min_release_age: "0" }],
+    ["before", "before=2026-01-01T00:00:00.000Z", FROZEN_NOW.toISOString(), ""],
+    ["min-release-age", "min-release-age=7", "", "0"],
   ])(
     "keeps one Windows %s override through case-insensitive env merging",
-    (_mode, policy, override) =>
+    (_mode, policy, before, minReleaseAge) =>
       withNpmConfig((dir, env) => {
         writePolicy(path.join(dir, "home", ".npmrc"), policy);
         withMockedPlatform("win32", () => {
-          const childEnv = { ...env, NPM_CONFIG_BEFORE: "2026-01-01T00:00:00.000Z" };
-          applyNpmFreshnessBypassEnv(childEnv, FROZEN_NOW, { npmConfigCwd: dir });
-          expect(mergeProcessEnv([childEnv], "win32")).toEqual({ ...env, ...override });
+          const parent = { ...env, npm_config_before: "2026-01-01T00:00:00.000Z" };
+          const expected = {
+            ...env,
+            NPM_CONFIG_BEFORE: before,
+            NPM_CONFIG_MIN_RELEASE_AGE: minReleaseAge,
+          };
+          const full = { ...parent };
+          applyNpmFreshnessBypassEnv(full, FROZEN_NOW, { npmConfigCwd: dir });
+          expect(mergeProcessEnv([full], "win32")).toEqual(expected);
+          const overlay: NodeJS.ProcessEnv = { ...env };
+          applyNpmFreshnessBypassEnv(overlay, FROZEN_NOW, { npmConfigCwd: dir });
+          expect(mergeProcessEnv([parent, overlay], "win32")).toEqual(expected);
         });
       }),
   );

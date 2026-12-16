@@ -815,10 +815,10 @@ describe("package preparation npm freshness", () => {
     if (!result.ok) {
       throw new Error(result.stderrTail);
     }
-    const bypass =
-      process.platform === "win32"
-        ? { npm_config_before: expect.any(String) }
-        : { npm_config_min_release_age: "0" };
+    const bypass = {
+      [process.platform === "win32" ? "NPM_CONFIG_MIN_RELEASE_AGE" : "npm_config_min_release_age"]:
+        "0",
+    };
     expect(npmEnvs).toEqual({
       pack: expect.objectContaining(bypass),
       install: expect.objectContaining(bypass),
