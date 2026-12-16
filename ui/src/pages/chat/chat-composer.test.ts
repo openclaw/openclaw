@@ -565,6 +565,10 @@ it("automatically includes unchanged dictation only on eligible sessions", async
     new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
   );
   expect(view.props.onSend).toHaveBeenCalledWith(undefined, expect.any(KeyboardEvent), "audio");
+  renderComposerInto(view.container, { ...view.props, sending: true });
+  expect(status()).toBe("");
+  renderComposerInto(view.container, { ...view.props, sending: false });
+  expect(status()).toContain(t("chat.composer.dictationAudioAttached"));
   renderComposerInto(view.container, {
     ...view.props,
     selectedSession: { ...selectedSession, modelProvider: "other" },
