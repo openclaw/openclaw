@@ -625,6 +625,59 @@ describe("resolveTelegramFetch", () => {
     }
   });
 
+  it.each(["ECONNRESET", "EPIPE", "ECONNREFUSED"] as const)(
+    "falls back non-stickily across routes on getFile %s without changing primary selection",
+    async (code) => {
+      undiciFetch
+        .mockRejectedValueOnce(buildFetchFallbackError(code))
+        .mockRejectedValueOnce(buildFetchFallbackError(code))
+        .mockResolvedValueOnce({ ok: true } as Response)
+        .mockResolvedValueOnce({ ok: true } as Response);
+
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch("https://api.telegram.org/botx/getFile")).resolves.toEqual({
+          ok: true,
+        });
+        await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+          ok: true,
+        });
+
+        expect(undiciFetch).toHaveBeenCalledTimes(4);
+        const primaryDispatcher = getDispatcherFromUndiciCall(1);
+        const ipv4Dispatcher = getDispatcherFromUndiciCall(2);
+        const pinnedIpDispatcher = getDispatcherFromUndiciCall(3);
+        expectStickyAutoSelectDispatcher(primaryDispatcher);
+        expect(ipv4Dispatcher.options?.connect).toMatchObject({
+          family: 4,
+          autoSelectFamily: false,
+        });
+        expect(pinnedIpDispatcher).not.toBe(ipv4Dispatcher);
+        expect(getDispatcherFromUndiciCall(4)).toBe(primaryDispatcher);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  it.each(["sendMessage", "sendPhoto", "sendDocument", "sendPoll"] as const)(
+    "does not fall back on %s when the socket resets",
+    async (method) => {
+      const resetErr = buildFetchFallbackError("ECONNRESET");
+      undiciFetch.mockRejectedValueOnce(resetErr).mockResolvedValueOnce({ ok: true } as Response);
+
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch(`https://api.telegram.org/botx/${method}`)).rejects.toBe(
+          resetErr,
+        );
+        expect(undiciFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
   it("does not arm sticky fallback from caller-provided dispatcher failures", async () => {
     primeStickyFallbackRetry();
 

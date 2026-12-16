@@ -172,6 +172,136 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     },
   );
 
+  it("falls back across transport routes on download header resets without extra getFile calls", async () => {
+    const bytes = await readFile(fixture.photoPath);
+    const usedRoutes: string[] = [];
+    const routeAttempt = (label: string) => ({
+      dispatcherPolicy: {
+        mode: "direct" as const,
+        get connect() {
+          usedRoutes.push(label);
+          return {};
+        },
+      },
+    });
+    let downloads = 0;
+    const sourceFetch: typeof fetch = async () => {
+      downloads += 1;
+      if (downloads === 1) {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+        });
+      }
+      return new Response(bytes, { headers: { "content-type": "image/png" } });
+    };
+    const media = await resolveMedia({
+      budget: new AbortController().signal,
+      ctx: context(),
+      token: "fixture",
+      apiRoot: fixture.cfg.channels.telegram.apiRoot,
+      maxBytes: 1024,
+      transport: {
+        fetch: sourceFetch,
+        sourceFetch,
+        dispatcherAttempts: [routeAttempt("primary"), routeAttempt("fallback")],
+        close: async () => {},
+      },
+    });
+    expect(usedRoutes).toEqual(["primary", "fallback"]);
+    expect(fixture.requests.map(({ method }) => method)).toEqual(["getFile"]);
+    expect(await readFile(media!.path)).toEqual(bytes);
+  });
+
+  it("refreshes getFile and rotates transport routes after a mid-body socket reset", async () => {
+    const bytes = await readFile(fixture.photoPath);
+    let getFileCalls = 0;
+    fixture.responseFor = (method) =>
+      method === "getFile"
+        ? { file_id: "file", file_path: `photos/file-v${++getFileCalls}.png` }
+        : undefined;
+    const usedRoutes: string[] = [];
+    const routeAttempt = (label: string) => ({
+      dispatcherPolicy: {
+        mode: "direct" as const,
+        get connect() {
+          usedRoutes.push(label);
+          return {};
+        },
+      },
+    });
+    const fetchedUrls: string[] = [];
+    const sourceFetch: typeof fetch = async (input) => {
+      fetchedUrls.push(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (fetchedUrls.length === 1) {
+        const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+        return new Response(
+          new ReadableStream({ start: (controller) => controller.error(reset) }),
+          { headers: { "content-type": "image/png" } },
+        );
+      }
+      return new Response(bytes, { headers: { "content-type": "image/png" } });
+    };
+    const media = await resolveMedia({
+      budget: new AbortController().signal,
+      ctx: context(),
+      token: "fixture",
+      apiRoot: fixture.cfg.channels.telegram.apiRoot,
+      maxBytes: 1024,
+      transport: {
+        fetch: sourceFetch,
+        sourceFetch,
+        dispatcherAttempts: [routeAttempt("primary"), routeAttempt("fallback")],
+        close: async () => {},
+      },
+    });
+    expect(fixture.requests.map(({ method }) => method)).toEqual(["getFile", "getFile"]);
+    expect(usedRoutes).toEqual(["primary", "fallback"]);
+    expect(fetchedUrls.map((u) => new URL(u).pathname)).toEqual([
+      "/file/botfixture/photos/file-v1.png",
+      "/file/botfixture/photos/file-v2.png",
+    ]);
+    expect(await readFile(media!.path)).toEqual(bytes);
+  });
+
+  it("does not multiply getFile retries when getFile itself resets", async () => {
+    let getFileCalls = 0;
+    let downloadCalls = 0;
+    const ctx: TelegramContext = {
+      message: context().message,
+      getFile: async () => {
+        getFileCalls += 1;
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+        });
+      },
+    };
+    const sourceFetch: typeof fetch = async () => {
+      downloadCalls += 1;
+      return new Response("ok");
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const pending = resolveMedia({
+      budget: new AbortController().signal,
+      ctx,
+      token: "fixture",
+      apiRoot: fixture.cfg.channels.telegram.apiRoot,
+      maxBytes: 1024,
+      transport: { fetch: sourceFetch, sourceFetch, close: async () => {} },
+    }).then(
+      (media) => ({ media }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const result = await pending;
+    expect(result).toMatchObject({ error: { code: "fetch_failed" } });
+    expect(getFileCalls).toBe(3);
+    expect(downloadCalls).toBe(0);
+  });
+
   it("does not retry a getFile size rejection", async () => {
     fixture.rejections.push({ error_code: 400, description: "Bad Request: file is too big" });
     await expect(
