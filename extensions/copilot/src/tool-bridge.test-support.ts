@@ -12,7 +12,7 @@ type CopilotToolBridgeTestInput = Omit<
   "agentId" | "attemptParams" | "modelId" | "modelProvider" | "sessionId" | "spawnWorkspaceDir"
 > &
   Partial<Pick<CopilotToolBridgeInput, "agentId" | "modelId" | "modelProvider" | "sessionId">> & {
-    createOpenClawCodingTools?: Parameters<typeof createCopilotTestHostCapabilities>[0];
+    createOpenClawCodingTools?: typeof createRealOpenClawCodingTools;
     sessionKey?: string;
     abortSignal?: AbortSignal;
     spawnWorkspaceDir?: CopilotToolBridgeInput["spawnWorkspaceDir"];

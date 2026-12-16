@@ -26,7 +26,6 @@ export {
 } from "./tool-policy-shared.js";
 
 export type ToolPolicyLike = {
-  mode?: "exact";
   allow?: string[];
   deny?: string[];
   [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]?: true;
@@ -79,10 +78,7 @@ export function expandShippedCoreToolPolicyNames(list: string[] | undefined): st
     : expanded;
 }
 
-export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
-  if (policy?.mode === "exact") {
-    return true;
-  }
+export function hasRestrictiveAllowPolicy(policy?: { allow?: string[] }): boolean {
   if (!policy?.allow) {
     return false;
   }
@@ -103,9 +99,6 @@ export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
 }
 
 export function toolPolicyRestrictsTools(policy?: ToolPolicyLike): boolean {
-  if (policy?.mode === "exact") {
-    return true;
-  }
   if (!policy) {
     return false;
   }
@@ -211,9 +204,6 @@ export function expandPolicyWithPluginGroups(
 ): ToolPolicyLike | undefined {
   if (!policy) {
     return undefined;
-  }
-  if (policy.mode === "exact") {
-    return { ...policy, deny: expandPluginGroups(policy.deny, groups, "deny") };
   }
   const allow = expandPluginGroups(policy.allow, groups, "allow");
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);

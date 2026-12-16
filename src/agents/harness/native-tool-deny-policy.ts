@@ -7,7 +7,7 @@ import {
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
 
-export type PluginHarnessToolPolicy = { mode?: "exact"; allow?: string[]; deny?: string[] };
+export type PluginHarnessToolPolicy = { allow?: string[]; deny?: string[] };
 
 export function resolveHarnessSafeDenies(
   policies: Array<PluginHarnessToolPolicy | undefined>,
@@ -63,12 +63,7 @@ export function toolPolicyRestrictsHarnessNativeTools(
   policy: PluginHarnessToolPolicy | undefined,
   safeDenyToolNames: ReadonlySet<string> | undefined,
 ): boolean {
-  if (
-    !safeDenyToolNames ||
-    !policy ||
-    policy.mode === "exact" ||
-    toolPolicyRestrictsTools({ allow: policy.allow })
-  ) {
+  if (!safeDenyToolNames || !policy || toolPolicyRestrictsTools({ allow: policy.allow })) {
     return toolPolicyRestrictsTools(policy);
   }
   return expandToolGroups(policy.deny ?? []).some((deniedName) => {

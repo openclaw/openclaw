@@ -1,3 +1,5 @@
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
+
 export type ExactToolGrant<Names extends readonly string[] = string[]> = {
   readonly mode: "exact";
   readonly allow: Names;
@@ -25,13 +27,7 @@ export function exactToolGrant(names: string[]): ExactToolGrant {
   return { mode: "exact", allow: names };
 }
 
-export function toolGrantPolicy(grant?: ToolGrant) {
-  return grant === undefined ? undefined : isExactToolGrant(grant) ? grant : { allow: grant };
-}
-
-export function readToolGrant(options?: {
-  toolsAllow?: ToolGrant;
-  exactToolGrant?: ExactToolGrant;
-}): ToolGrant | undefined {
-  return options?.exactToolGrant ?? options?.toolsAllow;
+export function createExactToolMatcher(grant: ExactToolGrant<readonly string[]>) {
+  const names = new Set(grant.allow.map(normalizeConcreteToolName).filter(Boolean));
+  return (name: string) => names.has(normalizeConcreteToolName(name));
 }

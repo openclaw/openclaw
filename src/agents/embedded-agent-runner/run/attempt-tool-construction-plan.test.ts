@@ -4,9 +4,12 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
   resolveEmbeddedAttemptToolConstructionPlan,
+} from "./attempt-tool-construction-plan.js";
+import {
+  resolveHostToolConstructionPlan,
   shouldCreateBundleLspRuntimeForAttempt,
   shouldCreateBundleMcpRuntimeForAttempt,
-} from "./attempt-tool-construction-plan.js";
+} from "./attempt-tool-grant.js";
 
 type EmbeddedAttemptToolConstructionPlan = ReturnType<
   typeof resolveEmbeddedAttemptToolConstructionPlan
@@ -150,7 +153,7 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
 
 describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
   it("limits a normalized exact read grant to core tools", () => {
-    const plan = resolveEmbeddedAttemptToolConstructionPlan({
+    const plan = resolveHostToolConstructionPlan({
       toolsAllow: { mode: "exact", allow: [" READ "] },
     });
     expect(plan.codingToolConstructionPlan).toMatchObject({

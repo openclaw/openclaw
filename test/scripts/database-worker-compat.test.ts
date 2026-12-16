@@ -63,7 +63,6 @@ function expectConsumerRejected(result: Inspection, ...files: string[]) {
 }
 const legacy = `
 /** @deprecated Use the worker API; removal follows a stable deprecation window. */
-export function ${first}(): number;
 export function ${first}() { return 1; }
 `;
 const owner = `

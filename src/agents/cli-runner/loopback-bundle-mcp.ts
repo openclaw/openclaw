@@ -15,9 +15,9 @@ import {
 import type { BundleMcpToolRuntime } from "../agent-bundle-mcp-types.js";
 import { applyFinalEffectiveToolPolicy } from "../embedded-agent-runner/effective-tool-policy.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolGrant,
   shouldCreateBundleMcpRuntimeForAttempt,
-} from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+} from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
 import type { resolveCliNativeMcpPolicy } from "./prepare-mcp.js";
@@ -152,7 +152,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
   if (materialized.restrictAppTools) {
     materialized.restrictAppTools(
       applyFinalEffectiveToolPolicy({
-        bundledTools: applyEmbeddedAttemptToolsAllow(
+        bundledTools: applyEmbeddedToolGrant(
           materialized.appTools ?? materialized.tools,
           toolsAllow,
           { toolMeta: (tool) => getPluginToolMeta(tool) },

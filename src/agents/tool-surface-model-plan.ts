@@ -1,6 +1,5 @@
 import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
-import { isExactToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
@@ -34,7 +33,7 @@ type CodeModeOrigin =
 
 export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) {
   const restrictions = params.toolsAllow
-    ? (readToolAllowlistIntersection(params.toolsAllow) ?? [toolGrantNames(params.toolsAllow)])
+    ? (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow])
     : [];
   const completionPrivateMessageOnly =
     params.forceDirectMessageTool &&
@@ -130,8 +129,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     params.disableTools !== true &&
     !params.isRawModelRun &&
     restrictions.every((allow) => allow.length > 0) &&
-    !completionPrivateMessageOnly &&
-    !isExactToolGrant(params.toolsAllow);
+    !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
     toolsAvailable &&
     (!isMemoryFlushRun || params.memoryFlushDispatcher === "code-mode") &&

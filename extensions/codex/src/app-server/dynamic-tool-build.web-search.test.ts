@@ -1,14 +1,14 @@
 import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
-import { resolveWebSearchToolPolicyAsync } from "openclaw/plugin-sdk/agent-harness";
+import {
+  resolveWebSearchToolPolicyAsync,
+  type createOpenClawCodingTools,
+} from "openclaw/plugin-sdk/agent-harness";
 import type { EmbeddedRunAttemptParamsV2 as RunParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { shouldEnableCodexAppServerNativeToolSurface } from "./dynamic-tool-build.js";
-import {
-  type CodexTestToolOptions,
-  setCodexTestToolFactory,
-} from "./host-capability.test-support.js";
+import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test-support.js";
 
 const {
@@ -20,6 +20,7 @@ const {
   setupDynamicToolBuildFixture,
 } = await import("./dynamic-tool-build.test-support.js");
 
+type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
 type SearchCase = Partial<
   Pick<RunParams, "config" | "toolsAllow" | "senderId" | "preparedWebSearchPolicy">
 > & {
@@ -181,7 +182,7 @@ it.each([
         senderId: params.senderId,
         runtimeToolAllowlist: params.toolsAllow,
       })));
-  const factory = vi.fn((_options: CodexTestToolOptions) =>
+  const factory = vi.fn((_options: ToolOptions) =>
     testCase.source.map((name) =>
       testCase.refused?.includes(name)
         ? gateAgentToolExecution(
@@ -213,7 +214,7 @@ it.each([
 it.each([true, false])(
   "limits memory flush tools while persistent search enabled=%s",
   async (searchEnabled) => {
-    const factory = vi.fn((_options: CodexTestToolOptions) =>
+    const factory = vi.fn((_options: ToolOptions) =>
       ["read", "write", "exec", "process", "apply_patch", "message", "web_search"].map(
         createRuntimeDynamicTool,
       ),

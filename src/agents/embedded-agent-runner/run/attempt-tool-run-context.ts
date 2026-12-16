@@ -5,7 +5,6 @@ import {
   type DiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
-import { readToolGrant, type ExactToolGrant, type ToolGrant } from "../../../shared/tool-grant.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
@@ -53,7 +52,7 @@ type AttemptToolRunFacts = Pick<
   | "taskSuggestionDeliveryMode"
 >;
 
-function buildToolRunContext(
+export function buildEmbeddedAttemptToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
     thinkLevel?: ThinkLevel;
@@ -63,8 +62,7 @@ function buildToolRunContext(
     jobId?: string;
     memoryFlushWritePath?: string;
     memoryFlushTools?: RunEmbeddedAgentParams["memoryFlushTools"];
-    toolsAllow?: ToolGrant;
-    exactToolGrant?: ExactToolGrant;
+    toolsAllow?: string[];
     forceMessageTool?: boolean;
     swarmCollector?: boolean;
     swarmOutputSchema?: Record<string, unknown>;
@@ -84,7 +82,7 @@ function buildToolRunContext(
     (currentOwner?.sessionId === params.sessionId && currentOwner?.key === params.sessionKey
       ? currentOwner
       : undefined);
-  const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(readToolGrant(params), {
+  const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.toolsAllow, {
     forceMessageTool: overrides.forceMessageTool,
     forceToolNames:
       params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : undefined,
@@ -147,24 +145,4 @@ function buildToolRunContext(
       : {}),
     ...(overrides.trace ? { trace: freezeDiagnosticTraceContext(overrides.trace) } : {}),
   };
-}
-
-type ToolRunContextParams = Parameters<typeof buildToolRunContext>;
-type ToolRunContext = ReturnType<typeof buildToolRunContext>;
-
-type ArrayOptions = ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined };
-type ArrayContext = Omit<ToolRunContext, "runtimeToolAllowlist"> & {
-  runtimeToolAllowlist?: string[];
-};
-
-export function buildEmbeddedAttemptToolRunContext<Options extends ToolRunContextParams[0]>(
-  params: Options,
-  overrides?: ToolRunContextParams[1],
-): Options extends ArrayOptions ? ArrayContext : ToolRunContext;
-export function buildEmbeddedAttemptToolRunContext(
-  params: ArrayOptions,
-  overrides?: ToolRunContextParams[1],
-): ArrayContext;
-export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext {
-  return buildToolRunContext(...args);
 }
