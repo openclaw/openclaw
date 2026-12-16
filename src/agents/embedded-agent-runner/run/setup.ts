@@ -163,8 +163,7 @@ export async function resolveHookModelSelection(
     assertCurrent();
     await params.awaitSessionDiffBaseline?.();
     assertCurrent();
-    const runId = params.hookContext?.runId;
-    const prepare = runId && scheduledNoticePrompt(runId);
+    const prepare = scheduledNoticePrompt(params.hookContext?.runId);
     if (prepare && hookRunner.hasHooks("before_model_resolve")) {
       await prepare();
       assertCurrent();
