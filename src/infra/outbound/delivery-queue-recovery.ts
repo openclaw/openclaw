@@ -562,24 +562,25 @@ async function drainQueuedEntry(
         const result = buildReconciledSentResult(entry, decision);
         const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
         const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
-        const batch = entry.cronRunReceipt
-          ? {
-              results: [result],
-              payloadCount: entry.preparedBatch.sourcePayloadCount,
-              payloadOutcomes: [
-                ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
-                ...(acceptedEntry
-                  ? [
-                      {
-                        index: acceptedEntry.sourceIndex,
-                        status: "sent" as const,
-                        results: [result],
-                      },
-                    ]
-                  : []),
-              ],
-            }
-          : undefined;
+        const batch =
+          entry.cronRunReceipt || acceptedEntries.length > 1
+            ? {
+                results: [result],
+                payloadCount: entry.preparedBatch.sourcePayloadCount,
+                payloadOutcomes: [
+                  ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
+                  ...(acceptedEntry
+                    ? [
+                        {
+                          index: acceptedEntry.sourceIndex,
+                          status: "sent" as const,
+                          results: [result],
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : undefined;
         const proof = batch && resolveConfirmedDeliveryEvidence(batch, entry);
         if (batch && !proof) {
           const error =
@@ -604,7 +605,7 @@ async function drainQueuedEntry(
             },
           );
         }
-        await owner.ack(proof ? { confirmedDelivery: proof } : undefined);
+        await owner.ack(entry.cronRunReceipt && proof ? { confirmedDelivery: proof } : undefined);
         await commitRecoveredVisibleMessages(opts, stateContext);
         emitRecoveredTerminalEvents(entry, { result });
         await runReconciledSentCommitHooks({
@@ -832,8 +833,11 @@ async function drainQueuedEntry(
     }
     const results = isOutboundDeliveryResultArray(result) ? result : [];
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
+    const needsBatchProof =
+      Boolean(entry.cronRunReceipt) ||
+      (dispatchAdmitted && entry.preparedBatch.sourcePayloadCount > 1);
     const confirmedBatch =
-      Boolean(entry.cronRunReceipt) &&
+      needsBatchProof &&
       failedOutcomes.length === 0 &&
       results.length > 0 &&
       resolveConfirmedDeliveryEvidence(
@@ -843,12 +847,7 @@ async function drainQueuedEntry(
     const missingDeliveryIdentity = payloadOutcomes.some(hasMissingDeliveryIdentity);
     const unprovenBatch =
       missingDeliveryIdentity ||
-      Boolean(
-        entry.cronRunReceipt &&
-        results.length > 0 &&
-        failedOutcomes.length === 0 &&
-        !confirmedBatch,
-      );
+      (needsBatchProof && results.length > 0 && failedOutcomes.length === 0 && !confirmedBatch);
     let remainingProvenSucceeded =
       !unprovenBatch && failedOutcomes.length === 0
         ? Math.max(0, results.length - settledViaResultCallback)
@@ -868,17 +867,13 @@ async function drainQueuedEntry(
       }
     }
     if (
-      missingDeliveryIdentity ||
-      (entry.cronRunReceipt &&
-        results.length > 0 &&
-        failedOutcomes.length === 0 &&
-        !confirmedBatch) ||
+      unprovenBatch ||
       (results.length === 0 &&
         failedOutcomes.length === 0 &&
         platformSendStarted &&
         !areOutboundPayloadsIntentionallySuppressed(payloadOutcomes))
     ) {
-      const error = "recovered platform send returned no delivery identity";
+      const error = "recovered platform send returned incomplete delivery evidence";
       await owner.fail(failDeliveryAfterPlatformSend, error);
       if (entry.deliveryCompletion) {
         await settleDurableDelivery(

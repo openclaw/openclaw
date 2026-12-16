@@ -730,6 +730,26 @@ describe("delivery-queue recovery", () => {
     expect(replay).not.toHaveBeenCalled();
     expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
   });
+  it("does not confirm a normally returned fanout whose second part has no outcome", async () => {
+    const id = await enqueueBatch(["first", "second"], { bestEffort: true });
+    const first = { channel: "demo-channel-c" as const, messageId: "confirmed-first" };
+    const result = await recover({
+      deliver: vi.fn(async (params: SendParams) => {
+        await startSend(id, params);
+        await params.onPlatformSendDispatch?.();
+        await params.onDeliveryResult?.(first);
+        params.onPayloadDeliveryOutcome?.({ index: 0, status: "sent", results: [first] });
+        await params.onPlatformSendDispatch?.();
+        return [first];
+      }),
+    });
+    expect(result.result).toMatchObject({ recovered: 0, failed: 1 });
+    await expectPending({ id, recoveryState: "unknown_after_send" });
+    await closeStateDatabaseForTest();
+    const retry = vi.fn();
+    await recover({ deliver: retry });
+    expect(retry).not.toHaveBeenCalled();
+  });
   it.each([
     { kind: "aggregate", confirmed: true },
     { kind: "partial-id", confirmed: false },
@@ -1282,7 +1302,8 @@ describe("delivery-queue recovery", () => {
     expect(JSON.stringify(auditEvents)).not.toContain("provider rejected send");
   });
   it("runs recovered commit hooks when marker fallback ack precedes a partial failure", async () => {
-    await enqueue({
+    const { auditEvents, unsubscribe } = captureAuditEvents();
+    const id = await enqueue({
       payloads: [{ text: "first" }, { text: "second" }],
       bestEffort: true,
     });
@@ -1295,11 +1316,20 @@ describe("delivery-queue recovery", () => {
       markerFails: true,
       deliver: vi.fn(async (params: SendParams) => {
         await params.onDeliveryResult?.(result);
-        reportPayloadFailure(params, new Error("second send failed"), { index: 1 });
+        params.onPayloadDeliveryOutcome?.({ index: 0, status: "sent", results: [result] });
+        reportPayloadFailure(params, new Error("second send failed"), {
+          index: 1,
+          sentBeforeError: true,
+        });
         return [result];
       }),
     });
+    unsubscribe();
     expect(summary).toMatchObject({ recovered: 0, failed: 1 });
+    expectPayloadAudits(auditEvents, id, [
+      { outcome: "sent", status: "succeeded", messageId: "m1" },
+      { outcome: "failed", failureStage: "platform_send" },
+    ]);
     expect(afterCommit).toHaveBeenCalledTimes(1);
     expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
   });
