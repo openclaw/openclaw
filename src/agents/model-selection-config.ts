@@ -86,6 +86,7 @@ export function resolveModelFallbackAvailability(params: {
   modelSelectionLocked?: boolean;
   modelFallbacksOverride?: string[];
   subagentSpawnLineage?: boolean;
+  explicitSubagentLaunch?: boolean;
 }): ModelFallbackAvailability {
   if (params.modelSelectionLocked) {
     return { kind: "disabled_by_model_selection_lock" };
@@ -93,7 +94,9 @@ export function resolveModelFallbackAvailability(params: {
   if (params.modelFallbacksOverride !== undefined) {
     return modelFallbackAvailabilityFromModels(params.modelFallbacksOverride, "explicit");
   }
+  const hiddenSubagent = isSubagentSessionKey(params.sessionKey);
   const canUseConfiguredFallbacks =
+    (hiddenSubagent && params.subagentSpawnLineage && params.explicitSubagentLaunch) ||
     params.modelOverrideSource === "auto" ||
     (params.modelOverrideSource === undefined && params.hasAutoFallbackProvenance === true);
   let hasSessionModelOverride = params.hasSessionModelOverride;
@@ -111,7 +114,6 @@ export function resolveModelFallbackAvailability(params: {
     }
     hasSessionModelOverride = false;
   }
-  const hiddenSubagent = isSubagentSessionKey(params.sessionKey);
   const useSubagentFallbacks = hasSessionModelOverride
     ? hiddenSubagent || params.subagentSpawnLineage === true
     : !hiddenSubagent &&
@@ -128,15 +130,8 @@ export function resolveModelFallbackAvailability(params: {
   );
 }
 
-export function resolveEffectiveModelFallbacks(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  sessionKey?: string | null;
-  hasSessionModelOverride: boolean;
-  selectedModel?: ModelRef;
-  modelOverrideSource?: "auto" | "user";
-  hasAutoFallbackProvenance?: boolean;
-  subagentSpawnLineage?: boolean;
-}): string[] | undefined {
+export function resolveEffectiveModelFallbacks(
+  params: Parameters<typeof resolveModelFallbackAvailability>[0],
+): string[] | undefined {
   return modelFallbackOverrideFromAvailability(resolveModelFallbackAvailability(params));
 }
