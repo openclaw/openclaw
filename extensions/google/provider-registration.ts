@@ -1,3 +1,4 @@
+import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -188,7 +189,10 @@ export function buildGoogleProvider(): ProviderPlugin {
         return async (...args) => (await loadVertexStream())(...args);
       }
       if (model.api === "google-generative-ai") {
-        return async (...args) => (await loadGenerativeAiStream())(...args);
+        return Object.assign(
+          async (...args: Parameters<StreamFn>) => (await loadGenerativeAiStream())(...args),
+          { dictationAudioApi: model.api },
+        );
       }
       if (model.api === "google-interactions") {
         return async (...args) => (await loadInteractionsStream())(...args);

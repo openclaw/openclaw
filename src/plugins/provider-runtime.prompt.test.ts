@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelDictationRecording } from "@openclaw/ai/internal/model-request-body";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   makeCall,
@@ -83,4 +84,39 @@ it("carries prepared prompt bytes through a plugin's boundary stripping across l
   } finally {
     replacements.mockRestore();
   }
+});
+
+it("does not hand a recording to a custom stream just because its model advertises audio", async () => {
+  const model = { ...MODEL, catalogInput: ["text", "audio"] };
+  const native = vi.fn(() => reply(makeAssistantMessage([{ type: "text", text: "ok" }])));
+  const registry = createEmptyPluginRegistry();
+  registry.providers = [
+    {
+      pluginId: "demo",
+      source: "test",
+      provider: {
+        id: "demo",
+        label: "Demo",
+        auth: [],
+        supportsSystemPromptCacheBoundary: true,
+        createStreamFn: () => native,
+      },
+    },
+  ];
+  setActivePluginRegistry(registry, "startup-registry", "gateway-bindable", "/tmp/workspace");
+  const stream = resolveProviderStreamFn({
+    provider: "demo",
+    workspaceDir: "/tmp/workspace",
+    allowRuntimePluginLoad: false,
+    context: { provider: "demo", modelId: model.id, model },
+  });
+  assert(stream);
+  const options = {};
+  const take = vi.fn(() => "YQ==");
+  modelDictationRecording.set(options, { take, matchesInput: () => true, onCompleted: vi.fn() });
+  expect(() => stream(model, { messages: [] }, options)).toThrow("Send again as text");
+  expect(native).not.toHaveBeenCalled();
+  expect(take).not.toHaveBeenCalled();
+  await stream(model, { messages: [] });
+  expect(native).toHaveBeenCalledTimes(1);
 });

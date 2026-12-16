@@ -49,6 +49,18 @@ export const modelDictationRecording = {
     // SAFETY: Only set() writes this private symbol, with a typed dictation recording.
     return options && (Reflect.get(options, DICTATION_RECORDING) as DictationRecording | undefined);
   },
+  assertSupported(
+    model: Parameters<typeof supportsDictationAudio>[0],
+    options: object | undefined,
+    encoderApi: unknown,
+  ): void {
+    if (
+      modelDictationRecording.get(options) &&
+      (encoderApi !== model.api || !supportsDictationAudio(model))
+    ) {
+      throw new Error("This model cannot receive dictation audio. Send again as text.");
+    }
+  },
   copy(source: object | undefined, target: object): void {
     const recording = modelDictationRecording.get(source);
     if (recording) {

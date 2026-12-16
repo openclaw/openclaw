@@ -22,7 +22,7 @@ import {
   type AiTransportHost,
 } from "./host.js";
 import { cleanupSessionResources as cleanupRegisteredSessionResources } from "./session-resources.js";
-import { modelDictationRecording, supportsDictationAudio } from "./transports/dictation.js";
+import { modelDictationRecording } from "./transports/dictation.js";
 
 function retainUnscopedStreamLifetime(
   stream: AssistantMessageEventStreamContract,
@@ -170,9 +170,7 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
       : bound;
   };
   function resolveApiProvider(model: Model, options?: object) {
-    if (modelDictationRecording.get(options) && !supportsDictationAudio(model)) {
-      throw new Error("This model cannot receive dictation audio. Send again as text.");
-    }
+    modelDictationRecording.assertSupported(model, options, model.api);
     const { api } = model;
     const provider = registry.getApiProvider(api);
     if (!provider) {

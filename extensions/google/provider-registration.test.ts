@@ -70,6 +70,8 @@ describe("buildGoogleProvider createStreamFn", () => {
     ).toBeUndefined();
     expect.soft(streamFns.moduleLoads).toBe(0);
     assert(vertex && generativeAi, "Google registration must select both transports");
+    expect(generativeAi).toHaveProperty("dictationAudioApi", "google-generative-ai");
+    expect(vertex).not.toHaveProperty("dictationAudioApi");
     const requestModel = model();
     const context = { messages: [] };
     await vertex(requestModel, context);

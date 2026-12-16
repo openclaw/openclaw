@@ -1,3 +1,4 @@
+import { modelDictationRecording } from "@openclaw/ai/internal/model-request-body";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import {
   findNormalizedProviderValue,
@@ -432,11 +433,17 @@ export function resolveProviderStreamFn(
         ? resolveLoadedProviderRuntimePlugin(params)
         : resolveProviderRuntimePlugin(params);
   const streamFn = plugin?.createStreamFn?.(params.context);
-  if (!streamFn || plugin?.supportsSystemPromptCacheBoundary) {
-    return streamFn ?? undefined;
+  if (!streamFn) {
+    return undefined;
   }
-  const stripCacheBoundary = createSystemPromptCacheBoundaryStripper();
-  return (model, context, options) => streamFn(model, stripCacheBoundary(context), options);
+  const encoderApi = "dictationAudioApi" in streamFn ? streamFn.dictationAudioApi : undefined;
+  const stripCacheBoundary = plugin?.supportsSystemPromptCacheBoundary
+    ? undefined
+    : createSystemPromptCacheBoundaryStripper();
+  return (model, context, options) => {
+    modelDictationRecording.assertSupported(model, options, encoderApi);
+    return streamFn(model, stripCacheBoundary ? stripCacheBoundary(context) : context, options);
+  };
 }
 
 export function resolveProviderTransportTurnStateWithPlugin(
