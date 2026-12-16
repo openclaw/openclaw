@@ -26,7 +26,7 @@ import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { readDotEnvFileAsync } from "../infra/dotenv-global.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { resolveRequiredHomeDir, resolveRequiredOsHomeDir } from "../infra/home-dir.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -420,12 +420,52 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
   return JSON.stringify([normalizeProfileName(profile), ...paths]);
 }
 
+const systemdInstallationSelector =
+  /^(?:OPENCLAW|CLAWDBOT)_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/u;
+
+export async function assertSystemdGatewayInstallationIdentity(
+  env: GatewayServiceEnv,
+  target: SystemdServiceReadTarget,
+): Promise<void> {
+  const command = await readSystemdGatewayCommand(env, target);
+  const inspectionFailed =
+    "The service was left unchanged. Check the selected profile and try again.";
+  if (
+    !command ||
+    command.stateIdentityUnverified ||
+    (await systemdInstallationIdentity(command.environment)) !==
+      (await systemdInstallationIdentity(env))
+  ) {
+    throw new Error(inspectionFailed);
+  }
+  const manager = await execSystemctlUser(env, ["show-environment"], 5000);
+  if (manager.termination !== "exit" || manager.code !== 0) {
+    throw new Error(inspectionFailed);
+  }
+  for (const assignment of manager.stdout.split(/\r?\n/u)) {
+    const separator = assignment.indexOf("=");
+    const key = assignment.slice(0, separator);
+    if (
+      (key !== "HOME" && key !== "USERPROFILE" && !systemdInstallationSelector.test(assignment)) ||
+      Object.hasOwn(command.environmentValueSources ?? {}, key)
+    ) {
+      continue;
+    }
+    if (
+      key !== "HOME" ||
+      decodeShellText(assignment.slice(separator + 1), "ansi-c") !==
+        resolveRequiredOsHomeDir(command.environment, () => os.userInfo().homedir)
+    ) {
+      throw new Error(inspectionFailed);
+    }
+  }
+}
+
 export async function resolveLegacySystemdUninstallTarget(
   env: GatewayServiceEnv,
   unitName: string,
 ): Promise<SystemdServiceReadTarget | "running" | "kept" | undefined> {
   const defaultGateway = unitName === "openclaw.service";
-  const selector = /^(?:OPENCLAW|CLAWDBOT)_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/u;
   const result = await execSystemctlUser(
     env,
     [
@@ -488,7 +528,12 @@ export async function resolveLegacySystemdUninstallTarget(
         unit.passenvironment === undefined ||
         unit.passenvironment
           .split(/\s+/u)
-          .some((name) => name === "HOME" || name === "USERPROFILE" || selector.test(`${name}=`))))
+          .some(
+            (name) =>
+              name === "HOME" ||
+              name === "USERPROFILE" ||
+              systemdInstallationSelector.test(`${name}=`),
+          )))
   ) {
     return retained;
   }
@@ -578,7 +623,7 @@ export async function resolveLegacySystemdUninstallTarget(
       !(await fs.stat(script).catch(ignoreMissingPath))?.isFile() ||
       (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) !==
         "clawdbot" ||
-      Object.keys(serviceEnv).some((key) => selector.test(`${key}=`))
+      Object.keys(serviceEnv).some((key) => systemdInstallationSelector.test(`${key}=`))
     ) {
       return retained;
     }
@@ -613,7 +658,7 @@ export async function resolveLegacySystemdUninstallTarget(
         parsed.entries.some(
           ({ key }) =>
             GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()) ||
-            selector.test(`${key.toUpperCase()}=`),
+            systemdInstallationSelector.test(`${key.toUpperCase()}=`),
         )
       ) {
         return retained;
@@ -633,7 +678,7 @@ export async function resolveLegacySystemdUninstallTarget(
         return retained;
       }
       if (
-        (key === "HOME" || key === "USERPROFILE" || selector.test(assignment)) &&
+        (key === "HOME" || key === "USERPROFILE" || systemdInstallationSelector.test(assignment)) &&
         assignment.slice(key.length + 1) !== serviceEnv[key]
       ) {
         return retained;
@@ -666,7 +711,7 @@ export async function resolveLegacySystemdUninstallTarget(
       .split("\n")
       .some(
         (line) =>
-          selector.test(line) ||
+          systemdInstallationSelector.test(line) ||
           (defaultGateway &&
             (line.startsWith("NODE_OPTIONS=") ||
               (!normalizeHomeDirValue(command.environment.HOME) &&

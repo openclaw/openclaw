@@ -60,6 +60,7 @@ import {
 import { uninstallUserSystemdGatewayUnit } from "./systemd-lifecycle.js";
 import {
   assertNoSystemGatewayOwnership,
+  assertSystemdGatewayInstallationIdentity,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallEnvironment,
   resolveLegacySystemdInstallUnit,
@@ -694,6 +695,14 @@ export async function uninstallSystemdService({
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
       : (legacy?.unitPath ?? installed?.unitPath ?? resolveSystemdUnitPath(env));
+  if (
+    implicitGateway &&
+    installed &&
+    !legacy &&
+    selectedName !== `${resolveSystemdServiceName(env)}.service`
+  ) {
+    await assertSystemdGatewayInstallationIdentity(env, { ...installed, unitPath });
+  }
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;

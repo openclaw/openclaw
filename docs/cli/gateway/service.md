@@ -24,7 +24,12 @@ On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
 `XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
 Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
 Uninstall uses the unit file reported by that manager, even when the current shell
-does not export the same configuration directory.
+does not export the same configuration directory. Before stopping or removing a
+legacy-named Gateway, uninstall checks that its saved profile and installation
+paths match the selected installation. A unit belonging to another installation
+is left unchanged. If the user service manager supplies profile or installation
+settings that the unit does not explicitly pin, uninstall leaves the service
+unchanged because its installation identity cannot be confirmed.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.
