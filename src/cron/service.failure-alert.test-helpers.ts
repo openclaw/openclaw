@@ -13,6 +13,7 @@ export function createTelegramDelivery(): NonNullable<CronJobCreate["delivery"]>
 }
 
 type FailureAlertParams = {
+  delivery?: NonNullable<Deps["cronConfig"]>["delivery"];
   failureAlert?: NonNullable<Deps["cronConfig"]>["failureAlert"];
   runResult?: Awaited<ReturnType<JobRunner>>;
   useFallback?: boolean;
@@ -32,11 +33,11 @@ export function setupFailureAlertSuite() {
     };
     const mocks = {
       sendCronFailureAlert: vi.fn<NonNullable<Deps["sendCronFailureAlert"]>>(async () => undefined),
-      enqueueSystemEvent: vi.fn(),
+      enqueueSystemEvent: vi.fn<Deps["enqueueSystemEvent"]>(),
       enqueueSessionEvent: vi.fn<NonNullable<Deps["enqueueSessionEvent"]>>(async () => ({
         ok: true,
       })),
-      requestHeartbeat: vi.fn(),
+      requestHeartbeat: vi.fn<() => void>(),
       runCronFailureRepair: vi.fn<NonNullable<Deps["runCronFailureRepair"]>>(async () => undefined),
       runIsolatedAgentJob: vi.fn<JobRunner>(async () => runResult),
       runScriptJob: vi.fn<NonNullable<Deps["runScriptJob"]>>(async () => runResult),
@@ -45,7 +46,9 @@ export function setupFailureAlertSuite() {
     const cron = new CronService({
       ...cronTestDeps({ storePath }),
       cronConfig:
-        params.failureAlert === undefined ? undefined : { failureAlert: params.failureAlert },
+        params.failureAlert || params.delivery
+          ? { failureAlert: params.failureAlert, delivery: params.delivery }
+          : undefined,
       log: noopLogger,
       ...deps,
       ...(params.useFallback ? {} : { sendCronFailureAlert }),

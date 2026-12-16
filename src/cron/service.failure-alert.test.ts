@@ -84,6 +84,25 @@ describe("CronService failure alerts", () => {
       sentTopic: undefined,
     },
     { name: "unrelated default topic", defaultTopic: 99, sentTopic: 77 },
+    {
+      name: "default topic with an encoded destination",
+      delivery: { to: `${move.to}:topic:77` },
+      defaultTopic: 99,
+      owned: true,
+      sentTopic: undefined,
+    },
+    {
+      name: "default topic with a topicless destination",
+      delivery: { to: move.to },
+      defaultTopic: 99,
+      owned: true,
+      sentTopic: undefined,
+    },
+    {
+      name: "same chat with a different encoded announcement topic",
+      delivery: { to: "-1001111111111:topic:77" },
+      sentTopic: 41,
+    },
     { name: "separate alert account", accountId: "alerts", sentTopic: 77 },
     { name: "replacement topic", replacement: 88, sentTopic: 88 },
     {
@@ -122,12 +141,41 @@ describe("CronService failure alerts", () => {
         {
           failureAlert: {
             enabled: true,
-            ...(defaultTopic ? { threadId: defaultTopic } : {}),
+            ...(defaultTopic ? { channel: "telegram", threadId: defaultTopic } : {}),
             ...(failureTo ? { channel: "discord", to: failureTo } : {}),
           },
         },
       ),
   );
+
+  it("follows the next channel after moving to a chat without a topic", () =>
+    withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
+      const job = await addJob("weekly report", {
+        owner: { sessionKey: "agent:main:owner" },
+        failureAlert: { after: 1, threadId: 41 },
+      });
+      await cron.update(job.id, { delivery: { to: move.to } });
+      await cron.update(job.id, { delivery: { channel: "slack", to: "channel:C123" } });
+      await runJob(job, 1, timeoutFailure);
+      expect(runCronFailureRepair).not.toHaveBeenCalled();
+      expectAlertFields(sendCronFailureAlert, { channel: "slack", to: "channel:C123" });
+    }));
+
+  it("follows the configured destination when an edit restores defaults", () =>
+    withAlerts(
+      async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
+        const job = await addJob("weekly report", {
+          owner: { sessionKey: "agent:main:owner" },
+          delivery: { mode: "announce", to: "telegram:-1001111111111" },
+          failureAlert: { after: 1, threadId: 41 },
+        });
+        await cron.update(job.id, { delivery: { to: null } });
+        await runJob(job, 1, timeoutFailure);
+        expect(runCronFailureRepair).not.toHaveBeenCalled();
+        expectAlertFields(sendCronFailureAlert, { channel: "telegram", ...move });
+      },
+      { delivery: { channel: "telegram", ...move } },
+    ));
 
   it("still requests owner repair when no alert destination was selected", () =>
     withAlerts(async ({ cron, addJob, runJob, runCronFailureRepair }) => {

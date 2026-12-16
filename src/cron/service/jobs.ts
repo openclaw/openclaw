@@ -25,12 +25,7 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
 } from "../types.js";
-import {
-  canKeepRecipientThread,
-  mergeCronDelivery,
-  mergeCronFailureAlert,
-} from "./delivery-merge.js";
-import { resolveFailureAlert } from "./failure-alerts.js";
+import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -454,36 +449,7 @@ export function applyJobPatch(
   });
   if (patch.delivery) {
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
-    const delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
-    if (
-      job.failureAlert &&
-      job.failureAlert.threadId !== undefined &&
-      !(patch.failureAlert && "threadId" in patch.failureAlert) &&
-      (delivery?.to !== job.delivery?.to || delivery?.channel !== job.delivery?.channel)
-    ) {
-      const context = { deps: opts ?? {} };
-      const before = resolveFailureAlert(context, job);
-      const after = resolveFailureAlert(context, { ...job, delivery });
-      if (
-        before?.to &&
-        (!after?.to ||
-          before.channel !== after.channel ||
-          !canKeepRecipientThread(before.to, after.to, after.channel))
-      ) {
-        const followsAnnouncement =
-          after?.mode === "announce" && after.to !== undefined && after.to === delivery?.to;
-        const threadId = followsAnnouncement ? delivery?.threadId : undefined;
-        // A topic alone selected a direct alert. Keep that intent even when the new
-        // chat has no separate thread ID (including a topic encoded in the recipient).
-        job.failureAlert = mergeCronFailureAlert(job.failureAlert, {
-          threadId: threadId ?? null,
-          ...(followsAnnouncement && threadId == null && !job.failureAlert.channel
-            ? { channel: after.channel }
-            : {}),
-        });
-      }
-    }
-    job.delivery = delivery;
+    job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
   }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
