@@ -65,6 +65,8 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
       .filter((line) => line.startsWith("\t\t"))
       .map((line) => line.slice(2)),
     environment: environments.get("environment"),
+    inheritedEnvironment: environments.get("inherited environment"),
+    defaultEnvironment: environments.get("default environment"),
     environmentBlocks: [...environments.values()].join("\n"),
   };
 }

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import JSON5 from "json5";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { applyConfigEnvVars, isConfigRuntimeEnvVarAllowed } from "../config/config-env-vars.js";
-import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
+import { convergeGatewaySelectedConfigEnv } from "../config/gateway-env-selection.js";
 import { resolveConfigIncludes } from "../config/includes.js";
 import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import {
@@ -484,86 +484,45 @@ async function resolveLaunchAgentEffectiveJobEnv(
   jobEnv: NodeJS.ProcessEnv,
   jobWorkingDirectory?: string,
 ): Promise<OpenClawConfig | undefined> {
-  let targetSelectedByConfig = false;
-  let resolvedConfig: OpenClawConfig | undefined;
-  const seenSignatures = new Set<string>();
-  for (let hop = 0; hop < 4; hop++) {
+  const preparePass = () => {
     resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
     normalizeStateDirEnv(jobEnv);
-    const stateDir = resolveStateDir(jobEnv);
-    const configPath = resolveConfigPath(jobEnv, stateDir);
-    const signature = `${normalizePathForCompare(stateDir)}\0${normalizePathForCompare(configPath)}`;
-    if (seenSignatures.has(signature)) {
-      break;
-    }
-    seenSignatures.add(signature);
-
-    const envBeforePass = { ...jobEnv };
-    const stateEnvPath = path.join(stateDir, ".env");
-    const configEnvPath = path.join(resolveConfigDir(jobEnv), ".env");
-    const loadedDotEnv = await loadGlobalRuntimeDotEnvFilesAsync({
-      env: jobEnv,
-      ...(targetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
-      stateEnvPath,
-      ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
-        ? {}
-        : { additionalEnvPaths: [configEnvPath] }),
-    }).catch(() => undefined);
-    resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
-    normalizeStateDirEnv(jobEnv);
-
-    const afterDotEnvStateDir = resolveStateDir(jobEnv);
-    const afterDotEnvConfigPath = resolveConfigPath(jobEnv, afterDotEnvStateDir);
-    const afterDotEnvSignature = `${normalizePathForCompare(afterDotEnvStateDir)}\0${normalizePathForCompare(afterDotEnvConfigPath)}`;
-    if (afterDotEnvSignature !== signature) {
-      let preservedKeys: ReadonlySet<string> = GATEWAY_CONFIG_SELECTION_ENV_KEYS;
-      if (
-        loadedDotEnv?.stateEnvAppliedKeys.some((key) =>
-          GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()),
-        )
-      ) {
-        const fallbackSelectorKeys = new Set(
-          loadedDotEnv.gatewayEnvAppliedKeys
-            .map((key) => key.toUpperCase())
-            .filter((key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key)),
-        );
-        if (fallbackSelectorKeys.size > 0) {
-          preservedKeys = new Set(
-            [...GATEWAY_CONFIG_SELECTION_ENV_KEYS].filter((key) => !fallbackSelectorKeys.has(key)),
-          );
-        }
+  };
+  return await convergeGatewaySelectedConfigEnv<OpenClawConfig | undefined>({
+    env: jobEnv,
+    preparePass,
+    loadDotEnv: async (targetSelectedByConfig) => {
+      const stateEnvPath = path.join(resolveStateDir(jobEnv), ".env");
+      const configEnvPath = path.join(resolveConfigDir(jobEnv), ".env");
+      return await loadGlobalRuntimeDotEnvFilesAsync({
+        env: jobEnv,
+        ...(targetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
+        stateEnvPath,
+        ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
+          ? {}
+          : { additionalEnvPaths: [configEnvPath] }),
+      }).catch(() => undefined);
+    },
+    readConfig: async () => {
+      const configPath = resolveConfigPath(jobEnv, resolveStateDir(jobEnv));
+      const resolvedConfig = await readResolvedConfigForComparison(configPath, jobEnv);
+      return resolvedConfig
+        ? { done: false, value: resolvedConfig }
+        : { done: true, value: undefined };
+    },
+    applyConfigEnv: (resolvedConfig) => {
+      if (resolvedConfig) {
+        applyConfigEnvVars(resolvedConfig, jobEnv);
       }
+    },
+    restoreSupersededEnv: ({ beforePass, preservedKeys }) => {
       restoreSupersededJobSelectionEnv({
         env: jobEnv,
-        before: envBeforePass,
+        before: beforePass,
         preservedKeys,
       });
-      continue;
-    }
-
-    resolvedConfig = await readResolvedConfigForComparison(afterDotEnvConfigPath, jobEnv);
-    if (!resolvedConfig) {
-      break;
-    }
-    applyConfigEnvVars(resolvedConfig, jobEnv);
-    resolveRelativeSelectorPaths(jobEnv, jobWorkingDirectory);
-    normalizeStateDirEnv(jobEnv);
-
-    const afterConfigStateDir = resolveStateDir(jobEnv);
-    const afterConfigPath = resolveConfigPath(jobEnv, afterConfigStateDir);
-    const afterConfigSignature = `${normalizePathForCompare(afterConfigStateDir)}\0${normalizePathForCompare(afterConfigPath)}`;
-    if (afterConfigSignature !== afterDotEnvSignature) {
-      targetSelectedByConfig = true;
-      restoreSupersededJobSelectionEnv({
-        env: jobEnv,
-        before: envBeforePass,
-        preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
-      });
-      continue;
-    }
-    break;
-  }
-  return resolvedConfig;
+    },
+  });
 }
 
 async function matchesLaunchAgentMaintenanceTarget(params: {
@@ -577,7 +536,11 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     probe.sourcePath && path.isAbsolute(probe.sourcePath) ? probe.sourcePath : undefined;
   const inferredHome = sourcePath ? inferHomeFromLaunchAgentPlistPath(sourcePath) : undefined;
   const plistReadEnv = inferredHome ? { ...serviceEnv, HOME: inferredHome } : serviceEnv;
-  if (probe.environment === null) {
+  if (
+    probe.environment === null ||
+    probe.inheritedEnvironment === null ||
+    probe.defaultEnvironment === null
+  ) {
     return false;
   }
   if (sourcePath && inferredHome && serviceEnv.HOME?.trim()) {
@@ -596,12 +559,21 @@ async function matchesLaunchAgentMaintenanceTarget(params: {
     return false;
   }
   const jobArgs = command?.programArguments ?? probe.programArguments?.slice();
-  if (!sourcePath && !command && !probe.environment && !jobArgs?.length) {
+  if (
+    !sourcePath &&
+    !command &&
+    !probe.environment &&
+    !probe.inheritedEnvironment &&
+    !probe.defaultEnvironment &&
+    !jobArgs?.length
+  ) {
     return false;
   }
   const jobWorkingDirectory = probe.workingDirectory ?? command?.workingDirectory ?? "/";
   const jobEnv: NodeJS.ProcessEnv = {
     ...(inferredHome ? { HOME: inferredHome } : {}),
+    ...probe.defaultEnvironment,
+    ...probe.inheritedEnvironment,
     ...probe.environment,
     ...command?.environment,
   };

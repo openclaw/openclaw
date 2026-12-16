@@ -797,6 +797,8 @@ export type LaunchAgentProbeResult =
       workingDirectory?: string;
       sourcePath?: string;
       environment?: Readonly<Record<string, string>> | null;
+      inheritedEnvironment?: Readonly<Record<string, string>> | null;
+      defaultEnvironment?: Readonly<Record<string, string>> | null;
     }
   | {
       state: "stopped";
@@ -807,9 +809,24 @@ export type LaunchAgentProbeResult =
       workingDirectory?: string;
       sourcePath?: string;
       environment?: Readonly<Record<string, string>> | null;
+      inheritedEnvironment?: Readonly<Record<string, string>> | null;
+      defaultEnvironment?: Readonly<Record<string, string>> | null;
     }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
+
+function parseProbeEnvironmentBlock(
+  block: string | undefined,
+): Readonly<Record<string, string>> | null | undefined {
+  if (!block) {
+    return undefined;
+  }
+  try {
+    return Object.fromEntries(parseLoadedLaunchAgentEnvironment(block, comparableEnvironmentEntry));
+  } catch {
+    return null;
+  }
+}
 
 export async function probeLaunchAgentState(
   serviceTarget: string,
@@ -832,21 +849,16 @@ export async function probeLaunchAgentState(
       runs,
       arguments: programArguments,
       environment: environmentBlock,
+      inheritedEnvironment: inheritedEnvironmentBlock,
+      defaultEnvironment: defaultEnvironmentBlock,
       fields,
       propertyTokens,
     } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
     const sourcePath = fields.get("path");
     const workingDirectory = fields.get("working directory");
-    let environment: Readonly<Record<string, string>> | null | undefined;
-    if (environmentBlock) {
-      try {
-        environment = Object.fromEntries(
-          parseLoadedLaunchAgentEnvironment(environmentBlock, comparableEnvironmentEntry),
-        );
-      } catch {
-        environment = null;
-      }
-    }
+    const environment = parseProbeEnvironmentBlock(environmentBlock);
+    const inheritedEnvironment = parseProbeEnvironmentBlock(inheritedEnvironmentBlock);
+    const defaultEnvironment = parseProbeEnvironmentBlock(defaultEnvironmentBlock);
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
@@ -866,6 +878,8 @@ export async function probeLaunchAgentState(
       ...(workingDirectory ? { workingDirectory } : {}),
       ...(sourcePath ? { sourcePath } : {}),
       ...(environment !== undefined ? { environment } : {}),
+      ...(inheritedEnvironment !== undefined ? { inheritedEnvironment } : {}),
+      ...(defaultEnvironment !== undefined ? { defaultEnvironment } : {}),
     };
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };

@@ -1023,6 +1023,79 @@ describe("launchd process ancestry guards", () => {
     },
   );
 
+  it.each([
+    ["unrelated default-target descendant", "/Users/test/.openclaw", 18789, false],
+    ["genuine inherited-target descendant", "/Users/test/prod", 19789, true],
+  ] as const)(
+    "includes inherited launchd selectors when comparing job identity (%s)",
+    async (_case, stateDir, port, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"], {
+        HOME: "/Users/test",
+      });
+      state.printOutput = [
+        "state = running",
+        "pid = 4242",
+        "arguments = {",
+        "\t/usr/local/bin/node",
+        "\t/opt/openclaw/dist/index.js",
+        "\tgateway",
+        "}",
+        "default environment = {",
+        "\tOPENCLAW_STATE_DIR => /Users/test/default-fallback",
+        "\tOPENCLAW_GATEWAY_PORT => 18789",
+        "}",
+        "inherited environment = {",
+        "\tOPENCLAW_STATE_DIR => /Users/test/prod",
+        "\tOPENCLAW_GATEWAY_PORT => 19789",
+        "}",
+        "environment = {",
+        "\tHOME => /Users/test",
+        "}",
+      ].join("\n");
+
+      const descendantEnv = { ...ENV, OPENCLAW_STATE_DIR: stateDir };
+      await expectDescendantParking(descendantEnv, port, shouldPark);
+    },
+  );
+
+  it.each([
+    ["inherited port overridden by explicit env", 19789, false],
+    ["explicit port wins over inherited env", 20789, true],
+  ] as const)(
+    "lets explicit launchd environment override inherited and default selectors while validating the saved plist (%s)",
+    async (_case, port, shouldPark) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(["/usr/local/bin/node", "/opt/openclaw/dist/index.js", "gateway"], {
+        HOME: "/Users/test",
+        OPENCLAW_GATEWAY_PORT: "20789",
+      });
+      state.printOutput = [
+        "state = running",
+        "pid = 4242",
+        "arguments = {",
+        "\t/usr/local/bin/node",
+        "\t/opt/openclaw/dist/index.js",
+        "\tgateway",
+        "}",
+        "default environment = {",
+        "\tOPENCLAW_GATEWAY_PORT => 18789",
+        "}",
+        "inherited environment = {",
+        "\tOPENCLAW_STATE_DIR => /Users/test/prod",
+        "\tOPENCLAW_GATEWAY_PORT => 19789",
+        "}",
+        "environment = {",
+        "\tHOME => /Users/test",
+        "\tOPENCLAW_GATEWAY_PORT => 20789",
+        "}",
+      ].join("\n");
+
+      const prodEnv = { ...ENV, OPENCLAW_STATE_DIR: "/Users/test/prod" };
+      await expectDescendantParking(prodEnv, port, shouldPark);
+    },
+  );
+
   it.each(["install", "uninstall"] as const)(
     "refuses %s without env markers with a Gateway ancestor",
     async (action) => {
