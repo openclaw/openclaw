@@ -7,6 +7,7 @@ import {
 } from "../../agents/agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
@@ -815,7 +816,7 @@ export function enqueueSessionEventForHost(
                 deliveryEvidence?.meta?.agentMeta?.terminalReceipt,
               );
               const delivered =
-                deliveryEvidence?.sourceReplyDelivered === true ||
+                (deliveryEvidence && hasCompletedSourceReplyDeliveryEvidence(deliveryEvidence)) ||
                 (receipt?.runId === runId && receipt.sourceReplyDelivered === true);
               execWake = deliveryEvidence?.meta?.yielded
                 ? { yieldedRunId: runId, ...(delivered ? { silent: false } : {}) }

@@ -211,6 +211,33 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.for([
+    ["progress", "missing", true],
+    ["confirmed final", "delivered", false],
+  ] as const)(
+    "classifies a silent exec wake from %s delivery",
+    async ([_kind, sourceReplyDeliveryState, silent], { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        const event = replyOptions?.internalEventExecution;
+        if (!event) {
+          throw new Error("Expected an exec wake");
+        }
+        event.onStarted("worker-wake");
+        await event.onTerminal("worker-wake", "completed", {
+          meta: { durationMs: 1, terminalReply: { disposition: "silent" } },
+          sourceReplyDelivered: true,
+          sourceReplyDeliveryState,
+        });
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      });
+      const receipt = enqueueCompletion(target);
+      await expect(receipt.settled).resolves.toMatchObject({
+        status: "completed",
+        execWake: { silent },
+      });
+    },
+  );
   it.for(["busy", "aborted"] as const)(
     "reports a final dispatch refusal before event execution (%s)",
     async (refusal, { receiptState: { env } }) => {

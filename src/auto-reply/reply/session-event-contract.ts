@@ -238,6 +238,7 @@ export type SessionEventExecution = {
     outcome: "completed" | "failed" | "aborted",
     deliveryEvidence?: {
       sourceReplyDelivered?: true;
+      sourceReplyDeliveryState?: import("../../agents/reply-completion.js").ReplyDeliveryState;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;
