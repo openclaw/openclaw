@@ -305,6 +305,20 @@ export function* iterateSandboxBindRefusals(cfg: BindValidationConfig, backend?:
   }
 }
 
+// Engines resolve bind sources again on every start, so restarting a retained container
+// repeats the bind check that creating it ran.
+export function validateSandboxBindsBeforeRestart(
+  containerName: string,
+  cfg: BindValidationConfig,
+): void {
+  for (const refusal of iterateSandboxBindRefusals(cfg)) {
+    throw new Error(
+      `Sandbox container "${containerName}" was not restarted. ${refusal.message} ` +
+        "If the bind source path changed after the container was created (for example, it was replaced with a link), restore the original directory at that path and retry.",
+    );
+  }
+}
+
 export function validateNetworkMode(
   network: string | undefined,
   options?: ValidateNetworkModeOptions,
