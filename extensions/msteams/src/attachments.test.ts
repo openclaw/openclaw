@@ -397,6 +397,57 @@ describe("msteams attachments", () => {
       expect(tokenProvider.getAccessToken).not.toHaveBeenCalled();
     });
 
+    describe("Graph token on sender-written URLs", () => {
+      const OTHER_CHAT_MESSAGES_URL = `https://${GRAPH_HOST}/v1.0/chats/19%3Aother%40thread.v2/messages`;
+      const INLINE_IMAGE_URL = `https://${GRAPH_HOST}/v1.0/chats/19%3Achat%40thread.v2/messages/171/hostedContents/aWQ9/$value`;
+      const graphOptions = { allowHosts: [GRAPH_HOST], authAllowHosts: [GRAPH_HOST] };
+
+      it.each([
+        [
+          "attachment contentUrl",
+          createContentUrlAttachments("application/octet-stream", OTHER_CHAT_MESSAGES_URL),
+        ],
+        ["inline image src", createHtmlImageAttachments([OTHER_CHAT_MESSAGES_URL])],
+      ])(
+        "sends no token to another chat's messages named by an %s",
+        async (_label, attachments) => {
+          const tokenProvider = createTokenProvider();
+          const fetchMock = createAuthAwareImageFetchMock({
+            unauthStatus: 401,
+            unauthBody: "unauthorized",
+          });
+
+          const media = await downloadAttachmentsWithFetch(attachments, fetchMock, {
+            ...graphOptions,
+            tokenProvider,
+          });
+
+          expect(media.some((item) => item.path)).toBe(false);
+          expect(tokenProvider.getAccessToken).not.toHaveBeenCalled();
+          expect(
+            fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization")),
+          ).toEqual([null]);
+        },
+      );
+
+      it("still sends the token to a message inline image", async () => {
+        const tokenProvider = createTokenProvider();
+        const fetchMock = createAuthAwareImageFetchMock({
+          unauthStatus: 401,
+          unauthBody: "unauthorized",
+        });
+
+        const media = await downloadAttachmentsWithFetch(
+          createHtmlImageAttachments([INLINE_IMAGE_URL]),
+          fetchMock,
+          { ...graphOptions, tokenProvider },
+        );
+
+        expectSingleMedia(media, { path: SAVED_PNG_PATH, kind: "image" });
+        expect(tokenProvider.getAccessToken).toHaveBeenCalledOnce();
+      });
+    });
+
     it("follows an authenticated redirect through guarded fetch", async () => {
       const redirectedUrl = createTestUrl("redirected.png");
       const tokenProvider = createTokenProvider();

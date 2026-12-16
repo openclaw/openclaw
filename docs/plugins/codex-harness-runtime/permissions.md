@@ -20,6 +20,12 @@ Codex app-server approval modes omit this native hook by default. This
 applies unless `permission_request` is explicitly included in
 `nativeHookRelay.events` or a compatibility runtime installs it.
 
+After a parent yields, the local Codex app-server can still request command
+approval for a subagent the parent started directly. While the original relay
+remains active, choose **Allow once** or **Deny** in the original chat.
+Unanswered requests expire without running the command. The compatibility
+`PermissionRequest` hook still requires an active parent turn.
+
 When an operator chooses `allow-always` for a Codex native permission
 request, OpenClaw remembers that exact provider/session/tool input/cwd
 fingerprint for a bounded session window. The remembered decision is

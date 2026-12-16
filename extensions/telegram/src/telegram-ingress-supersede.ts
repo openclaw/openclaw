@@ -17,7 +17,7 @@ import {
 
 function* telegramUpdateMessages(update: unknown) {
   const root = asOptionalObjectRecord(update);
-  for (const key of ["message", "edited_message", "channel_post", "edited_channel_post"] as const) {
+  for (const key of ["message", "channel_post"] as const) {
     const message = asOptionalObjectRecord(root?.[key]);
     if (message) {
       yield message;

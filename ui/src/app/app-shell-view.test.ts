@@ -5,6 +5,7 @@ import { createRoot, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ControlUiReplacement } from "../../../src/plugin-sdk/control-ui.js";
 import { GatewayBrowserClient, type GatewayBrowserClientOptions } from "../api/gateway.ts";
+import { pathForRoute } from "../app-route-paths.ts";
 import * as settingsSidebar from "../components/settings-sidebar-shell.tsx";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
@@ -826,7 +827,7 @@ it("checks writing-surface clearance only when the avatar flag would open", asyn
 });
 
 it("restores the delegated shell after a pending update and can select another workspace", async () => {
-  const { runtime, view, query, refresh, route } = await mountShell();
+  const { owner, runtime, view, query, refresh, route } = await mountShell();
   const shell = query(".shell");
   const sidebar = query("openclaw-app-sidebar");
   const expectShell = () => {
@@ -927,6 +928,23 @@ it("restores the delegated shell after a pending update and can select another w
   route("plugins");
   await settleLitElement(customPlugin);
   expectBuiltIn();
+
+  for (const [routeId, search] of [
+    ["model-providers", "?firstRun=1"],
+    ["model-providers", "?firstRun=explicit"],
+    ["custodian", "?onboarding=true"],
+  ] as const) {
+    owner.routeState = {
+      routeId,
+      location: { pathname: pathForRoute(routeId), search, hash: "" },
+    };
+    refresh();
+    expect(query("openclaw-plugin-view")).toBeNull();
+    expect(query(".shell")).toBe(shell);
+    route(routeId);
+    await delegatedWorkspace();
+    expect(view.getByRole("heading", { name: "Custom workspace" })).toBeTruthy();
+  }
 
   selectWorkspace();
   route("dashboard");

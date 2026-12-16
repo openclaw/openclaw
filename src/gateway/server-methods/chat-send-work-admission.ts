@@ -413,7 +413,13 @@ export function createChatSendWorkAdmission(params: {
       this: void,
       failure: Pick<
         Parameters<typeof recordGatewaySessionRunFailure>[0],
-        "runId" | "error" | "errorKind" | "notice" | "desktopNotice" | "sessionRefreshRequired"
+        | "runId"
+        | "error"
+        | "errorKind"
+        | "notice"
+        | "desktopNotice"
+        | "sessionRefreshRequired"
+        | "summaryAsTitle"
       >,
     ) {
       if (!terminal) {

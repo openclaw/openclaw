@@ -12,7 +12,7 @@ import type {
   SessionRunStatus,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import type { SessionCommunicationPolicy } from "../../../packages/gateway-protocol/src/session-communication.js";
@@ -224,10 +224,8 @@ export interface QuotaSuspension {
   state: LaneExecutionState;
 }
 
-export type {
-  SessionGoal,
-  SessionGoalStatus,
-} from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+export type { SessionGoalStatus } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+export type SessionGoal = PublicSessionGoal & { budgetWindow?: number };
 
 type SessionEntryCore = SessionEntryProvenance &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {
@@ -485,6 +483,18 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
+export type SessionParticipantToolGrant = {
+  profileId: string;
+  tool: string;
+  grantedBy: string;
+  grantedAt: number;
+};
+
+export type SessionParticipantToolGrants = {
+  sessionId: string;
+  grants: SessionParticipantToolGrant[];
+};
+
 export type InternalSessionEntryCore = SessionEntryCore & {
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
@@ -511,6 +521,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   publicShare?: { id: string; sessionId: string; createdAt: number };
+  participantToolGrants?: SessionParticipantToolGrants;
   lifecycleRunId?: string;
   lifecycleRestartScope?: string;
   lastRunId?: string;

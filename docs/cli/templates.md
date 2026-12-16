@@ -524,7 +524,10 @@ local path takes precedence over a registry name; use `./name` to make a local
 source explicit.
 
 Registry previews require network access but do not create an agent, workspace,
-installed dependency, or retained Template source. Review the exact version,
+installed dependency, or retained Template source. A `templates.add.plan` request
+from a client without `operator.admin` checks bundled plugins without installing
+their npm dependencies, so dependency install-policy warnings appear only in the
+review of a client that can add the Template. Review the exact version,
 digest, requirements, and trust warnings in `--dry-run --json` output. A warned
 Template release requires `--acknowledge-clawhub-risk` when adding it. Template
 approval never approves its skill or plugin dependencies: their existing trust

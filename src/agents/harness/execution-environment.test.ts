@@ -172,6 +172,31 @@ it.each([true, false])(
   },
 );
 
+it("classifies a sender alias deny-all group rule as sender-specific", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    config: {
+      channels: {
+        signal: { groups: { g1: { toolsBySender: { "id:uuid:abc": { deny: ["*"] } } } } },
+      },
+    },
+    requesterOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    },
+  });
+  expect(policies).toMatchObject({
+    groupPolicy: { deny: ["*"] },
+    senderScopedGroupPolicy: { deny: ["*"] },
+    toolPolicyScope: "turn",
+  });
+});
+
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
