@@ -23,7 +23,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         const source = {
           ...stateEngineSchema,
           ...predecessor,
-          // Model an already-used v41 repository fragment without changing its DDL.
           postgresFragments: predecessor.postgresFragments?.map((fragment) =>
             present && fragment.tables.includes(repository)
               ? Object.assign({}, fragment, { activation: "version-additive" as const })

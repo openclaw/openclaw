@@ -1,4 +1,3 @@
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it } from "vitest";
 import { buildMatrixToolProgressMentionSafetyPrompt } from "../../live-transports/matrix/scenarios/scenario-runtime-prompts.js";
@@ -136,7 +135,6 @@ it.each([
     );
     expect(outputItems(completed).map((item) => item.type)).toEqual(["message"]);
   }
-  // Current Codex additionalContext is a marked user message before the authored input.
   const currentContext = {
     type: "message",
     role: "user",
@@ -430,15 +428,10 @@ describe("Telegram policy hot-reload mock provider", () => {
   it("holds an incomplete preview before the final answer with timestamped sender context", async ({
     signal,
   }) => {
-    const completionGate = createDeferred<void>();
-    const server = await startMockServer({
-      telegramChannelStreamingPause: () => completionGate.promise,
-    });
-    const fixture = policyFixture(
-      40,
-      "TG-RELOAD-root-a1b2c3d4",
-      "hot reload keeps this conversation connected",
-    );
+    const server = await startMockServer();
+    const marker = "TG-RELOAD-root-a1b2c3d4";
+    const hold = server.holdTelegramPolicyPreview(marker, signal);
+    const fixture = policyFixture(40, marker, "hot reload keeps this conversation connected");
     const prompt = `[Sat 2026-10-03 11:56 UTC] ${senderEnvelope}${fixture.prompt}`;
     const response = await postResponses(server, {
       model: "gpt-5.6-luna",
@@ -474,9 +467,12 @@ describe("Telegram policy hot-reload mock provider", () => {
         expect(await readEvents()).toBe(false);
       }
       expect(preview).toBe(fixture.preview);
+      expect(events.filter((event) => event.type === "response.output_text.delta")).toMatchObject([
+        { delta: fixture.preview },
+      ]);
       expect(events.map((event) => event.type)).not.toContain("response.output_text.done");
       expect(events.map((event) => event.type)).not.toContain("response.completed");
-      completionGate.resolve();
+      hold.release();
       while (!(await readEvents())) {}
       expect(events.find((event) => event.type === "response.output_text.done")?.text).toBe(
         fixture.expected,
@@ -485,7 +481,7 @@ describe("Telegram policy hot-reload mock provider", () => {
         outputText(events.find((event) => event.type === "response.completed")?.response),
       ).toBe(fixture.expected);
     } finally {
-      completionGate.resolve();
+      hold.cancel();
       await reader.cancel();
     }
     expect(resolveTelegramChannelStreamingPause(prompt)).toEqual({ previewPauseMs: 3_000 });

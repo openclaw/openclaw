@@ -187,7 +187,6 @@ it("retains private homes by gateway and generation, including acquired and reco
   for (const acquired of [first!, first!, second!, otherGateway!]) {
     acquired.release();
   }
-  // A fresh runtime must discover the homes without an in-memory registration.
   const restarted = makeRuntime();
   await retain(
     restarted,

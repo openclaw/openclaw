@@ -19,26 +19,30 @@ import {
 import {
   prepareSessionRowDeltaFields,
   type createSessionRowDeltaDiffer,
+  type SessionRowDeltaFields,
 } from "./session-row-delta-fields.js";
-import { serializeSessionRow } from "./session-row-serialization.js";
 
 const MAX_ROWS = 128;
 const MAX_CONTENT_CHARS = 128 * 1024;
 const EMPTY_HISTORY = {};
 
+type PublicationRows = {
+  fields: (row: SessionRow, primary: boolean) => SessionRowDeltaFields;
+  serialize: (row: SessionRow) => string;
+};
 const fixedFullRowBytes = new WeakMap<SessionRow, number>();
 
 function fullRowByteLength(
   row: SessionRow,
   header: { key: string; agentId: string | undefined; version: number },
+  publication: PublicationRows | undefined,
 ): number {
   let bytes = fixedFullRowBytes.get(row);
   if (bytes === undefined) {
-    // Only version digits vary by history; remove the placeholder zero and null bytes.
     bytes =
       Buffer.byteLength(JSON.stringify({ ...header, version: 0, full: null })) -
       5 +
-      Buffer.byteLength(serializeSessionRow(row));
+      Buffer.byteLength(publication ? publication.serialize(row) : JSON.stringify(row));
     fixedFullRowBytes.set(row, bytes);
   }
   return bytes + String(header.version).length;
@@ -54,7 +58,6 @@ type PreparedAncestor = {
 };
 const preparedAncestors = new WeakMap<SessionRow, PreparedAncestor>();
 
-/** Prepare immutable viewer content once, before consulting connection delivery history. */
 export function prepareSessionAncestor(row: Readonly<SessionRow>) {
   const cached = preparedAncestors.get(row);
   if (cached) {
@@ -71,11 +74,9 @@ export function prepareSessionAncestor(row: Readonly<SessionRow>) {
   return prepared;
 }
 
-/** Connection-owned, bounded history of exactly the presented wire content. */
 export class ConnectionSessionRows {
   readonly #rows = new Map<string, DeliveredAncestor>();
   #chars = 0;
-  // Separate indexes preserve legacy ancestor admission order and wire-row LRU order.
   readonly #wireRows = new Map<string, SessionEventRowBaseline>();
   #wireVectors = 0;
   #wireBytes = 0;
@@ -87,7 +88,6 @@ export class ConnectionSessionRows {
     return this.#history;
   }
 
-  // One transition map belongs to one synchronous invalidation, never to retained state.
   #invalidateHistory(histories?: Map<object, object>): void {
     if (this.#version === 0 && this.#rows.size === 0) {
       this.#history = EMPTY_HISTORY;
@@ -110,7 +110,6 @@ export class ConnectionSessionRows {
     this.#lastMiss = undefined;
     this.#rows.clear();
     this.#chars = 0;
-    // Versions survive clearing, so even an empty socket may have a different history.
     this.#invalidateHistory(histories);
   }
 
@@ -176,7 +175,7 @@ export class ConnectionSessionRows {
     rows: SessionRow[],
     diff: ReturnType<typeof createSessionRowDeltaDiffer>,
     ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined,
-    publicationIdentity: object | undefined,
+    publication: PublicationRows | undefined,
   ) {
     const updates = new Map<string, SessionEventRowBaseline | undefined>();
     let count = this.#wireRows.size;
@@ -217,7 +216,7 @@ export class ConnectionSessionRows {
         encoded.push(undefined);
         return { ...header, full: row, retain: false };
       }
-      const fields = prepareSessionRowDeltaFields(row, primary ? publicationIdentity : undefined);
+      const fields = publication?.fields(row, primary) ?? prepareSessionRowDeltaFields(row);
       const sameGeneration =
         previousFields &&
         previousFields.fingerprints.get("sessionId") === fields.fingerprints.get("sessionId") &&
@@ -243,7 +242,6 @@ export class ConnectionSessionRows {
         let serialized = delta.encoding;
         if (!serialized) {
           const json = JSON.stringify({ ...patchHeader, ...delta.patch });
-          // Keep a view of the first encoding, not a second large body string.
           delta.encoding = serialized = {
             suffix: json.slice(prefix.length),
             utf8Bytes: Buffer.byteLength(json) - prefixBytes,
@@ -251,8 +249,10 @@ export class ConnectionSessionRows {
           };
         }
         const patchBytes = prefixBytes + serialized.utf8Bytes;
-        // Each serialized member needs at least `"":0,` (five bytes), plus the outer braces.
-        if (patchBytes < 5 * fields.fieldCount + 1 || patchBytes < fullRowByteLength(row, header)) {
+        if (
+          patchBytes < 5 * fields.fieldCount + 1 ||
+          patchBytes < fullRowByteLength(row, header, publication)
+        ) {
           result = { ...patchHeader, ...delta.patch };
           encoding = serialized.headers.get(prefix);
           if (encoding === undefined) {
@@ -308,7 +308,6 @@ export class ConnectionSessionRows {
         });
         continue;
       }
-      // Share within synchronous fanout without retaining idle rows' encoded bytes/field vectors.
       let certified = prepared.certified?.deref();
       if (certified?.ancestorRevision !== revision) {
         certified = { ...row, ancestorRevision: revision };
@@ -332,31 +331,24 @@ export class ConnectionSessionRows {
     };
   }
 
-  /** Equal histories include both LRU orders, byte charges, certificates and wire versions. */
   prepareDelivery(
     row: SessionRow,
     ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined,
     revision = randomUUID(),
     diff?: ReturnType<typeof createSessionRowDeltaDiffer>,
     certifyAncestors = true,
-    publicationIdentity?: object,
+    publication?: PublicationRows,
   ) {
     const ancestor = ancestors && this.#prepareAncestors(ancestors, revision, Boolean(diff));
     const rows =
       diff &&
-      this.#prepareRows(
-        [row, ...(ancestor?.ancestorSessions ?? [])],
-        diff,
-        ancestors,
-        publicationIdentity,
-      );
+      this.#prepareRows([row, ...(ancestor?.ancestorSessions ?? [])], diff, ancestors, publication);
     return {
       ancestor,
       rows,
       key: row.key,
       certifyAncestors,
       before: this.#history,
-      // A socket retains only this token, never the publication's payload or plan.
       after: {},
     };
   }
@@ -403,7 +395,6 @@ export class ConnectionSessionRows {
     if (this.#version === 0 && this.#rows.size === 0) {
       this.#history = EMPTY_HISTORY;
     } else {
-      // Serialization can reenter delivery; changed retained state must stay separate.
       this.#history = unchanged ? plan.after : {};
     }
   }

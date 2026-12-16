@@ -1,5 +1,4 @@
 import { asResolvedSourceConfig, asRuntimeConfig } from "../config/materialize.js";
-// Exercise the real result producer and CLI output owner over a child-process pipe.
 import { defaultRuntime } from "../runtime.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
 import { finishUpdate } from "./update-cli/update-command-post-update.js";

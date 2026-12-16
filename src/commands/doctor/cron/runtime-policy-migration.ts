@@ -1,4 +1,3 @@
-// Doctor-only runtime policy repair for migrated cron Codex model refs.
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalAgentRuntimeId } from "../../../agents/agent-runtime-id.js";
 import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
@@ -30,8 +29,6 @@ function resolvePolicyOwner(params: {
   const requestedAgentId = params.target.agentId
     ? normalizeAgentId(params.target.agentId)
     : undefined;
-  // The roster writer pins ownerless jobs to the retained legacy owner.
-  // Plan policy for that durable owner, which can differ from the system agent.
   const defaultAgentId = tryResolveAmbientOwnerAgentId(
     params.cfg,
     tryGetLegacyDefaultAgentId(params.cfg),
@@ -70,7 +67,6 @@ function resolvePolicyOwner(params: {
     : undefined;
 }
 
-/** Install model-scoped Codex runtime intent for canonical refs migrated out of cron payloads. */
 export function repairCronCodexRuntimePolicies(params: {
   cfg: OpenClawConfigWithLegacyRoster;
   targets: ReadonlyArray<CronCodexRuntimePolicyTarget>;
@@ -91,9 +87,6 @@ export function repairCronCodexRuntimePolicies(params: {
     return result;
   }
   const next = inheritLegacyDefaultAgentId(params.cfg, structuredClone(params.cfg));
-  // Distinct stored identities (agentId omitted vs the default agent named)
-  // can resolve to one policy owner; every equivalent target must inherit the
-  // first decision or the deferred rewrite filter misses blocked siblings.
   const decisions = new Map<string, "blocked" | "changed" | "noop">();
 
   for (const target of params.targets) {
@@ -129,8 +122,6 @@ export function repairCronCodexRuntimePolicies(params: {
     const modelEntry = ensureRecord(models, target.modelRef);
     const priorRuntime = asOptionalRecord(modelEntry.agentRuntime);
     const priorRuntimeId = normalizeOptionalAgentRuntimeId(priorRuntime?.id);
-    // "auto" carries no conflicting intent: on the legacy codex provider it
-    // selected the codex harness, so replace it like an unset runtime.
     if (priorRuntimeId && priorRuntimeId !== "codex" && priorRuntimeId !== "auto") {
       decisions.set(key, "blocked");
       blockedTargets.push(target);
@@ -155,7 +146,6 @@ export function repairCronCodexRuntimePolicies(params: {
   return result;
 }
 
-/** Restrict a post-config-write cron rewrite to runtime policies already on disk. */
 export function planCronCodexRefRewriteAgainstPersistedConfig(params: {
   cfg: OpenClawConfigWithLegacyRoster;
   targets: ReadonlyArray<CronCodexRuntimePolicyTarget>;
@@ -192,9 +182,6 @@ export function planCronCodexRefRewriteAgainstPersistedConfig(params: {
       cronCodexRuntimePolicyTargetKey,
     ),
   );
-  // Keep every raw stored identity: the downstream filter matches on the raw
-  // (agentId, modelRef) key, so collapsing identities that merely normalize to
-  // the same agent would let the sibling job bypass the block.
   return {
     warnings: [
       ...policyPlan.warnings,

@@ -1,4 +1,3 @@
-/** Offers retirable recovery copies when an update's space check finds a shortfall. */
 import {
   inspectSessionSqliteRecovery,
   type RecoveryCleanupReport,
@@ -15,14 +14,11 @@ import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 type CleanupOfferOptions = {
   json?: boolean;
   yes?: boolean;
-  /** Mid-update checks only report; the offer runs before the update changes anything. */
   prompt?: boolean;
   env?: NodeJS.ProcessEnv;
-  /** Writes one line for the person running the update. */
   print: (line: string) => void;
 };
 
-/** Only a person at a terminal can approve removal; `--yes` keeps removal's default of no. */
 export function canPromptForSpaceCleanup(options: { json?: boolean; yes?: boolean }): boolean {
   return !options.json && !options.yes && process.stdin.isTTY && process.stderr.isTTY;
 }
@@ -32,7 +28,6 @@ function readCleanupConfig(env: NodeJS.ProcessEnv) {
   return () => io.readSourceConfigBestEffort();
 }
 
-/** Removal goes to a running Gateway, which owns state until the update stops it. */
 function retireRecoveryCopies(env: NodeJS.ProcessEnv): Promise<RecoveryCleanupReport> {
   return withOwnedManagedUpdateEnv(env, () =>
     runWithLocalStateOwner({
@@ -57,11 +52,6 @@ function retireRecoveryCopies(env: NodeJS.ProcessEnv): Promise<RecoveryCleanupRe
   );
 }
 
-/**
- * Cleanup's own eligibility decides what may go; nothing is removed without an
- * interactive yes, so `--yes`, JSON and Gateway-driven updates only report it.
- * A skipped image never stops the update; removal only lets it keep one.
- */
 export async function assessSnapshotCapacityOfferingCleanup(
   assess: () => Promise<UpdateSnapshotSpaceAssessment>,
   options: CleanupOfferOptions,
@@ -75,7 +65,6 @@ export async function assessSnapshotCapacityOfferingCleanup(
   try {
     preview = await inspectSessionSqliteRecovery({ cfg: await readCleanupConfig(env)(), env });
   } catch {
-    // An unreadable inventory leaves the original result unchanged.
     return result;
   }
   const candidates = preview.artifacts.filter((item) => item.outcome === "candidate");

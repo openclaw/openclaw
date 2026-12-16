@@ -248,7 +248,6 @@ describe("AppSidebar session source lifecycle", () => {
 
     expect(Object.keys(sidebar.sessionData.sessionResultsByAgent)).toEqual(["first"]);
 
-    // The Gateway and its client stay unchanged while the sessions capability is replaced.
     provider.setContext(createContext(gateway, createSessions("second", ["second-b", "second-a"])));
     await sidebar.updateComplete;
 

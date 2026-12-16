@@ -54,6 +54,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Optional low-level agent runtime policy for this provider. Use provider/model runtime policy instead of agent-wide runtime pins; omitted/default lets OpenClaw choose the runtime for the selected provider.",
   "models.providers.*.agentRuntime.id":
     'Provider agent runtime id: "openclaw", "auto", a registered plugin harness id such as "codex", or a supported CLI backend alias such as "claude-cli". OpenAI on the official endpoint defaults to the Codex harness when omitted.',
+  "models.providers.*.nativeCodexRouting":
+    "For the codex provider only: preserve an explicitly configured native app-server catalog and its model references during Doctor and startup migrations. Enable only when the native provider is configured in Codex. Does not configure the endpoint or grant access.",
   "models.providers.*.localService":
     "Optional on-demand local model server process for this provider. OpenClaw checks healthUrl, starts the command when needed, waits for readiness, and then sends the model request.",
   "models.providers.*.remote":
@@ -204,6 +206,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Optional repository root shown in the system prompt runtime line (overrides auto-detect).",
   "agents.defaults.models":
     "Configured model catalog and per-model settings. Entries provide aliases, params, runtime metadata, and Code Mode overrides; they do not restrict model overrides.",
+  "agents.defaults.modelProfile":
+    'Model behavior profile: "auto" selects from the current model and runtime, or use a canonical namespace/name profile reference. Omit for automatic selection.',
   "agents.defaults.modelSelectionScope":
     'Scope for chat commands and Gateway session model updates without an explicit scope: "session" (default) changes only the current session, "agent" also updates that agent\'s primary, and "global" also updates the shared agents.defaults.model fallback. Explicit scope flags take precedence; configured-default writes require owner/admin authority. Telegram callback pickers and the embedded local TUI stay session-only.',
   "agents.defaults.modelPolicy":

@@ -301,11 +301,13 @@ final class ChatImageViewerController: UIViewController,
     private var filmstrip: UIHostingController<ChatImageViewerFooter>?
     private let comment: ChatImageComment?
     /// Pixels the opener already holds (a draft's staged photos), keyed like the items.
-    private let providedThumbnails: [String: UIImage]
+    private var providedThumbnails: [String: UIImage]
     fileprivate let usesReducedThumbnails: Bool
+    fileprivate let display: ChatImageDisplay?
     private let stripLoad: StripLoad?
     private var loadedStripThumbnails: [String: UIImage] = [:]
     private var pages: [Int: ChatImageViewerPageController] = [:]
+    private var discardedImage: (index: Int, image: UIImage)?
     private(set) var currentIndex: Int
     /// The text view that had the keyboard when the viewer opened.
     fileprivate weak var restoresFirstResponder: UIResponder?
@@ -319,7 +321,10 @@ final class ChatImageViewerController: UIViewController,
         usesReducedThumbnails: Bool = false,
         comment: ChatImageComment? = nil,
         zoomSourceID: String? = nil,
+        onReplacement: ((String) -> Void)? = nil,
+        onRemoval: ((String) -> Void)? = nil,
         stripLoad: StripLoad? = nil,
+        display: ChatImageDisplay? = nil,
         load: @escaping Load)
     {
         guard let index = items.firstIndex(where: { $0.artifactId == artifactId }),
@@ -338,6 +343,7 @@ final class ChatImageViewerController: UIViewController,
             usesReducedThumbnails: usesReducedThumbnails,
             comment: comment,
             stripLoad: stripLoad,
+            display: display,
             load: load)
         // The keyboard would cover the image: put it away for the viewer and bring it back, with the
         // same cursor, once the viewer closes.
@@ -365,6 +371,8 @@ final class ChatImageViewerController: UIViewController,
             guard let viewer = context.zoomedViewController as? ChatImageViewerController else { return nil }
             return ChatImageViewerSources.view(for: zoomSourceID ?? viewer.currentItem.artifactId)
         }
+        viewer.onReplacement = onReplacement
+        viewer.onRemoval = onRemoval
         presenter.present(viewer, animated: true)
     }
 
@@ -376,14 +384,19 @@ final class ChatImageViewerController: UIViewController,
         usesReducedThumbnails: Bool = false,
         comment: ChatImageComment? = nil,
         stripLoad: StripLoad? = nil,
+        display: ChatImageDisplay? = nil,
         load: @escaping Load)
     {
+        self.display = display
         self.items = items
         self.comment = comment
         self.stripLoad = stripLoad
         self.load = load
         self.currentIndex = index
         self.providedThumbnails = thumbnails
+            .merging(thumbnail.map { [items[index].artifactId: $0] } ?? [:]) { _, opened in
+                opened
+            }
         self.usesReducedThumbnails = usesReducedThumbnails
         super.init(nibName: nil, bundle: nil)
         self.pages[index] = ChatImageViewerPageController(
@@ -579,8 +592,14 @@ final class ChatImageViewerController: UIViewController,
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if self.isBeingDismissed {
+            self.discardedImage = nil
             self.restoresFirstResponder?.becomeFirstResponder()
         }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        self.discardedImage = nil
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -609,6 +628,14 @@ final class ChatImageViewerController: UIViewController,
     }
 
     func pageDidLoadImage(_ page: ChatImageViewerPageController) {
+        if self.items.count > 1, let index = self.index(of: page), let image = page.completedImage {
+            let id = self.items[index].artifactId
+            if self.stripThumbnail(for: id) == nil {
+                let ratio = min(1, 144 / max(image.size.width, image.size.height))
+                self.loadedStripThumbnails[id] = ratio < 1 ? image.preparingThumbnail(of: CGSize(
+                    width: image.size.width * ratio, height: image.size.height * ratio)) : image
+            }
+        }
         if page === self.currentPage {
             self.updateChrome()
         } else {
@@ -639,12 +666,19 @@ final class ChatImageViewerController: UIViewController,
         self.setNeedsStatusBarAppearanceUpdate()
     }
 
+    fileprivate func revealChromeAfterLoadFailure() {
+        guard self.currentPage?.showsLoadFailure == true, self.chrome.isHidden else { return }
+        self.chrome.isHidden = false
+        self.applyChromeVisibility(animatedWith: nil)
+    }
+
     private func updateChrome() {
         let item = self.currentItem
         self.chrome.title = item.title
         self.chrome.position = ChatImageViewerItem.positionText(index: self.currentIndex, count: self.items.count)
         self.chrome.shareImage = self.currentPage?.shareImage
         self.chrome.shareName = item.title ?? item.label
+        self.revealChromeAfterLoadFailure()
         self.updateStrip()
         if #available(iOS 26, *), let scroll = self.currentPage?.scrollView {
             // The chrome stays in place while the pager swaps its image scroll view underneath.
@@ -685,29 +719,65 @@ final class ChatImageViewerController: UIViewController,
         self.loadedStripThumbnails = self.loadedStripThumbnails.filter { ids.contains($0.key) }
         self.updateStrip()
         let visibleRange = first...last
-        for index in Array(visibleRange) + window.filter({ !visibleRange.contains($0) }) {
-            guard !Task.isCancelled else { return }
-            let id = self.items[index].artifactId
-            guard self.stripThumbnail(for: id) == nil else { continue }
-            guard let image = await stripLoad(id), !Task.isCancelled else { continue }
-            self.loadedStripThumbnails[id] = image
-            self.updateStrip()
+        await withTaskGroup(of: Void.self) { group in
+            for index in visible {
+                group.addTask { await self.loadStripThumbnail(at: index, using: stripLoad) }
+            }
         }
+        for index in window where !visibleRange.contains(index) {
+            guard !Task.isCancelled else { return }
+            await self.loadStripThumbnail(at: index, using: stripLoad)
+        }
+    }
+
+    private func loadStripThumbnail(at index: Int, using stripLoad: StripLoad) async {
+        let id = self.items[index].artifactId
+        guard !Task.isCancelled, !self.removedImages.contains(id) else { return }
+        if let display, await display(id, .thumbnail, { [weak self] update in
+            guard let self, !Task.isCancelled, !self.removedImages.contains(id) else { return }
+            switch update {
+            case let .image(pixels, replacing):
+                let image = UIImage(cgImage: pixels)
+                self.loadedStripThumbnails[id] = image
+                self.pages[index]?.showPreview(image)
+                self.providedThumbnails.removeValue(forKey: id)
+                if replacing { self.onReplacement?(id) }
+            case .removed: self.removeDisplayedImage(id)
+            case .unavailable: break
+            }
+            self.updateStrip()
+        }) { return }
+        guard !Task.isCancelled, !self.removedImages.contains(id), self.stripThumbnail(for: id) == nil else { return }
+        guard let image = await stripLoad(id), !Task.isCancelled, !self.removedImages.contains(id) else { return }
+        self.loadedStripThumbnails[id] = image
+        self.pages[index]?.showPreview(image)
+        self.updateStrip()
+    }
+
+    fileprivate private(set) var removedImages = Set<String>()
+    fileprivate var onReplacement: ((String) -> Void)?
+    private var onRemoval: ((String) -> Void)?
+
+    fileprivate func removeDisplayedImage(_ id: String) {
+        if self.removedImages.insert(id).inserted { self.onRemoval?(id) }
+        self.loadedStripThumbnails.removeValue(forKey: id)
+        self.providedThumbnails.removeValue(forKey: id)
+        if let index = self.items.firstIndex(where: { $0.artifactId == id }) {
+            if self.discardedImage?.index == index { self.discardedImage = nil }
+            self.pages[index]?.removeImage()
+            if index == self.currentIndex { self.chrome.shareImage = nil }
+        }
+        self.updateStrip()
     }
 
     private func stripThumbnail(for id: String) -> UIImage? {
         self.providedThumbnails[id] ?? self.loadedStripThumbnails[id]
-            ?? ChatMediaImageMemory.image(for: id) ?? ChatImageViewerSources.view(for: id)?.image
+            ?? (self.removedImages.contains(id) ? nil : ChatImageViewerSources.view(for: id)?.image)
     }
 
-    /// The row's thumbnails: a page's image, the opener's, a small rendition fetched for the row, or
-    /// the transcript's memory and on-screen thumbnails.
     private func updateStrip() {
         guard ChatImageViewerFilmstrip.isShown(count: self.items.count) else { return }
-        self.chrome.strip = self.items.indices.map { index in
-            let id = self.items[index].artifactId
-            return self.pages[index]?.image ?? self.stripThumbnail(for: id)
-        }
+        self.chrome.strip = self.items.map { self.stripThumbnail(for: $0.artifactId) }
         self.chrome.stripIndex = self.currentIndex
     }
 
@@ -717,11 +787,17 @@ final class ChatImageViewerController: UIViewController,
     func showPage(_ index: Int) {
         guard index != self.currentIndex, let page = self.page(at: index) else { return }
         let direction: UIPageViewController.NavigationDirection = index > self.currentIndex ? .forward : .reverse
-        self.pager.setViewControllers([page], direction: direction, animated: !UIAccessibility.isReduceMotionEnabled)
+        self.pager.setViewControllers([page], direction: direction, animated: false)
         self.settle(on: index)
     }
 
     private func settle(on index: Int) {
+        if let discarded = self.pages.filter({ abs($0.key - index) > 1 }).min(by: {
+            abs($0.key - self.currentIndex) < abs($1.key - self.currentIndex)
+        }), let image = discarded.value.completedImage, let bitmap = image.cgImage,
+        bitmap.bytesPerRow * bitmap.height <= 32 * 1024 * 1024 {
+            self.discardedImage = (discarded.key, image)
+        }
         self.currentIndex = index
         // Pages farther than one swipe away are rebuilt on demand.
         self.pages = self.pages.filter { abs($0.key - index) <= 1 }
@@ -733,13 +809,13 @@ final class ChatImageViewerController: UIViewController,
         guard self.items.indices.contains(index) else { return nil }
         if let page = self.pages[index] { return page }
         let item = self.items[index]
+        let completedImage = self.discardedImage?.index == index ? self.discardedImage?.image : nil
+        if completedImage != nil { self.discardedImage = nil }
         let page = ChatImageViewerPageController(
             item: item,
             position: ChatImageViewerItem.positionText(index: index, count: self.items.count),
-            // The transcript's memory holds every image it decoded, on screen or not.
-            thumbnail: ChatMediaImageMemory.image(for: item.artifactId)
-                ?? ChatImageViewerSources.view(for: item.artifactId)?.image
-                ?? self.loadedStripThumbnails[item.artifactId],
+            thumbnail: self.stripThumbnail(for: item.artifactId),
+            completedImage: completedImage,
             load: self.load,
             host: self)
         page.setObstructedInsets(self.obstructedInsets, fitsBetween: self.chrome.commentOpen)
@@ -792,8 +868,14 @@ final class ChatImageViewerPageController: UIViewController {
     private weak var host: ChatImageViewerController?
     private(set) var image: UIImage?
     private(set) var shareImage: UIImage?
+    private var hasDecodedImage = false
+    fileprivate var completedImage: UIImage? {
+        self.hasDecodedImage ? self.image : nil
+    }
+
     fileprivate(set) var scrollView: ChatZoomableImageScrollView?
     private var loadTask: Task<Void, Never>?
+    private var placeholder: UIView?
 
     private var obstructedInsets: UIEdgeInsets = .zero
     /// While a comment is written the whole image fits between the bar and the field; otherwise it
@@ -804,6 +886,7 @@ final class ChatImageViewerPageController: UIViewController {
         item: ChatImageViewerItem,
         position: String?,
         thumbnail: UIImage?,
+        completedImage: UIImage? = nil,
         load: @escaping ChatImageViewerController.Load,
         host: ChatImageViewerController)
     {
@@ -811,8 +894,9 @@ final class ChatImageViewerPageController: UIViewController {
         self.position = position
         self.load = load
         self.host = host
-        self.image = thumbnail
-        self.shareImage = host.usesReducedThumbnails ? nil : thumbnail
+        self.image = completedImage ?? thumbnail
+        self.shareImage = completedImage ?? (host.usesReducedThumbnails ? nil : thumbnail)
+        self.hasDecodedImage = completedImage != nil
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -857,15 +941,26 @@ final class ChatImageViewerPageController: UIViewController {
         scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
     }
 
+    private var imageWasRemoved: Bool {
+        self.host?.removedImages.contains(self.item.artifactId) == true
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         self.view.backgroundColor = .clear
         self.view.isAccessibilityElement = false
+        if self.imageWasRemoved {
+            self.removeImage()
+            return
+        }
         if let image = self.image {
             self.installScrollView(image: image, pixelSize: self.layoutPixelSize(for: image))
         } else if let pixelSize = self.item.pixelSize {
             // Hold the final frame so the image fades in where it will stay.
             self.installScrollView(image: nil, pixelSize: ChatImageViewerItem.displayPixelSize(pixelSize))
+        }
+        if self.image == nil {
+            self.showLoading()
         }
         self.loadFullImageIfNeeded()
     }
@@ -901,7 +996,8 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func loadFullImageIfNeeded() {
-        if let image = self.shareImage,
+        guard self.host?.display != nil || !self.hasDecodedImage else { return }
+        if self.host?.display == nil, let image = self.shareImage,
            ChatImageViewerItem.thumbnailIsFullResolution(
                thumbnailPixelSize: CGSize(
                    width: image.size.width * image.scale,
@@ -912,7 +1008,19 @@ final class ChatImageViewerPageController: UIViewController {
         }
         let artifactId = self.item.artifactId
         let load = self.load
+        let display = self.host?.display
         self.loadTask = Task { [weak self] in
+            if let display, await display(artifactId, .original, { [weak self] update in
+                guard let self, !Task.isCancelled, !self.imageWasRemoved else { return }
+                switch update {
+                case let .image(pixels, replacing):
+                    self.show(UIImage(cgImage: pixels))
+                    if replacing { self.host?.onReplacement?(artifactId) }
+                case .removed: self.host?.removeDisplayedImage(artifactId)
+                case .unavailable: self.showLoadFailure()
+                }
+            }) { return }
+            guard !Task.isCancelled, self?.imageWasRemoved == false, self?.hasDecodedImage == false else { return }
             let decoded: UIImage? = await {
                 guard let loaded = try? await load(artifactId),
                       case let .data(media) = loaded,
@@ -922,49 +1030,109 @@ final class ChatImageViewerPageController: UIViewController {
                     ChatMediaImageDecoder.decode(media.data, maxPixelSize: ChatImageViewerItem.maximumPixelSize)
                 }.value
             }()
-            guard !Task.isCancelled, let self else { return }
-            if let decoded {
-                self.show(decoded)
-            } else if self.image == nil {
-                self.showUnavailable()
-            }
+            guard !Task.isCancelled, let self, !self.imageWasRemoved else { return }
+            self.show(decoded)
         }
     }
 
-    private func show(_ decoded: UIImage) {
+    fileprivate var showsLoadFailure: Bool {
+        self.placeholder is any UIContentView
+    }
+
+    fileprivate func showPreview(_ image: UIImage) {
+        guard self.image == nil, !self.showsLoadFailure else { return }
+        self.image = image
+        if self.isViewLoaded { self.display(image, fadesIn: false) }
+    }
+
+    private func show(_ decoded: UIImage?) {
+        guard let decoded else {
+            self.showLoadFailure()
+            return
+        }
         let hadImage = self.image != nil
+        self.hasDecodedImage = true
         self.image = decoded
         self.shareImage = decoded
+        self.display(decoded, fadesIn: !hadImage)
+        self.host?.pageDidLoadImage(self)
+    }
+
+    private func display(_ image: UIImage, fadesIn: Bool) {
+        self.scrollView?.imageView.isHidden = false
+        self.placeholder?.removeFromSuperview()
+        self.placeholder = nil
         if let scrollView {
-            scrollView.setImage(decoded)
-            if !hadImage, !UIAccessibility.isReduceMotionEnabled {
+            scrollView.imageView.isAccessibilityElement = true
+            scrollView.setImage(image)
+            if fadesIn, !UIAccessibility.isReduceMotionEnabled {
                 scrollView.imageView.alpha = 0
                 UIView.animate(withDuration: 0.2) { scrollView.imageView.alpha = 1 }
             }
         } else {
-            self.installScrollView(
-                image: decoded,
-                pixelSize: CGSize(
-                    width: decoded.size.width * decoded.scale,
-                    height: decoded.size.height * decoded.scale))
+            self.installScrollView(image: image, pixelSize: self.layoutPixelSize(for: image))
         }
-        self.host?.pageDidLoadImage(self)
     }
 
-    private func showUnavailable() {
+    private func showLoading() {
+        let activity = UIActivityIndicatorView(style: .medium)
+        activity.color = UIColor(OpenClawChatTheme.muted)
+        activity.isAccessibilityElement = true
+        activity.accessibilityLabel = String(localized: "Loading image…")
+        activity.startAnimating()
+        self.showPlaceholder(activity)
+    }
+
+    private func showLoadFailure() {
+        guard self.shareImage == nil else { return }
+        self.scrollView?.imageView.isHidden = true
+        let failure = UIHostingConfiguration {
+            ChatImageLoadFailure(fullScreen: true) { [weak self] in
+                guard let self else { return }
+                self.loadTask?.cancel()
+                self.showLoading()
+                self.loadFullImageIfNeeded()
+            }
+        }.margins(.all, 0).makeContentView()
+        failure.accessibilityIdentifier = "chat-image-viewer-load-failure"
+        self.showPlaceholder(failure)
+        self.host?.revealChromeAfterLoadFailure()
+    }
+
+    fileprivate func removeImage() {
+        self.image = nil
+        self.shareImage = nil
+        self.hasDecodedImage = false
+        self.scrollView?.imageView.image = nil
+        self.scrollView?.imageView.isAccessibilityElement = false
+        if self.isViewLoaded { self.showUnavailable(String(localized: "Image removed.")) }
+    }
+
+    private func showUnavailable(_ message: String) {
+        if let label = self.placeholder as? UILabel {
+            label.text = message
+            return
+        }
         let label = UILabel()
-        label.text = String(localized: "Couldn’t load image.")
+        label.text = message
         label.font = OpenClawChatTypography.bodyUIFont
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .secondaryLabel
         label.numberOfLines = 0
         label.textAlignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        self.view.addSubview(label)
+        self.showPlaceholder(label)
+    }
+
+    private func showPlaceholder(_ placeholder: UIView) {
+        self.placeholder?.removeFromSuperview()
+        self.placeholder = placeholder
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        self.view.addSubview(placeholder)
         NSLayoutConstraint.activate([
-            label.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: self.view.readableContentGuide.leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: self.view.readableContentGuide.trailingAnchor),
+            placeholder.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
+            placeholder.leadingAnchor.constraint(greaterThanOrEqualTo: self.view.readableContentGuide.leadingAnchor),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: self.view.readableContentGuide.trailingAnchor),
         ])
     }
 }

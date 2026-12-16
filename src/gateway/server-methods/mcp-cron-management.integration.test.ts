@@ -28,7 +28,9 @@ vi.mock("../../agents/node-exec-availability.js", () => ({
 
 installRequesterCronAuthorityTestHooks();
 
-it("retains an admitted owner's automation management through CLI construction, not later callers", async () => {
+it("retains an admitted owner's automation management through CLI construction, not later callers", async ({
+  signal,
+}) => {
   const config: OpenClawConfig = {
     ...cfg,
     agents: { ...cfg.agents, defaults: { workspace: stateDir } },
@@ -57,7 +59,6 @@ it("retains an admitted owner's automation management through CLI construction, 
   };
   const update = (tools: CreatorTransportTools, name: string) =>
     tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: job.id, job: { name } });
-  // The process-owned listener has no admitted turn or Cron construction scope.
   await ensureMcpLoopbackServer();
   try {
     const runId = "fresh-channel-owner";
@@ -74,6 +75,7 @@ it("retains an admitted owner's automation management through CLI construction, 
         try {
           const tools = await createCreatorTransportTools({
             transport: "cli",
+            signal,
             config,
             admitted,
             creator,
@@ -90,7 +92,6 @@ it("retains an admitted owner's automation management through CLI construction, 
           expect((await fixture.read())[0]).toMatchObject({ name: "Reviewed legacy reminder" });
           expect((await fixture.read())[0]).not.toHaveProperty("owner");
 
-          // Admission checked the owner once; removing it mid-run does not refuse this run.
           setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: [] } });
           await update(tools, "Updated after owner removal");
           expect((await fixture.read())[0]).toMatchObject({ name: "Updated after owner removal" });
@@ -100,7 +101,7 @@ it("retains an admitted owner's automation management through CLI construction, 
           const rejected = await request(
             runtime(),
             toolCall(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: job.id }),
-            grant,
+            { ...grant, signal },
           );
           expect(rejected.status).toBe(401);
         } finally {
@@ -117,6 +118,7 @@ it("retains an admitted owner's automation management through CLI construction, 
       try {
         const tools = await createCreatorTransportTools({
           transport: "cli",
+          signal,
           config,
           admitted,
           senderIsOwner: true,

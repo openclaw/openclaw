@@ -1,5 +1,8 @@
 export type BackupProgressStage =
   | "plan"
+  | "agent-temporary-discovery"
+  | "sqlite-discovery"
+  | "sqlite-header-revalidation"
   | "sqlite-source-acquisition"
   | "sqlite-source-integrity"
   | "sqlite-online-copy"
@@ -14,14 +17,13 @@ export type BackupProgressStage =
 export type BackupProgressEvent = {
   stage: BackupProgressStage;
   phase: "start" | "progress" | "done";
-  /** Bytes observed at this stage, never a path or database identity. */
   bytes?: number;
-  /** Size of the source file, not bytes completed or physical I/O. */
   sourceBytes?: number;
   totalBytes?: number;
   outputBytes?: number;
   pages?: number;
   totalPages?: number;
+  discovery?: { directories: number; files: number; probes: number };
 };
 
 export type ReportBackupProgress = (event: BackupProgressEvent) => void;
@@ -34,26 +36,30 @@ type StageTotals = {
   outputBytes: number;
   currentBytes: number;
   currentOutputBytes: number;
+  discovery?: BackupProgressEvent["discovery"];
 };
+
+function formatDiscovery(discovery: BackupProgressEvent["discovery"]): string {
+  return discovery
+    ? ` directories=${discovery.directories} files=${discovery.files} probes=${discovery.probes}`
+    : "";
+}
 
 const MIN_PROGRESS_INTERVAL_MS = 15_000;
 const MAX_PROGRESS_LINES = 80;
 const MAX_LARGE_START_LINES = 20;
 const LARGE_DATABASE_BYTES = 1024 ** 3;
 
-/** Bound live output while retaining a terminal summary for every reached stage. */
 export function createBackupProgressLogger(log: (message: string) => void) {
   const stages = new Map<BackupProgressStage, StageTotals>();
   let lastLoggedAt = Number.NEGATIVE_INFINITY;
   let lines = 0;
   let largeStartLines = 0;
   let finished = false;
-  const write = (message: string) => {
+  const writeAdvisoryProgress = (message: string) => {
     try {
       log(message);
-    } catch {
-      // Progress is advisory; a logging sink must not invalidate a verified backup.
-    }
+    } catch {}
   };
   const report = (event: BackupProgressEvent) => {
     if (finished) {
@@ -81,6 +87,9 @@ export function createBackupProgressLogger(log: (message: string) => void) {
     if (event.outputBytes !== undefined) {
       totals.currentOutputBytes = event.outputBytes;
     }
+    if (event.discovery) {
+      totals.discovery = event.discovery;
+    }
     if (event.phase === "done") {
       totals.runs += 1;
       totals.bytes += totals.currentBytes;
@@ -95,7 +104,9 @@ export function createBackupProgressLogger(log: (message: string) => void) {
     if (
       !firstStart &&
       !largeStart &&
-      (lines >= MAX_PROGRESS_LINES || now - lastLoggedAt < MIN_PROGRESS_INTERVAL_MS)
+      !(event.discovery && event.phase !== "progress") &&
+      ((!event.discovery && lines >= MAX_PROGRESS_LINES) ||
+        now - lastLoggedAt < MIN_PROGRESS_INTERVAL_MS)
     ) {
       return;
     }
@@ -109,12 +120,12 @@ export function createBackupProgressLogger(log: (message: string) => void) {
     const pages = event.pages === undefined ? "" : ` pages=${Math.max(0, event.pages)}`;
     const totalPages =
       event.totalPages === undefined ? "" : ` totalPages=${Math.max(0, event.totalPages)}`;
-    write(
-      `Backup progress: stage=${event.stage} phase=${event.phase}${bytes}${source}${total}${output}${pages}${totalPages}`,
+    writeAdvisoryProgress(
+      `Backup progress: stage=${event.stage} phase=${event.phase}${bytes}${source}${total}${output}${pages}${totalPages}${formatDiscovery(event.discovery)}`,
     );
     if (largeStart) {
       largeStartLines += 1;
-    } else {
+    } else if (!event.discovery) {
       lines += 1;
     }
     lastLoggedAt = now;
@@ -128,8 +139,8 @@ export function createBackupProgressLogger(log: (message: string) => void) {
     for (const [stage, totals] of stages) {
       const active = totals.startedAt !== undefined;
       const activeMs = active ? Math.max(0, now - totals.startedAt!) : 0;
-      write(
-        `Backup progress: stage=${stage} phase=summary runs=${totals.runs} bytes=${totals.bytes + (active ? totals.currentBytes : 0)} outputBytes=${totals.outputBytes + (active ? totals.currentOutputBytes : 0)} elapsedMs=${totals.elapsedMs + activeMs} complete=${!active}`,
+      writeAdvisoryProgress(
+        `Backup progress: stage=${stage} phase=summary runs=${totals.runs} bytes=${totals.bytes + (active ? totals.currentBytes : 0)} outputBytes=${totals.outputBytes + (active ? totals.currentOutputBytes : 0)} elapsedMs=${totals.elapsedMs + activeMs} complete=${!active}${formatDiscovery(totals.discovery)}`,
       );
     }
   };

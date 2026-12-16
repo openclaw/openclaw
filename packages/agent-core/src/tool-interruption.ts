@@ -19,7 +19,6 @@ export class ToolInterruptedByUser extends Error {
   }
 }
 
-/** Tracks only admitted call lifetimes; interruption never reaches a later call or the run. */
 export class ToolInterruptions {
   private readonly calls = new Set<InterruptibleToolCall & { controller?: AbortController }>();
   private readonly listeners = new Set<() => void>();

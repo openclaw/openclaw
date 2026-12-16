@@ -6,9 +6,14 @@ import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-contex
 import {
   isRuntimeToolAllowed,
   createRuntimeToolMatcher,
+  createToolPolicyMatcher,
   isToolAllowedByPolicyName,
 } from "./tool-policy-match.js";
 import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+  buildPluginToolGroups,
+  expandPolicyWithPluginGroups,
   collectExplicitAllowlist,
   couldNormalizeToolNamePrefixToAllowedTool,
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
@@ -18,6 +23,30 @@ import {
 } from "./tool-policy.js";
 
 describe("tool-policy", () => {
+  it("preserves exact operation snapshots through configured policy expansion", () => {
+    const names = ["write", "apply_patch", "read", "skills_read", "exec", "show_widget", "other"];
+    const exact = attachToolExecutionAllowlist([
+      "write",
+      "read",
+      "group:runtime",
+      "canvas",
+      "other*",
+    ]);
+    const policy = expandPolicyWithPluginGroups(
+      mergeAlsoAllowPolicy(
+        { allow: attachToolAllowlistIntersection([...exact], [["*"], exact]), deny: ["read"] },
+        ["apply_patch", "skills_read"],
+      ),
+      buildPluginToolGroups({ tools: names.map((name) => ({ name })), toolMeta: () => undefined }),
+    );
+    expect(names.filter(createToolPolicyMatcher(policy))).toEqual(["write"]);
+    expect(names.filter(createRuntimeToolMatcher(exact))).toEqual(["write", "read"]);
+    const empty = { allow: attachToolExecutionAllowlist([]) };
+    expect(hasRestrictiveAllowPolicy(empty)).toBe(true);
+    expect(names.filter(createToolPolicyMatcher(mergeAlsoAllowPolicy(empty, ["write"])))).toEqual(
+      [],
+    );
+  });
   it.each(
     [
       { allow: undefined, permitted: ["read", "exec", "tool_search", "dispatch_action"] },

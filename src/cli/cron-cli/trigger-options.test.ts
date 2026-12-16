@@ -67,7 +67,6 @@ async function expectJsonFailure(args: readonly string[], message: string, root 
     process.argv = argv;
   }
 }
-// --command asks the Gateway for its platform to pick the stored shell wrapper.
 const gatewayReply = (method: string) =>
   method === "system.info" ? { platform: "linux" } : { ok: true };
 function existing(job: Record<string, unknown>) {

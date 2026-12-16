@@ -19,6 +19,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -38,6 +39,7 @@ import {
 } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { createTypingController } from "./typing.js";
 
 vi.mock("./agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
@@ -100,7 +102,6 @@ describe("followup queue durable input consumption", () => {
     const run = Object.assign(
       createQueueTestRun({ prompt: `${runId} approved`, messageId: runId }),
       {
-        // A stale display projection must not undo the approval when sources combine.
         transcriptPrompt: `${runId} private source`,
         userTurnTranscriptRecorder: recorder,
         currentInboundContext: { text: `${runId} runtime context` },
@@ -309,6 +310,72 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
+  it.for(["/updated", ""])(
+    "rereads a waiting caption after failed staging: %j",
+    async (latest, { signal }) => {
+      const { createFollowupRunner } = await import("./followup-runner.js");
+      const beforeMessageWrite = vi.fn(
+        ({ message }: { message: PersistedUserTurnMessage }) => message,
+      );
+      beforeMessageWrite.mockImplementationOnce(() => {
+        throw new Error("busy");
+      });
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "",
+          idempotencyKey: "edit:user",
+          media: [{ path: "/tmp/photo.png", contentType: "image/png" }],
+        },
+        target: { ...scope(), sessionEntry: undefined, config },
+        beforeMessageWrite,
+        updateMode: "none",
+      });
+      recorders.push(recorder);
+      const read = vi.fn(async () => latest).mockResolvedValueOnce("temporary caption");
+      const prefix = "[media attached: photo.png]\n";
+      const prompt = prefix + MEDIA_ONLY_USER_TEXT;
+      const run = createQueueTestRun(
+        {
+          prompt,
+          transcriptPrompt: prompt,
+          summaryLine: "",
+          messageId: "edit",
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            onAdopted() {},
+            queuedMessage: { original: "", read },
+          },
+        },
+        { agentId: "main", sessionKey, sessionId, config },
+      );
+      bindQueuedMessageRefresh(run, {});
+      vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
+        const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
+        assert(message);
+        await appendTranscriptMessage(scope(), { message });
+        return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
+      });
+      enqueue(run);
+      scheduleFollowupDrain(
+        sessionKey,
+        createFollowupRunner({
+          storePath: fixture.storePath(),
+          sessionKey,
+          typingMode: "never",
+          defaultModel: "gpt-test",
+        }),
+      );
+      await withinTest(run.controllerInput!.settlement.promise, signal);
+      const expected = latest ? prefix + latest : prompt;
+      expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
+      );
+      expect(await loadMessages()).toMatchObject([{ message: { content: latest } }]);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");
     const unstaged: FollowupRun = {
@@ -344,7 +411,6 @@ describe("followup queue durable input consumption", () => {
         if (!message) {
           throw new Error("runtime user message missing");
         }
-        // The runtime writes directly, not through the recorder's self-persistence helper.
         await appendTranscriptMessage(scope(), { message });
         return { runId: "collected-run", outcome: { kind: "rejected", payload: { text: "done" } } };
       });
@@ -437,7 +503,6 @@ describe("followup queue durable input consumption", () => {
         failures.push(error);
       }
     });
-    // Durable append owns real worker I/O; a polling deadline is not its receipt.
     await Promise.all(sources.map(({ run }) => run.controllerInput!.settlement.promise));
     await Promise.all(
       sources.flatMap(({ run }) => {
@@ -448,7 +513,6 @@ describe("followup queue durable input consumption", () => {
     expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
     expect(failures).toEqual([]);
     expect(calls).toHaveLength(2);
-    // Each overflowed source reaches the model with its approved text, not a summary line.
     expect(calls[0]?.prompt).toMatch(
       /^\[Queued messages while agent was busy\]\n\n---\nQueued #1[^\n]*\nfirst approved\n\n---\nQueued #2[^\n]*\nsecond approved$/,
     );

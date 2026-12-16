@@ -2,14 +2,8 @@
 import SwiftUI
 import UIKit
 
-/// The row of thumbnails at the foot of the image viewer, for a message (or a draft) with several
-/// images: the current one ringed, a tap goes to that image, and the row follows a swipe.
 struct ChatImageViewerFilmstrip: View {
-    /// A 44 pt target around each thumbnail, which draws smaller so a ring fits around it.
     static let hitSize: CGFloat = 44
-    static let thumbnailSize: CGFloat = 38
-    static let thumbnailRadius: CGFloat = 9
-    static let ringWidth: CGFloat = 2
 
     let chrome: ChatImageViewerChrome
     let loadVisible: @MainActor ([Int]) async -> Void
@@ -61,7 +55,6 @@ struct ChatImageViewerFilmstrip: View {
 
     private func thumbnail(_ index: Int, count: Int) -> some View {
         let selected = index == self.chrome.stripIndex
-        let shape = RoundedRectangle(cornerRadius: Self.thumbnailRadius, style: .continuous)
         return Button {
             self.chrome.selectStrip(index)
         } label: {
@@ -75,17 +68,10 @@ struct ChatImageViewerFilmstrip: View {
                     OpenClawChatTheme.assistantText.opacity(0.07)
                 }
             }
-            .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
-            .clipShape(shape)
-            .frame(width: Self.hitSize, height: Self.hitSize)
-            .overlay {
-                if selected {
-                    RoundedRectangle(
-                        cornerRadius: Self.thumbnailRadius + (Self.hitSize - Self.thumbnailSize) / 2,
-                        style: .continuous)
-                        .strokeBorder(OpenClawChatTheme.assistantText, lineWidth: Self.ringWidth)
-                }
-            }
+            .frame(width: selected ? 54 : 40, height: Self.hitSize)
+            .clipShape(.rect(cornerRadius: 8))
+            .padding(.horizontal, selected ? 8 : 2)
+            .animation(self.reduceMotion ? nil : .easeOut(duration: 0.2), value: selected)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

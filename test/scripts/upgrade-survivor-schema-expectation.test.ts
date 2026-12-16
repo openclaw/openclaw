@@ -45,7 +45,6 @@ async function schemaFixture(
   writeFileSync(configFile, JSON.stringify({ agents: { entries: { main: {}, ops: {} } } }));
   const candidateDir = join(root, "package");
   mkdirSync(candidateDir);
-  // Main can retain the released version while its schema contract advances.
   const candidateVersion = "2026.9.2";
   writeFileSync(
     join(candidateDir, "package.json"),
@@ -191,7 +190,6 @@ describe("published survivor schema outcome", () => {
   it.each([35, 36])(
     "binds a same-database Doctor witness to candidate schema %s",
     async (contentVersion) => {
-      // Synthetic observer/parser control; the packaged lane must supply the natural tuple.
       const lane = await schemaFixture("2026.9.2", 15, 19, undefined, contentVersion);
       const snapshot = JSON.parse(readFileSync(lane.snapshotFile, "utf8"));
       snapshot.sourceSha = "c".repeat(40);

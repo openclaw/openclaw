@@ -73,8 +73,6 @@ vi.mock("./agents-config-mutations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agents-config-mutations.js")>()),
   deleteAgentConfigEntry: deleteAgent,
 }));
-// Chat Add starts the plugin inventory read without awaiting it. A real read would open
-// the shared state database after this file ends and race the next file in the worker.
 vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
   listManagedPlugins: listPlugins,
@@ -116,12 +114,14 @@ async function callAdd(
     cron?: unknown;
     applyPluginLifecycleChange?: unknown;
     applyParams?: Record<string, unknown>;
+    scopes?: string[];
   } = {},
 ) {
   const {
     hasCurrentClientAuthority,
     source: sourceOverride = source,
     applyParams = params,
+    scopes,
     ...runtime
   } = options;
   const method = `templates.add.${operation}`;
@@ -136,8 +136,8 @@ async function callAdd(
     respond,
     context: { getRuntimeConfig, ...runtime } as never,
     client:
-      operation === "apply" || "kind" in sourceOverride
-        ? ({ connect: { role: "operator", scopes: ["operator.admin"] } } as never)
+      scopes || operation === "apply" || "kind" in sourceOverride
+        ? ({ connect: { role: "operator", scopes: scopes ?? ["operator.admin"] } } as never)
         : null,
     hasCurrentClientAuthority,
     isWebchatConnect: () => false,
@@ -194,6 +194,18 @@ it("plans from the persisted roster, not a stale Gateway cache", async () => {
   expect(listMcp).not.toHaveBeenCalled();
   expect(request).toEqual([[true, plan]]);
 });
+
+it.each([
+  [["operator.read"], false],
+  [["operator.read", "operator.admin"], undefined],
+])(
+  "prepares bundled plugin dependencies only for callers that can apply (%j)",
+  async (scopes, prepareDependencies) => {
+    planAdd.mockResolvedValue(plan);
+    expect(await callAdd("plan", () => enabled, { scopes })).toEqual([[true, plan]]);
+    expect(planAdd.mock.calls[0]?.[0]?.prepareDependencies).toBe(prepareDependencies);
+  },
+);
 
 it("drops a preview if Templates availability is switched off mid-request", async () => {
   let calls = 0;
@@ -253,7 +265,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   const chat = { mode: "chat", source, agentId };
   await callAdd("apply");
   await callAdd("apply", () => enabled, { applyParams: chat });
-  // The reviewed request keeps its installer hand-off: opening at agent-ready, install events.
   const [reviewed, created] = applyAdd.mock.calls.map(([input]) => input);
   expect(reviewed).toMatchObject({
     planIntegrity: params.planIntegrity,
@@ -263,7 +274,6 @@ it("routes to chat-based creation only on its explicit mode", async () => {
   });
   expect(Object.keys(reviewed)).not.toContain("mode");
   expect(Object.keys(reviewed)).not.toContain("onAgentCreated");
-  // Chat-based creation opens once, after creation, and publishes no installer events.
   expect(created).toMatchObject({ ...chat, onAgentCreated: expect.any(Function) });
   for (const reviewedOnly of ["planIntegrity", "onAgentReady", "onSetupEvent"]) {
     expect(Object.keys(created)).not.toContain(reviewedOnly);

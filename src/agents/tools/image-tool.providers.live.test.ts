@@ -1,5 +1,3 @@
-// Live image provider tests verify real provider calls downscale large local
-// images before sending them to OpenAI or Anthropic.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

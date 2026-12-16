@@ -167,8 +167,6 @@ function hasExplicitRemoteOllamaApiProvider(
 export function shouldUseSyntheticOllamaAuth(
   providerConfig: Partial<ModelProviderConfig> | undefined,
 ): boolean {
-  // Explicit literal credentials and refs belong to configured auth, not the
-  // synthetic local no-auth path.
   const apiKey = readOllamaStringValue(providerConfig?.apiKey);
   if (
     coerceSecretRef(providerConfig?.apiKey) ||
@@ -225,9 +223,6 @@ export async function resolveOllamaDiscoveryResult(params: {
   const hasRemoteOllamaApiProvider = hasExplicitRemoteOllamaApiProvider(
     params.ctx.config.models?.providers,
   );
-  // Hosted Ollama Cloud models are provider-managed, and the plugin can opt out of discovery;
-  // both use only configured models. Self-hosted endpoints always list `/api/tags`, so a model
-  // pulled after setup appears beside the configured rows instead of being pinned out.
   const configuredBaseUrl = readProviderBaseUrl(explicit);
   const skipDiscovery =
     params.pluginConfig.discovery?.enabled === false ||
@@ -251,8 +246,6 @@ export async function resolveOllamaDiscoveryResult(params: {
     const explicitApiKey = explicitRef
       ? resolvedDiscoveryApiKey
       : readOllamaStringValue(configuredApiKey);
-    // Only discoveryApiKey proves a SecretRef resolved. Keep its reference in
-    // config, even when the credential bytes happen to equal a local marker.
     if (explicitRef && !explicitApiKey) {
       return null;
     }
@@ -273,8 +266,6 @@ export async function resolveOllamaDiscoveryResult(params: {
     if (resolvedApiKey && resolvedApiKey !== envValue && !isOllamaApiKeyMarker(resolvedApiKey)) {
       return { apiKey: resolvedApiKey, discoveryApiKey: resolvedDiscoveryApiKey ?? resolvedApiKey };
     }
-    // Ambient cloud credentials must not reach local servers; synthetic local
-    // auth belongs only in config, never in HTTP discovery headers.
     return { apiKey: OLLAMA_DEFAULT_API_KEY };
   };
   const auth = resolveOllamaDiscoveryAuth();
@@ -327,8 +318,11 @@ export async function resolveOllamaDiscoveryResult(params: {
         ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
       });
       const api = explicit?.api ?? provider.api;
-      // Keep configured settings while filling provider-owned model size and native thinking metadata.
       const configuredModels = new Map(explicit?.models?.map((model) => [model.id, model]));
+      const modelContextDefaults = new Map<
+        string,
+        { contextWindow?: number; contextTokens?: number }
+      >();
       return {
         ...(modelIds
           ? {
@@ -354,6 +348,15 @@ export async function resolveOllamaDiscoveryResult(params: {
                 return [];
               }
               const usesNativeApi = (configured.api ?? api) === "ollama";
+              if (
+                usesNativeApi &&
+                (configured.contextWindow !== undefined || configured.contextTokens !== undefined)
+              ) {
+                modelContextDefaults.set(model.id, {
+                  contextWindow: model.contextWindow,
+                  contextTokens: model.contextTokens,
+                });
+              }
               const thinkingLevelMap =
                 usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
@@ -391,14 +394,18 @@ export async function resolveOllamaDiscoveryResult(params: {
                 : model,
             ];
           }),
-          baseUrl: resolveOllamaRuntimeBaseUrl({
-            api,
-            configuredBaseUrl,
-            discoveredBaseUrl: provider.baseUrl,
-          }),
+          baseUrl:
+            configuredBaseUrl && resolveOllamaApiBase(configuredBaseUrl) === provider.baseUrl
+              ? configuredBaseUrl
+              : resolveOllamaRuntimeBaseUrl({
+                  api,
+                  configuredBaseUrl,
+                  discoveredBaseUrl: provider.baseUrl,
+                }),
           api,
           ...(apiKey ? { apiKey } : {}),
         },
+        ...(modelContextDefaults.size ? { modelContextDefaults } : {}),
       };
     },
   });

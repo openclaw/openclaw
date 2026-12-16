@@ -4,38 +4,23 @@ import { listen } from "./reactive/listener.ts";
 
 type ToastDismissReason = "action" | "dismiss" | "disconnected" | "replaced" | "timeout";
 
-/** One signal per variant: the leading icon's color. Neutral toasts explicitly use undefined. */
 export type ToastSeverity = "success" | "info" | "warning" | "error" | "progress";
 
 export type ToastOptions = {
-  /** The title. Rich content lets a message name a destination the operator can actually
-   * open, instead of spelling out a settings path the toast then makes them find. */
   message: string | Node;
-  /** Distinguishes actionable notices that share copy; repeats of the same key replace each other. */
   dedupeKey?: string;
-  /** Muted second line, for the sentence that follows the title. */
   description?: string;
-  /** Raw error shown only when expanded; redacted by the shared error renderer. */
-  detail?: unknown;
-  /** Positions a compact toast at the top center of the owning panel. */
   anchor?: Element;
-  /** Top center answers what the operator just did; top right holds arrivals they did
-   * not trigger (a background session, the Gateway, a queue). */
   placement?: ToastPlacement;
-  /** Errors announce through role="alert"; every other variant uses role="status". */
   severity: ToastSeverity | undefined;
-  /** Agent identity shown for session notifications, using the shared avatar loader. */
   avatar?: AgentIdentity;
   actionLabel?: string;
   actionHref?: string;
-  /** Terracotta fill, reserved for the required next step (Review…, Try again). */
   actionPrimary?: boolean;
   onAction?: (event?: MouseEvent) => void;
   onDismiss?: (reason: ToastDismissReason) => void;
-  /** Null keeps the toast until explicit dismissal or its owner retires it. */
   durationMs?: number | null;
   dismissible?: boolean;
-  /** Removes the toast once what it offers was resolved elsewhere. */
   signal?: AbortSignal;
 };
 
@@ -43,17 +28,14 @@ export type ToastPlacement = "top-center" | "top-right";
 export type ToastLane = ToastPlacement | "anchored";
 export const TOAST_LANES = ["top-center", "top-right"] as const satisfies ToastPlacement[];
 
-/** One presented toast. Entries are immutable; a state change publishes a new one. */
 export type ToastEntry = {
   readonly id: number;
   readonly options: ToastOptions;
   readonly lane: ToastLane;
-  /** Position among the lane's live toasts, newest first. Absent while leaving. */
   readonly depth?: number;
   readonly active: boolean;
 };
 
-/** A collapsed lane shows this many toasts; later ones wait hidden and paused. */
 export const TOAST_VISIBLE_LIMIT = 3;
 const TOAST_DURATION_MS: Record<ToastSeverity | "neutral", number> = {
   neutral: 6_000,
@@ -96,9 +78,6 @@ export function registerToastContainer(element: HTMLElement, role: "shell" | "dr
   return () => toastContainers.delete(element);
 }
 
-// Outcomes reported during startup (a restored post-update result, for example)
-// race the shell that owns the host element. Hold them instead of dropping them,
-// so no caller's message disappears because it arrived too early.
 const queuedToasts: ToastOptions[] = [];
 
 type LiveToast = {
@@ -119,9 +98,6 @@ function toastLane(options: ToastOptions): ToastLane {
   return resolveToastAnchorRect(options.anchor) ? "anchored" : (options.placement ?? "top-center");
 }
 
-/** Keeps every toast's deadline, the lanes' open state and queued outcomes alive
- * across native host moves. Each lane stacks newest first; hover or focus opens it
- * and pauses its timers, and only the first three of a closed lane count down. */
 class ToastOwner {
   constructor(private readonly host: OpenClawToastHost) {}
   private live: LiveToast[] = [];
@@ -153,7 +129,6 @@ class ToastOwner {
     this.setHeld(this.focused, lane, focused);
   }
 
-  /** Touch has no hover: a tap opens the stack, and a tap outside closes it. */
   touch(lane: ToastLane) {
     if (this.touchOpen === lane) {
       return;
@@ -208,8 +183,6 @@ class ToastOwner {
         overlay instanceof HTMLElement &&
         overlay.localName === "openclaw-modal-dialog"
       ) {
-        // A notice can arrive while a native dialog is still mounting. Once
-        // open, the dialog makes the previous layer inert.
         this.moveToActiveModal();
       }
     });
@@ -218,15 +191,12 @@ class ToastOwner {
     const inModal = Boolean(this.host.closest("openclaw-modal-dialog"));
     if (!inModal) {
       const parent = this.host.parentElement;
-      // Document roots survive app teardown and must not resurrect removed hosts.
       this.homeLayer =
         parent !== this.host.ownerDocument.body &&
         parent !== this.host.ownerDocument.documentElement
           ? (parent ?? undefined)
           : undefined;
     }
-    // Modal layers can be siblings of the shell. Keep its responsive chrome
-    // offset while the host is away, then return to ordinary CSS inheritance.
     const homeLayer = this.homeLayer;
     if (inModal && homeLayer) {
       const syncPlacement = () =>
@@ -242,7 +212,6 @@ class ToastOwner {
     this.host.popover = "manual";
     this.host.dataset.toastPlacement = this.homeLayer?.matches(".shell") ? "shell" : "overlay";
     this.syncPresentation();
-    // Moving the light-DOM host can drop focus and hover without leave events.
     this.focused.clear();
     for (const [lane, element] of this.lanes) {
       if (element.matches(":hover")) {
@@ -258,8 +227,6 @@ class ToastOwner {
   }
 
   disconnect() {
-    // append() relocations reconnect before reactions run. Keep the notifications
-    // and their deadlines; only a real removal dismisses or returns them from a modal.
     if (this.host.isConnected) {
       return;
     }
@@ -288,7 +255,6 @@ class ToastOwner {
     if (this.moveToActiveModal()) {
       return true;
     }
-    // Native hosts can present a toast before their shell registers its layers.
     const target =
       restingToastLayer() ?? (this.homeLayer?.isConnected ? this.homeLayer : undefined);
     if (!target) {
@@ -322,7 +288,6 @@ class ToastOwner {
       return;
     }
     const lane = toastLane(options);
-    // A panel holds one notice; other lanes deduplicate by explicit identity or unkeyed copy.
     for (const toast of this.live) {
       if (
         !toast.leaving &&
@@ -390,7 +355,6 @@ class ToastOwner {
     }
   }
 
-  /** The anchored exit transition ends before its fallback when motion runs. */
   transitionEnd(id: number) {
     const toast = this.live.find((candidate) => candidate.id === id);
     if (toast?.leaving) {
@@ -425,7 +389,6 @@ class ToastOwner {
     }
   }
 
-  /** Only the first three toasts of a closed lane count down; an open lane holds all. */
   private syncTimers() {
     if (!this.host.isConnected) {
       return;
@@ -471,8 +434,6 @@ class ToastOwner {
     if (!this.host.isConnected) {
       return;
     }
-    // Stay inside the modal's non-inert subtree, but escape its transformed
-    // containing block so fixed toast coordinates still refer to the viewport.
     if (this.host.toasts.length > 0) {
       this.host.showPopover();
       this.releaseCutouts ??= acquireNativeOverlayCutouts(() => [
@@ -495,7 +456,6 @@ class ToastOwner {
       void this.host.updateComplete.then(() => {
         this.publishPending = false;
         this.syncPresentation();
-        // Removing a focused toast moves focus without a focusout event.
         const lost = [...this.focused].filter((lane) => !this.laneHasFocus(lane));
         if (lost.length > 0) {
           for (const lane of lost) {

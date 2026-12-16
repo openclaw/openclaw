@@ -14,7 +14,7 @@ extension OpenClawSnapshotUITests {
             let app = try XCTUnwrap(self.app)
             XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_B_LATEST"].waitForExistence(timeout: 8))
             app.buttons["Chat actions"].tap()
-            XCTAssertTrue(app.buttons["Move to group"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Move to Group"].waitForExistence(timeout: 5))
             self.attachScreenshot(named: "chat-actions-" + appearance)
             XCTAssertTrue(app.buttons["Archive"].exists)
             XCTAssertFalse(app.buttons["Delete…"].exists)

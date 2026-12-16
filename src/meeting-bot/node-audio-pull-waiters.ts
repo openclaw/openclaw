@@ -1,7 +1,6 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
-/** Internal pull-wait ownership used by the node-host long poll. */
 export class MeetingNodeAudioPullWaiters {
   readonly #waiters = new Set<() => void>();
 
@@ -15,8 +14,6 @@ export class MeetingNodeAudioPullWaiters {
     try {
       await raceWithTimeout(ready, timeoutMs, () => {});
     } finally {
-      // A stalled bridge can be polled indefinitely. Timeout must release its
-      // resolver instead of retaining one waiter per empty pull.
       this.#waiters.delete(wake);
     }
   }

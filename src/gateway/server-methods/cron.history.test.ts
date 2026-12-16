@@ -261,7 +261,6 @@ it("pages the exact archived Cron generation for a limited caller without main-t
       const stored = runOpenClawStateWriteTransaction(
         ({ db }) => readCronRunRecordsInDatabase(db, job.id, record.runId)[0],
       );
-      // Existing clients retain cursors across upgrades; the ordered identity bytes stay stable.
       const expectedBinding = createHash("sha256")
         .update(
           JSON.stringify([
@@ -439,7 +438,6 @@ it("refuses ambiguous timestamps and cursors moved to another recorded run", () 
     ] as const) {
       expect((await query(selector)).ok).toBe(ok);
     }
-    // An incomplete duplicate must not make an otherwise ambiguous public run selectable.
     const { sessionId: _sessionId, ...incompleteDetail } = detail;
     persistHistory([
       {
@@ -585,7 +583,6 @@ it("reads retained history while the successor's root write is pending", () =>
           { sessionId: "queued-successor", updatedAt: 3 },
           { assertCommitAllowed: granted.resolve },
         );
-        // Finish the binding read at the final grant, before the worker's commit reply.
         await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
         return selected;
       });

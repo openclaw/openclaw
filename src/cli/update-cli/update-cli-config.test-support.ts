@@ -37,7 +37,6 @@ export function createConfigValidationFailure(
   issues: readonly ConfigValidationIssue[],
   message = "config invalid",
 ) {
-  // Match the CLI issue envelope and an ordinary completed Execa failure.
   return Object.assign(new Error(message), {
     failed: true,
     exitCode: 1,
@@ -92,7 +91,6 @@ export const postCoreConvergenceResult = (
   ...overrides,
 });
 
-/** Return each call's config while overriding only the scenario's convergence outcome. */
 export function mockPostCoreConvergenceOnce(
   spy: Pick<Mock<typeof runPostCorePluginConvergence>, "mockImplementationOnce">,
   overrides: Partial<Awaited<ReturnType<typeof runPostCorePluginConvergence>>> = {},

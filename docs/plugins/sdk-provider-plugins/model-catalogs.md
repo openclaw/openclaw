@@ -452,6 +452,33 @@ earlier matching entry. Cache rates absent from the base default to zero.
 Invalid effective token rates return `undefined`. Entries with time-based or
 unknown conditions are skipped; other known charge dimensions are ignored.
 
+## Reading the vendor's row for a hosted model
+
+A provider that serves another vendor's model under its own deployment name or
+id (Azure Foundry deployments, gateway routes) can read the vendor's bundled
+row instead of keeping its own model-name tables, using
+`openclaw/plugin-sdk/vendor-model-row-runtime`:
+
+```ts
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
+
+const row = resolveVendorModelRow({ provider: "my-gateway", modelId: "openai/gpt-6.2-sol" });
+// row?.reasoning, row?.input, row?.contextWindow, row?.maxTokens,
+// row?.compat?.supportedReasoningEfforts, row?.thinkingLevelMap
+```
+
+The lookup matches by canonical model key, so vendor-prefixed, dated and
+tagged ids find their base model. It returns `undefined` on the vendor's own
+provider, when the key matches more than one vendor, and for models no bundled
+vendor publishes; keep a conservative default for those. The row describes the
+model at its vendor; translate it into your own wire contract (field names,
+effort names, endpoint limits) before using it. The lookup is synchronous; the
+bundled catalog index is built on the first call and shared by lookups in the same
+metadata scope and generation.
+
+The subpath is new in this release. A plugin that imports it must raise its
+`openclaw.compat.pluginApi` floor to the first host version that ships it.
+
 ## Selecting catalog augmentation hooks
 
 `augmentModelCatalogWithProviderPlugins` is exported from
@@ -559,13 +586,41 @@ OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
 
-Both builders are called without arguments. Context-aware implementations use
-the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
-`ctx.manifestModelDefaults` contains deeply frozen model IDs and
-`compat.defaultThinkingLevel` values from host-admitted bundled profile
-associations. The provider must explicitly consume those defaults; the host
-does not replace custom output. No bundled association is enabled by this
-prerequisite.
+OpenClaw calls both builders without arguments. If your plugin uses the
+standard manifest builder, OpenClaw applies bundled profile defaults to
+exact model IDs in the static catalog and after live discovery. A custom
+builder or live `projectRows` function controls its own output.
+
+For a custom catalog, use `catalog.run(ctx)` and `catalog.staticRun(ctx)`.
+OpenClaw supplies `ctx.manifestModelDefaults` when it admits a bundled
+profile association. This read-only value contains model IDs and
+`compat.defaultThinkingLevel` values.
+
+Official plugins can pass `manifestModelDefaults` to
+`buildManifestModelProviderConfig` when building a static catalog. For a
+live catalog, first build `provider` from the models the account can use.
+The helper merges profile defaults last. To preserve an explicit account
+choice, start with the account's own compatibility data for that row and
+exclude its ID from the defaults. In this example the account chose a
+thinking level for `acme-large` only.
+
+```ts
+const accountChoices = new Set(["acme-large"]);
+const defaults = ctx.manifestModelDefaults;
+const eligible = defaults && {
+  models: defaults.models.filter((row) => !accountChoices.has(row.id)),
+};
+return applyProviderManifestModelDefaults(provider, eligible);
+```
+
+Track explicit choices from the account response. A catalog fallback
+alone does not count as a choice. The helper applies each remaining
+default only to an exact ID. It never adds a model or changes the
+original rows.
+
+Both helpers live in the private `openclaw/plugin-sdk/provider-catalog-shared`
+module. Set `compat.pluginApi` to require a host that provides the helper
+and options your plugin uses.
 
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from

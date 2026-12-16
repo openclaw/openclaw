@@ -1,4 +1,3 @@
-// Plugin SDK subpath tests cover documented SDK subpath exports and package aliases.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -295,10 +294,9 @@ function expectBrowserFacadeSourceContract(contract: BrowserHelperContract) {
 }
 
 function isGeneratedBundledFacadeSubpath(subpath: string): boolean {
-  const source = readPluginSdkSource(subpath);
-  return (
-    source.startsWith("// Manual facade.") &&
-    sourceMentionsIdentifier(source, "loadBundledPluginPublicSurfaceModuleSyncCore")
+  return sourceMentionsIdentifier(
+    readPluginSdkSource(subpath),
+    "loadBundledPluginPublicSurfaceModuleSyncCore",
   );
 }
 
@@ -391,8 +389,6 @@ describe("plugin-sdk subpath exports", () => {
   });
 
   it("keeps helper subpaths aligned", () => {
-    // Shipped exports are checked through the TypeScript graph by plugin-sdk:surface:check.
-    // Keep only additions outside that inventory and negative ownership boundaries here.
     expectSourceNames(
       {
         "expect-runtime": "expectDefined",
@@ -651,8 +647,6 @@ describe("plugin-sdk subpath exports", () => {
       false,
     );
 
-    // The load-only WhatsApp bridge lives in the barrel for published
-    // artifacts that import the old core helper; the owner file stays free of channel policy.
     expectRepoSourceOmitsSnippet("src/channels/ack-reactions.ts", "shouldAckReactionForWhatsApp");
     expectRepoSourceOmitsSnippet("src/channels/ack-reactions.ts", "WhatsAppAckReactionMode");
 

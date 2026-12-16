@@ -18,9 +18,9 @@ type SystemPromptUpdate = {
 export type SystemPromptUpdatePreparation = (
   freshPrompt: string,
   freshlyRendered?: boolean,
+  permissionNotice?: string,
 ) => SystemPromptUpdate | Promise<SystemPromptUpdate>;
 
-/** Owns permission generations and their initial/continuing prompt admission. */
 export function installAttemptPermissionPrompt(input: {
   activeSession: AgentSession;
   attempt: Pick<
@@ -63,9 +63,15 @@ export function installAttemptPermissionPrompt(input: {
         let prepared: SystemPromptUpdate | undefined;
         if (refresh || prepareSystemPromptUpdate) {
           const currentPrompt = prompt ?? activeSession.agent.state.systemPrompt;
-          const freshPrompt = refresh ? refresh(currentPrompt) : currentPrompt;
+          const freshPrompt = refresh
+            ? refresh(currentPrompt, Boolean(prepareSystemPromptUpdate))
+            : currentPrompt;
           prepared = prepareSystemPromptUpdate
-            ? await prepareSystemPromptUpdate(freshPrompt, refresh?.freshlyRendered === true)
+            ? await prepareSystemPromptUpdate(
+                freshPrompt,
+                refresh?.freshlyRendered === true,
+                refresh?.permissionNotice,
+              )
             : undefined;
           runSignal.throwIfAborted();
           if (preparation !== permissionPreparation) {
@@ -107,8 +113,6 @@ export function installAttemptPermissionPrompt(input: {
         return { systemPrompt, admitReplay: admit };
       } catch (error) {
         runSignal.throwIfAborted();
-        // Replacement wakes this boundary even if the old plugin never settles.
-        // Its late rejection cannot fail the newer permission generation.
         if (preparation !== permissionPreparation) {
           continue;
         }

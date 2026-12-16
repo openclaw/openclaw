@@ -1,10 +1,3 @@
-// Frozen v2026.9.5 acceptance contract, commit ec9c1a13db8938e5a3eaa51fca2e981cde2395a9.
-// Reader: src/infra/update-doctor-lint.ts, blob 11aa934996ef1bd6bf1afe571e897cfb6efd982f.
-// isRecord: packages/normalization-core/src/record-coerce.ts,
-// blob 96ea2e55442827dd2334b847de7f6907ebcbf1df. Keep validation independent of main.
-// Only the exported parser name and derived failureFacts/env projection differ;
-// failure-fact normalization is diagnostic and does not validate the input report.
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

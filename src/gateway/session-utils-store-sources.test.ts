@@ -40,7 +40,6 @@ const { observedDirectories, releasedDirectories } = vi.hoisted(() => ({
     notify: (filename?: string, event?: string) => void;
     active: boolean;
   }>,
-  // The shared owner closes a native watch when a directory's last observation leaves.
   releasedDirectories: [] as string[],
 }));
 // mock-isolation: Deliver directory changes deterministically without native watcher timing.
@@ -194,7 +193,6 @@ it.each([false, true])(
         entryReads = 0;
         const captured = await prepareSourcesAsync(sourceParams(currentSource, cfg));
         const request = expectDefined(captured.request, "source routing request");
-        // Keep the resolver's original discovery budget separate from host candidate capture.
         readdir.mockClear();
         realpath.mockClear();
         const prepared = resolveSources(request);
@@ -285,7 +283,6 @@ it("captures fixed, missing, and retired routing without main-thread SQL", async
     const params = sourceParams(currentSource, cfg);
     const registryPath = params.registryPath;
     invalidateRegisteredAgentDatabasesMemo({ path: registryPath });
-    // Retire fixture writers so their checkpoint timers cannot enter the read-only SQL probe.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     const sql = observeMainThreadSql();
@@ -384,7 +381,6 @@ it("retains source preparation until directory or registry ownership changes", a
             !input.observePaths.paths &&
             !input.observePaths.inventory
           ) {
-            // An unchanged path notification can arrive after native validation completed.
             notifyAlias(alias);
             notified = true;
           }
@@ -397,7 +393,6 @@ it("retains source preparation until directory or registry ownership changes", a
       expect(warm.request).toEqual(first.request);
       expect([realpath, stat, readdir].map((spy) => spy.mock.calls)).toEqual([[], [], []]);
 
-      // Registry commits publish their own revision; file activity must not rescan agent paths.
       for (const entry of observedDirectories) {
         if (entry.active && entry.directory === path.dirname(params.registryPath)) {
           entry.notify(path.basename(params.registryPath));
@@ -416,7 +411,6 @@ it("retains source preparation until directory or registry ownership changes", a
         directory!.notify(`${path.basename(main.path)}-wal`, "change");
       }
       expect([realpath, stat, readdir].map((spy) => spy.mock.calls)).toEqual([[], [], []]);
-      // Separate turns must not repeatedly resolve the same unchanged source paths.
       for (let turn = 0; turn < 5; turn++) {
         directory!.notify(path.basename(main.path), "rename");
         for (const entry of observedDirectories) {
@@ -547,7 +541,6 @@ it.each(["inventory", "registry", "registered-extension", "validation"] as const
           "Source preparation not reached",
         );
         if (phase === "validation") {
-          // A notification during validation requires replacement preparation, not warm reuse.
           notifyAlias(params.currentSource.path);
         }
         await closeOpenClawStateDatabaseAsync();
@@ -573,7 +566,6 @@ it.each(["inventory", "registry", "registered-extension", "validation"] as const
   },
 );
 
-// Windows cannot rename over a store that SQLite holds open.
 it.each(process.platform === "win32" ? ["renewed", "added"] : ["renewed", "added", "replaced"])(
   "keeps discovery across registration renewals but refuses other registry changes (%s)",
   async (change) => {

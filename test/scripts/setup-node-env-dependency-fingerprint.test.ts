@@ -1,21 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const helper = path.resolve(".github/actions/setup-node-env/dependency-fingerprint.mjs");
 
-it("fingerprints dependency install inputs without ordinary script churn", () => {
+it("fingerprints dependency install inputs and rejects unaudited lifecycle scripts", () => {
   const { git, write, json, remove, fingerprint } = createFingerprintFixture();
   const writeManifest = (manifest: Record<string, unknown>) => json("package.json", manifest);
   const unrelatedManifest = "other/package.json";
   const writeOther = (version = "1.0.0") => json(unrelatedManifest, { name: "other", version });
   const writeLock = (lock: string) => write("pnpm-lock.yaml", lock);
-  const expectOtherInvalidation = (previous: string, included = true) => {
+  const expectOtherInvalidation = (previous: string) => {
     writeOther("2.0.0");
-    expect(fingerprint() !== previous).toBe(included);
+    expect(fingerprint()).not.toBe(previous);
     writeOther();
   };
   const lockWith = (value: string) => `importers:\n  .:\n    dependencies:\n      other:${value}\n`;
@@ -39,23 +40,18 @@ it("fingerprints dependency install inputs without ordinary script churn", () =>
   const baseline = fingerprint();
   const mutableBaseline = fingerprint(false);
   writeOther("2.0.0");
-  expect(fingerprint()).toBe(baseline);
   expect(fingerprint(false)).not.toBe(mutableBaseline);
   json(unrelatedManifest, { name: "other", scripts: { prepare: "node build.mjs" } });
-  expect(fingerprint()).toBe(baseline);
   expect(() => fingerprint(false)).toThrow(/unaudited install lifecycle scripts/);
   writeOther();
-  for (const [lock, included] of [
-    // pnpm 12 separates the package-manager environment from workspace importers.
-    ["---\nlockfileVersion: '9.0'\nimporters:\n  .: {}\n---\n" + frozenLock, false],
-    [lockWith("\n        version: link:other"), true],
-    [lockWith(" {specifier: file:other, version: file:other}"), true],
-    // Shapes outside the dependency-free reader retain conservative coverage.
-    ["importers: {'.': {}}\n", true],
-    ["importers:\n  '.': {}\n", true],
+  for (const lock of [
+    lockWith("\n        version: link:other"),
+    lockWith(" {specifier: file:other, version: file:other}"),
+    "importers: {'.': {}}\n",
+    "importers:\n  '.': {}\n",
   ] as const) {
     writeLock(lock);
-    expectOtherInvalidation(fingerprint(), included);
+    expectOtherInvalidation(fingerprint());
   }
   writeLock(frozenLock);
   for (const [file, contents] of [
@@ -85,14 +81,6 @@ it("fingerprints dependency install inputs without ordinary script churn", () =>
     expect(fingerprint(), installInput).not.toBe(first);
     remove(installInput);
   }
-  writeManifest({
-    ...Object.fromEntries(Object.entries(manifest).toReversed()),
-    scripts: {
-      test: "vitest run --reporter=dot",
-      ...Object.fromEntries(Object.entries(lifecycleScripts).toReversed()),
-    },
-  });
-  expect(fingerprint()).toBe(baseline);
   writeManifest({ ...manifest, devDependencies: { vitest: "2.0.0" } });
   expect(fingerprint()).not.toBe(baseline);
   writeManifest({
@@ -128,7 +116,6 @@ it("preserves sparse-index install inputs without materializing them", () => {
   expect(fingerprint()).not.toBe(staged);
   remove("packages/worker/package.json");
   expect(fingerprint()).toBe(staged);
-  // Cone mode retains root files; omit them explicitly.
   for (const file of [".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs", "pnpm-lock.yaml"]) {
     git(["update-index", "--skip-worktree", file]);
     remove(file);
@@ -195,11 +182,7 @@ function createFingerprintFixture() {
       input,
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     }).trim();
-  const write = (file: string, contents: string) => {
-    const absolute = path.join(root, file);
-    mkdirSync(path.dirname(absolute), { recursive: true });
-    writeFileSync(absolute, contents);
-  };
+  const { write } = fixtureFiles(root);
   const git = (args: string[], input?: string) => run("git", args, input);
   git(["init", "-q"]);
   return {

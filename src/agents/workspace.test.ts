@@ -324,7 +324,6 @@ it("requires Doctor when SQLite setup state coexists with a legacy attestation",
 
 it.each([
   ["no attestation", undefined],
-  // A one-shot run attests project content without initializing the workspace.
   ["an expired content-only attestation", Date.now() - 25 * 60 * 60 * 1000],
 ])(
   "treats git-backed workspaces as existing even when template files are missing: %s",
@@ -646,7 +645,6 @@ it.for(["success", "failure", "retired", "retired-before-spawn"] as const)(
     const baseEnv = gitTestEnvironment();
     const realGit = resolveExecutablePath("git", { env: baseEnv });
     expect(realGit).toBeDefined();
-    // Retained workers must not carry another test's executable environment.
     await drainGlobalSingletonLifecycleState("restart", { retainSharedState: true });
     let attempts = 0;
     let childPid: number | undefined;
@@ -781,6 +779,17 @@ describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   () => {
     afterEach(async () => {
       await fs.chmod(tempDir, 0o700);
+    });
+
+    it("reports unreadable instructions when the workspace can be listed but not searched", async () => {
+      await fs.chmod(tempDir, 0o444);
+      await expect(fs.readdir(tempDir)).resolves.toEqual([]);
+      await expect(readWorkspaceFile(AGENTS)).rejects.toMatchObject({ code: "EACCES" });
+
+      const files = await loadWorkspaceBootstrapFiles(tempDir, [AGENTS, USER]);
+      expect(files).toMatchObject([
+        { name: AGENTS, missing: false, content: expect.stringContaining("[UNREADABLE:") },
+      ]);
     });
 
     it.each([

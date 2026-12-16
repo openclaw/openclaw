@@ -1,12 +1,3 @@
-/**
- * Subscription event queue: 8 concurrent subscribers, 1,000 events per subscriber.
- * Run five counterbalanced base/candidate pairs, one process per side:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/embedded-subscribe-events-measure.ts \
- *   --owner /path/to/saved/embedded-agent-subscribe.handlers.ts
- * Omit --owner for the current handler. CPU and allocation use separate passes;
- * --retained excludes minor-collected samples for promotion-oriented attribution.
- * Import/setup/warmup are excluded. Output includes source hash and host load.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -53,7 +44,6 @@ async function round() {
   const gate = Promise.withResolvers<void>();
   const active = Array.from({ length: subscribers }, (_, index) => {
     let handler: ((event: AgentSessionEvent) => void) | undefined;
-    // Only the subscriber's session boundary is synthetic; all event handlers run.
     const session = {
       sessionManager: { [sessionManagerReadTranscriptStart]: () => null },
       subscribe(callback: typeof handler) {

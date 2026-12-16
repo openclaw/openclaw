@@ -47,17 +47,13 @@ it("publishes one start and one completion per Claude automatic compaction", asy
   try {
     parser.push(
       [
-        // Boundary-only automatic compactions each still complete.
         boundary,
         boundary,
-        // Claude Code 2.1.318 resends `compacting` every 30 s during one compaction,
-        // then closes it with a success status followed by its boundary.
         { ...status, status: "compacting" },
         { ...status, status: "compacting" },
         { ...status, status: "compacting" },
         { ...status, status: null, compact_result: "success" },
         boundary,
-        // A back-to-back compaction after a finished one still notifies.
         { ...status, status: "compacting" },
         { ...status, status: "compacting" },
         { ...status, status: null, compact_result: "success" },
@@ -77,7 +73,6 @@ it("publishes one start and one completion per Claude automatic compaction", asy
     dispose();
   }
 
-  // One start and one end per compaction; boundary-only compactions add an end each.
   expect(phases).toEqual([
     "end",
     "end",
@@ -91,7 +86,6 @@ it("publishes one start and one completion per Claude automatic compaction", asy
     "end",
   ]);
   expect(handlers.hasActiveCompaction()).toBe(false);
-  // Each published completion is counted once; the failed compaction is not.
   expect(handlers.getNativeCompaction()).toEqual({
     compactionCount: 6,
     compactionTokensBefore: 26_606,
@@ -126,7 +120,6 @@ it("ends each Claude compaction at its boundary and counts it with the reported 
     session_id: "session",
     compact_metadata: { trigger, pre_tokens, post_tokens, duration_ms: 8_725 },
   });
-  // Claude Code 2.1.322 stream-json for one automatic and one manual compaction.
   const stream = [
     { ...status, status: "compacting" },
     { ...status, status: null, compact_result: "success" },
@@ -139,7 +132,6 @@ it("ends each Claude compaction at its boundary and counts it with the reported 
     .map((frame) => JSON.stringify(frame))
     .join("\n");
   try {
-    // Process output can split a native boundary across chunks and leave the final line unterminated.
     parser.push(stream.slice(0, 40));
     parser.push(stream.slice(40));
     parser.finish();

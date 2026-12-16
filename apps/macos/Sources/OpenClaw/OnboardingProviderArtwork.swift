@@ -51,6 +51,7 @@ enum OnboardingProviderIcon {
         case "gemini-cli", "gemini", "googlegemini", "google": "ProviderIcon-gemini"
         case "ollama": "ProviderIcon-ollama"
         case "lmstudio", "lm-studio": "ProviderIcon-lmstudio"
+        case "llama", "llama-app", "llama-cpp", "llamacpp": "ProviderIcon-llama"
         case "pi": "ProviderIcon-pi"
         case "opencode": "ProviderIcon-opencode"
         case "kimi-code", "kimi", "moonshot": "ProviderIcon-kimi"

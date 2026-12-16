@@ -41,6 +41,43 @@ struct ChatViewModelOptimisticSendTests {
         return vm
     }
 
+    @Test(arguments: ["accepted", "error", "timeout"])
+    func `a direct send from history leaves the working draft intact`(status: String) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = TestChatTransport(historyResponses: [], sendMessageStatus: status)
+        let vm = OpenClawChatViewModel(
+            sessionKey: "agent:main:main",
+            transport: transport,
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        vm.healthOK = true
+        vm.recordSuccessfulInput("older", sessionKey: key)
+        vm.input = "unfinished"
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        await vm.persistComposerDraft()
+
+        let send = try #require(vm.send(queueMode: nil) {
+            Issue.record("Sending a recalled message must not dismiss the restored draft")
+        })
+        await send.value
+        await settleComposerDraft(vm)
+
+        #expect(await transport.sentMessages() == ["older"])
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await store.loadComposerDraft(key: key)?.text == "unfinished")
+        #expect(vm.input == "unfinished")
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        #expect(vm.input == "older")
+        try #require(vm.recallNextInput())
+        #expect(vm.input == "unfinished")
+    }
+
     @Test func `the message leaves the composer at the tap and keeps its row once queued`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -71,6 +108,90 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await transport.state.sentAttachmentFileNames == [["photo.jpg"]])
     }
 
+    @Test func `switching chats before send admission keeps the draft`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        vm.input = "still unsent"
+        let send = try #require(vm.send())
+
+        vm.switchSession(to: "agent:main:other")
+        await send.value
+        await settleComposerDraft(vm)
+        #expect(vm.sessionKey == "agent:main:other")
+        #expect(vm.input.isEmpty)
+        #expect(await store.loadCommands().isEmpty)
+
+        vm.switchSession(to: "main")
+        await settleComposerDraft(vm)
+        #expect(vm.input == "still unsent")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func `returning while a draft is queued keeps unsent changes`(retype: Bool, recalled: Bool) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        let write = OutboxTestGate()
+        databases.composerDraftWrites.append { await write.wait() }
+        vm.healthOK = true
+        if recalled {
+            vm.recordSuccessfulInput("queued once", sessionKey: key)
+            vm.input = "working draft"
+            try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        } else {
+            vm.input = "queued once"
+        }
+        let send = try #require(vm.send(queueMode: .followup))
+        try await waitForOutboxState { vm.isSending }
+        vm.switchSession(to: "agent:main:other")
+        vm.switchSession(to: "main")
+        if retype {
+            vm.input = ""
+            vm.input = "queued once"
+        }
+        await write.release()
+        await send.value
+        await vm.bootstrapTask?.value
+        await settleComposerDraft(vm)
+
+        let expected = retype ? "queued once" : recalled ? "working draft" : ""
+        #expect(await store.loadCommands().map(\.text) == ["queued once"])
+        #expect(vm.input == expected)
+        #expect(await store.loadComposerDraft(key: key)?.text == expected)
+    }
+
+    @Test(arguments: [true, false])
+    func `one edit matching the recalled message survives a send`(live: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: live)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        vm.healthOK = live
+        vm.recordSuccessfulInput("x", sessionKey: key)
+        vm.input = "working draft"
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        let send = try #require(vm.send())
+        try #require(vm.input.isEmpty)
+        vm.input = "x"
+        await send.value
+        await vm.persistComposerDraft()
+
+        #expect(await transport.state.sentMessages == (live ? ["x"] : []))
+        #expect(await store.loadCommands().map(\.text) == (live ? [] : ["x"]))
+        #expect(await store.loadComposerDraft(key: key)?.text == "x")
+    }
+
     @Test func `a send the queue refuses goes back above what was typed since`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -96,6 +217,49 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.input == "does not fit\n\ntyped meanwhile")
         #expect(vm.composerAttachments.map(\.fileName) == ["photo.jpg"])
         #expect(vm.canSend)
+    }
+
+    @Test func `canceling during command validation restores the draft without sending`() async throws {
+        let transport = OutboxTestTransport(healthy: true, supportsSlashCommands: true)
+        let gate = DeleteGate()
+        await transport.state.update { $0.commandListGate = gate }
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.healthOK = true
+        vm.input = "/remote-command"
+        let send = try #require(vm.send())
+        await transport.state.commandListStarted.wait()
+        vm.input = "next"
+        send.cancel()
+        await gate.open()
+        await send.value
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(Self.userRows(vm).isEmpty)
+        #expect(vm.input == "/remote-command\n\nnext")
+    }
+
+    @Test func `a rejected live message returns above text typed while sending`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.sendResponseErrors = true
+        }
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        vm.input = "first message"
+        let send = try #require(vm.send())
+        await gate.waitUntilStarted()
+        vm.input = "next draft"
+        await gate.release()
+        await send.value
+
+        #expect(vm.input == "first message\n\nnext draft")
+        #expect(Self.userRows(vm).isEmpty)
+        #expect(await store.loadCommands().isEmpty)
     }
 
     #if os(iOS)
@@ -156,4 +320,27 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
     }
     #endif
+
+    @Test func `a held attachment returns to the draft beneath a history preview`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true, routeUnavailableReason: "offline")
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.routeLeaseGate = gate }
+        vm.recordSuccessfulInput("history", sessionKey: vm.visibleComposerKey)
+        vm.input = "caption"
+        vm.attachments = [Self.photo()]
+        let send = try #require(vm.send())
+        await gate.waitUntilStarted()
+        vm.input = "next draft"
+        #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        await gate.release()
+        await send.value
+
+        #expect(vm.input == "caption\n\nnext draft")
+        #expect(vm.composerAttachments.map(\.fileName) == ["photo.jpg"])
+        #expect(Self.userRows(vm).isEmpty)
+    }
 }

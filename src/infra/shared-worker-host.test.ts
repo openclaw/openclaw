@@ -112,7 +112,6 @@ it("replaces the whole host when one endpoint needs physical termination", async
   const agent = carrier("sqlite-store:agent");
   const shared = carrier("sqlite-store:shared-state");
   await Promise.all([agent.started, shared.started]);
-  // Two logical endpoints, one physical isolate; a key admits one live endpoint.
   expect(agent.endpoint.threadId).toBe(shared.endpoint.threadId);
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(false);
   const census = getTrackedWorkerPoolSnapshot().workerCensus;
@@ -125,10 +124,11 @@ it("replaces the whole host when one endpoint needs physical termination", async
   agent.endpoint.retiring("cancelled");
   await agent.endpoint.terminate();
   const sibling = await shared.exited;
-  // The uninvolved endpoint fails explicitly instead of silently losing its isolate.
   expect(sibling.code).not.toBe(0);
   expect(sibling.error?.message).toMatch(/^Shared worker host failed: sqlite-store endpoint/);
   expect(shared.endpoint.terminalFailure).toBe(sibling.error);
+  expect(shared.endpoint.stoppedByCoTenant).toBe(true);
+  expect(agent.endpoint.stoppedByCoTenant).toBe(false);
 
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
   const replacement = carrier("sqlite-store:agent");
@@ -162,7 +162,6 @@ it("hosts every lane of a lean pool and fails them together when one needs termi
 
   first.worker.retiring("cancelled");
   await first.worker.terminate();
-  // The sibling lane's in-flight work fails explicitly; nothing is left on a dead isolate.
   const sibling = await second.exited;
   expect(sibling.code).not.toBe(0);
   expect(sibling.error?.message).toMatch(/^Shared worker host failed: session-transcript endpoint/);
@@ -187,7 +186,6 @@ it("detaches an idle endpoint logically and releases the host after the last one
   shared.endpoint.retiring("idle_timeout");
   await shared.endpoint.terminate();
   expect(await shared.exited).toEqual({ code: 0, error: undefined });
-  // The last endpoint's retirement joins the physical host, so the native source can close.
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
   await closeDefaultRetainedNativeWorkerSource();
   expect(
@@ -199,8 +197,6 @@ it("detaches an idle endpoint logically and releases the host after the last one
 
 it("joins the host at terminal native close when an endpoint's owner never stops it", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
-  // Stands in for an endpoint of a plain task pool (the plugin catalog reader), whose owner
-  // has no native close and is still live when terminal cleanup closes the native source.
   const reader = carrier("sqlite-store:agent");
   await reader.started;
 
@@ -232,7 +228,6 @@ it("lets a synchronous caller observe physical host termination", async () => {
   const stop = agent.endpoint.stop();
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const deadline = performance.now() + 10_000;
-  // Retained consumers drive stops without returning to the event loop.
   while (stop.read().status === "pending" && performance.now() < deadline) {
     stop.service();
     Atomics.wait(pause, 0, 0, 2);
@@ -243,6 +238,16 @@ it("lets a synchronous caller observe physical host termination", async () => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+function stateReadRequest(root: string, databasePath: string) {
+  return {
+    databasePath,
+    location: databasePath,
+    context: { environment: { OPENCLAW_STATE_DIR: root } },
+    command: { type: "nodeHost.config" },
+    checkFreshAdmission: false,
+  };
+}
 
 it.runIf(process.platform === "linux")(
   "releases a hosted reader's native handles on a logical stop while the host stays up",
@@ -264,7 +269,6 @@ it.runIf(process.platform === "linux")(
           return false;
         }
       });
-    // A sibling keeps the physical host alive across the reader's logical stop.
     const sibling = carrier("sqlite-store:agent");
     await sibling.started;
     const pool = createOwnedWorkerTaskPool(
@@ -272,17 +276,7 @@ it.runIf(process.platform === "linux")(
       { databaseAccess: "read-only" },
     );
     try {
-      await pool.run(
-        {
-          databasePath: file,
-          location: file,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
-      // One descriptor is the hosted reader's; the main thread's admission record holds another.
+      await pool.run(stateReadRequest(root, file), {});
       const opened = handles().length;
       expect(opened).toBeGreaterThanOrEqual(2);
       await pool.rotate();
@@ -294,10 +288,86 @@ it.runIf(process.platform === "linux")(
   },
 );
 
+it("starts a new host for a reader that was still starting when a sibling replaced the host", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const root = tempDirs.make("openclaw-shared-host-starting-reader-");
+  mkdirSync(root, { recursive: true });
+  const file = path.join(root, "state.sqlite");
+  const seed = new DatabaseSync(file);
+  seed.exec(
+    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+  );
+  seed.close();
+  const sibling = carrier("sqlite-store:agent");
+  await sibling.started;
+  const pool = createOwnedWorkerTaskPool(
+    { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+    {
+      retainedTransport: true,
+      nativeSource: captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
+      databaseAccess: "read-only",
+    },
+  );
+  const read = () => pool.run(stateReadRequest(root, file), {});
+  try {
+    const interrupted = read();
+    const queued = read();
+    sibling.endpoint.retiring("cancelled");
+    await sibling.endpoint.terminate();
+    await expect(interrupted).rejects.toThrow(
+      /Shared worker host failed: sqlite-store endpoint required physical termination .*stage=startup\]$/,
+    );
+    await expect(queued).resolves.toMatchObject({ ok: true });
+    await expect(read()).resolves.toMatchObject({ ok: true });
+  } finally {
+    await pool.close();
+  }
+});
+
+it("latches the bootstrap failure when the shared host itself dies under a starting reader", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const root = tempDirs.make("openclaw-shared-host-crashed-reader-");
+  mkdirSync(root, { recursive: true });
+  const file = path.join(root, "state.sqlite");
+  const seed = new DatabaseSync(file);
+  seed.exec(
+    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+  );
+  seed.close();
+  const sibling = carrier("sqlite-store:agent");
+  await sibling.started;
+  const host = (
+    sibling.endpoint as unknown as {
+      host: { worker: { terminate(): Promise<unknown> }; failedBy?: HostedWorkerEndpoint };
+    }
+  ).host;
+  const pool = createOwnedWorkerTaskPool(
+    { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+    {
+      retainedTransport: true,
+      nativeSource: captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
+      databaseAccess: "read-only",
+    },
+  );
+  const read = () => pool.run(stateReadRequest(root, file), {});
+  try {
+    const interrupted = read();
+    const queued = read();
+    await host.worker.terminate();
+    const hostDied = /Shared worker host exited with code \d+ .*stage=startup\]$/;
+    await expect(interrupted).rejects.toThrow(hostDied);
+    await expect(queued).rejects.toThrow(hostDied);
+    await expect(read()).rejects.toThrow(hostDied);
+    expect(host.failedBy).toBeUndefined();
+    expect(sibling.endpoint.stoppedByCoTenant).toBe(false);
+  } finally {
+    await pool.close();
+  }
+});
+
 it("fails endpoints and frees the slot when the host constructor is refused", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
   const previous = process.env.NODE_OPTIONS;
-  // Node refuses a Worker whose inherited NODE_OPTIONS are invalid; no native Worker exists.
   process.env.NODE_OPTIONS = "--openclaw-invalid-shared-host-option";
   let agent: ReturnType<typeof carrier>;
   try {
@@ -345,7 +415,6 @@ it("charges the host once for every hosted endpoint and lane", async () => {
   const shared = carrier(sharedHostSqliteKeys["shared-state"]);
   await Promise.all([agent.started, shared.started]);
   const snapshot = getWorkerMemoryBudgetSnapshot()!;
-  // Four logical endpoints share 90 MiB; the native lifecycle supervisor adds 10 MiB.
   expect(snapshot.floorBytes - snapshot.baselineBytes).toBe((90 + 10) * 1024 ** 2);
   expect(snapshot).toMatchObject({ pendingBytes: 0, growthAdmissions: 0 });
   expect(getTrackedWorkerPoolSnapshot()).toMatchObject({
@@ -359,7 +428,6 @@ it("charges the host once for every hosted endpoint and lane", async () => {
       expect.objectContaining({ kind: "worker-native-lifecycle.worker.js", count: 1 }),
     ]),
   });
-  // Every lane of a hosted kind is an endpoint: another pool and extra lanes add no isolate.
   const sibling = {};
   const siblingBudget = createWorkerPoolMemoryBudget(
     sibling,
@@ -372,10 +440,8 @@ it("charges the host once for every hosted endpoint and lane", async () => {
   expect(lanes.floorBytes - lanes.baselineBytes).toBe((90 + 10) * 1024 ** 2);
   expect(lanes).toMatchObject({ pendingBytes: 0, growthAdmissions: 2 });
 
-  // A failing host stays physically reserved through join and replacement.
   agent.endpoint.retiring("cancelled");
   const stopped = agent.endpoint.terminate();
-  // New lanes get dedicated workers until the host joins, so pools are charged their floors again.
   const exiting = getWorkerMemoryBudgetSnapshot()!;
   expect(exiting.floorBytes - exiting.baselineBytes).toBeGreaterThan((90 + 10 + 38) * 1024 ** 2);
   await stopped;
@@ -400,7 +466,6 @@ it("releases a rejected stop's deadline and accepts a retry after the host joins
   initializeGatewayResourceProfile({ profile: "lean" });
   const agent = carrier("sqlite-store:agent");
   await agent.started;
-  // The supervisor could not confirm exit, then the physical join arrived later.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     agent.endpoint.retiring("shutdown");
@@ -450,20 +515,9 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
     );
     const lockDb = new DatabaseSync(busyFile);
     try {
-      // Warm state-read so both endpoints share one physical shared-worker-host.worker.js isolate.
-      await pool.run(
-        {
-          databasePath: warmFile,
-          location: warmFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, warmFile), {});
       const hostThreadId = sibling.endpoint.threadId;
 
-      // Hold a real SQLite exclusive lock so state-read blocks synchronously inside sqlite3_step.
       lockDb.exec("BEGIN EXCLUSIVE");
       let releaseReadStart: (() => void) | undefined;
       const readStart =
@@ -472,13 +526,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
               releaseReadStart = resolve;
             })
           : undefined;
-      const readInput = {
-        databasePath: busyFile,
-        location: busyFile,
-        context: { environment: { OPENCLAW_STATE_DIR: root } },
-        command: { type: "nodeHost.config" },
-        checkFreshAdmission: false,
-      };
+      const readInput = stateReadRequest(root, busyFile);
       const activeRead = pool.run(
         mode === "late-start"
           ? async () => {
@@ -517,18 +565,15 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
         if (mode === "late-start") {
           expect(sibling.endpoint.stopRequestWork?.active).toBe(false);
           expect(queuedStop).toEqual({ type: "stop", id: sibling.endpoint.id });
-          // Preparation releases queued work before the separate control port delivers stop.
           releaseReadStart!();
           await waitForActiveHostWork(sibling.endpoint);
           sendSpy!.mockRestore();
           originalSend(queuedStop!);
         }
-        // Cross the 10s deadline on the timer-driven path while state-read is synchronously busy.
         vi.advanceTimersByTime(10_500);
         expect(sibling.endpoint.executionStopped).toBe(false);
         expect(sibling.endpoint.terminalFailure).toBeUndefined();
 
-        // Also cross stopDeadlineAt on the synchronous service() path while still busy.
         const overdue = (sibling.endpoint.stopDeadlineAt ?? performance.now()) + 100;
         const nowSpy = vi.spyOn(performance, "now").mockReturnValue(overdue);
         try {
@@ -565,7 +610,6 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
         vi.useRealTimers();
       }
 
-      // Release the lock so native exit can join even when the stop deadline expires.
       lockDb.exec("ROLLBACK");
       const [readReply, siblingOutcome] = await Promise.all([
         readSettled,
@@ -575,13 +619,10 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
         expect(readReply).toMatchObject({ status: "fulfilled", value: { ok: true } });
         expect(siblingOutcome).toEqual({ code: 0, error: undefined });
       } else {
-        // Unlocking can let a read or logical stop complete before native termination wins.
-        // Both callers must settle, and the failed host must join before replacement.
         await pool.close();
         await closeDefaultRetainedNativeWorkerSource();
       }
 
-      // Healthy retirement retains the isolate; expired retirement joins it before replacement.
       const replacement = carrier("sqlite-store:agent");
       await replacement.started;
       if (mode === "healthy" || mode === "late-start") {
@@ -592,9 +633,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
     } finally {
       try {
         lockDb.exec("ROLLBACK");
-      } catch {
-        // Already rolled back.
-      }
+      } catch {}
       lockDb.close();
       await pool.close();
     }
@@ -611,7 +650,6 @@ it("still fails a graceful stop at the deadline when sibling endpoints are idle"
   try {
     agent.endpoint.retiring("memory_pressure");
     agent.endpoint.stop();
-    // Advance past the 10s deadline while the sibling is idle: must not defer and must fail the host.
     vi.advanceTimersByTime(10_000);
     expect(agent.endpoint.stopDeadlineAt).toBeUndefined();
   } finally {
@@ -648,28 +686,10 @@ it.runIf(process.platform === "linux")(
     );
     const lockDb = new DatabaseSync(busyFile);
     try {
-      await pool.run(
-        {
-          databasePath: warmFile,
-          location: warmFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, warmFile), {});
       lockDb.exec("BEGIN EXCLUSIVE");
       const activeRead = pool
-        .run(
-          {
-            databasePath: busyFile,
-            location: busyFile,
-            context: { environment: { OPENCLAW_STATE_DIR: root } },
-            command: { type: "nodeHost.config" },
-            checkFreshAdmission: false,
-          },
-          {},
-        )
+        .run(stateReadRequest(root, busyFile), {})
         .catch((error: unknown) => ({ rejected: error }));
       await waitForActiveHostWork(sibling.endpoint);
 
@@ -691,9 +711,7 @@ it.runIf(process.platform === "linux")(
     } finally {
       try {
         lockDb.exec("ROLLBACK");
-      } catch {
-        // Already rolled back.
-      }
+      } catch {}
       lockDb.close();
       await pool.close();
     }
@@ -714,7 +732,6 @@ it("still fails a graceful stop at the deadline when sibling tasks keep completi
     const activeWork = (stuck.endpoint as unknown as { host: { activeWork: Int32Array } }).host
       .activeWork;
     for (let elapsed = 0; elapsed < 300_000 && failedAfterMs === undefined; elapsed += 5_000) {
-      // Simulate short sibling tasks starting and finishing (each bumps generation by 2).
       Atomics.add(activeWork, 1, 2);
       vi.advanceTimersByTime(5_000);
       if (!claimsSharedHostSlot(sqliteStore, "sqlite-store:other")) {
@@ -743,12 +760,10 @@ it.runIf(process.platform === "linux")(
     );
     let replacementPool: ReturnType<typeof createOwnedWorkerTaskPool> | undefined;
     try {
-      // Warm session-transcript so both endpoints share one physical shared-worker-host isolate.
       const warmReply = await pool.run({ kind: "sqlite-target", storePath }, {});
       expect(warmReply).toMatchObject({ ok: true });
       const hostThreadId = retiring.endpoint.threadId;
 
-      // Hold a real async session-transcript task open awaiting a host channel response.
       let markSiblingWaiting!: () => void;
       const siblingWaiting = new Promise<void>((resolve) => {
         markSiblingWaiting = resolve;
@@ -782,7 +797,6 @@ it.runIf(process.platform === "linux")(
       await siblingWaiting;
       await waitForActiveHostWork(retiring.endpoint);
 
-      // Observe the real shared-host control transport: deliver `stopping`, withhold only `stopped`.
       const host = (
         retiring.endpoint as unknown as {
           host: {
@@ -839,7 +853,6 @@ it.runIf(process.platform === "linux")(
       await pool.close();
       await closeDefaultRetainedNativeWorkerSource();
 
-      // Confirm the replacement host starts on a new thread and accepts subsequent work.
       const replacement = carrier("sqlite-store:agent");
       await replacement.started;
       expect(replacement.endpoint.threadId).not.toBe(hostThreadId);
@@ -899,7 +912,6 @@ it.runIf(process.platform === "linux").each(["timer", "service"] as const)(
       await stoppedWithheld;
       expect(delayedStoppingReply).toEqual({ type: "stopping", id: retiring.endpoint.id });
 
-      // Consume the stopping receipt at 9s: terminal shutdown must keep its original 10s deadline.
       vi.advanceTimersByTime(9_000);
       originalReceive(delayedStoppingReply!);
       expect(retiring.endpoint.stopDeadlineAt).toBe(initialDeadlineAt);
