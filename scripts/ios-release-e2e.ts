@@ -1,7 +1,7 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import {
   collectNestedErrorCandidates,
   extractErrorCodeOrErrno,
@@ -83,8 +83,7 @@ const XCODE_FAILURE_MARKERS: [string, string][] = [
 ];
 
 export function summarizeXcodeFailure(output: string): string[] {
-  const lines = output
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
+  const lines = stripVTControlCharacters(output)
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -122,10 +121,11 @@ export class OperationError extends Error {
       }
       if (code === "exit" && this.diagnostic.context.length === 0) {
         this.diagnostic.context.push(...summarizeXcodeFailure(output));
-        if (this.diagnostic.context.length === 0)
+        if (this.diagnostic.context.length === 0) {
           this.diagnostic.context.push(
             output.trim() ? "xcode-output-unclassified" : "xcode-output-empty",
           );
+        }
       }
     }
     if (operation === "native-test") {
