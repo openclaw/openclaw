@@ -12,6 +12,7 @@ import { Type } from "typebox";
 import { publishRuntimeToolInputSchema } from "../../packages/ai/src/providers/tool-schema-json-projection.js";
 import type * as Ranking from "../../src/agents/tool-search-ranking.js";
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -134,10 +135,7 @@ if (values.catalogs) {
     }
   };
   const collect = async () => {
-    for (let cycle = 0; cycle < 3; cycle++) {
-      await yieldTurn();
-      global.gc!();
-    }
+    await collectGarbage(3);
     await yieldTurn();
   };
   for (let iteration = 0; iteration < 64; iteration++) {

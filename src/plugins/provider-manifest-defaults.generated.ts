@@ -68,4 +68,12 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     scope: "catalog",
     defaultThinkingLevel: "high",
   },
+  {
+    profileId: "openclaw/particle-1",
+    pluginId: "particle",
+    provider: "particle",
+    model: "particle-ai/particle-1",
+    scope: "catalog",
+    defaultThinkingLevel: "high",
+  },
 ] as const;
