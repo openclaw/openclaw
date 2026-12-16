@@ -4,6 +4,7 @@ import { appendAgentRunFailure } from "../../agents/agent-run-result.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { recordModelFallbackStop } from "../../agents/failover-error.js";
+import { resolveAvailableAgentHarnessPolicy } from "../../agents/harness/availability.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
@@ -11,7 +12,6 @@ import { withSessionPlacementComputer } from "../../agents/session-placement-com
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
 import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import {
@@ -77,15 +77,16 @@ function workspaceError(error: unknown): string {
 }
 
 function assertRemoteExecTurnRuntime(turn: SessionPlacementTurnParams): void {
-  const runtime =
-    turn.agentHarnessRuntimeOverride ??
-    resolveEffectiveAgentRuntime({
-      cfg: turn.config ?? {},
-      provider: turn.provider ?? "",
-      modelId: turn.resolvedModelSelection?.modelId ?? "",
-      agentId: turn.agentId,
-      sessionKey: turn.sessionKey,
-    });
+  const runtime = resolveAvailableAgentHarnessPolicy({
+    provider: turn.provider ?? "",
+    modelId: turn.resolvedModelSelection?.modelId ?? turn.model ?? "",
+    config: turn.config,
+    agentId: turn.agentId,
+    sessionKey: turn.sessionKey,
+    agentHarnessId: turn.agentHarnessId,
+    agentHarnessRuntimeOverride: turn.agentHarnessRuntimeOverride,
+    mode: "execution",
+  }).runtime;
   if (resolveWorkerPlacementCapabilities(runtime).executionMode === "remote-exec") {
     return;
   }
