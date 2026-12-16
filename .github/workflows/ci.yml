@@ -4453,6 +4453,7 @@ jobs:
         with:
           mode: restore-run
           artifact-id: ${{ needs.check-extension-package-boundary.outputs.artifact_id }}
+          artifact-attempt: ${{ needs.check-extension-package-boundary.outputs.artifact_attempt }}
 
       - &changed_lint_step
         name: Run changed lint
@@ -4574,6 +4575,7 @@ jobs:
         with:
           mode: restore-run
           artifact-id: ${{ needs.check-extension-package-boundary.outputs.artifact_id }}
+          artifact-attempt: ${{ needs.check-extension-package-boundary.outputs.artifact_attempt }}
 
       - *changed_lint_step
 
@@ -4780,6 +4782,7 @@ jobs:
     timeout-minutes: ${{ needs.preflight.outputs.runner_profile == 'github' && 40 || 30 }}
     outputs:
       artifact_id: ${{ steps.publish-sdk.outputs.artifact-id }}
+      artifact_attempt: ${{ github.run_attempt }}
     steps:
       - *linux_node_checkout_step
       - name: Ensure boundary comparison base
