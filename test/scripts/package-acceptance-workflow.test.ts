@@ -1278,6 +1278,7 @@ describe("frozen admission workflow barriers", () => {
   );
 
   it.each([
+    { groups: 4, scenarios: "base", admitted: true },
     { groups: 256, scenarios: "base", admitted: true },
     { groups: 64, scenarios: "base ".repeat(800).trim(), admitted: false },
   ])(
@@ -1310,10 +1311,29 @@ describe("frozen admission workflow barriers", () => {
       const plan = f.selection();
       expect(plan.docker).toHaveLength(groups);
       expect(plan.explicitConsumers).toEqual([]);
+      const shellCalls = join(f.root, "contract-shell-calls");
+      const shellBin = join(f.root, "contract-shell-bin");
+      mkdirSync(shellBin);
+      const bash = execFileSync("/bin/sh", ["-c", "command -v bash"], {
+        encoding: "utf8",
+      }).trim();
+      writeExecutable(
+        join(shellBin, "bash"),
+        `#!/bin/sh
+case "$4" in
+  *openclaw_resolve_frozen_upgrade_survivor_capabilities*) printf 'upgrade-survivor\\n' >> ${shellEscape(shellCalls)} ;;
+esac
+exec ${shellEscape(bash)} "$@"
+`,
+      );
+      f.env.PATH = `${shellBin}:${f.env.PATH}`;
+      const evaluationStartedAt = performance.now();
       const result = f.run("Admit frozen source contracts", {}, "printf 'producer-ran\\n'", {
         timeout: 360_000,
       });
+      const evaluationMs = performance.now() - evaluationStartedAt;
       expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
+      const resolutions = readFileSync(shellCalls, "utf8").trim().split("\n");
       const bytes = readFileSync(join(f.root, "frozen-admission.json"));
       if (admitted) {
         expect(bytes.length).toBeLessThanOrEqual(262_144);
@@ -1342,6 +1362,10 @@ describe("frozen admission workflow barriers", () => {
         expect(result.stdout).toBe("");
       }
       expect(existsSync(join(f.root, "forbidden"))).toBe(false);
+      console.info(
+        JSON.stringify({ groups, admitted, evaluationMs, resolutions: resolutions.length }),
+      );
+      expect(resolutions).toEqual(["upgrade-survivor"]);
     },
   );
 
@@ -1432,6 +1456,16 @@ describe("frozen admission workflow barriers", () => {
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
     expect(children).toHaveLength(3);
+    expect(children[1]).toMatchObject({
+      contracts: [
+        {
+          files: expect.arrayContaining([
+            { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/assertions.mjs" },
+            { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs" },
+          ]),
+        },
+      ],
+    });
     const extra = "scripts/e2e/lib/codex-install-utils.mjs";
     for (const [index, child] of children.entries()) {
       const toolingPaths = child.sources.tooling.map(({ path }) => path);
