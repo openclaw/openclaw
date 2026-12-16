@@ -608,6 +608,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         }
         dormantRuns.delete(event.runId);
         lifecycle.dropState(active);
+      } else {
+        parkCancellation(event.runId);
       }
       const retained = pendingTerminalRuns.get(event.runId);
       const current = runStillCurrent(event.runId, sessionKey, agentId);

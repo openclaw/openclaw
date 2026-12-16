@@ -822,9 +822,14 @@ it.for(["timer", "resolved", "rejected"] as const)(
   },
 );
 
-it.for([255, 256])(
-  "retains accepted cancellation through %i unrelated dormant runs",
-  async (count) => {
+it.for([
+  { count: 255, dormant: false },
+  { count: 256, dormant: false },
+  { count: 255, dormant: true },
+  { count: 256, dormant: true },
+])(
+  "retains accepted cancellation through $count unrelated dormant runs (already dormant: $dormant)",
+  async ({ count, dormant }) => {
     const { save, terminal, observedCancellationSave } = exactCancellation();
     const h = createHarness({
       subscribe: false,
@@ -833,9 +838,20 @@ it.for([255, 256])(
       observedCancellationSave,
     });
     try {
-      await emitEvent(h, "item", { kind: "preamble", phase: "end", progressText: "Before stop" });
+      await emitEvent(h, "item", {
+        kind: "preamble",
+        phase: dormant ? "update" : "end",
+        progressText: "Before stop",
+      });
       await advance(0);
+      expectBroadcast(h, { headline: "Before stop", health: "on-track", revision: 1 });
+      expect(h.persistDigest).toHaveBeenCalledTimes(dormant ? 0 : 1);
+      if (dormant) {
+        h.observer.setConnectionVisibility("conn-1", false);
+      }
       await h.observer.handleEventAsync(terminal);
+      expect(h.persistDigest).toHaveBeenCalledTimes(dormant ? 0 : 1);
+      h.observer.setConnectionVisibility("conn-1", true);
       for (let i = 0; i < count; i++) {
         await emitEvent(
           h,
@@ -854,8 +870,15 @@ it.for([255, 256])(
       const saved = h.persistDigest.mock.calls
         .map(([input]) => input.digest)
         .filter((digest) => digest.runId === terminal.runId);
-      expect(saved.map((digest) => digest.health)).toEqual(["on-track", "failed"]);
-      expect(saved[1]).toMatchObject({ revision: 2, headline: "Before stop" });
+      expect(saved.map((digest) => digest.health)).toEqual(
+        dormant ? ["failed"] : ["on-track", "failed"],
+      );
+      expect(saved.at(-1)).toMatchObject({
+        sessionId: "session-id",
+        runId: terminal.runId,
+        revision: 2,
+        headline: "Before stop",
+      });
       expect(h.broadcastToConnIds).not.toHaveBeenCalled();
     } finally {
       save.resolve();
