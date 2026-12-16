@@ -10,6 +10,7 @@ import {
   buildTelegramGroupPeerId,
   buildTelegramInboundOriginTarget,
   buildTypingThreadParams,
+  TELEGRAM_GENERAL_TOPIC_ID,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
 import {
@@ -18,8 +19,6 @@ import {
   telegramPromptContextHistory,
 } from "./group-history-window.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-
-const TELEGRAM_GENERAL_TOPIC_ID = 1;
 
 function resolveTelegramForumThreadScopeFromSessionKey(
   sessionKey: unknown,

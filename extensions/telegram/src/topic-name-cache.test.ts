@@ -1,16 +1,16 @@
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
 import {
-  getTopicCreatorUserId,
-  getTopicName,
+  getTopicMetadata,
   resolveTelegramDirectTopicNameCacheScope,
-  updateTopicName,
+  updateTopicMetadata,
 } from "./topic-name-cache.js";
 
 describe("topic-name-cache", () => {
@@ -34,50 +34,83 @@ describe("topic-name-cache", () => {
   });
 
   it("preserves a renamed topic through status-only events without inventing unnamed topics", async () => {
-    await updateTopicName(-100123, 42, { name: "Deployments", creatorUserId: 7 });
-    await updateTopicName(-100123, 42, { name: "CI/CD" });
-    await updateTopicName(-100123, 42, { closed: true });
-    await updateTopicName(-100123, 43, { closed: true });
+    await updateTopicMetadata(-100123, 42, { name: "Deployments", creatorUserId: 7 });
+    await updateTopicMetadata(-100123, 42, { name: "CI/CD" });
+    await updateTopicMetadata(-100123, 42, { closed: true });
+    await updateTopicMetadata(-100123, 43, { closed: true });
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(getTopicName(-100123, 42)).resolves.toBe("CI/CD");
-    await expect(getTopicCreatorUserId(-100123, 42)).resolves.toBe(7);
-    await expect(getTopicName(-100123, 43)).resolves.toBeUndefined();
+    await expect(getTopicMetadata(-100123, 42)).resolves.toMatchObject({
+      name: "CI/CD",
+      creatorUserId: 7,
+      closed: true,
+    });
+    await expect(getTopicMetadata(-100123, 43)).resolves.toBeUndefined();
+  });
+
+  it("keeps edits through delayed creation and icon-only service messages across reopen", async () => {
+    const scope = "private";
+    const chat = { id: 42, type: "private" as const, first_name: "User" };
+    const msg = { message_id: 10, date: 1, chat };
+    await updateTopicMetadata(42, 7, { name: "Chosen", iconCustomEmojiId: "123" }, scope);
+    await resolveTelegramForumTopicMetadata({
+      msg: { ...msg, forum_topic_edited: { icon_custom_emoji_id: "" } },
+      scope,
+      threadId: 7,
+    });
+    await resolveTelegramForumTopicMetadata({
+      msg: {
+        ...msg,
+        message_id: 7,
+        forum_topic_created: {
+          name: "Original",
+          icon_color: 7322096,
+          icon_custom_emoji_id: "123",
+          is_name_implicit: true,
+        },
+      },
+      scope,
+      threadId: 7,
+    });
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    const reopened = await getTopicMetadata(42, 7, scope);
+    expect(reopened).toMatchObject({ name: "Chosen", implicitName: false });
+    expect(reopened).not.toHaveProperty("iconCustomEmojiId");
   });
 
   it("retains active topics and evicts the inactive oldest topic across database reopen", async () => {
-    await updateTopicName(-100000, 1, { name: "Active" });
+    await updateTopicMetadata(-100000, 1, { name: "Active" });
     for (let id = 2; id <= 2048; id++) {
-      await updateTopicName(-100000, id, { name: `Topic ${id}`, creatorUserId: 7 });
+      await updateTopicMetadata(-100000, id, { name: `Topic ${id}`, creatorUserId: 7 });
     }
-    await getTopicName(-100000, 1);
-    await updateTopicName(-100000, 9999, { name: "Newcomer" });
+    await getTopicMetadata(-100000, 1);
+    await updateTopicMetadata(-100000, 9999, { name: "Newcomer" });
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(getTopicName(-100000, 2)).resolves.toBeUndefined();
-    await expect(getTopicCreatorUserId(-100000, 2)).resolves.toBeUndefined();
-    await expect(getTopicName(-100000, 1)).resolves.toBe("Active");
-    await expect(getTopicName(-100000, 9999)).resolves.toBe("Newcomer");
+    await expect(getTopicMetadata(-100000, 2)).resolves.toBeUndefined();
+    await expect(getTopicMetadata(-100000, 1)).resolves.toMatchObject({ name: "Active" });
+    await expect(getTopicMetadata(-100000, 9999)).resolves.toMatchObject({ name: "Newcomer" });
   });
 
   it("isolates identical private bot topic coordinates by Telegram account", async () => {
     const sharedStore = "/state/sessions.json";
     const firstAccount = resolveTelegramDirectTopicNameCacheScope(sharedStore, "first-account");
     const secondAccount = resolveTelegramDirectTopicNameCacheScope(sharedStore, "second-account");
-    await updateTopicName(42001, 77, { name: "Work" }, firstAccount);
-    await updateTopicName(42001, 77, { name: "Personal" }, secondAccount);
+    await updateTopicMetadata(42001, 77, { name: "Work" }, firstAccount);
+    await updateTopicMetadata(42001, 77, { name: "Personal" }, secondAccount);
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(getTopicName(42001, 77, firstAccount)).resolves.toBe("Work");
-    await expect(getTopicName(42001, 77, secondAccount)).resolves.toBe("Personal");
+    await expect(getTopicMetadata(42001, 77, firstAccount)).resolves.toMatchObject({ name: "Work" });
+    await expect(getTopicMetadata(42001, 77, secondAccount)).resolves.toMatchObject({ name: "Personal" });
   });
 
   it("isolates identical topic coordinates in separate persisted scopes", async () => {
-    await updateTopicName(-100123, 42, { name: "Deployments" }, "first");
-    await updateTopicName(-100123, 42, { name: "Incidents" }, "second");
+    await updateTopicMetadata(-100123, 42, { name: "Deployments" }, "first");
+    await updateTopicMetadata(-100123, 42, { name: "Incidents" }, "second");
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(getTopicName(-100123, 42, "first")).resolves.toBe("Deployments");
-    await expect(getTopicName(-100123, 42, "second")).resolves.toBe("Incidents");
+    await expect(getTopicMetadata(-100123, 42, "first")).resolves.toMatchObject({ name: "Deployments" });
+    await expect(getTopicMetadata(-100123, 42, "second")).resolves.toMatchObject({ name: "Incidents" });
   });
 });

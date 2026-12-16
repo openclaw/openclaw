@@ -25,12 +25,16 @@ import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-supp
 import {
   clearTelegramRuntimeForTest,
   resetTelegramMessageCacheForTest,
+  resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
 import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import { getTopicName, resolveTelegramDirectTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  getTopicMetadata,
+  resolveTelegramDirectTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 describe("Telegram registered action authority and input contracts", () => {
   const fixture = useTelegramHttpFixture();
@@ -199,29 +203,46 @@ describe("Telegram registered action authority and input contracts", () => {
   );
 
   it.each(["123", "-1001"])(
-    "records topic edits in the metadata owner's scope for %s",
+    "records topic creation and edits in the metadata owner's scope for %s",
     async (chatId) => {
       cfg.agents = { ownership: "explicit", entries: { main: {}, ops: {} } };
       cfg.bindings = [{ agentId: "ops", match: { channel: "telegram", accountId: "alerts" } }];
       cfg.channels!.telegram!.defaultAccount = "alerts";
-      cfg.channels!.telegram!.accounts = { alerts: { botToken: "654321:topic-edit-fixture" } };
-      cfg.channels!.telegram!.actions = { editForumTopic: true };
-      await invoke("topic-edit", { chatId, threadId: 77, name: "Explicit topic title" });
+      cfg.channels!.telegram!.accounts = {
+        alerts: { botToken: "654321:topic-edit-fixture" },
+        other: { botToken: "789012:topic-create-fixture" },
+      };
+      cfg.channels!.telegram!.actions = { createForumTopic: true, editForumTopic: true };
+      cfg.bindings.push({ agentId: "ops", match: { channel: "telegram", accountId: "other" } });
+      fixture.responseFor = (method, fields) =>
+        method === "createForumTopic"
+          ? { message_thread_id: 77, name: fields.name, icon_color: 7322096 }
+          : undefined;
+      await invoke("topic-create", { chatId, name: "Initial topic title" });
+      if (chatId === "123") {
+        await invoke("topic-create", { chatId, name: "Other bot" }, { accountId: "other" });
+      }
+      resetTelegramTopicNameCacheForTest();
       const ownerStore = resolveStorePath(cfg.session?.store, { agentId: "ops" });
       const scope =
         chatId === "123"
           ? resolveTelegramDirectTopicNameCacheScope(ownerStore, "alerts")
           : ownerStore;
-      expect(await getTopicName(chatId, 77, scope)).toBe("Explicit topic title");
+      expect(await getTopicMetadata(chatId, 77, scope)).toMatchObject({
+        name: "Initial topic title",
+        creatorUserId: 654321,
+      });
+      if (chatId === "123") {
+        expect(await getTopicMetadata(chatId, 77, ownerStore)).toBeUndefined();
+      }
+      await invoke("topic-edit", { chatId, threadId: 77, name: "Explicit topic title" });
+      expect(await getTopicMetadata(chatId, 77, scope)).toMatchObject({ name: "Explicit topic title" });
+      const otherScope = resolveTelegramDirectTopicNameCacheScope(ownerStore, "other");
+      expect((await getTopicMetadata(chatId, 77, otherScope))?.name).toBe(
+        chatId === "123" ? "Other bot" : undefined,
+      );
       expect(
-        await getTopicName(
-          chatId,
-          77,
-          resolveTelegramDirectTopicNameCacheScope(ownerStore, "other"),
-        ),
-      ).toBeUndefined();
-      expect(
-        await getTopicName(chatId, 77, resolveStorePath(cfg.session?.store, { agentId: "main" })),
+        await getTopicMetadata(chatId, 77, resolveStorePath(cfg.session?.store, { agentId: "main" })),
       ).toBeUndefined();
     },
   );

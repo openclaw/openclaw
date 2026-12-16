@@ -74,7 +74,6 @@ import { getCacheStats, searchStickers } from "./sticker-cache.js";
 import { normalizeTelegramOutboundTarget } from "./targets.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
-import { resolveTelegramTopicNameCacheScope, updateTopicName } from "./topic-name-cache.js";
 
 const TELEGRAM_EMOJI_LIST_LIMIT = 100;
 const TELEGRAM_REACTION_HINT_LIMIT = 20;
@@ -730,7 +729,10 @@ export async function handleTelegramAction(
       throw new Error("messageThreadId or threadId is required.");
     }
     const name = readStringParam(params, "name") ?? readStringParam(params, "threadName");
-    const iconCustomEmojiId = readStringParam(params, "iconCustomEmojiId");
+    const iconCustomEmojiId = readStringParam(params, "iconCustomEmojiId", {
+      allowEmpty: true,
+      trim: false,
+    });
     const token = requireToken();
     const result = await editForumTopicTelegram(chatId ?? "", messageThreadId, {
       ...apiOptions,
@@ -738,24 +740,6 @@ export async function handleTelegramAction(
       name,
       iconCustomEmojiId,
     });
-    if (result.chatId) {
-      const patch = {
-        ...(name ? { name } : {}),
-        ...(iconCustomEmojiId ? { iconCustomEmojiId } : {}),
-      };
-      if (Object.keys(patch).length > 0) {
-        await updateTopicName(
-          result.chatId,
-          result.messageThreadId,
-          patch,
-          resolveTelegramTopicNameCacheScope({
-            cfg,
-            accountId,
-            direct: resolveTelegramTargetChatType(result.chatId) === "direct",
-          }),
-        ).catch(() => {});
-      }
-    }
     return jsonResult(result);
   }
 

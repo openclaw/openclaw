@@ -408,7 +408,11 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
-  it("titles a private topic session with its auto label, which Telegram never echoes", async () => {
+  it.each([
+    { implicit: true, initialName: "Review an i...", expected: "Invoice review" },
+    { implicit: false, initialName: "My accounts", expected: "My accounts" },
+    { implicit: false, initialName: "New Thread", expected: "New Thread" },
+  ])("uses Telegram's naming intent for $initialName", async ({ implicit, initialName, expected }) => {
     cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
     const label = vi
       .spyOn(replyRuntime, "generateConversationLabel")
@@ -420,12 +424,19 @@ describe("Telegram recorded session destinations", () => {
       bot,
       serviceMessage({
         ...topic,
-        forum_topic_created: { name: "Review an i...", icon_color: 7322096 },
+        forum_topic_created: {
+          name: initialName,
+          icon_color: 7322096,
+          ...(implicit ? { is_name_implicit: true as const } : {}),
+        },
       }),
     );
     await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
-    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
+    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(expected));
+    expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
+    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
+      implicit ? 1 : 0,
+    );
   });
 
   it("learns reply topic names and restores them after plugin-state reopen", async () => {

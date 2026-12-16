@@ -22,7 +22,10 @@ import {
   resolveTelegramPollActionGateState,
 } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
-import { readTelegramMessageEffectId } from "./action-params.js";
+import {
+  readTelegramMessageEffectId,
+  TELEGRAM_FORUM_TOPIC_ICON_COLORS,
+} from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 
@@ -127,6 +130,30 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       ...(discovery.isEnabled("editForumTopic") ? ["topic-edit" as const] : []),
     ];
     const schema: ChannelMessageToolSchemaContribution[] = [];
+    if (actions.includes("topic-create")) {
+      schema.push({
+        actions: ["topic-create"],
+        visibility: "all-configured",
+        properties: {
+          iconColor: Type.Optional(
+            Type.Union(TELEGRAM_FORUM_TOPIC_ICON_COLORS.map((color) => Type.Literal(color))),
+          ),
+        },
+      });
+    }
+    if (actions.includes("topic-create") || actions.includes("topic-edit")) {
+      schema.push({
+        actions: ["topic-create", "topic-edit"],
+        visibility: "all-configured",
+        properties: {
+          iconCustomEmojiId: Type.Optional(
+            Type.String({
+              description: "Telegram topic emoji ID. Use an empty string to remove it when editing.",
+            }),
+          ),
+        },
+      });
+    }
     if (discovery.pollEnabled) {
       schema.push({
         properties: {

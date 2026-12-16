@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramTargetChatType } from "./targets.js";
 
-const TELEGRAM_FORUM_TOPIC_ICON_COLORS = [
+export const TELEGRAM_FORUM_TOPIC_ICON_COLORS = [
   0x6fb9f0, 0xffd67e, 0xcb86db, 0x8eee98, 0xff93b2, 0xfb6f5f,
 ] as const;
 type TelegramForumTopicIconColor = (typeof TELEGRAM_FORUM_TOPIC_ICON_COLORS)[number];

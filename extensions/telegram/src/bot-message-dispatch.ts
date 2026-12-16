@@ -47,9 +47,9 @@ import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-me
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
 import {
-  getTopicName,
+  getTopicMetadata,
   resolveTelegramTopicNameCacheScope,
-  updateTopicName,
+  updateTopicMetadata,
 } from "./topic-name-cache.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
@@ -334,7 +334,9 @@ export const dispatchTelegramMessage = async (
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
+        shouldLabelDmTopic =
+          !entry?.label?.trim() &&
+          (dispatchContext.implicitTopicName ?? (!topicNameBeforeLabel && !entry?.systemSent));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -534,17 +536,17 @@ export const dispatchTelegramMessage = async (
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        const observedName = await getTopicName(
+        const observed = await getTopicMetadata(
           dispatchContext.chatId,
           topicThreadId,
           topicNameScope,
         );
-        if (observedName && observedName !== topicNameBeforeLabel) {
+        if (observed && (observed.implicitName === false || observed.name !== topicNameBeforeLabel)) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }
         await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
-        await updateTopicName(
+        await updateTopicMetadata(
           dispatchContext.chatId,
           topicThreadId,
           { name: label },

@@ -37,7 +37,7 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import { getTopicName } from "./topic-name-cache.js";
+import { getTopicMetadata } from "./topic-name-cache.js";
 
 const buttonPresentation = (...buttons: MessagePresentationButton[]) => ({
   blocks: [{ type: "buttons" as const, buttons }],
@@ -897,14 +897,28 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         details: { ok: true, chatId: "-1001", messageThreadId: 99, name: "Renamed" },
       });
       await topic("topic-edit", { threadId: 99, iconCustomEmojiId: "5231419410191111111" });
-      expectMethods("createForumTopic", "editForumTopic", "editForumTopic", "editForumTopic");
+      const opsStore = resolveStorePath(actionCfg.session?.store, { agentId: "ops" });
+      await expect(getTopicMetadata("-1001", 99, opsStore)).resolves.toMatchObject({
+        name: "Renamed",
+        iconCustomEmojiId: "5231419410191111111",
+      });
+      await topic("topic-edit", { threadId: 99, iconCustomEmojiId: "" });
+      expectMethods(
+        "createForumTopic",
+        "editForumTopic",
+        "editForumTopic",
+        "editForumTopic",
+        "editForumTopic",
+      );
       expect(requests[0]!.fields.name).toBe("Primary");
       expectFields({ message_thread_id: 99, icon_custom_emoji_id: "5231419410191111111" }, 3);
+      expectFields({ message_thread_id: 99, icon_custom_emoji_id: "" }, 4);
       resetTelegramTopicNameCacheForTest();
-      const opsStore = resolveStorePath(actionCfg.session?.store, { agentId: "ops" });
       const mainStore = resolveStorePath(actionCfg.session?.store, { agentId: "main" });
-      await expect(getTopicName("-1001", 99, opsStore)).resolves.toBe("Renamed");
-      await expect(getTopicName("-1001", 99, mainStore)).resolves.toBeUndefined();
+      const reopened = await getTopicMetadata("-1001", 99, opsStore);
+      expect(reopened).toMatchObject({ name: "Renamed", iconColor: 7322096 });
+      expect(reopened).not.toHaveProperty("iconCustomEmojiId");
+      await expect(getTopicMetadata("-1001", 99, mainStore)).resolves.toBeUndefined();
     });
   });
 });

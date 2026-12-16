@@ -677,6 +677,22 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests).toEqual([{ method: "getChat", fields: { chat_id: "@platformbound" } }]);
   });
 
+  it("renames General without treating private topic 1 as General", async () => {
+    const opts = { cfg, api: bot.api, name: "Planning" };
+    await editForumTopicTelegram("-100123", 1, opts);
+    await editForumTopicTelegram("123", 1, opts);
+    await expect(
+      editForumTopicTelegram("-100123", 1, { ...opts, iconCustomEmojiId: "" }),
+    ).rejects.toThrow("without an icon");
+    expect(requests).toEqual([
+      { method: "editGeneralForumTopic", fields: { chat_id: "-100123", name: "Planning" } },
+      {
+        method: "editForumTopic",
+        fields: { chat_id: "123", message_thread_id: 1, name: "Planning" },
+      },
+    ]);
+  });
+
   it("validates forum names by code points rather than UTF-16 length", async () => {
     const opts = { cfg, api: bot.api };
     const name = "😀".repeat(128);

@@ -61,6 +61,27 @@ describe("telegram actions contract", () => {
     }
   });
 
+  it.each([
+    [true, true],
+    [false, true],
+    [true, false],
+    [false, false],
+  ])("scopes topic icon inputs to create=%s and edit=%s", (createForumTopic, editForumTopic) => {
+    const cfg = telegramConfig({
+      botToken: "tok-default",
+      actions: { createForumTopic, editForumTopic },
+    });
+    const schema = describeActions(cfg, "default")?.schema;
+    const entries = Array.isArray(schema) ? schema : schema ? [schema] : [];
+    const colors = entries.find((entry) => Object.hasOwn(entry.properties, "iconColor"));
+    const emoji = entries.find((entry) => Object.hasOwn(entry.properties, "iconCustomEmojiId"));
+    expect(colors?.actions).toEqual(createForumTopic ? ["topic-create"] : undefined);
+    expect(Boolean(emoji)).toBe(createForumTopic || editForumTopic);
+    if (emoji) {
+      expect(emoji.actions).toEqual(["topic-create", "topic-edit"]);
+    }
+  });
+
   it("keeps root and selected-account action gates distinct", () => {
     const cfg = telegramConfig({
       botToken: "tok-default",
