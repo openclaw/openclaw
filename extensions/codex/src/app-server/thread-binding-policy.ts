@@ -128,11 +128,10 @@ export function isTransientWebSearchRestriction(
   if (params.persistentWebSearchAllowed !== undefined) {
     return params.persistentWebSearchAllowed;
   }
-  const names = params.params.exactToolGrant?.allow ?? params.params.toolsAllow;
-  if (names === undefined) {
+  if (params.params.toolsAllow === undefined) {
     return false;
   }
-  return !names.some((name) => {
+  return !params.params.toolsAllow.some((name) => {
     const normalized = normalizeCodexDynamicToolName(name);
     return normalized === "*" || normalized === "web_search";
   });

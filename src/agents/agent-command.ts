@@ -3,7 +3,10 @@ import { addAbortListener } from "node:events";
 import { clearCommittedSessionResetRuntimeState } from "../auto-reply/reply/session-reset-cleanup.js";
 import type { VerboseLevel } from "../auto-reply/thinking.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import { captureSessionGoalBudget } from "../config/sessions/goals-transitions.js";
 import { createSessionWorkStartChangedError } from "../config/sessions/lifecycle.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -55,7 +58,16 @@ import type {
   AgentCommandIngressOpts,
   AgentCommandOpts,
 } from "./command/types.js";
+import {
+  hasRunEntryGoalUsage,
+  type RunEntryGoalUsage,
+} from "./embedded-agent-runner/run-entry-goal-usage.js";
 import { createInternalSessionEffectsCleanup } from "./internal-session-effects.js";
+import {
+  isAgentRunDirectAbortReason,
+  isAgentRunRestartAbortReason,
+  isAgentRunSupersededAbortReason,
+} from "./run-termination.js";
 import { withAgentPluginRegistry } from "./runtime-plugins.js";
 import { beginForegroundSessionMaintenance } from "./session-maintenance/coordinator.js";
 import {
@@ -485,7 +497,16 @@ async function agentCommandInternalOwned(
         runOwnedSessionId = attemptPrepared.sessionId;
         recordCompactionSessionId(runOwnedSessionId);
       }
+      const admittedGoalBudget =
+        suppressVisibleSessionEffects || opts.bootstrapContextRunKind === "cron"
+          ? undefined
+          : captureSessionGoalBudget(sessionEntry?.goal);
+      const goalUsage: RunEntryGoalUsage = {};
+      let goalWriter:
+        | Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "activeWriterRunId">
+        | undefined = sessionEntry;
       const embeddedAttempt = await runEmbeddedAgentAttempt({
+        goalUsage,
         prepared: attemptPrepared,
         opts,
         sessionEntry,
@@ -495,6 +516,7 @@ async function agentCommandInternalOwned(
         },
         onCompactionAccounting: (fact) => {
           if (fact.kind === "durable") {
+            goalWriter = fact.target;
             runOwnedSessionId = fact.target.sessionId;
             if (fact.previousSessionId !== undefined) {
               recordCompactionSessionId(fact.target.sessionId);
@@ -507,6 +529,40 @@ async function agentCommandInternalOwned(
         embeddedSessionState,
         trackInternalModelRunTarget,
         preparedRunAdmission,
+      }).catch(async (error: unknown) => {
+        if (
+          admittedGoalBudget &&
+          goalWriter &&
+          sessionKey &&
+          hasRunEntryGoalUsage(goalUsage) &&
+          !opts.abortSignal?.aborted &&
+          !isAgentRunDirectAbortReason(error) &&
+          !isAgentRunRestartAbortReason(error) &&
+          !isAgentRunSupersededAbortReason(error)
+        ) {
+          try {
+            const { settleRejectedCommandGoal } = await import("./command/session-store.js");
+            await settleRejectedCommandGoal({
+              agentId: sessionAgentId,
+              sessionKey,
+              storePath,
+              expected: goalWriter,
+              admitted: admittedGoalBudget,
+              tokens: goalUsage.goalUsageUnavailable ? undefined : goalUsage.goalTokens,
+              assertCurrent: composeSessionSourceAssertion(
+                [admission.assertSourceCurrent],
+                (assertSources) => {
+                  opts.abortSignal?.throwIfAborted();
+                  assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                  assertSources();
+                },
+              ),
+            });
+          } catch (settlementError) {
+            log.warn(`Failed to settle rejected command Goal: ${diagnosticError(settlementError)}`);
+          }
+        }
+        throw error;
       });
       if (embeddedAttempt.fallbackExhausted) {
         opts.onModelFallbackExhausted?.();
@@ -514,6 +570,7 @@ async function agentCommandInternalOwned(
       sessionEntry = embeddedAttempt.sessionEntry;
       lifecycleGeneration = embeddedAttempt.lifecycleGeneration;
       const finalized = await finalizeEmbeddedAgentCommand({
+        admittedGoalBudget,
         admittedDeliverySource: preparedRunAdmission.finalDeliverySource,
         prepared: attemptPrepared,
         opts,

@@ -5,7 +5,6 @@ import {
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
-import { toolGrantNames } from "../../../shared/tool-grant.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -364,7 +363,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const emptyExplicitToolAllowlistError = (() => {
       const toolsIntentionallyDisabled =
         attempt.disableTools === true ||
-        toolGrantNames(preparedToolBase.effectiveToolsAllow)?.length === 0 ||
+        preparedToolBase.effectiveToolsAllow?.length === 0 ||
         runtimeCapabilityProfile.policy.explicitToolDenylist.includes("*");
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)

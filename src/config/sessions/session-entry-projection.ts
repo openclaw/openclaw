@@ -44,6 +44,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "profileInvolvement",
   "cliHistoryBoundary",
   "publicShare",
+  "participantToolGrants",
   "activeWriterRunId",
   "lastRunId",
   "lifecycleRunId",
@@ -87,9 +88,6 @@ function stripPrivateSessionEntryFields(
     }
   }
   if (identity === "public") {
-    if (entry.cronRunContinuation && Object.hasOwn(entry.cronRunContinuation, "exact")) {
-      throw new TypeError("Invalid public cron continuation");
-    }
     delete projected.delegatedOperatorSource;
     // Conversation content for the next request, not session metadata.
     delete projected.idleSummary;

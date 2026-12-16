@@ -8,7 +8,7 @@ const opened = vi.hoisted(() => [] as Array<{ senderIsOwner?: boolean }>);
 vi.mock("../agents/harness/host-tool-loopback.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/harness/host-tool-loopback.js")>()),
   openHarnessToolLoopback: async (params: { attempt: { senderIsOwner?: boolean } }) => {
-    opened.push(params.attempt);
+    opened.push({ senderIsOwner: params.attempt.senderIsOwner });
     return undefined;
   },
 }));
@@ -45,7 +45,6 @@ it.each([
         config: {},
         agentId: "main",
         sessionKey: "agent:main:acp:chat",
-        toolsAllow: { mode: "exact", allow: ["read"] },
         requester: { channel: "webchat" },
         isActive: () => true,
       });
@@ -54,13 +53,7 @@ it.each([
         assertCurrent: () => {},
       });
       await expect(bound.open({ tools: "openclaw" })).resolves.toBeUndefined();
-      expect(opened).toMatchObject([
-        {
-          senderIsOwner: expected,
-          toolsAllow: [],
-          exactToolGrant: { mode: "exact", allow: ["read"] },
-        },
-      ]);
+      expect(opened).toEqual([{ senderIsOwner: expected }]);
     } finally {
       admission.close();
     }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
@@ -13,6 +14,7 @@ import { prepareSystemRunMutableFileApproval } from "../../infra/system-run-appr
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import {
+  bindGatewayContextResolver,
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -21,7 +23,6 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
-import { isExactToolGrant, projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -30,6 +31,7 @@ import {
 import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
   retainAdmittedRunBeforeToolCallRecovery,
 } from "../admitted-run-context.js";
@@ -48,9 +50,8 @@ import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
-import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
 import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
-import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
@@ -118,8 +119,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
   const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
-  const runGrant = copyToolGrant(readToolGrant(attempt));
-  const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
+  const loopbackAttempt = Object.freeze({
+    ...attempt,
+    toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
+  });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -168,10 +171,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
       ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
       : undefined;
-  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
-    admittedRunContext: attempt.admittedRunContext,
-    receiptAuthority: assertActive,
-    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
+  const callerSource = {
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
     userTurnEntryId: userTurnEntryId(),
@@ -180,6 +180,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
     turnSourceAccountId: attempt.agentAccountId,
     turnSourceThreadId: attempt.currentThreadTs,
+  };
+  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
+    ...callerSource,
+    admittedRunContext: attempt.admittedRunContext,
+    receiptAuthority: assertActive,
+    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
   });
   const workspaceReadiness = prepareHostWorkspaceReadiness(sessionKey, assertActive);
   const observeCoreTtsToolResult = (result: unknown) => {
@@ -397,6 +403,48 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       release: recovery.release,
       runBeforeToolCall: async (request) =>
         await runBeforeToolCallWithAssertion(assertRecoveryActive, request),
+      withApproval: async (signal, run) => {
+        if (!callerIdentity || sourceCaller?.workerTurnClaim || denyToolCalls) {
+          return undefined;
+        }
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          assertRecoveryActive();
+        };
+        assertCurrent();
+        const admission = prepareSystemAgentRunAdmission(
+          config ?? {},
+          `native-approval:${randomUUID()}`,
+          callerIdentity.agentId,
+          "native-child-approval",
+          assertCurrent,
+          callerIdentity.operatorAuthority,
+        );
+        try {
+          const admittedRunContext = await admission.admit("plugin-harness");
+          bindGatewayContextResolver(admittedRunContext, callerIdentity.gatewayContextResolver);
+          const caller = createAdmittedGatewayToolCallerIdentity({
+            ...callerSource,
+            admittedRunContext,
+            approvalSignals: [signal],
+          });
+          return await withGatewayToolCallerIdentity(caller, () =>
+            run({
+              ...createGatewayApprovalBroker({
+                pluginId: params.pluginId,
+                assertActive: admission.assertCurrent,
+                withCaller: (operation) => operation(),
+              }),
+              assertActive: admission.assertCurrent,
+              prepareMutableFileApproval: prepareSystemRunMutableFileApproval,
+              runBeforeToolCall: (request) =>
+                runBeforeToolCallWithAssertion(admission.assertCurrent, request),
+            }),
+          );
+        } finally {
+          admission.close();
+        }
+      },
     };
   });
 
@@ -443,12 +491,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     return {
       options: {
         ...effectiveOptions,
-        ...(isExactToolGrant(runGrant) && {
-          runtimeToolAllowlist: intersectRuntimeToolGrants(
-            runGrant,
-            effectiveOptions.runtimeToolAllowlist,
-          ),
-        }),
         readDelegationConfig,
         ...toolConstructionFacts,
         githubPublicationConfigurationAware: undefined,

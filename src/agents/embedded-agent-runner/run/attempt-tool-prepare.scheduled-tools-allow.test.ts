@@ -154,7 +154,6 @@ async function prepareTools(
     ),
   );
   return {
-    codeMode: result.toolSurfaceRuntime.plan.codeModeControlsEnabled,
     dispatched,
     emptyAllowlistError: catalog.emptyExplicitToolAllowlistError?.message,
     catalogNames: [...catalog.toolSearchRunPlan.liveAllowedToolNames].toSorted(),
@@ -620,11 +619,3 @@ it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
     }
   },
 );
-
-it("keeps exact names on the direct catalog when Code Mode is configured", async () => {
-  const run = await prepareTools(
-    { ...scheduled, toolsAllow: ["write"], exactToolGrant: { mode: "exact", allow: ["write"] } },
-    { ...baseConfig, tools: { ...baseConfig.tools, codeMode: true } },
-  );
-  expect(run.codeMode).toBe(false);
-});

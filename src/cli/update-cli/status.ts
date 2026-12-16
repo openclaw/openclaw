@@ -611,6 +611,15 @@ async function inspectUpdateStatus(
               "refused restart recovery",
               () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
               undefined,
+              (message) => {
+                if (
+                  !inspectionErrors.some(
+                    (error) => error.section === "service command" && error.message === message,
+                  )
+                ) {
+                  printWarning(`OpenClaw couldn’t check how to restart the Gateway: ${message}`);
+                }
+              },
             )
           : undefined;
       const summary = renderUpdateRunSummary(

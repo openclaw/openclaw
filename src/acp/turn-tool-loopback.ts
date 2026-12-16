@@ -7,11 +7,9 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import type { HarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
-import { copyToolGrant } from "../agents/tool-policy-shared.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import { projectToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 
 /** Verified facts captured once at ACP turn admission; retries reuse them. */
 type AcpTurnToolFacts = {
@@ -24,7 +22,7 @@ type AcpTurnToolFacts = {
   sessionEntry?: SessionEntry;
   storePath?: string;
   workspaceDir?: string;
-  toolsAllow?: ToolGrant<readonly string[]>;
+  toolsAllow?: readonly string[];
   inputProvenance?: InputProvenance;
   spawnedBy?: string;
   requester: {
@@ -65,7 +63,7 @@ export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolL
     sessionEntry: facts.sessionEntry,
     storePath: facts.storePath,
     workspaceDir: facts.workspaceDir,
-    ...projectToolGrant(copyToolGrant(facts.toolsAllow)),
+    toolsAllow: facts.toolsAllow ? [...facts.toolsAllow] : undefined,
     inputProvenance: facts.inputProvenance,
     spawnedBy: facts.spawnedBy,
     senderIsOwner: senderIsOwner === true,

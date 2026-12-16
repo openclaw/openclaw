@@ -59,6 +59,26 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
   };
 }
 
+const SERVICE_PIN_REASON = "service-pins-release";
+
+export async function checkGatewayReleasePin(prefix: string, env: NodeJS.ProcessEnv) {
+  const location =
+    process.platform === "linux"
+      ? await readSystemdServiceCommandLocation(env).catch(ignoreNonCleanupCommandError)
+      : undefined;
+  if (location?.kind !== "command") {
+    return undefined;
+  }
+  const { command } = location;
+  const pinned = await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases"));
+  return pinned
+    ? {
+        reason: SERVICE_PIN_REASON,
+        message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+      }
+    : undefined;
+}
+
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
@@ -88,23 +108,10 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    if (process.platform === "linux") {
-      reason = "service-pins-release";
-      const location = await readSystemdServiceCommandLocation(env).catch(
-        ignoreNonCleanupCommandError,
-      );
-      if (location?.kind === "command") {
-        const pinned = await findPinnedGatewayReleaseEntry(
-          location.command,
-          path.join(params.prefix, "releases"),
-        );
-        if (pinned) {
-          return refuse(
-            reason,
-            `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(params.prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
-          );
-        }
-      }
+    reason = SERVICE_PIN_REASON;
+    const pin = await checkGatewayReleasePin(params.prefix, env);
+    if (pin) {
+      return { ok: false, ...pin };
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);

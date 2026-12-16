@@ -344,7 +344,7 @@ it("fences peer actions while editing", async () => {
 
   expect(isEditing(peer as never, original.id)).toBe(true);
   expect(moveQueued(peer as never, original.id, original.id)).toBe("rejected");
-  await retryQueued(peer as never, original.id);
+  await retryQueued(peer as never, original.id, { source: "user" });
   await steerQueued(peer as never, original.id);
   expect(sendRequest).not.toHaveBeenCalled();
   expect(storedOrder(peer)).toEqual(["message 1"]);

@@ -19,7 +19,6 @@ import type { GatewayLocalUserIngress } from "../../../gateway/local-user-ingres
 import type { MediaFact } from "../../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
-import type { ToolGrant } from "../../../shared/tool-grant.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type {
   GetReplyOptions,
@@ -100,7 +99,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   messageId?: string;
   messageIdChannel?: string | null;
   summaryLine?: string;
-  toolsAllow?: ToolGrant;
+  toolsAllow?: string[];
   disableTools?: boolean;
   disableCollectBatching?: boolean;
   goalContinuation?: GoalContinuation;

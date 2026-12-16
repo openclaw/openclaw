@@ -17,7 +17,6 @@ import { extractModelCompat } from "../../../plugins/provider-model-compat.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
-import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -144,7 +143,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const requireExplicitMessageTarget =
     attempt.requireExplicitMessageTarget ?? isSubagentSessionKey(attempt.sessionKey);
   const forceDirectMessageTool = messageToolOwnsVisibleReply(attempt);
-  const grant = readToolGrant(attempt);
   const toolRunContext = buildEmbeddedAttemptToolRunContext(attempt, {
     forceMessageTool: forceDirectMessageTool,
     trace: params.runTrace,
@@ -172,7 +170,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
-      toolsAllow: grant,
+      toolsAllow: attempt.toolsAllow,
       runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
       sessionId: attempt.sessionId,
       runId: attempt.runId,
@@ -233,7 +231,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
-  const codeModeSkills = toolPolicyRestrictsTools(toolGrantPolicy(grant))
+  const codeModeSkills = toolPolicyRestrictsTools({ allow: attempt.toolsAllow })
     ? []
     : params.codeModeSkills;
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];

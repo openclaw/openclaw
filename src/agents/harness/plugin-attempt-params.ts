@@ -79,7 +79,7 @@ export async function preparePluginHarnessParams<
       policies.sessionEventSteerEligible,
   );
   setInputAttachmentReadAllowed(
-    isRuntimeToolAllowed("read", effectiveParams.exactToolGrant ?? effectiveParams.toolsAllow) &&
+    isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
       isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&
       isToolAllowedByPolicies("read", [
         policies.senderPolicy,
@@ -120,7 +120,6 @@ function applyPluginHarnessDenyAllToolPolicy<
   return {
     ...params,
     toolsAllow: [],
-    exactToolGrant: undefined,
     extraSystemPrompt: appendPluginHarnessToolPolicyPrompt(params.extraSystemPrompt, prompt),
   };
 }

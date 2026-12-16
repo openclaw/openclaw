@@ -24,7 +24,6 @@ import { normalizeManifestCommandAliases } from "./manifest-command-aliases.js";
 import { normalizeConfigGroups } from "./manifest-config-groups.js";
 import * as modelProviderNormalizers from "./manifest-model-provider-normalizers.js";
 import { normalizeManifestPlatforms } from "./manifest-platforms.js";
-import { validatePluginManifestRecipes } from "./manifest-recipes.js";
 import * as setupNormalizers from "./manifest-setup-normalizers.js";
 import { normalizeManifestThemes } from "./manifest-themes.js";
 import type {
@@ -50,6 +49,10 @@ const VALID_PLUGIN_KINDS: ReadonlySet<string> = new Set<PluginKind>(["memory", "
 
 export function isCoreReservedPluginId(id: string): boolean {
   return CORE_RESERVED_PLUGIN_IDS.has(normalizePluginPolicyId(id));
+}
+
+function normalizeCatalogEntry(value: unknown) {
+  return value === undefined ? undefined : (normalizeOptionalString(value) ?? "");
 }
 
 function parsePluginKind(raw: unknown): PluginKind | PluginKind[] | undefined {
@@ -458,11 +461,8 @@ export function loadPluginManifest(
     providers,
     providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
-    providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
-    capabilityCatalogEntry:
-      raw.capabilityCatalogEntry === undefined
-        ? undefined
-        : (normalizeOptionalString(raw.capabilityCatalogEntry) ?? ""),
+    providerCatalogEntry: normalizeCatalogEntry(raw.providerCatalogEntry),
+    capabilityCatalogEntry: normalizeCatalogEntry(raw.capabilityCatalogEntry),
     modelSupport: modelProviderNormalizers.normalizeManifestModelSupport(raw.modelSupport),
     modelCatalog,
     modelPricing: modelProviderNormalizers.normalizeManifestModelPricing(raw.modelPricing, {
@@ -511,7 +511,7 @@ export function loadPluginManifest(
   }
   const uiCapabilities = validatePluginUiCapabilities(raw.uiCapabilities);
   const recommendedPrompts = validatePluginRecommendedPrompts(raw.recommendedPrompts);
-  const recipes = validatePluginManifestRecipes(raw.recipes);
+  const recipes = capabilityNormalizers.validatePluginManifestRecipes(raw.recipes);
   const controlUiResult = loadPluginControlUiDeclaration({
     rootDir,
     controlUi: raw.controlUi,

@@ -308,8 +308,8 @@ function evictCachedHandleForIntegrityAdmission(f: Fixture) {
   invalidateAdmission(f);
 }
 
-function observeAdmission(databasePath: string, hold = false) {
-  return observePreparedAdmission(databasePath, { hooks, releases, own }, hold);
+function observeAdmission(databasePath: string) {
+  return observePreparedAdmission(databasePath, { hooks, releases, own }, false);
 }
 
 function observeWorkerAdmission(databasePath: string, mode: "warm" | "cold") {

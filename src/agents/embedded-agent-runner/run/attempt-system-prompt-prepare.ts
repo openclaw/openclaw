@@ -10,7 +10,6 @@ import {
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
-import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
@@ -266,7 +265,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
   const toolPolicyRestricted =
-    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools(toolGrantPolicy(readToolGrant(attempt)));
+    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools({ allow: attempt.toolsAllow });
   const effectivePromptMode = toolPolicyRestricted ? ("minimal" as const) : promptMode;
   phases.mark("attempt.system-prompt.provider");
   const providerPromptContext = {
@@ -484,6 +483,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     permissionChanged,
     usageRanking: params.getUsageRanking?.(),
   });
+  const transforms: Array<(prompt: string) => string> = [];
   let toolPromptPreparation = {
     ...readToolPromptInputs([...params.effectiveTools]),
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
@@ -495,6 +495,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    registerSystemPromptTransform: (transform: (prompt: string) => string) => {
+      transforms.push(transform);
+    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
@@ -575,7 +578,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const permissionNotice = permissionChanged
           ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
           : undefined;
-        const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
+        const refresh: SystemPromptRefresh = (currentSystemPrompt, separateNotice) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;
           }
@@ -583,10 +586,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           currentWatchedSessions = refreshedWatchedSessions;
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
-          const systemPrompt = nextSystemPrompt.refreshSystemPrompt(
-            currentSystemPrompt,
-            permissionNotice,
+          const composed = transforms.reduce(
+            (prompt, transform) => transform(prompt),
+            nextSystemPrompt.systemPrompt,
           );
+          const systemPrompt =
+            permissionNotice && !separateNotice ? `${composed}\n\n${permissionNotice}` : composed;
           Object.assign(
             systemPromptReport,
             buildSystemPromptReport({
@@ -601,6 +606,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           return systemPrompt;
         };
         refresh.freshlyRendered = !params.isRawModelRun;
+        refresh.permissionNotice = params.isRawModelRun ? undefined : permissionNotice;
         return refresh;
       })();
       toolPromptPreparation = {

@@ -13,7 +13,13 @@ import {
   requesterCreatorProfileId,
   type RequesterOrigin,
 } from "../../agents/requester-origin.js";
-import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
+import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
+import {
+  attachToolAllowlistIntersection,
+  expandToolGroups,
+  normalizeToolPolicyName,
+  readToolAllowlistIntersection,
+} from "../../agents/tool-policy-shared.js";
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolCallerSteerEligible,
@@ -54,7 +60,6 @@ import {
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
@@ -199,7 +204,7 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
-    let toolsAllow: ToolGrant | undefined;
+    let toolsAllow: string[] | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
       const sessionScopedSurface =
@@ -208,8 +213,8 @@ export async function captureSessionEventTargetForHost(
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
         if (
           !caller.sessionEventToolsAllowHostPrepared &&
-          (toolGrantNames(caller.sessionEventToolsAllow).length > 512 ||
-            toolGrantNames(caller.sessionEventToolsAllow).some((name) => name.length > 256))
+          (caller.sessionEventToolsAllow.length > 512 ||
+            caller.sessionEventToolsAllow.some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -715,7 +720,29 @@ export function combineSessionEventTargetsForHost(
   return combined;
 }
 
-export { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
+export function intersectSessionEventToolsAllow(
+  ...allowlists: Array<readonly string[] | undefined>
+): string[] | undefined {
+  const restrictions = allowlists.flatMap((allow) =>
+    allow === undefined
+      ? []
+      : (readToolAllowlistIntersection(allow) ?? [allow]).map((restriction) => restriction.slice()),
+  );
+  if (restrictions.length === 0) {
+    return undefined;
+  }
+  const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((entry) =>
+          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
+  return attachToolAllowlistIntersection(candidates, restrictions);
+}
 
 export function assertSessionEventSettingsCurrent(
   admitted: SessionEventTarget["settings"],

@@ -14,6 +14,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
   resolveOpenAIRealtimeRequestHeaders,
@@ -120,7 +121,7 @@ function normalizeOpenAIProviderConfig(
         : normalizeOptionalString(raw.apiKey),
     baseUrl,
     model: normalizeOptionalString(raw.model) ?? "gpt-4o-mini-tts",
-    voice: normalizeOptionalString(raw.voice) ?? "coral",
+    voice: normalizeOptionalString(raw.voice) ?? OPENAI_SPEECH_DEFAULTS.voice,
     speed: normalizeOpenAISpeechSpeed(raw.speed, baseUrl),
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat: normalizeOpenAISpeechResponseFormat(raw.responseFormat),

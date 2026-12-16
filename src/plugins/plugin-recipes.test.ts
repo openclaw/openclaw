@@ -11,7 +11,7 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "./loader.test-fixtures.js";
-import { validatePluginManifestRecipes } from "./manifest-recipes.js";
+import { validatePluginManifestRecipes } from "./manifest-capability-normalizers.js";
 import { loadPluginManifest } from "./manifest.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { listPluginRecipes } from "./plugin-recipes.js";
@@ -25,11 +25,12 @@ afterAll(cleanupPluginLoaderFixturesForTest);
 it("lists active plugins' recipes from the host's published inventory only", () => {
   useNoBundledPlugins();
   const root = makePluginLoaderTempDir();
+  const executed = path.join(root, "executed");
   const plugin = (id: string, manifest: Record<string, unknown>) => {
     const written = writePlugin({
       id,
       dir: path.join(root, id),
-      body: `throw new Error("listing recipes must not run ${id}");`,
+      body: `require("node:fs").writeFileSync(${JSON.stringify(executed)}, "ran");`,
     });
     const file = path.join(written.dir, "openclaw.plugin.json");
     const current = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
@@ -65,6 +66,7 @@ it("lists active plugins' recipes from the host's published inventory only", () 
   );
 
   const recipes = list();
+  expect(fs.existsSync(executed)).toBe(false);
   expect(recipes).toEqual([{ pluginId: "notes-a", pluginName: "Notes A", ...recipe("daily") }]);
   expect(Object.isFrozen(recipes) && Object.isFrozen(recipes[0]!.spec)).toBe(true);
 });

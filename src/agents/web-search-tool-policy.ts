@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveEffectiveToolPolicy, resolveGroupToolPolicy } from "./agent-tools.policy.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
@@ -36,7 +35,7 @@ export type WebSearchToolPolicyParams = {
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
-  runtimeToolAllowlist?: ToolGrant;
+  runtimeToolAllowlist?: string[];
   preparedRequesterPolicy?: Pick<
     ReturnType<typeof resolveRequesterToolPolicies>,
     "delegated" | "groupPolicy" | "senderPolicy" | "subagentPolicy" | "inheritedToolPolicy"

@@ -1,5 +1,4 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "../code-mode-control-tools.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../core-tool-facts.js";
 import type { ToolErrorSummary } from "../tool-error-summary.js";
@@ -43,7 +42,7 @@ export function resolveEmbeddedRunTerminalToolFailure(params: {
   trigger?: string | undefined;
   codeModeEngaged?: boolean | undefined;
   lastToolError?: ToolErrorSummary | undefined;
-  toolsAllow?: ToolGrant<readonly string[]> | undefined;
+  toolsAllow?: readonly string[] | undefined;
 }): EmbeddedRunTerminalToolFailure | undefined {
   const failure = params.lastToolError;
   if (params.trigger !== "cron" || !failure) {
@@ -57,7 +56,7 @@ export function resolveEmbeddedRunTerminalToolFailure(params: {
   if (normalizedToolName === TOOL_CALL_RAW_TOOL_NAME) {
     const match = SAFE_DISPATCH_MCP_CATALOG_MISS.exec(failureFirstLine);
     const missing = match?.[1] ?? match?.[2];
-    return missing && toolGrantNames(params.toolsAllow)?.includes(missing)
+    return missing && params.toolsAllow?.includes(missing)
       ? {
           source: "tool",
           toolName: TOOL_CALL_RAW_TOOL_NAME,

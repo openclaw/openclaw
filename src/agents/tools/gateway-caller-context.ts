@@ -32,7 +32,6 @@ import type { ReplyTurnParticipants } from "../../sessions/session-controller.co
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
@@ -55,6 +54,7 @@ import {
   type RequesterOrigin,
 } from "../requester-origin.js";
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
+import { createGatewayToolCallerStorage } from "./gateway-caller-context-state.js";
 import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
@@ -71,7 +71,7 @@ type GatewayToolCallerIdentity = {
   runtimePolicySessionKey?: string;
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
-  sessionEventToolsAllow?: ToolGrant<readonly string[]>;
+  sessionEventToolsAllow?: readonly string[];
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
   sessionEventSteerEligible?: true | (() => boolean);
@@ -121,9 +121,7 @@ type GatewayToolCallerIdentity = {
   turnSourceThreadId?: string | number;
 };
 
-const gatewayToolCallerStorage = new AsyncContext<GatewayToolCallerIdentity>(
-  Symbol("gatewayToolCaller"),
-);
+const gatewayToolCallerStorage = createGatewayToolCallerStorage<GatewayToolCallerIdentity>();
 
 const receiptAdmissionStorage = new AsyncContext<
   ReadonlyMap<GatewayToolCallerReceiptAdmission, () => boolean>

@@ -1154,34 +1154,36 @@
 }
 
 @container chat-composer (max-width: 480px) {
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-controls {
-    order: 3;
-  }
+  .agent-chat__input--mobile-toolbar {
+    .agent-chat__composer-controls {
+      order: 3;
+    }
 
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-footer {
-    display: flex;
-    gap: 2px;
-  }
+    .agent-chat__composer-footer {
+      display: flex;
+      gap: 2px;
+    }
 
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-lead {
-    flex: 0 0 auto;
-    gap: 2px;
-    order: 1;
-  }
+    .agent-chat__composer-lead {
+      flex: 0 0 auto;
+      gap: 2px;
+      order: 1;
+    }
 
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-trail {
-    display: contents;
-  }
+    .agent-chat__composer-trail {
+      display: contents;
+    }
 
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-meta {
-    flex: 0 0 auto;
-    order: 2;
-  }
+    .agent-chat__composer-meta {
+      flex: 0 0 auto;
+      order: 2;
+    }
 
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-actions {
-    flex: 0 0 auto;
-    gap: var(--chat-composer-group-gap);
-    order: 4;
+    .agent-chat__composer-actions {
+      flex: 0 0 auto;
+      gap: var(--chat-composer-group-gap);
+      order: 4;
+    }
   }
 }
 

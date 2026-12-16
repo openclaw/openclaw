@@ -153,6 +153,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     lifecycleEnded: false,
   };
   let executionStarted = false;
+  const goalUsage = params.goalUsage ?? {};
   const attemptLifecycleCallbacks = createAgentAttemptLifecycleCallbacks(
     attemptLifecycleState,
     () => {
@@ -326,6 +327,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       attemptMediaTaskIds = liveSwitchMediaTaskIds;
       const fallbackResult = await runEmbeddedAgentEntry<AgentAttemptResult>({
         preparedRunAdmission: params.preparedRunAdmission,
+        goalUsage,
         modelResolve: {
           prompt: body,
           images: params.opts.images,
@@ -718,6 +720,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   }
 
   return {
+    ...goalUsage,
     startedAt,
     result,
     fallbackProvider,

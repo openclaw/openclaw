@@ -1057,6 +1057,42 @@ describe("mattermost inbound user posts", () => {
   );
 
   const harness = { testConfig, createRuntimeCore: installRuntime, receivePost, mockState };
+
+  it("reads corrected pending DM text without accepting another source or attachment set", async () => {
+    const original = {
+      id: "waiting-dm",
+      channel_id: "chan-1",
+      user_id: "user-1",
+      message: "@openclaw\n  OLD",
+    };
+    const request = vi.fn(async (): Promise<MattermostPost> => ({
+      ...original,
+      message: "@openclaw\n  NEW  ",
+    }));
+    mockState.createMattermostClient.mockReturnValue({ request });
+    mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, type: "D" });
+    mockState.dispatchInboundMessage.mockImplementation(async ({ replyOptions }) => {
+      const reader = replyOptions.turnAdoptionLifecycle.queuedMessage;
+      expect(reader?.original).toBe("OLD");
+      const signal = new AbortController().signal;
+      expect(await reader.read(signal)).toBe("NEW");
+      expect(request).toHaveBeenCalledWith("/posts/waiting-dm", {
+        signal: expect.any(AbortSignal),
+      });
+      request.mockResolvedValueOnce({ ...original, user_id: "another-author" });
+      expect(await reader.read(signal)).toBeUndefined();
+      request.mockResolvedValueOnce({ ...original, file_ids: ["new-file"] });
+      expect(await reader.read(signal)).toBeUndefined();
+      request.mockRejectedValueOnce(new Error("post unavailable"));
+      expect(await reader.read(signal)).toBeUndefined();
+    });
+    await receivePost(
+      { id: original.id, message: original.message },
+      mattermostConfig({ dmPolicy: "allowlist", allowFrom: [original.user_id] }),
+    );
+    expect(mockState.dispatchInboundMessage).toHaveBeenCalledOnce();
+  });
+
   registerMattermostPreviewPolicyTests(harness);
   registerMattermostPreviewDeliveryTests(harness);
 

@@ -1,7 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
-import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
@@ -22,7 +21,7 @@ import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
-import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
+import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
   readToolAllowlistIntersection,
@@ -118,21 +117,19 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   }
   const participationAllow =
     participationCeiling && participationToolPolicy(participationCeiling).allow;
-  const runGrant = readToolGrant(params.attempt);
-  const bundleToolsAllow =
-    participationAllow && isExactToolGrant(runGrant)
-      ? intersectRuntimeToolGrants(runGrant, participationAllow)
-      : participationAllow
-        ? attachToolAllowlistIntersection(
-            [...participationAllow],
-            [
-              ...readToolAllowlistIntersection(participationAllow)!,
-              ...(runGrant && !isExactToolGrant(runGrant)
-                ? (readToolAllowlistIntersection(runGrant) ?? [runGrant])
-                : []),
-            ],
-          )
-        : runGrant;
+  const bundleToolsAllow = participationAllow
+    ? attachToolAllowlistIntersection(
+        [...participationAllow],
+        [
+          ...readToolAllowlistIntersection(participationAllow)!,
+          ...(params.attempt.toolsAllow
+            ? (readToolAllowlistIntersection(params.attempt.toolsAllow) ?? [
+                params.attempt.toolsAllow,
+              ])
+            : []),
+        ],
+      )
+    : params.attempt.toolsAllow;
   const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
   const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();

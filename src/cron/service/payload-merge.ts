@@ -30,51 +30,18 @@ function applyToolsAllowPatch(
   }
 }
 
-export function applyCronToolsAllowExact(
-  previous: CronPayload,
-  requested: Pick<CronPayloadPatch, "toolsAllow"> & { toolsAllowExact?: boolean },
-  next: CronPayload,
-): void {
-  const wasExact = previous.kind === "agentTurn" && previous.toolsAllowExact === true;
-  const { toolsAllow, toolsAllowExact } = requested;
-  if (next.kind !== "agentTurn") {
-    if (wasExact) {
-      throw new TypeError(
-        "Change the saved agentTurn to toolsAllowExact: false with a replacement toolsAllow list before changing its payload kind.",
-      );
-    }
-    return;
-  }
-  if (
-    !Array.isArray(toolsAllow) &&
-    ((toolsAllowExact !== undefined && toolsAllowExact !== wasExact) ||
-      (wasExact && toolsAllow === null))
-  ) {
-    throw new TypeError(
-      "Changing toolsAllowExact requires toolsAllow. Include the complete tool list.",
-    );
-  }
-  if (toolsAllowExact !== undefined && toolsAllowExact !== wasExact) {
-    delete next.toolsAllowIsDefault;
-  }
-  if (toolsAllowExact ?? wasExact) {
-    next.toolsAllowExact = true;
-  } else {
-    delete next.toolsAllowExact;
-  }
-}
-
 export function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch): CronPayload {
-  const sameKind = patch.kind === existing.kind;
-  const next = mergePayloadFields(sameKind ? existing : buildPayloadFromPatch(patch), patch);
-  applyCronToolsAllowExact(existing, patch, next);
-  if (!sameKind && patch.toolsAllow === undefined && Array.isArray(existing.toolsAllow)) {
-    next.toolsAllow = [...existing.toolsAllow];
-    if (existing.toolsAllowIsDefault === true) {
-      next.toolsAllowIsDefault = true;
+  if (patch.kind !== existing.kind) {
+    const next = mergePayloadFields(buildPayloadFromPatch(patch), patch);
+    if (patch.toolsAllow === undefined && Array.isArray(existing.toolsAllow)) {
+      next.toolsAllow = [...existing.toolsAllow];
+      if (existing.toolsAllowIsDefault === true) {
+        next.toolsAllowIsDefault = true;
+      }
     }
+    return next;
   }
-  return next;
+  return mergePayloadFields(existing, patch);
 }
 
 function mergePayloadFields(existing: CronPayload, patch: CronPayloadPatch): CronPayload {

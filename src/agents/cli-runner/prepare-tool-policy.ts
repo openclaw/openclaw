@@ -1,4 +1,3 @@
-import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { hashCliSessionText } from "../cli-session.js";
 import {
@@ -10,10 +9,11 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { copyToolGrant } from "../tool-policy-shared.js";
+import { copyToolAllowlist } from "../tool-policy-shared.js";
 import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { isClaudeServerSideTool } from "./prepare-claude.js";
 import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -31,11 +31,12 @@ export async function resolveCliRuntimeToolPolicy(input: {
   skipsTurnPreparation: boolean;
 }): Promise<{
   params: RunCliAgentParams;
-  runtimeToolsAllowPolicy: ToolGrant | undefined;
+  runtimeToolsAllowPolicy: string[] | undefined;
   managedNativeTools: readonly string[];
+  nativeExecutionTools: readonly string[] | undefined;
 }> {
   let { params } = input;
-  let runtimeToolsAllowPolicy: ToolGrant | undefined;
+  let runtimeToolsAllowPolicy: string[] | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {
     if (params.cliToolAvailability !== undefined) {
@@ -44,12 +45,9 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = copyToolGrant(params.toolsAllow);
-      const cap = params.toolsAllow;
-      const exact = isExactToolGrant(cap);
-      const fallbackOpenClawTools = exact ? [...cap.allow] : expandToolGroups(cap);
+      runtimeToolsAllowPolicy = copyToolAllowlist(params.toolsAllow);
+      const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
       if (
-        !exact &&
         fallbackOpenClawTools.includes("write") &&
         !fallbackOpenClawTools.includes("apply_patch")
       ) {
@@ -142,6 +140,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
     params.sessionEntry?.execHost !== "node" &&
     params.cliToolAvailability === undefined &&
     exec.host !== "node";
+  const canKeepSandboxServerTools =
+    !input.isSideQuestion &&
+    sandbox?.sandboxed &&
+    !sandbox.sandboxRequired &&
+    exec.host !== "sandbox" &&
+    exec.host !== "node" &&
+    (params.sessionEntry?.permissionMode === undefined ||
+      params.sessionEntry.permissionMode === "full");
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||
@@ -163,20 +169,25 @@ export async function resolveCliRuntimeToolPolicy(input: {
       );
     }
     if (params.cliMcpStartup) {
-      return { params, runtimeToolsAllowPolicy: undefined, managedNativeTools };
+      return {
+        params,
+        runtimeToolsAllowPolicy: undefined,
+        managedNativeTools,
+        nativeExecutionTools: params.cliToolAvailability?.native,
+      };
     }
     managedNativeTools =
       params.cliToolAvailability === undefined &&
       !senderRestricted &&
       !delegatedExecution &&
       !workspaceOnly &&
-      !mediatedExecution
-        ? [
-            ...(input.resolveManagedNativeTools?.({
+      (!mediatedExecution || canKeepSandboxServerTools)
+        ? (
+            input.resolveManagedNativeTools?.({
               config: params.config,
               agentId: input.policyAgentId,
-            }) ?? []),
-          ]
+            }) ?? []
+          ).filter((name) => !mediatedExecution || isClaudeServerSideTool(input.backendId, name))
         : [];
     const exactWorkspaceTools =
       (workspaceOnly || mediatedExecution) &&
@@ -198,7 +209,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
       cliToolAvailability: { native: managedNativeTools, openClaw: exactWorkspaceTools ?? [] },
     };
   }
-  return { params, runtimeToolsAllowPolicy, managedNativeTools };
+  return {
+    params,
+    runtimeToolsAllowPolicy,
+    managedNativeTools,
+    nativeExecutionTools: canKeepSandboxServerTools
+      ? params.cliToolAvailability?.native.filter((name) => !managedNativeTools.includes(name))
+      : params.cliToolAvailability?.native,
+  };
 }
 
 export function resolveCliBootstrapFileAccess(input: {

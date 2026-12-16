@@ -31,7 +31,7 @@ import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 export async function resolveWorkerToolAuthority(params: {
   modelRef: { provider: string; model: string };
   turn: SessionPlacementTurnParams;
-  model?: AgentToolSurfacePlanParams["model"] & Pick<Model, "params">;
+  model?: AgentToolSurfacePlanParams["model"] & Pick<Model, "params" | "parameterCount">;
   placement: Pick<WorkerSessionPlacementIdentity, "agentId" | "sessionKey">;
   assertCurrent(this: void): void;
   computerAvailable?: boolean;
@@ -156,6 +156,7 @@ export async function resolveWorkerToolAuthority(params: {
         provider,
         modelId,
         wireModelId: params.model?.id,
+        selectedModel: params.model,
         modelParams: params.model?.params,
         runtime: OPENCLAW_AGENT_RUNTIME_ID,
         policy: resolveProviderModelProfilePolicy({

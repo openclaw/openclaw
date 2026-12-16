@@ -10,11 +10,6 @@ import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import { createPluginOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
-import {
-  applyEmbeddedAttemptToolsAllow as filterRunTools,
-  buildEmbeddedAttemptToolRunContext,
-  resolveEmbeddedAttemptToolConstructionPlan,
-} from "./agent-harness-runtime.js";
 import type * as Harness from "./agent-harness-runtime.js";
 import {
   createAgentHarnessToolSurfaceRuntime as createSync,
@@ -41,8 +36,8 @@ type KeysIn<T extends unknown[], K extends PropertyKey> = {
 const execute = async () => ({ content: [], details: {} });
 const factories = { sync: createSync, async: createAsync };
 async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) {
-  const params: SurfaceParams = { modelToolsEnabled: true, config, executeTool: execute };
-  const runtime: Surface = await factories[mode](params);
+  const params = { modelToolsEnabled: true, config, executeTool: execute };
+  const runtime = await factories[mode](params);
   onTestFinished(runtime.cleanup);
   return runtime;
 }
@@ -67,19 +62,6 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<KeysIn<Inputs, PrivateControls>>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<[SurfaceParams], "preparedToolOverrideAllowlist">>().toEqualTypeOf<never>();
   expectTypeOf<Surface>().not.toHaveProperty("plan");
-  type Builders =
-    | typeof buildEmbeddedAttemptToolRunContext
-    | typeof resolveEmbeddedAttemptToolConstructionPlan;
-  expectTypeOf<ReturnType<Builders>["runtimeToolAllowlist"]>().toEqualTypeOf<
-    string[] | undefined
-  >();
-  type Factories = typeof createSync | typeof createAsync;
-  type LegacyNames = readonly string[] | undefined;
-  expectTypeOf<Options<Factories>["runtimeToolAllowlist"]>().toEqualTypeOf<LegacyNames>();
-  expectTypeOf<Options<Factories>["toolsAllow"]>().toEqualTypeOf<LegacyNames>();
-  expectTypeOf<Awaited<ReturnType<Factories>>["runtimeToolAllowlist"]>().toEqualTypeOf<
-    string[] | undefined
-  >();
   type Selectors = NonNullable<NonNullable<Surface["toolSearchConfig"]>["include"]>;
   expectTypeOf<Selectors>().not.toHaveProperty("push");
   expectTypeOf<Selectors[number]>().toEqualTypeOf<Readonly<Selectors[number]>>();
@@ -192,40 +174,6 @@ it.each(["sync", "async"] as const)(
     expect(Object.isFrozen(runtime.toolSearchConfig)).toBe(true);
   },
 );
-
-it("keeps discovery controls out of exact runtime grants without a presentation", async () => {
-  const runtime = await createAsync({
-    modelToolsEnabled: true,
-    config: { tools: { codeMode: false, toolSearch: true } },
-    runtimeToolAllowlist: { mode: "exact", allow: ["read"] },
-    executeTool: execute,
-  });
-  onTestFinished(runtime.cleanup);
-  expect(runtime.toolSearchControlsEnabled).toBe(false);
-  expect(
-    runtime
-      .compactTools([
-        { name: "read", label: "read", description: "read", parameters: Type.Object({}), execute },
-      ])
-      .tools.map((tool) => tool.name),
-  ).toEqual(["read"]);
-});
-
-it("keeps ordinary SDK selectors inert across tool preparation and filtering", () => {
-  const tools = [{ name: "read" }, { name: "skills_read" }, { name: "=read" }];
-  for (const exact of [false, true]) {
-    const context = buildEmbeddedAttemptToolRunContext(
-      exact
-        ? { toolsAllow: [], exactToolGrant: { mode: "exact", allow: ["read"] } }
-        : { toolsAllow: ["=read"] },
-    );
-    const plan = resolveEmbeddedAttemptToolConstructionPlan({
-      toolsEnabled: true,
-      toolsAllow: context.runtimeToolAllowlist,
-    });
-    expect(filterRunTools(tools, plan.runtimeToolAllowlist)).toEqual([tools[exact ? 0 : 2]]);
-  }
-});
 
 type HostOptions = Options<typeof createOpenClawCodingToolsInternalAsync>;
 const steerFactories = {

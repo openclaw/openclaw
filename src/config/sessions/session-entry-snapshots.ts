@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, type InsertObject } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -65,22 +64,6 @@ export function splitSessionEntrySnapshots(
   snapshotsRemoved: boolean;
 } {
   const { sessionDiffBaseline, skillsSnapshot, systemPromptReport, ...hot } = entry;
-  const marker = hot.cronRunContinuation;
-  if (isRecord(marker) && marker.exactToolGrant !== undefined) {
-    const { lifecycleRevision, exactToolGrant: grant, toolsAllow, ...continuation } = marker;
-    if (
-      !isRecord(grant) ||
-      grant.mode !== "exact" ||
-      !isStringArray(grant.allow) ||
-      (toolsAllow !== undefined && (!Array.isArray(toolsAllow) || toolsAllow.length > 0))
-    ) {
-      throw new Error("Invalid exact tool grant on cron continuation");
-    }
-    hot.cronRunContinuation = {
-      lifecycleRevision,
-      exact: { ...continuation, toolsAllow: grant.allow },
-    };
-  }
   const values = { sessionDiffBaseline, skillsSnapshot, systemPromptReport };
   const previous = mode === "complete" ? undefined : mode;
   const snapshotsChanged =

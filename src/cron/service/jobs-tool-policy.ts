@@ -11,7 +11,6 @@ import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime
 import {
   createTrustedCronScheduledToolPolicy,
   normalizeCronScheduledToolCallerOrigin,
-  findCronPinnedExecGrantIndex,
   resolveCronScheduledToolPolicy,
   type CronScheduledToolPolicy,
 } from "../scheduled-tool-policy.js";
@@ -298,9 +297,7 @@ export function reconcileCronChannelRequesterAuthority(params: {
     previousJob !== undefined &&
     isDeepStrictEqual(previousJob.payload.toolsAllow, job.payload.toolsAllow) &&
     (previousJob.payload.toolsAllowIsDefault === true) ===
-      (job.payload.toolsAllowIsDefault === true) &&
-    (previousJob.payload.kind === "agentTurn" && previousJob.payload.toolsAllowExact === true) ===
-      (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true);
+      (job.payload.toolsAllowIsDefault === true);
   const fullSurface =
     current?.source === "final-executable-surface"
       ? current
@@ -475,10 +472,8 @@ function reconcileToolsAllowExecTarget(params: {
     return;
   }
   const toolsAllow = job.payload.toolsAllow;
-  const grantIndex = findCronPinnedExecGrantIndex(
-    toolsAllow,
-    job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true,
-  );
+  const execIndex = toolsAllow.indexOf("exec");
+  const grantIndex = execIndex === -1 && toolsAllow.includes("*") ? 0 : execIndex;
   if (params.toolsAllowExecTarget && grantIndex !== -1) {
     job.toolsAllowExecTarget = structuredClone(params.toolsAllowExecTarget);
     job.toolsAllowExecTargetRequirement = {

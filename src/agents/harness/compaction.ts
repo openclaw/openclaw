@@ -9,7 +9,6 @@ import {
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
-import { projectToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
@@ -611,13 +610,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertSourceCurrent();
     const { model: modelId, trigger: _compactionTrigger, ...hostAttempt } = resolvedCompactParams;
     const host = createAgentHarnessHostCapabilities({
-      attempt: {
-        ...hostAttempt,
-        ...projectToolGrant(hostAttempt.toolsAllow),
-        modelId,
-        runId,
-        admittedRunContext,
-      },
+      attempt: { ...hostAttempt, modelId, runId, admittedRunContext },
       pluginId: resolveAgentHarnessOwnerPluginId(harness),
       nativeModelPolicySupport: harness.nativeModelPolicySupport,
     });

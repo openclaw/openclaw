@@ -594,19 +594,17 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
     | "trigger"
     | "scheduledRuntimeAuthority"
     | "scheduledRuntimeAuthorityRecoveryRequired"
-    | "exactToolGrant"
     | "toolsAllow"
     | "disableTools"
   >,
 ): string | undefined {
-  const names = params.exactToolGrant?.allow ?? params.toolsAllow;
-  const matches = toolPolicy.createToolPolicyMatcher(params.exactToolGrant ?? { allow: names });
+  const matches = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
   if (
     params.trigger !== "cron" ||
     !params.scheduledRuntimeAuthorityRecoveryRequired ||
     params.scheduledRuntimeAuthority ||
     params.disableTools ||
-    names?.every((name) => {
+    params.toolsAllow?.every((name) => {
       const normalized = name.trim().toLowerCase();
       const suffix = normalized.slice(normalized.indexOf("*") + 1).replaceAll("*", "");
       return ["codex_apps.", "codex_apps__", "mcp__codex_apps.", "mcp__codex_apps__"].every(

@@ -2,21 +2,20 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
-import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { createTrustedCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 
 const SESSION_READ_TOOLS = new Set(["sessions_list", "sessions_history", "sessions_search"]);
 
 export function assertCronScriptToolScopes(
   authority: Pick<AdmittedRunOperatorAuthority, "scopes">,
-  toolsAllow: ToolGrant<readonly string[]> | undefined,
+  toolsAllow: readonly string[] | undefined,
 ) {
-  const names = toolGrantNames(toolsAllow);
   if (
     !operatorScopeSatisfied("operator.write", authority.scopes) &&
-    (names === undefined ||
-      names.some((name) => !SESSION_READ_TOOLS.has(name)) ||
-      (names.length > 0 && !operatorScopeSatisfied("operator.sessions.read", authority.scopes)))
+    (toolsAllow === undefined ||
+      toolsAllow.some((name) => !SESSION_READ_TOOLS.has(name)) ||
+      (toolsAllow.length > 0 &&
+        !operatorScopeSatisfied("operator.sessions.read", authority.scopes)))
   ) {
     throw new TypeError(operatorRefusalText("role-denies", "authorize this script's tools"));
   }
@@ -24,7 +23,7 @@ export function assertCronScriptToolScopes(
 
 export function authorizeCronScriptTools(
   authority: AdmittedRunOperatorAuthority | undefined,
-  toolsAllow: ToolGrant<readonly string[]> | undefined,
+  toolsAllow: readonly string[] | undefined,
 ) {
   if (!authority) {
     throw new TypeError(
