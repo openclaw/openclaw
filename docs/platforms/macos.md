@@ -356,25 +356,25 @@ own docs.
 
 ## macOS detail pages
 
-| Task                                     | Read                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Install or debug the CLI/Gateway service | [Gateway on macOS](/platforms/mac/bundled-gateway)                                          |
-| Keep state out of cloud-synced folders   | [Gateway on macOS](/platforms/mac/bundled-gateway#state-directory-on-macos)                 |
-| Debug app discovery and connectivity     | [Gateway on macOS](/platforms/mac/bundled-gateway#debug-app-connectivity)                   |
-| Understand launchd behavior              | [Gateway on macOS](/platforms/mac/bundled-gateway)                                          |
-| Fix permissions or signing/TCC issues    | [macOS permissions](/platforms/mac/permissions)                                             |
-| Detect the Mac you most recently used    | [Active computer presence](/nodes/presence)                                                 |
-| Connect to a remote Gateway              | [Remote control](/platforms/mac/remote)                                                     |
-| Read menu bar status and health checks   | [Menu bar](/platforms/mac/menu-bar), [Health checks](/platforms/mac/health)                 |
-| Use the embedded chat UI                 | [WebChat](/platforms/mac/webchat)                                                           |
-| Use voice wake or push-to-talk           | [Voice wake](/platforms/mac/voicewake)                                                      |
-| Present hosted widgets in the Mac panel  | [Widget panel](/platforms/mac/canvas)                                                       |
-| Host PeekabooBridge for UI automation    | [Peekaboo bridge](/platforms/mac/peekaboo)                                                  |
-| Configure command approvals              | [Exec approvals](/tools/exec-approvals), [advanced details](/tools/exec-approvals-advanced) |
-| Inspect Mac node commands and app IPC    | [macOS IPC](/platforms/mac/xpc)                                                             |
-| Capture logs                             | [macOS logging](/platforms/mac/logging)                                                     |
-| Build from source                        | [macOS dev setup](/platforms/mac/dev-setup)                                                 |
-| Browse and install skills from the app   | [Skills in the macOS app](/platforms/mac/skills)                                            |
+| Task                                     | Read                                                                        |
+| ---------------------------------------- | --------------------------------------------------------------------------- |
+| Install or debug the CLI/Gateway service | [Gateway on macOS](/platforms/mac/bundled-gateway)                          |
+| Keep state out of cloud-synced folders   | [Gateway on macOS](/platforms/mac/bundled-gateway#state-directory-on-macos) |
+| Debug app discovery and connectivity     | [Gateway on macOS](/platforms/mac/bundled-gateway#debug-app-connectivity)   |
+| Understand launchd behavior              | [Gateway on macOS](/platforms/mac/bundled-gateway)                          |
+| Fix permissions or signing/TCC issues    | [macOS permissions](/platforms/mac/permissions)                             |
+| Detect the Mac you most recently used    | [Active computer presence](/nodes/presence)                                 |
+| Connect to a remote Gateway              | [Remote control](/platforms/mac/remote)                                     |
+| Read menu bar status and health checks   | [Menu bar](/platforms/mac/menu-bar), [Health checks](/platforms/mac/health) |
+| Use the embedded chat UI                 | [WebChat](/platforms/mac/webchat)                                           |
+| Use voice wake or push-to-talk           | [Voice wake](/platforms/mac/voicewake)                                      |
+| Present hosted widgets in the Mac panel  | [Widget panel](/platforms/mac/canvas)                                       |
+| Host PeekabooBridge for UI automation    | [Peekaboo bridge](/platforms/mac/peekaboo)                                  |
+| Configure command approvals              | [Exec approvals](/tools/exec-approvals)                                     |
+| Inspect Mac node commands and app IPC    | [macOS IPC](/platforms/mac/xpc)                                             |
+| Capture logs                             | [macOS logging](/platforms/mac/logging)                                     |
+| Build from source                        | [macOS dev setup](/platforms/mac/dev-setup)                                 |
+| Browse and install skills from the app   | [Skills in the macOS app](/platforms/mac/skills)                            |
 
 ## Related
 

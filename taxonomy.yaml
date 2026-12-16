@@ -9486,7 +9486,7 @@ surfaces:
             description: Covers Feedback and group actions across message-tool discovery, upload-file, poll, read/search, and related actions and approvals behavior.
         docs:
           - docs/channels/msteams.md
-          - docs/tools/exec-approvals-advanced.md
+          - docs/tools/exec-approvals.md
         search_anchors:
           - Message action discovery
           - Polls and reactions
@@ -11580,7 +11580,6 @@ surfaces:
           - docs/gateway/operator-scopes.md
           - docs/gateway/protocol.md
           - docs/tools/exec-approvals.md
-          - docs/tools/exec-approvals-advanced.md
           - docs/tools/elevated.md
         search_anchors:
           - Exec Routing

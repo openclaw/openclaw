@@ -670,7 +670,6 @@
                 "zh-TW/tools/elevated",
                 "zh-TW/tools/exec",
                 "zh-TW/tools/exec-approvals",
-                "zh-TW/tools/exec-approvals-advanced",
                 "zh-TW/tools/permission-modes",
                 "zh-TW/tools/secrets"
               ]
