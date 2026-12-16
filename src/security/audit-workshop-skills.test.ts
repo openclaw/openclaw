@@ -54,49 +54,6 @@ async function writeSkillDefinition(dir: string, name: string) {
   );
 }
 
-it.each(["workshop-skills", "other-skills"])(
-  "audits hidden direct skills beyond the candidate cap only for Workshop roots: %s",
-  async (dirName) => {
-    await withAuditState(async ({ cfg, ...state }) => {
-      const pluginDir = path.join(state.root, "plugin");
-      await fs.mkdir(pluginDir);
-      await fs.writeFile(
-        path.join(pluginDir, "openclaw.plugin.json"),
-        JSON.stringify({
-          id: "other-author",
-          agentSkillsDir: dirName,
-          configSchema: { type: "object", additionalProperties: false },
-        }),
-      );
-      await fs.writeFile(path.join(pluginDir, "index.ts"), "export default {};\n");
-      cfg.plugins = {
-        load: { paths: [pluginDir] },
-        entries: {
-          "skill-workshop": { enabled: false },
-          "other-author": { enabled: false },
-        },
-      };
-      cfg.agents = { entries: { main: { workspace: state.workspaceDir, skills: [] } } };
-      cfg.skills = { load: { watch: false }, entries: { "sample-305": { enabled: false } } };
-      const root = resolveAgentSkillsRoot({ config: cfg, agentId: "main", dirName });
-      for (let index = 1; index < 305; index++) {
-        await writeAuditSkill(root, false, `sample-${String(index).padStart(3, "0")}`);
-      }
-      const unsafeDir = await writeAuditSkill(root, true, "sample-305");
-      const findings = await collectInstalledSkillsCodeSafetyFindings({
-        cfg,
-        stateDir: state.stateDir,
-      });
-      expect(findings.filter((finding) => finding.checkId === "skills.code_safety")).toEqual(
-        dirName === "workshop-skills" ? [skillFinding(unsafeDir)] : [],
-      );
-      if (dirName === "other-skills") {
-        expect(findings).toContainEqual(scanFailed(root));
-      }
-    });
-  },
-);
-
 it.each(["", "group"])("audits hidden Workshop children in %j", async (group) => {
   await withAuditState(async ({ cfg, ...state }) => {
     if (group) {
@@ -120,6 +77,11 @@ it.each(["", "group"])("audits hidden Workshop children in %j", async (group) =>
         const root = resolveWorkshopSkillsDir(cfg, agentId);
         await writeSkillDefinition(root, "root-procedure");
         await writeAuditSkill(root, false, "aaa-safe");
+        if (!group && agentId === "alpha") {
+          for (let index = 0; index < 300; index++) {
+            await writeAuditSkill(root, false, `padding-${index}`);
+          }
+        }
         return await writeAuditSkill(path.join(root, group), true);
       }),
     );

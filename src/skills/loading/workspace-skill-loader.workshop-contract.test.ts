@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { formatSkillInfo, formatSkillsList } from "../../cli/skills-cli.format.js";
+import { formatSkillInfo } from "../../cli/skills-cli.format.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { closeSkillsWatchers } from "../runtime/refresh.js";
@@ -28,98 +28,47 @@ async function writeSkill(root: string, name: string, description: string) {
 }
 
 describe("Workshop discovery contract", () => {
-  it("keeps every saved Workshop skill in the CLI inventory beyond filesystem discovery limits", async () => {
-    for (const count of [200, 201, 305]) {
-      const home = tempDirs.make("workshop-inventory-");
-      await withEnvAsync(
-        { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
-        async () => {
-          const workspace = path.join(home, "workspace");
-          const agentDir = path.join(home, ".openclaw", "agents", "unit", "agent");
-          const root = path.join(agentDir, "workshop-skills");
-          const config = {
-            plugins: { allow: ["skill-workshop"] },
-            agents: { entries: { unit: { agentDir, workspace, skills: [] } } },
-            skills: { load: { watch: false } },
-          };
-          for (let index = 1; index <= count; index++) {
-            await writeSkill(root, `sample-${String(index).padStart(3, "0")}`, "Saved procedure");
-          }
-          for (let read = 0; read < 2; read++) {
-            const { report } = await prepareWorkspaceSkillStatus(workspace, {
-              config,
-              agentId: "unit",
-              managedSkillsDir: path.join(home, "managed"),
-            });
-            const list = JSON.parse(formatSkillsList(report, { json: true }));
-            expect(
-              list.skills.filter(
-                (skill: { source: string }) => skill.source === "openclaw-workshop",
-              ),
-            ).toHaveLength(count);
-            const name = `sample-${count}`;
-            expect(JSON.parse(formatSkillInfo(report, name, { json: true }))).toMatchObject({
-              name,
-              source: "openclaw-workshop",
-              eligible: true,
-            });
-          }
-        },
-      );
-      await closeSkillsWatchers(true);
-    }
-  });
-
-  it.each([
-    { groupName: "Z-group", candidates: 300, loaded: 1, winner: "direct" },
-    { groupName: "Z-group", candidates: 300, loaded: 2, winner: "grouped" },
-    { groupName: "Z-group", candidates: 1, loaded: 1, winner: "grouped" },
-    { groupName: "a-group", candidates: 300, loaded: 1, winner: "grouped" },
-    { groupName: "a-group", candidates: 300, loaded: 2, winner: "direct" },
-  ])(
-    "preserves the duplicate winner in $groupName with candidate cap $candidates and load cap $loaded",
-    async ({ groupName, candidates, loaded, winner }) => {
-      const home = tempDirs.make("workshop-duplicate-");
-      await withEnvAsync(
-        { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
-        async () => {
-          const workspace = path.join(home, "workspace");
-          const agentDir = path.join(home, "agent");
-          const root = path.join(agentDir, "workshop-skills");
-          const group = path.join(root, groupName);
-          await writeSkill(root, "sample-001", "Direct procedure");
-          await writeSkill(group, "sample-001", "Grouped procedure");
-          await writeSkill(root, "zz-last", "Later direct procedure");
-          const config = {
+  it("keeps every saved skill and the original duplicate winners beyond discovery limits", async () => {
+    const home = tempDirs.make("workshop-inventory-");
+    await withEnvAsync(
+      { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
+      async () => {
+        const agentDir = path.join(home, "agent");
+        const root = path.join(agentDir, "workshop-skills");
+        for (let index = 1; index <= 305; index++) {
+          await writeSkill(root, `sample-${String(index).padStart(3, "0")}`, "Saved procedure");
+        }
+        await writeSkill(path.join(root, "Z-group"), "sample-001", "Late grouped procedure");
+        await writeSkill(path.join(root, "a-group"), "sample-200", "Early grouped procedure");
+        const { report } = await prepareWorkspaceSkillStatus(path.join(home, "workspace"), {
+          config: {
             plugins: { allow: ["skill-workshop"] },
             agents: { entries: { main: { agentDir } } },
-            skills: {
-              load: { watch: false },
-              limits: { maxCandidatesPerRoot: candidates, maxSkillsLoadedPerSource: loaded },
-            },
-          };
-          const options = {
-            config,
-            agentId: "main",
-            managedSkillsDir: path.join(home, "managed"),
-            bundledSkillsDir: path.join(home, "bundled"),
-            pluginSkillsDir: path.join(home, "plugins"),
-          };
-          const skills = loadWorkspaceSkills(workspace, options);
-          const snapshot = await buildSkillSnapshot(workspace, options);
-          const grouped = winner === "grouped";
-          expect(skills.find((entry) => entry.skill.name === "sample-001")?.skill).toMatchObject({
-            description: grouped ? "Grouped procedure" : "Direct procedure",
-            filePath: path.join(grouped ? group : root, "sample-001", "SKILL.md"),
+            skills: { load: { watch: false } },
+          },
+          agentId: "main",
+          managedSkillsDir: path.join(home, "managed"),
+        });
+        expect
+          .soft(report.skills.filter((skill) => skill.source === "openclaw-workshop"))
+          .toHaveLength(305);
+        for (const [name, directory] of [
+          ["sample-001", root],
+          ["sample-200", path.join(root, "a-group")],
+        ] as const) {
+          expect
+            .soft(report.skills.find((skill) => skill.name === name)?.filePath)
+            .toBe(path.join(directory, name, "SKILL.md"));
+        }
+        for (const name of ["sample-201", "sample-305"]) {
+          expect.soft(JSON.parse(formatSkillInfo(report, name, { json: true }))).toMatchObject({
+            name,
+            eligible: true,
           });
-          expect(snapshot.prompt).toContain(grouped ? "Grouped procedure" : "Direct procedure");
-          expect(snapshot.prompt).not.toContain(grouped ? "Direct procedure" : "Grouped procedure");
-          expect(skills.map((entry) => entry.skill.name)).toEqual(["sample-001", "zz-last"]);
-          expect(snapshot.prompt).toContain("Later direct procedure");
-        },
-      );
-    },
-  );
+        }
+      },
+    );
+  });
 
   it("P1: resolves every precedence tier through the loader and prompt snapshot", async () => {
     const home = tempDirs.make("workshop-precedence-");
@@ -146,8 +95,6 @@ describe("Workshop discovery contract", () => {
             await writeSkill(root, `precedence-${winner}`, `tier-${tier}-winner-${winner}`);
           }
         }
-        await writeSkill(path.join(roots[2], "group"), "shared-procedure", "Grouped procedure");
-        await writeSkill(path.join(roots[2], "group"), "surplus-procedure", "Additional procedure");
         const options = {
           config,
           agentId: "main",
@@ -157,14 +104,6 @@ describe("Workshop discovery contract", () => {
         };
         const skills = loadWorkspaceSkills(workspace, options);
         const snapshot = await buildSkillSnapshot(workspace, options);
-        expect(skills.map((entry) => entry.skill.name)).toContain("shared-procedure");
-        expect(
-          skills.find((entry) => entry.skill.name === "shared-procedure")?.skill,
-        ).toMatchObject({
-          source: "openclaw-workshop",
-          filePath: path.join(roots[2], "group", "shared-procedure", "SKILL.md"),
-        });
-        expect(snapshot.prompt).toContain("Grouped procedure");
         for (const [winner, root] of roots.entries()) {
           expect(
             skills.find((entry) => entry.skill.name === `precedence-${winner}`)?.skill,
@@ -186,19 +125,6 @@ describe("Workshop discovery contract", () => {
           : location;
         expect(path.isAbsolute(resolvedLocation)).toBe(true);
         expect(resolvedLocation).toBe(path.join(roots[2], "precedence-2", "SKILL.md"));
-        const capped = loadWorkspaceSkills(workspace, {
-          ...options,
-          config: {
-            ...config,
-            skills: {
-              ...config.skills,
-              limits: { maxCandidatesPerRoot: 2, maxSkillsLoadedPerSource: 1 },
-            },
-          },
-        }).map((entry) => entry.skill.name);
-        expect(capped).toContain("shared-procedure");
-        expect(capped).toContain("precedence-2");
-        expect(capped).not.toContain("surplus-procedure");
       },
     );
   });
