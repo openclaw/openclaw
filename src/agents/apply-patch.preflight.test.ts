@@ -306,6 +306,25 @@ describe("applyPatch preflight", () => {
     await expectFiles(dir, files);
   });
 
+  it("keeps the original file when two additions claim its replacement child", async () => {
+    await fs.writeFile(path.join(dir, "x"), "original\n");
+    const input = patch(
+      "*** Delete File: x",
+      "*** Add File: x/y.txt\n+one",
+      "*** Add File: x/y.txt\n+two",
+    );
+    await expect(execute(dir, input)).rejects.toThrow(/already exists/);
+    await expectFiles(dir, { x: "original\n" });
+  });
+
+  it.runIf(caseInsensitiveTemp)("can re-add a file deleted with different casing", async () => {
+    await execute(
+      dir,
+      patch("*** Add File: a.md\n+one", "*** Delete File: A.md", "*** Add File: a.md\n+two"),
+    );
+    await expectFiles(dir, { "a.md": "two\n" });
+  });
+
   it("replaces a file with a directory that the same patch deletes first", async () => {
     await fs.writeFile(path.join(dir, "x"), "file\n", "utf8");
 

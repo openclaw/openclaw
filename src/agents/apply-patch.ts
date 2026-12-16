@@ -465,20 +465,18 @@ async function preflightPatchHunks(
     target: PatchTarget,
     stage: string,
     operation: "add" | "move" | "delete",
+    readmit?: boolean,
   ) {
-    if (options.sandbox || staged.size === 0 || stage.startsWith(PATH_STAGE)) {
+    if (options.sandbox || staged.size === 0) {
       return;
     }
     const planned = staged.get(stage);
-    if (planned === null) {
+    if (planned === null || (planned === undefined && (readmit || stage.startsWith(PATH_STAGE)))) {
       return;
     }
     const exists =
       planned === undefined ? await pathEntryExists(target.resolved) : planned !== REMOVED;
-    if (
-      exists === (operation === "delete") ||
-      (planned === undefined && hasCaseVariant(staged, stage))
-    ) {
+    if (exists === (operation === "delete") || hasCaseVariant(staged, stage)) {
       return;
     }
     if (operation === "delete") {
@@ -490,9 +488,7 @@ async function preflightPatchHunks(
     throwIfPatchAborted(options.signal);
     const { hunk, target, moveStage, removesContents, unread } = entry;
     if (hunk.kind !== "update") {
-      if (!entry.readmit) {
-        await checkEntry(target, entry.stage, hunk.kind);
-      }
+      await checkEntry(target, entry.stage, hunk.kind, entry.readmit);
       staged.set(entry.stage, hunk.kind === "add" ? hunk.contents : REMOVED);
       continue;
     }
@@ -528,8 +524,8 @@ async function preflightPatchHunks(
             throw error;
           });
     if (moveStage !== undefined && moveStage !== entry.stage) {
-      if (entry.moveTarget && !entry.readmit) {
-        await checkEntry(entry.moveTarget, moveStage, "move");
+      if (entry.moveTarget) {
+        await checkEntry(entry.moveTarget, moveStage, "move", entry.readmit);
       }
       if (removesContents) {
         staged.set(entry.stage, REMOVED);
@@ -544,7 +540,7 @@ async function preflightPatchHunks(
 function hasCaseVariant(staged: ReadonlyMap<string, unknown>, stage: string): boolean {
   const folded = stage.toLowerCase();
   for (const key of staged.keys()) {
-    if (key.toLowerCase() === folded) {
+    if (key !== stage && key.toLowerCase() === folded) {
       return true;
     }
   }
