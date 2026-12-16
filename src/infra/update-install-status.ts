@@ -22,6 +22,8 @@ export async function resolveStartupInstallStatus(
     cwd: process.cwd(),
   });
   let receipt: Promise<VerifiedGitUpdateReceipt | null> | undefined;
+  // A Git probe can retry. The upstream hint and the final install timestamp share one receipt.
+  const readReceipt = () => (receipt ??= readVerifiedGitUpdateReceipt());
   const timeoutMs = resolveGatewayStartupTiming().deadlineMs;
   const git = discovered?.status.git;
   const discoveredHint =
@@ -34,12 +36,7 @@ export async function resolveStartupInstallStatus(
     ...(fetchRemoteGit ? {} : { timeoutMs }),
     fetchGit: fetchRemoteGit,
     includeRegistry: false,
-    resolveGitSourceHint: async () => {
-      // A Git probe can retry. Keep the same receipt for both its upstream hint and install time.
-      receipt ??= readVerifiedGitUpdateReceipt();
-      const stored = await receipt;
-      return discoveredHint ?? stored;
-    },
+    resolveGitSourceHint: async () => discoveredHint ?? readReceipt(),
     useDetachedDevUpstream: true,
   };
   let status: UpdateCheckResult | undefined;
@@ -83,11 +80,9 @@ export async function resolveStartupInstallStatus(
     };
     break;
   }
-  return {
-    root,
-    status,
-    installReceipt: status.installKind === "git" ? ((await receipt) ?? null) : null,
-  };
+  const installReceipt = status.installKind === "git" ? await readReceipt() : null;
+  signal.throwIfAborted();
+  return { root, status, installReceipt };
 }
 
 export async function prepareStartupUpdateInstall(
