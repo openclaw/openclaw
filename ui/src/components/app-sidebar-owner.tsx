@@ -3,6 +3,7 @@ import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
+import type { UnreadSessionsSource } from "../app/native-gateway-health.runtime.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
@@ -79,7 +80,10 @@ function SidebarReady() {
   return null;
 }
 
-export class AppSidebarOwner extends AppSidebarSessionNavigationElement implements SessionListHost {
+export class AppSidebarOwner
+  extends AppSidebarSessionNavigationElement
+  implements SessionListHost, UnreadSessionsSource
+{
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
     if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
       return !this.catalogOnlySessionKeys()?.has(pin.key);
@@ -255,6 +259,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   override disconnectedCallback() {
     this.sidebarMenus.disconnect();
     this.sessionData.disconnect();
+    this.cancelPinWake();
     this.peopleView?.dismiss();
     this.narrationLoader.disconnect();
     super.disconnectedCallback();

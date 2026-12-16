@@ -342,6 +342,17 @@ it.each(["same-client", "detached", "replacement-client"])(
   },
 );
 
+it("reads the first list behind another app only for the window that owns the badge", async () => {
+  mockVisibility("hidden");
+  const f = await subscribedFixture();
+  expect(f.requests).toHaveLength(0);
+  f.sessions.setBackgroundLists([f.store.listQuery!]);
+  f.store.setBackground(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.requests).toHaveLength(1);
+  f.detach();
+});
+
 it.each(["initially hidden", "reply hidden", "reply visible"])(
   "defers hidden work: %s",
   async (phase) => {

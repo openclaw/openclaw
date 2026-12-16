@@ -6,6 +6,91 @@ import WebKit
 
 @MainActor
 extension DashboardGatewayHealthTests {
+    @Test func `only the main Dashboard badges unread sessions and retirement clears the count`() async throws {
+        var badge = 0
+        try await self.withFixture { manager, _ in
+            manager.publishUnreadSessions = { badge = $0 }
+            manager._testSetMainTarget(.profile("first"))
+            try await manager.show()
+            let main = try #require(manager.controller)
+            try await DashboardTestWait.document(main, "main Dashboard")
+            let other = try await self.open(.profile("second"), in: manager)
+            try await self.reportUnread(16, from: main)
+            try await TestWait.state("sixteen unread sessions") { badge == 16 }
+            try await self.reportUnread(9, from: other)
+            try await self.report(.error, from: other)
+            try await TestWait.state("second window disconnected") { other.gatewayHealth == .error }
+            #expect(try await self.ownsBadge(main))
+            #expect(try await !self.ownsBadge(other))
+            #expect(badge == 16)
+            try await self.reportUnread(1, from: main)
+            try await TestWait.state("one unread session") { badge == 1 }
+            try await self.reportUnread(0, from: main)
+            try await TestWait.state("all sessions read") { badge == 0 }
+            try await self.reportUnread(2, from: main)
+            try await TestWait.state("unread again") { badge == 2 }
+            var nativeSelected = true
+            manager.isNativeExperienceSelected = { nativeSelected }
+            manager.updateUnreadBadgeOwner()
+            #expect(badge == 0)
+            try await TestWait.state("Native experience releases the badge") { try await !self.ownsBadge(main) }
+            nativeSelected = false
+            manager.updateUnreadBadgeOwner()
+            try await TestWait.state("Web experience restores the count") { badge == 2 }
+            #expect(try await self.ownsBadge(main))
+            main.closeDashboard()
+            #expect(badge == 0)
+            try await TestWait.state("closed window releases the badge") { try await !self.ownsBadge(main) }
+        }
+    }
+
+    @Test func `a pending Gateway switch hides the outgoing count and a cancelled switch restores it`() async throws {
+        var badge = 0
+        let gate = DashboardWindowOwnershipPresentationGate()
+        try await self.withFixture(profileReady: { profileID in
+            guard profileID == "second" else { return }
+            await gate.waitForRelease()
+            throw CancellationError()
+        }) { manager, _ in
+            manager.publishUnreadSessions = { badge = $0 }
+            manager._testSetMainTarget(.profile("first"))
+            try await manager.show()
+            let main = try #require(manager.controller)
+            try await DashboardTestWait.document(main, "main Dashboard")
+            try await self.reportUnread(5, from: main)
+            try await TestWait.state("five unread sessions") { badge == 5 }
+
+            let selection = try #require(manager.switchTarget(.profile("second"), in: main))
+            #expect(badge == 0)
+            await gate.waitUntilRequested()
+            try await self.report(.error, from: main)
+            try await TestWait.state("outgoing Gateway error") { main.gatewayHealth == .error }
+            try await main.webView.evaluateJavaScript("""
+            Object.assign(window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__, {health: 'ok', unreadSessions: 4});
+            window.dispatchEvent(new Event('openclaw:native-gateway-health-changed'));
+            """)
+            try await TestWait.state("outgoing healthy count consumed") { main.gatewayHealth == .ok }
+            #expect(badge == 0)
+
+            await gate.release()
+            await selection.value
+            #expect(manager.controller === main)
+            try await TestWait.state("count restored") { badge == 4 }
+        }
+    }
+
+    private func ownsBadge(_ controller: DashboardWindowController) async throws -> Bool {
+        try await controller.webView
+            .evaluateJavaScript("window.__OPENCLAW_NATIVE_UNREAD_BADGE__ === true") as? Bool ?? false
+    }
+
+    private func reportUnread(_ count: Int, from controller: DashboardWindowController) async throws {
+        try await controller.webView.evaluateJavaScript("""
+        window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__.unreadSessions = \(count);
+        window.dispatchEvent(new Event('openclaw:native-gateway-health-changed'));
+        """)
+    }
+
     @Test func `connected evidence wins across windows and closing one preserves the other`() async throws {
         try await self.withFixture { manager, _ in
             let target = DashboardGatewayTarget.profile("first")

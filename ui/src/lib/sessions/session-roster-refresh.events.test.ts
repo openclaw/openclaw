@@ -572,6 +572,41 @@ describe("session roster event traffic", () => {
   });
 
   it.each([false, true])(
+    "refreshes only the background list of a hidden page (managed: %s)",
+    async (managed) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      visibility.mockReturnValue("visible");
+      const row = session("main", 1);
+      const query = { agentId: "main", ...(managed ? { search: "tracked" } : {}) };
+      const request = vi.fn(async () => sessionsResult([row], 1));
+      const gatewayHarness = createGatewayHarness(createTestGatewayClient(request));
+      const { sessions, watch, settle } = ownRoster(gatewayHarness.gateway);
+      if (managed) {
+        watch(query);
+      }
+      settle(() => visibility.mockRestore());
+      await sessions.refreshList({ ...query, force: true });
+      const change = async () => {
+        request.mockClear();
+        gatewayHarness.publishEvent("sessions.changed", { sessionKey: row.key, reason: "patch" });
+        await advance(20_000);
+        return request.mock.calls.length;
+      };
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(await change()).toBe(0);
+      sessions.setBackgroundLists([{ ...query, search: "other" }]);
+      expect(await change()).toBe(0);
+      sessions.setBackgroundLists([query]);
+      await advance(20_000);
+      expect(request).toHaveBeenCalled();
+      expect(await change()).toBeGreaterThan(0);
+      sessions.setBackgroundLists([]);
+      expect(await change()).toBe(0);
+    },
+  );
+
+  it.each([false, true])(
     "rechecks page visibility after background admission (managed: %s)",
     async (managed) => {
       const visibility = vi.spyOn(document, "visibilityState", "get");

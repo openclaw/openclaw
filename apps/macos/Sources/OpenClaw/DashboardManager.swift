@@ -47,6 +47,11 @@ final class DashboardManager {
     @ObservationIgnored let legacyCredentialsProvider:
         @Sendable (DashboardGatewayTarget, GatewayConnection.EndpointSnapshot) async throws
         -> DashboardNativeGatewayAuth.LegacyCredentials
+    @ObservationIgnored var isNativeExperienceSelected: @MainActor () -> Bool = {
+        AppStateStore.shared.nativeExperienceEnabled
+    }
+
+    @ObservationIgnored var publishUnreadSessions: @MainActor (Int) -> Void = DockIconManager.setUnreadSessions
     @ObservationIgnored private let routeProbe: @Sendable (DashboardRouteProbePurpose) async -> Void
     @ObservationIgnored private let endpointStateProvider: @Sendable () async -> GatewayEndpointState
     @ObservationIgnored let mainWindowAutosaveName: String
@@ -794,8 +799,18 @@ final class DashboardManager {
         self.switchTarget(target, in: source, forceReload: true)
     }
 
+    /// Settings reuses the main window while the Native experience is selected, so that window
+    /// owns the badge, and keeps its session list current for it, only in the Web experience.
+    func updateUnreadBadgeOwner() {
+        let ownsBadge = !self.isNativeExperienceSelected()
+        self.controller?.onUnreadSessionsChanged = ownsBadge ? { [weak self] in self?.publishUnreadSessions($0) } : nil
+        if !ownsBadge { self.publishUnreadSessions(0) }
+    }
+
     private func installMainController(_ controller: DashboardWindowController) {
+        self.controller?.onUnreadSessionsChanged = nil
         self.controller = controller
+        self.updateUnreadBadgeOwner()
         // The manager owns commands only until the first native window exists, including preload races.
         let commands = self.pendingOpenCommands
         self.pendingOpenCommands.removeAll()

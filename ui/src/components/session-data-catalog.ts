@@ -279,7 +279,7 @@ export function applySessionCatalogHostEvent(
   if (update.replay) {
     void replayFreshSessionCatalogHost(owner, update.replay);
   }
-  if (owner.sessionCatalogRowsVisible) {
+  if (owner.sessionCatalogRowsVisible || owner.context.unreadBadge?.active) {
     owner.requestSessionDataUpdate();
   }
 }

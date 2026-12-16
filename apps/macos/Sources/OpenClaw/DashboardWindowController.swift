@@ -135,6 +135,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     private(set) var gatewayHealth: DashboardGatewayHealth?
     private var gatewayHealthReadRevision: UInt64 = 0
     var onGatewayHealthChanged: (() -> Void)?
+    var onUnreadSessionsChanged: ((Int) -> Void)? {
+        didSet {
+            if (oldValue == nil) != (self.onUnreadSessionsChanged == nil) { self.refreshGatewayHealth() }
+        }
+    }
+
     private(set) var isShowingFailurePage: Bool {
         get { self.documentHost.isShowingFailurePage }
         set { self.documentHost.isShowingFailurePage = newValue }
@@ -467,6 +473,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         // Keep the document and drafts, but retire actions admitted by the
         // outgoing experience before a delayed lookup can show it again.
         (window as? DashboardWindow)?.isHiddenForExperience = self.hasRetainedWindow
+        self.onUnreadSessionsChanged?(0)
+        self.publishUnreadBadgeOwnership()
         (window as? DashboardWindow)?.lifetimeRevision &+= 1
         (self.window as? DashboardWindow)?.userIntentGeneration &+= 1
         self.notificationSourceID = UUID().uuidString
@@ -529,6 +537,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.documentHost.hasLiveContent = false
         self.invalidateGatewayHealth()
         self.onGatewayHealthChanged = nil
+        self.onUnreadSessionsChanged = nil
         self.onClosed = nil
         window.delegate = nil
         window.saveFrame(usingName: self.dashboardFrameAutosaveName)
@@ -1064,6 +1073,11 @@ extension DashboardWindowController {
             window.pendingGatewaySwitch = newValue
             if wasPending != (newValue != nil) {
                 self.updateFailureReloadProgress()
+                if wasPending {
+                    self.refreshGatewayHealth()
+                } else {
+                    self.onUnreadSessionsChanged?(0)
+                }
             }
         }
     }
@@ -1155,6 +1169,26 @@ extension DashboardWindowController {
         }
     }
 
+    /// The document keeps its session list current in the background only while it owns the badge.
+    private var unreadBadgeOwnershipScript: String {
+        let ownsBadge = self.onUnreadSessionsChanged != nil && self.hasRetainedWindow &&
+            !self.isHiddenForExperience && !self.isUnshownPreload
+        return """
+        const ownsBadge = \(ownsBadge);
+        if (Boolean(window.__OPENCLAW_NATIVE_UNREAD_BADGE__) !== ownsBadge) {
+          window.__OPENCLAW_NATIVE_UNREAD_BADGE__ = ownsBadge;
+          window.dispatchEvent(new Event('openclaw:native-unread-badge-changed'));
+        }
+        """
+    }
+
+    /// Closing or hiding the window can retain its document, so tell it before it is retired.
+    private func publishUnreadBadgeOwnership() {
+        guard self.documentHost.hasLiveContent, self.isTrustedDashboardDocument else { return }
+        self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
+            self.unreadBadgeOwnershipScript, url: self.currentURL))
+    }
+
     func refreshGatewayHealth() {
         self.gatewayHealthReadRevision &+= 1
         guard self.documentHost.hasLiveContent, self.hasRetainedWindow, self.documentHost.hasCurrentBrowserSession,
@@ -1166,9 +1200,13 @@ extension DashboardWindowController {
         let lifetime = self.windowLifetimeRevision
         // A wake-up carries no health evidence: read the current main document,
         // even when a retired same-URL document sent the message.
-        self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
-            "return window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__;", url: sourceURL))
-        { [weak self, weak window] value, _ in
+        let script = ControlUIDocumentHost.scopedDashboardScript(
+            """
+            \(self.unreadBadgeOwnershipScript)
+            return window.__OPENCLAW_NATIVE_GATEWAY_HEALTH__;
+            """,
+            url: sourceURL)
+        self.webView.evaluateJavaScript(script) { [weak self, weak window] value, _ in
             guard let self, let window, self.window === window,
                   self.gatewayHealthReadRevision == revision, self.notificationSourceID == sourceID,
                   self.windowLifetimeRevision == lifetime, self.currentURL == sourceURL,
@@ -1177,15 +1215,14 @@ extension DashboardWindowController {
             else { return }
             // The web connection can change independently of the native picker.
             // Its health must never be attributed to this window's saved Gateway.
-            let health: DashboardGatewayHealth? = if let report = value as? [String: Any],
-                                                     let expectedURL = self.auth.gatewayUrl,
-                                                     report["gatewayUrl"] as? String == expectedURL
-            {
-                (report["health"] as? String).flatMap(DashboardGatewayHealth.init(rawValue:))
-            } else {
-                nil
+            guard let report = value as? [String: Any], let expectedURL = self.auth.gatewayUrl,
+                  report["gatewayUrl"] as? String == expectedURL
+            else {
+                self.setGatewayHealth(nil)
+                return
             }
-            self.setGatewayHealth(health)
+            let health = (report["health"] as? String).flatMap(DashboardGatewayHealth.init(rawValue:))
+            self.setGatewayHealth(health, unreadSessions: report["unreadSessions"] as? NSNumber)
         }
     }
 
@@ -1194,7 +1231,17 @@ extension DashboardWindowController {
         self.setGatewayHealth(nil)
     }
 
-    private func setGatewayHealth(_ health: DashboardGatewayHealth?) {
+    private func setGatewayHealth(_ health: DashboardGatewayHealth?, unreadSessions: NSNumber? = nil) {
+        if let onUnreadSessionsChanged {
+            if health == .ok, self.pendingGatewaySwitch == nil, !self.isHiddenForExperience, !self.isUnshownPreload,
+               let unreadSessions, CFGetTypeID(unreadSessions) != CFBooleanGetTypeID(),
+               let count = Int(exactly: unreadSessions), count > 0
+            {
+                onUnreadSessionsChanged(count)
+            } else {
+                onUnreadSessionsChanged(0)
+            }
+        }
         guard self.gatewayHealth != health else { return }
         self.gatewayHealth = health
         self.onGatewayHealthChanged?()
@@ -1246,6 +1293,7 @@ extension DashboardWindowController {
 
     func windowWillClose(_: Notification) {
         (self.window as? DashboardWindow)?.lifetime = .inactive
+        self.publishUnreadBadgeOwnership()
         self.openClawIDSignIn.cancel()
         self.finishDocumentLoad(.failure(CancellationError()))
         self.reconnectTask?.task.cancel()
@@ -1391,7 +1439,11 @@ extension DashboardWindowController {
             """
             return !window.dispatchEvent(new CustomEvent('openclaw:native-navigate', {
               cancelable: true,
-              detail: {path: \(WebViewJavaScriptSupport.jsValue(navigation.path)), search: \(searchLiteral), hash: \(hashLiteral)}
+              detail: {
+                path: \(WebViewJavaScriptSupport.jsValue(navigation.path)),
+                search: \(searchLiteral),
+                hash: \(hashLiteral)
+              }
             }));
             """
         Task { @MainActor [weak self] in

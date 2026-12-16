@@ -250,8 +250,27 @@ class RosterActivityStore {
     }
   }
 
+  /** The list behind this roster, for owners that keep it current in the background. */
+  get listQuery(): SessionListScope | undefined {
+    return this.binding?.query;
+  }
+
+  private background = false;
+
+  /** An app badge needs the first read even when its window opens behind another app. */
+  setBackground(active: boolean) {
+    if (this.background !== active) {
+      this.background = active;
+      if (active && this.listeners.size > 0) {
+        this.synchronize();
+      }
+    }
+  }
+
   private visible() {
-    return typeof document === "undefined" || document.visibilityState !== "hidden";
+    return (
+      this.background || typeof document === "undefined" || document.visibilityState !== "hidden"
+    );
   }
 
   refresh(): Promise<void> {

@@ -1,5 +1,6 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { finishBootFrame } from "../app/boot-composer.ts";
+import type { ApplicationContext } from "../app/context.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT } from "../pages/chat/chat-history-events.ts";
@@ -20,11 +21,13 @@ import { parseSidebarSnapshot, type SidebarSnapshotModel } from "./sidebar-snaps
 
 export function createSidebarSnapshot(host: {
   readonly hostElement: HTMLElement;
+  readonly isConnected: boolean;
   sidebarSnapshot: SidebarSnapshotModel | null;
   readonly sidebarAgentsMode: "chip" | "roster";
   readonly sessionDataContext?: {
     gateway: ApplicationGateway;
     connectionBootstrap: { readonly foregroundReady: boolean };
+    unreadBadge?: ApplicationContext["unreadBadge"];
   };
   expandedAgentId(): string;
   captureSidebarSnapshot(): SidebarSnapshotModel | null;
@@ -62,6 +65,7 @@ export function createSidebarSnapshot(host: {
 
   function notify(): void {
     publish?.();
+    host.sessionDataContext?.unreadBadge?.report(host);
   }
 
   function connect(): void {

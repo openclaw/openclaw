@@ -276,6 +276,9 @@ describe("personal navigation rail", () => {
       await sidebar.sessionData.loadChildSessions(key);
       await sidebar.updateComplete;
       expect(sidebar.sessionData.childSessionRowsByParent[key]?.[0]?.status).toBe(status);
+      expect(sidebar.sessionData.rowListQueries).toContainEqual(
+        expect.objectContaining({ spawnedBy: key }),
+      );
       expect(running(), status).toBe(status === "running");
     }
   });

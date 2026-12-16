@@ -8,7 +8,6 @@ import {
 } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
-import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
@@ -24,7 +23,6 @@ import type {
 } from "./app-sidebar-session-render-types.ts";
 import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.tsx";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
-import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 
 function RosterLoadMore(props: {
@@ -188,48 +186,14 @@ export function renderSessionList(params: {
   );
 }
 function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
-  const pinWindow = createMemo(() => params.host.gatewayPinWindow);
-  const sampled = createMemo(() => ({ result: pinWindow(), at: performance.now() }));
-  createTimeout(
-    () => params.host.sessionData.wakeSidebarSessions(),
-    () => {
-      const { result, at } = sampled();
-      if (!result) {
-        return undefined;
-      }
-      const zone = params.host.sidebarZone();
-      const listed = new Set(result.sessions.map((row) => row.key));
-      const outside = zone.entries.flatMap((entry) => {
-        const row =
-          entry.type === "session" &&
-          !entry.rail &&
-          !listed.has(entry.key) &&
-          zone.sessionRows.get(entry.key);
-        return row && !row.archived ? [row] : [];
-      });
-      const wake = nextSessionSnoozeWakeAt(outside, result.ts);
-      if (
-        wake === null ||
-        (result.activityExpiresAt !== undefined && result.activityExpiresAt + 1 <= wake)
-      ) {
-        return undefined;
-      }
-      return Math.min(2_147_483_647, Math.max(0, wake - result.ts - (performance.now() - at)));
-    },
-  );
   const section = createMemo((): RenderableSessionSection | undefined => {
     const host = params.host;
     const zone = host.sidebarZone();
-    const sessions = host.sessionDataContext?.sessions;
     const gatewayTime = host.gatewayPinTime;
     const now = gatewayTime ?? Date.now();
     const hasSnoozedPins =
       gatewayTime === undefined && nextSessionSnoozeWakeAt(zone.sessionRows.values(), now) !== null;
-    const rows = sidebarPinnedSessionRows(
-      zone,
-      (key) => sessions?.archiveVisibility(key),
-      hasSnoozedPins ? readVisibleTime(1_000) : now,
-    );
+    const rows = host.listedPinRows(zone, hasSnoozedPins ? readVisibleTime(1_000) : now);
     if (rows.length === 0) {
       return undefined;
     }

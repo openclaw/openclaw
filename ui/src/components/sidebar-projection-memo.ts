@@ -39,7 +39,6 @@ import {
   canWriteSidebarGroups,
   type SidebarSavedPinTime,
   isListedInPinnedSection,
-  sidebarPinnedSessionRows,
   type SidebarPinZone,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
@@ -101,6 +100,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   knownSectionOrder(): string[];
   visibleSessionCatalogs(): SessionDataOwner["sessionCatalogs"];
   reconciledSidebarZone(rows: SidebarRecentSession[]): SidebarPinZone;
+  listedPinRows(zone: SidebarPinZone): SidebarRecentSession[];
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
 };
 
@@ -378,11 +378,7 @@ export function memoizedSidebarSections(
         }
       }
       const personalPins = pinnedKeys.size
-        ? sidebarPinnedSessionRows(
-            host.reconciledSidebarZone(rows),
-            context?.sessions.archiveVisibility,
-            pinTime,
-          )
+        ? host.listedPinRows(host.reconciledSidebarZone(rows))
         : [];
       return host.sessionProjection.project({
         rows,

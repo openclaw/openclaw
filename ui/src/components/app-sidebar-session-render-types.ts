@@ -29,6 +29,7 @@ import type {
   SidebarRecentSession,
   SidebarSessionSortMode,
   SidebarSessionStatusFilter,
+  SidebarPinZone,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOrganizer } from "./session-organizer.ts";
@@ -53,6 +54,7 @@ export interface SessionListHost {
     | undefined;
   readonly gatewayPinTime?: number;
   readonly gatewayPinWindow?: SessionsListResult | null;
+  listedPinRows(zone: SidebarPinZone, now?: number): SidebarRecentSession[];
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly narration: Pick<SidebarNarration, "read"> | null;
   readonly sidebarLiveActivity: boolean;

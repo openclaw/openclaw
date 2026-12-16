@@ -37,6 +37,7 @@ struct DashboardGatewayHealthTests {
     }
 
     func withFixture(
+        profileReady: @escaping @Sendable (String) async throws -> Void = { _ in },
         _ body: (DashboardManager, DashboardHTTPFixture) async throws -> Void) async throws
     {
         let server = try await DashboardHTTPFixture.start(
@@ -69,8 +70,9 @@ struct DashboardGatewayHealthTests {
                 GatewayConnection.EndpointSnapshot(
                     config: (server.websocketURL(), "fixture", nil), routeAuthority: nil)
             },
-            profileEndpointProvider: { _ in
-                GatewayConnection.EndpointSnapshot(
+            profileEndpointProvider: { profileID in
+                try await profileReady(profileID)
+                return GatewayConnection.EndpointSnapshot(
                     config: (server.websocketURL("/device/"), "fixture", nil), routeAuthority: nil)
             },
             gatewayEntriesProvider: { entries })
