@@ -80,12 +80,16 @@ async function inspectRows(env: NodeJS.ProcessEnv): Promise<{ work: number; malf
   return counts ?? { work: 0, malformed: 0 };
 }
 
-function malformedWarnings(malformed: number): string[] {
+function withMalformedWarnings(changes: string[], malformed: number): MigrationMessages {
   return malformed > 0
-    ? [
-        `Left ${malformed} worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.`,
-      ]
-    : [];
+    ? {
+        changes,
+        warnings: [
+          `Left ${malformed} worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.`,
+        ],
+        warningDisposition: "recoverable",
+      }
+    : { changes, warnings: [] };
 }
 
 export async function hasWorkerPlacementExecutionModeWork(
@@ -99,11 +103,7 @@ export async function migrateWorkerPlacementExecutionMode(
 ): Promise<MigrationMessages> {
   const inspected = await inspectRows(env);
   if (inspected.work === 0) {
-    return {
-      changes: [],
-      warnings: malformedWarnings(inspected.malformed),
-      warningDisposition: "recoverable",
-    };
+    return withMalformedWarnings([], inspected.malformed);
   }
   const rewritten = runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -147,8 +147,8 @@ export async function migrateWorkerPlacementExecutionMode(
     { env },
     { operationLabel: "doctor.worker-placement-execution-mode" },
   );
-  return {
-    changes: [
+  return withMalformedWarnings(
+    [
       ...(rewritten.workerTurn > 0
         ? [
             `Moved ${rewritten.workerTurn} unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.`,
@@ -165,7 +165,6 @@ export async function migrateWorkerPlacementExecutionMode(
           ]
         : []),
     ],
-    warnings: malformedWarnings(inspected.malformed),
-    warningDisposition: "recoverable",
-  };
+    inspected.malformed,
+  );
 }
