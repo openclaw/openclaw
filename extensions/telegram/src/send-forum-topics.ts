@@ -1,7 +1,7 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { TelegramThreadControl } from "./action-names.js";
-import { isTelegramClientRejection, isTelegramTopicNotModifiedError } from "./network-errors.js";
+import { isSafeToRetrySendError, isTelegramClientRejection, isTelegramTopicNotModifiedError } from "./network-errors.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   withTelegramApiContext,
@@ -174,6 +174,32 @@ export async function controlForumTopicTelegram(
   });
 }
 
+async function requestTopicMutation<T>(
+  request: ReturnType<typeof createTelegramNonIdempotentRequestWithDiag>,
+  method: "createForumTopic" | "deleteForumTopic",
+  assertCurrent: (() => void) | undefined,
+  send: () => Promise<T>,
+) {
+  let dispatched = false;
+  try {
+    return await request(() => {
+      dispatched = false;
+      assertCurrent?.();
+      dispatched = true;
+      return send();
+    }, method);
+  } catch (error) {
+    if (!dispatched || isTelegramClientRejection(error) || isSafeToRetrySendError(error)) {
+      throw error;
+    }
+    const operation = method === "createForumTopic" ? "creation" : "deletion";
+    throw new Error(
+      `Telegram did not confirm topic ${operation}. Check the topic in Telegram before taking further action.`,
+      { cause: error },
+    );
+  }
+}
+
 export async function deleteForumTopicTelegram(
   { chatId, threadId }: { chatId: string; threadId: number },
   opts: TelegramMessageActionOpts,
@@ -220,22 +246,9 @@ export async function deleteForumTopicTelegram(
         retry: opts.retry,
         verbose: opts.verbose,
       });
-      let dispatched = false;
-      try {
-        await request(() => {
-          opts.assertPlatformSendAuthorized?.();
-          dispatched = true;
-          return api.deleteForumTopic(chatId, threadId);
-        }, "deleteForumTopic");
-      } catch (error) {
-        if (!dispatched || isTelegramClientRejection(error)) {
-          throw error;
-        }
-        throw new Error(
-          "Telegram did not confirm topic deletion. Check the topic in Telegram before taking further action.",
-          { cause: error },
-        );
-      }
+      await requestTopicMutation(request, "deleteForumTopic", opts.assertPlatformSendAuthorized, () =>
+        api.deleteForumTopic(chatId, threadId),
+      );
       try {
         await progress.register(key, true);
       } catch {
@@ -333,10 +346,9 @@ export async function createForumTopicTelegram(
       }
 
       const hasExtra = Object.keys(extra).length > 0;
-      const result = await requestWithDiag(() => {
-        assertPlatformSendAuthorized?.();
-        return api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined);
-      }, "createForumTopic");
+      const result = await requestTopicMutation(requestWithDiag, "createForumTopic", assertPlatformSendAuthorized, () =>
+        api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
+      );
 
       const topicId = result.message_thread_id;
 

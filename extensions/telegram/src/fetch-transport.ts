@@ -552,6 +552,8 @@ export function createTelegramTransport(
     }
     const method = extractTelegramApiMethod(input);
     const freshConnection = method === "sendmessage" || method === "sendrichmessage";
+    const requirePreConnectFailure =
+      freshConnection || method === "createforumtopic" || method === "deleteforumtopic";
     // getFile is read-only, so a reset is safe to replay on the next route; sends are not.
     // A reset says little about the route, so that traversal stays in this request and
     // leaves the sticky route alone: a promotion could strand later requests on a dead path.
@@ -561,7 +563,7 @@ export function createTelegramTransport(
     const shouldRetryRequest = (error: unknown) =>
       !closed &&
       (shouldRetryTelegramTransportFallback(error) || isGetFileReset(error)) &&
-      (!freshConnection || isSafeToRetrySendError(error));
+      (!requirePreConnectFailure || isSafeToRetrySendError(error));
     const requestFetch = bindTelegramTransportAuthority(
       sourceFetch,
       getTelegramRequestAuthority(init),

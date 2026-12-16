@@ -296,6 +296,21 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it("does not replay topic creation after the server receives it but drops the response", async () => {
+    cfg.channels!.telegram!.actions = { createForumTopic: true };
+    fixture.handleRequest = (method, _fields, res) => {
+      if (method !== "createForumTopic") {
+        return false;
+      }
+      res.destroy();
+      return true;
+    };
+    await expect(invoke("topic-create", { chatId: "-1001", name: "Planning" })).rejects.toThrow(
+      /did not confirm topic creation/,
+    );
+    expect(requests.map(({ method }) => method)).toEqual(["createForumTopic"]);
+  });
+
   it("reads every deletion page for the requested forum only", async () => {
     const store = openTelegramTopicProgress();
     const ids = Array.from({ length: 257 }, (_, index) => index + 2);
