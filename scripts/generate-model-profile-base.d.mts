@@ -14,11 +14,26 @@ export type ProfileSource = readonly [
         runtime?: "muse";
         canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        pluginOnly?: true;
       }
-    | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
+    | {
+        provider: string;
+        canonicalModelId: string | readonly string[];
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        fallback: "defaultThinkingLevel";
+        classId?: never;
+        pluginOnly?: never;
+      }
+    | {
+        provider: string;
+        classId: string;
+        fallback: "cacheRetention" | "defaultThinkingLevel";
+        pluginOnly?: true;
+      }
     | {
         provider: string;
         task: "speech-synthesis";
+        voice?: false;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;

@@ -155,7 +155,7 @@ export function withActiveSessions(
     : history;
 }
 
-export type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {
+type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {
   snapshot?: unknown;
 };
 

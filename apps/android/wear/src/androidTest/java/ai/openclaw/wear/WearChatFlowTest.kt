@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.CompletableDeferred
@@ -103,6 +104,102 @@ class WearChatFlowTest {
       clientField.set(app, previousClient)
       repositoryField.set(app, previousRepository)
     }
+  }
+
+  @Test
+  fun closingModelPickerKeepsTheNotificationCatalog() {
+    for (searchBeforeClose in listOf(false, true)) {
+      val phone = ControlledPhone(slowCatalog = true)
+      val app = instrumentation.targetContext.applicationContext as WearApplication
+      val clientField = WearApplication::class.java.getDeclaredField("proxyClient\$delegate").apply { isAccessible = true }
+      val repositoryField = WearApplication::class.java.getDeclaredField("gatewayRepository\$delegate").apply { isAccessible = true }
+      val previousClient = clientField.get(app)
+      val previousRepository = repositoryField.get(app)
+      clientField.set(app, lazyOf(phone.client))
+      repositoryField.set(app, lazyOf(WearGatewayRepository(phone.client)))
+      WearSettingsStore(app).writeThemeMode(WearThemeMode.Dark)
+      WearSettingsStore(app).writeAutoSpeak(false)
+      var activity: MainActivity? = null
+      try {
+        activity =
+          instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              .putExtra(EXTRA_SESSION_KEY, "agent:main:notification")
+              .putExtra(EXTRA_PHONE_NODE_ID, "synthetic-phone")
+              .putExtra(EXTRA_GATEWAY_ROUTE, "fixture"),
+          ) as MainActivity
+        lateinit var vm: WearViewModel
+        instrumentation.runOnMainSync { vm = ViewModelProvider(activity)[WearViewModel::class.java] }
+        awaitState("notification catalog started") { phone.catalogStarted.isCompleted && !vm.state.value.loading }
+        assertEquals(
+          "agent:main:notification",
+          vm.state.value.selectedSession
+            ?.key,
+        )
+        assertEquals("openai/gpt-4o", vm.state.value.selectedModelRef)
+        assertTrue(
+          "app is foreground after Wear OS startup",
+          device.wait(Until.hasObject(By.pkg(app.packageName)), 120_000),
+        )
+        val chatVisible = device.wait(Until.hasObject(By.text("Ready")), 10_000)
+        capture("catalog-initial-$searchBeforeClose")
+        assertTrue("notification chat is visible", chatVisible)
+
+        fun clickVisible(selector: BySelector) {
+          repeat(10) {
+            val control = device.findObject(selector)
+            if (control != null && control.visibleBounds.height() > 12 && control.visibleCenter.y in 70..300) {
+              control.click()
+              return
+            }
+            device.swipe(190, 290, 190, 160, 12)
+            SystemClock.sleep(200)
+          }
+          error("Picker control is not reachable: $selector")
+        }
+        clickVisible(By.textStartsWith("Session:"))
+        clickVisible(By.text("MODEL"))
+        assertTrue(device.wait(Until.hasObject(By.text("Search models")), 5_000))
+        if (searchBeforeClose) {
+          instrumentation.runOnMainSync { vm.searchModels("alternate") }
+          awaitState("search started") { phone.searchStarted.isCompleted }
+        }
+        device.pressBack()
+        assertTrue(device.wait(Until.hasObject(By.text("MODEL")), 5_000))
+        if (searchBeforeClose) awaitState("search cancelled") { phone.searchFinished.isCompleted }
+        checkUi("catalog remains pending after closing", !phone.catalogFinished.isCompleted)
+        phone.catalogGate.complete(Unit)
+        phone.searchGate.complete(Unit)
+        awaitState("catalog settled") { phone.catalogFinished.isCompleted }
+        clickVisible(By.text("MODEL"))
+        assertTrue(device.wait(Until.hasObject(By.text("Search models")), 5_000))
+        device.swipe(190, 290, 190, 150, 12)
+        val modelVisible = device.wait(Until.hasObject(By.text("GPT-4o")), 5_000)
+        capture(if (searchBeforeClose) "catalog-after-search" else "catalog-reopened")
+        checkUi(
+          "catalog survives close (search=$searchBeforeClose)",
+          vm.state.value.models
+            .any { it.ref == "openai/gpt-4o" },
+        )
+        checkUi(
+          "closed search stays cleared",
+          vm.state.value.modelSearchQuery == null &&
+            vm.state.value.modelSearchResults
+              .isEmpty(),
+        )
+        checkUi("reopened picker lists models", modelVisible)
+        checkUi("closing picker keeps the original catalog request", phone.catalogRequests == 1)
+        File(output, "catalog-requests-$searchBeforeClose.txt").writeText("catalogRequests=${phone.catalogRequests}\n")
+      } finally {
+        activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
+        instrumentation.waitForIdleSync()
+        clientField.set(app, previousClient)
+        repositoryField.set(app, previousRepository)
+      }
+    }
+    File(output, "catalog-assertions.txt").writeText(if (failures.isEmpty()) "PASS\n" else failures.joinToString("\n"))
+    assertEquals("Model catalog remains available after closing the picker", emptyList<String>(), failures)
   }
 
   @Test
@@ -241,7 +338,15 @@ class WearChatFlowTest {
   private class ControlledPhone(
     private val fullReply: String? = null,
     private val initialConnection: CompletableDeferred<Unit>? = null,
+    private val slowCatalog: Boolean = false,
   ) {
+    var catalogRequests = 0
+    val catalogGate = CompletableDeferred<Unit>()
+    val catalogStarted = CompletableDeferred<Unit>()
+    val catalogFinished = CompletableDeferred<Unit>()
+    val searchGate = CompletableDeferred<Unit>()
+    val searchStarted = CompletableDeferred<Unit>()
+    val searchFinished = CompletableDeferred<Unit>()
     var sequence = 0L
     var sends = 0
     var runId = "not-sent"
@@ -265,11 +370,29 @@ class WearChatFlowTest {
       val result =
         when (request.method) {
           WearRpcMethod.ProxyStatus -> {
-            Json.parseToJsonElement("""{"connected":true,"gatewayRoute":"fixture","activeAgentId":"main","activeSessionKey":"agent:main:proof","selectedModelRef":"openai/gpt-4o","capabilities":["reply-text"]}""")
+            val capabilities = if (slowCatalog) "model-controls,session-scoped-model-catalog,model-catalog-search,scoped-session-selection-lookup,notification-session-selection-lookup" else "reply-text"
+            Json.parseToJsonElement("""{"connected":true,"gatewayRoute":"fixture","activeAgentId":"main","activeSessionKey":"agent:main:proof","selectedModelRef":"openai/gpt-4o","capabilities":[${capabilities.split(',').joinToString(",") { "\"$it\"" }}]}""")
           }
 
           WearRpcMethod.SessionsList -> {
-            Json.parseToJsonElement("""{"gatewayRoute":"fixture","sessions":[{"key":"agent:main:proof","displayName":"Test chat","agentId":"main","modelRef":"openai/gpt-4o","hasActiveRun":false}]}""")
+            Json.parseToJsonElement("""{"gatewayRoute":"fixture","selectedSessionValid":true,"selectedSessionAgentId":"main","sessions":[{"key":"agent:main:proof","displayName":"Test chat","agentId":"main","modelRef":"openai/gpt-4o","hasActiveRun":false}]}""")
+          }
+
+          WearRpcMethod.ModelsList -> {
+            val search = "query" in request.params
+            if (search || ("selectedModelRef" in request.params && request.params["sessionKey"]?.jsonPrimitive?.content == "agent:main:notification")) {
+              if (!search) catalogRequests += 1
+              val started = if (search) searchStarted else catalogStarted
+              val gate = if (search) searchGate else catalogGate
+              val finished = if (search) searchFinished else catalogFinished
+              started.complete(Unit)
+              try {
+                gate.await()
+              } finally {
+                finished.complete(Unit)
+              }
+            }
+            Json.parseToJsonElement(if (search) """{"models":[{"id":"gpt-4o-mini","provider":"openai","name":"GPT-4o mini","ref":"openai/gpt-4o-mini"}]}""" else """{"models":[{"id":"gpt-4o","provider":"openai","name":"GPT-4o","ref":"openai/gpt-4o"}]}""")
           }
 
           WearRpcMethod.ReplyText -> {
@@ -306,7 +429,7 @@ class WearChatFlowTest {
                 )
               }
             } else {
-              Json.parseToJsonElement("""{"sessionKey":"agent:main:proof","messages":[],"selectedModelRef":"openai/gpt-4o"}""")
+              Json.parseToJsonElement("""{"sessionKey":${request.params.getValue("sessionKey")},"messages":[],"selectedModelRef":"openai/gpt-4o"}""")
             }
           }
 

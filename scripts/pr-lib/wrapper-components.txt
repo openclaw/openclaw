@@ -2124,6 +2124,7 @@ src/security/safe-regex.ts
 src/security/scan-paths.ts
 src/sessions/model-selection-error.ts
 src/sessions/session-chat-type-shared.ts
+src/sessions/session-conversation-scope.ts
 src/sessions/session-controller.cleanup-context.ts
 src/sessions/session-controller.owner-context.ts
 src/sessions/session-controller.target.ts
@@ -3130,6 +3131,7 @@ src/sessions/user-turn-media.ts
 src/shared/channel-read-authority.ts
 src/shared/plugin-inline-view.ts
 src/shared/tool-approval-reviews.ts
+src/shared/tool-grant.ts
 src/agents/agent-lifecycle-parent-state.ts
 src/agents/agent-run-terminal-error.ts
 src/agents/agent-run-terminal-outcome.ts

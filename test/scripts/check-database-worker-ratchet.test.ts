@@ -14,7 +14,11 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  return {
+    ...actual,
+    execFileSync: vi.fn(actual.execFileSync),
+    spawnSync: vi.fn(actual.spawnSync),
+  };
 });
 
 it.each([
@@ -188,7 +192,10 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   const { root, git, write } = fixture({ "src/runtime.ts": source });
   const inspect = vi.spyOn(inventoryProcess, "inventoryInSubprocess");
 
+  vi.mocked(childProcess.execFileSync).mockClear();
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
+  const reads = vi.mocked(childProcess.execFileSync).mock.calls;
+  expect(reads.filter(([, args]) => args?.includes("--batch"))).toHaveLength(0);
   write("src/runtime.ts", source.repeat(2));
   expect(await main(root, ["--base", "HEAD"])).toBe(1);
 

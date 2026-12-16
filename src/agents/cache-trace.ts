@@ -147,6 +147,10 @@ export function createCacheTrace(params: CacheTraceInit) {
         system?: unknown;
         systemPrompt?: unknown;
       };
+      const { toolRepeatState: _toolRepeatState, ...traceOptions } = (options ?? {}) as Record<
+        string,
+        unknown
+      >;
       recordStage("stream:context", {
         model: {
           id: model?.id,
@@ -155,7 +159,7 @@ export function createCacheTrace(params: CacheTraceInit) {
         },
         system: traceContext.systemPrompt ?? traceContext.system,
         messages: traceContext.messages ?? [],
-        options: (options ?? {}) as Record<string, unknown>,
+        options: traceOptions,
       });
       return streamFn(model, context, options);
     };

@@ -1,17 +1,12 @@
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
-import {
-  agentSessionQueuePromptContext,
-  agentSessionSetPromptPreparation,
-} from "../../sessions/agent-session-prompting.js";
+import { agentSessionSetPromptPreparation } from "../../sessions/agent-session-prompting.js";
 import type { AgentSession } from "../../sessions/index.js";
 import type { SystemPromptRefresh } from "./attempt-system-prompt.js";
 import type { InitialUserTurnReplayPreparation } from "./pre-persisted-user-turn.js";
-import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type SystemPromptUpdate = {
   systemPrompt: string;
-  update?: RuntimeContextCustomMessage;
   commit?: () => void;
 };
 
@@ -63,9 +58,7 @@ export function installAttemptPermissionPrompt(input: {
         let prepared: SystemPromptUpdate | undefined;
         if (refresh || prepareSystemPromptUpdate) {
           const currentPrompt = prompt ?? activeSession.agent.state.systemPrompt;
-          const freshPrompt = refresh
-            ? refresh(currentPrompt, Boolean(prepareSystemPromptUpdate))
-            : currentPrompt;
+          const freshPrompt = refresh ? refresh(currentPrompt) : currentPrompt;
           prepared = prepareSystemPromptUpdate
             ? await prepareSystemPromptUpdate(
                 freshPrompt,
@@ -95,9 +88,6 @@ export function installAttemptPermissionPrompt(input: {
             if (prepared) {
               prepared.commit?.();
               setActiveSessionSystemPrompt(prepared.systemPrompt);
-              if (prepared.update) {
-                activeSession[agentSessionQueuePromptContext](prepared.update);
-              }
             }
           };
           if (admitReplay) {
