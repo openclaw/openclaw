@@ -867,6 +867,77 @@ describe("ollama plugin", () => {
     expect(discoveryMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps exact show metadata on the matching server before probing configured refs", async () => {
+    const alternate = "http://localhost:12434";
+    const compatible = `${localBaseUrl}/v1`;
+    const config = {
+      ...configuredRefs("ollama/unrelated"),
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        models: [
+          { ...createModel("other", "Other"), baseUrl: alternate },
+          { ...createModel("same", "Same"), baseUrl: compatible, api: "openai-completions" },
+        ],
+      }),
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config,
+      entries: [
+        { provider: "ollama", id: "other", name: "Other", baseUrl: alternate },
+        { provider: "ollama", id: "unrelated", name: "Different host", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Other variant", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Same", baseUrl: compatible },
+      ],
+    });
+    expect(showMock.mock.calls).toEqual([[localBaseUrl, "same", {}]]);
+    expect(rows).toMatchObject([
+      { id: "same", baseUrl: compatible, api: "openai-completions", parameterCount: 500_000_000 },
+    ]);
+  });
+
+  it("probes the first incomplete variant per ID in reference then discovery order", async () => {
+    const complete = {
+      provider: "ollama",
+      name: "Native",
+      api: "ollama",
+      baseUrl: localBaseUrl,
+      parameterCount: 70_000_000_000,
+      contextWindow: 128_000,
+      reasoning: false,
+      input: ["text"],
+      compat: { supportsTools: false },
+    };
+    const compatible = {
+      provider: "ollama",
+      name: "Compatible",
+      api: "openai-completions",
+      baseUrl: `${localBaseUrl}/v1`,
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config: configuredRefs("ollama/explicit"),
+      entries: [
+        { ...complete, id: "first-complete" },
+        { ...compatible, id: "first-incomplete" },
+        { ...complete, id: "first-incomplete" },
+        { ...compatible, id: "first-complete" },
+        { ...compatible, id: "two-incomplete" },
+        { ...complete, id: "two-incomplete", parameterCount: undefined },
+        { ...complete, id: "explicit" },
+        { ...complete, id: "skipped" },
+      ],
+    });
+    const expected = ["explicit", "first-incomplete", "first-complete", "two-incomplete"];
+    expect(showMock.mock.calls).toEqual(expected.map((id) => [localBaseUrl, id, {}]));
+    expect(rows).toMatchObject(
+      expected.map((id) => {
+        const { name, api, baseUrl } = id === "explicit" ? complete : compatible;
+        return { id, name, api, baseUrl, parameterCount: 500_000_000 };
+      }),
+    );
+  });
+
   it("reconciles configured refs and incomplete catalog rows without probing complete rows", async () => {
     showMock.mockResolvedValue({
       contextWindow: 1_048_576,
