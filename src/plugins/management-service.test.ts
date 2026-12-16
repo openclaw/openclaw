@@ -32,11 +32,13 @@ const mocks = vi.hoisted(() => ({
   slotSelection: vi.fn((config: unknown) => config),
 }));
 
+// mock-isolation: config snapshots must come from mocks.readConfig; the real loader reads disk state.
 vi.mock("../config/config.js", () => ({
   assertConfigWriteAllowedInCurrentMode: (params?: { env?: NodeJS.ProcessEnv }) => {
     assertConfigWriteAllowedInCurrentMode(params);
   },
   readConfigFileSnapshot: async () => (await mocks.readConfig()).snapshot,
+  readConfigFileSnapshotWithPluginMetadata: () => mocks.readConfig(),
   readConfigFileSnapshotForWrite: () => mocks.readConfig(),
   replaceConfigFile: (params: unknown) => mocks.replaceConfig(params),
 }));

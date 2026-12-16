@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { recoverInstalledPluginConfigIds } from "../../commands/doctor/shared/installed-plugin-id-recovery.js";
@@ -980,6 +981,137 @@ it.each([false, true])(
     );
   },
 );
+it.each(["renamed-setting", "env-reference", "env-value-dependent"])(
+  "migrates saved plugin settings during background updates (%s)",
+  async (scenario) => {
+    await withOpenClawTestState(
+      {
+        label: `updater-plugin-config-migration-${scenario}`,
+        env: {
+          LISTENER_HOST: "127.0.0.1",
+          PLUGIN_MODE: "google",
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        },
+      },
+      async (state) => {
+        const pluginId = "listener-fixture";
+        const packageName = "@acme/listener-fixture";
+        const config: OpenClawConfig = {
+          plugins: {
+            allow: [pluginId],
+            entries: {
+              [pluginId]: {
+                enabled: true,
+                config: {
+                  oldPort: 57597,
+                  label: "kept",
+                  ...(scenario === "env-reference" ? { oldHost: "${LISTENER_HOST}" } : {}),
+                  ...(scenario === "env-value-dependent" ? { mode: "${PLUGIN_MODE}" } : {}),
+                },
+              },
+            },
+          },
+        };
+        const prepared = await prepareUpdate(state, config);
+        const writePlugin = async (version: "1.0.0" | "2.0.0") => {
+          const old = version === "1.0.0";
+          const root = writeManagedNpmPlugin({
+            stateDir: old ? state.stateDir : state.path("candidate"),
+            packageName,
+            pluginId,
+            version,
+          });
+          const packagePath = path.join(root, "package.json");
+          const manifest = JSON.parse(await fs.readFile(packagePath, "utf8"));
+          manifest.openclaw.setupEntry = "./setup-entry.mjs";
+          await fs.writeFile(packagePath, JSON.stringify(manifest));
+          await fs.writeFile(
+            path.join(root, "setup-entry.mjs"),
+            'export default { kind: "bundled-channel-setup-entry", features: {}, loadSetupPlugin() { return {}; } };',
+          );
+          await fs.writeFile(
+            path.join(root, "openclaw.plugin.json"),
+            JSON.stringify({
+              id: pluginId,
+              channels: [],
+              ...(old ? {} : { doctorContract: { configRepair: true } }),
+              configSchema: {
+                type: "object",
+                properties: {
+                  label: { type: "string" },
+                  mode: { type: "string" },
+                  ...(old
+                    ? { oldPort: { type: "number" }, oldHost: { type: "string" } }
+                    : {
+                        listener: {
+                          type: "object",
+                          properties: { port: { type: "number" }, host: { type: "string" } },
+                        },
+                      }),
+                },
+              },
+            }),
+          );
+          if (!old) {
+            await fs.writeFile(
+              path.join(root, "doctor-contract-api.mjs"),
+              `export function normalizeCompatibilityConfig({ cfg }) {
+                const config = structuredClone(cfg);
+                const settings = config.plugins.entries["listener-fixture"].config;
+                if (settings.oldPort === undefined) return { config, changes: [] };
+                ${scenario === "env-value-dependent" ? 'if (settings.mode !== "google") return { config, changes: [] };' : ""}
+                settings.listener = { port: settings.oldPort };
+                if (settings.oldHost !== undefined) settings.listener.host = settings.oldHost;
+                delete settings.oldPort;
+                delete settings.oldHost;
+                return { config, changes: ["Moved the configured listener port."] };
+              }`,
+            );
+          }
+          return root;
+        };
+        const previousPath = await writePlugin("1.0.0");
+        const candidatePath = await writePlugin("2.0.0");
+        const installRecord = (installPath: string, version: string) => ({
+          source: "npm" as const,
+          spec: `${packageName}@${version}`,
+          installPath,
+        });
+        const previousRecords = { [pluginId]: installRecord(previousPath, "1.0.0") };
+        const nextRecords = { [pluginId]: installRecord(candidatePath, "2.0.0") };
+        await seedInstalledPluginIndex(previousRecords, { config, env: state.env });
+        prepared.configSnapshot = await readConfigFileSnapshot();
+        expect(prepared.configSnapshot.valid).toBe(true);
+        mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
+          ...convergenceResult(cfg),
+          changes: ["Updated listener-fixture to 2.0.0."],
+          installRecords: nextRecords,
+          outcomes: [{ pluginId, status: "updated", message: "fixture package ready" }],
+        }));
+        const result = await updatePluginsAfterCoreUpdate({
+          ...prepared,
+          configChanged: false,
+          pluginInstallRecords: previousRecords,
+          configWriteOptions: {},
+        });
+        expect(result.status, JSON.stringify(result.warnings)).toBe("ok");
+        const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+        expect(saved.plugins.entries[pluginId].config).toEqual({
+          listener: {
+            port: 57597,
+            ...(scenario === "env-reference" ? { host: "${LISTENER_HOST}" } : {}),
+          },
+          label: "kept",
+          ...(scenario === "env-value-dependent" ? { mode: "${PLUGIN_MODE}" } : {}),
+        });
+        expect(
+          await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
+        ).toEqual(nextRecords);
+      },
+    );
+  },
+);
+
 vi.mock("../../plugins/official-external-plugin-catalog.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../plugins/official-external-plugin-catalog.js")>();
