@@ -502,7 +502,7 @@ async function executeCliAuthCase(
     await expect(
       fixture.gateway.client.request("sessions.patch", { key: personalKey, model: modelRef }),
     ).rejects.toMatchObject({
-      message: `A runtime is not available for ${modelRef}: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.`,
+      message: `Runtime "claude-cli" is not available for ${modelRef}: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.`,
     });
     expect((await loadGatewaySessionEntryReadOnlyAsync(personalKey)).entry).toMatchObject(
       retainedPin,
