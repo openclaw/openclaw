@@ -25,7 +25,7 @@ import { ReefMessageFlow } from "./flow.js";
 import { ReefFriendManager } from "./friends.js";
 import { createConfiguredGuard } from "./guard.js";
 import { resolveReefInboundDispatchContent } from "./inbound.js";
-import { reefMessageAdapter, reefOutboundAdapter } from "./outbound.js";
+import { reefMessageAdapter, reefOutboundAdapter, resolveReefThreadTarget } from "./outbound.js";
 import {
   createReefOwnerNoticeHandler,
   notifyOverdueReefDeliveries,
@@ -141,6 +141,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
     },
   },
   threading: {
+    operations:{reply:{action:"send",resolveTarget:resolveReefThreadTarget}},
     threadAddressing: "message",
     matchesToolContextTarget: ({ target, toolContext }) =>
       matchesReefToolTarget(target, toolContext),
@@ -260,10 +261,11 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
       );
       const onIngress = async (message: ReefIngressMessage, assertCurrent: () => void) => {
         const dispatchContent = resolveReefInboundDispatchContent(message);
+        const thread = dispatchContent.extraContext.MessageThreadId;
         const budget = autonomyBudget(message.autonomy);
         const loop = recordChannelBotPairLoopAndCheckSuppression({
           scopeId: "reef:default",
-          conversationId: message.thread ?? message.id,
+          conversationId: thread ?? message.peer,
           senderId: message.peer,
           receiverId: identityBinding.handle,
           config: budget.botLoopProtection,
@@ -299,7 +301,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             const text = payload.text ?? "";
             if (text.trim()) {
               await flow.send(message.peer, text, {
-                thread: message.thread ?? message.id,
+                ...(thread ? {thread} : {}),
                 replyTo: message.id,
               });
             }

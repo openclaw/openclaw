@@ -311,7 +311,8 @@ describe("ReefMessageFlow outbound", () => {
   it("seals and posts an allowed message", async () => {
     const { keys, peerKeys, relay, flow } = await createFlow({ handle: "alice", peer: "bob" });
 
-    const id = await flow.send("bob", "hello", { thread: "01JZ0000000000000000000199" });
+    const references={thread:"01JZ0000000000000000000198",replyTo:"01JZ0000000000000000000199"};
+    const id = await flow.send("bob", "hello", references);
     expect(relay.sendEnvelope).toHaveBeenCalledOnce();
     const sent = relay.sendEnvelope.mock.calls[0]![1] as Parameters<
       typeof openClaimed
@@ -324,7 +325,7 @@ describe("ReefMessageFlow outbound", () => {
       senderSigningPublicKey: keys.signing.publicKey,
       replayStore: new MemoryReplayStore(),
     });
-    expect(opened.body).toEqual({ text: "hello", thread: "01JZ0000000000000000000199" });
+    expect(opened.body).toEqual({ text: "hello", ...references });
   });
 
   it("persists a proposal-bound owner review request and does not send or auto-approve", async () => {

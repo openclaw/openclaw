@@ -9,12 +9,37 @@ import type {
 } from "openclaw/plugin-sdk/channel-send-result";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
-import { canonicalBytes, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
+import { canonicalBytes, REEF_MAX_PLAINTEXT_BYTES, validateMessageBody } from "../protocol/index.js";
 import { normalizeReefTarget } from "./config-schema.js";
 import { isPermanentReefOutboundRejection, prepareReefMessageId } from "./flow.js";
 import { getActiveReef } from "./runtime.js";
 
 const MAX_REEF_BODY_ID = "0".repeat(26);
+
+function validateReefReferences(threadId?: string | number | null, replyTo?: string | null) {
+  if(threadId == null && replyTo == null) {
+    return;
+  }
+  try {
+    validateMessageBody({text:"",thread:threadId ?? undefined, replyTo:replyTo ?? undefined});
+  } catch (cause) {
+    throw new PlatformMessageNotDispatchedError(
+      "Use Reef envelope IDs (26-character ULIDs) for the thread root and any quoted message.",
+      {cause,retryable:false},
+    );
+  }
+}
+
+export function resolveReefThreadTarget({target, threadId, replyTo}: {
+  target:string; threadId?:string; replyTo?:string;
+}) {
+  const peer=normalizeReefTarget(target);
+  if (!peer || !threadId) {
+    throw new Error("Use --target @handle and --thread-id with the root Reef envelope ID.");
+  }
+  validateReefReferences(threadId, replyTo);
+  return {target:peer, threadId};
+}
 
 function assertAtomicReefMessageFits(params: {
   text: string;
@@ -96,6 +121,7 @@ async function send({
   if (!peer) {
     throw new Error("Reef target must be a handle");
   }
+  validateReefReferences(threadId, replyToId);
   let platformDispatchMarked = false;
   let id: string;
   try {
@@ -139,6 +165,7 @@ export const reefOutboundAdapter: ChannelOutboundAdapter = {
   chunker: chunkReefText,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
   prepareConversationTurnMessageId: ({ text, threadId }) => {
+    validateReefReferences(threadId);
     assertAtomicReefMessageFits({ text, threadId });
     return prepareReefMessageId();
   },

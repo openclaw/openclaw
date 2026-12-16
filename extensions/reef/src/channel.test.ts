@@ -1,4 +1,5 @@
 import http from "node:http";
+import type { dispatchInboundDirectDm } from "openclaw/plugin-sdk/channel-inbound";
 import { createStartAccountContext } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -30,7 +31,7 @@ import { ReefInboxConnection, ReefRelayError, ReefTransportClient } from "./tran
 import { openReefTrustStore } from "./trust-store.js";
 import type { InboxEntry } from "./types.js";
 
-const dispatchInbound = vi.hoisted(() => vi.fn(async (_params: unknown) => {}));
+const dispatchInbound = vi.hoisted(() => vi.fn(async (_params: Parameters<typeof dispatchInboundDirectDm>[0]) => {}));
 // mock-isolation: A released dispatcher ignores host hooks; Reef must guard its own handoff.
 vi.mock("openclaw/plugin-sdk/channel-inbound", () => ({
   dispatchInboundDirectDm: dispatchInbound,
@@ -81,6 +82,20 @@ describe("Reef inbound dispatch content", () => {
     });
     expect(content.extraContext).not.toHaveProperty("MessageThreadId");
   });
+});
+
+it("requires the root envelope separately from any quoted message for thread replies", () => {
+  const reply=reefPlugin.threading!.operations!.reply!;
+  const root="01JZ0000000000000000000198";
+  const quote="01JZ0000000000000000000199";
+  expect(reply.action).toBe("send");
+  expect(reply.resolveTarget({target:"@Molty", threadId:root, replyTo:quote})).toEqual({
+    target:"molty",threadId:root,
+  });
+  expect(()=>reply.resolveTarget({target:"@molty",replyTo:quote})).toThrow(/--thread-id/);
+  expect(()=>reply.resolveTarget({target:"@molty",threadId:"42"})).toThrow(/ULIDs/);
+  expect(()=>reply.resolveTarget({target:"@molty",threadId:root,replyTo:"42"})).toThrow(/ULIDs/);
+  expect(()=>reply.resolveTarget({target:"@molty/other",threadId:root})).toThrow(/--target/);
 });
 
 it("keeps contextual Reef replies on the inbound message thread", () => {
@@ -284,6 +299,22 @@ describe("Reef gateway account ownership", () => {
     await flow.options.trust.set("molty", peerTrust(peer));
     return { flow, peer, trust: flow.options.trust };
   }
+
+  it.each([
+    {thread:undefined,replyTo:undefined,root:"01JZ0000000000000000000200"},
+    {thread:undefined,replyTo:"01JZ0000000000000000000199",root:undefined},
+    {thread:"01JZ0000000000000000000198",replyTo:"01JZ0000000000000000000199",root:"01JZ0000000000000000000198"},
+  ])("keeps the same root on inbound and automatic delivery ($root)", async ({thread,replyTo,root}) => {
+    const {flow}=await trustedAccount();
+    const id="01JZ0000000000000000000200";
+    const send=vi.spyOn(flow,"send").mockResolvedValue("01JZ0000000000000000000201");
+    dispatchInbound.mockImplementationOnce(async ({extraContext, deliver})=>{
+      expect(extraContext?.MessageThreadId).toBe(root);
+      await deliver({text:"Reply"});
+    });
+    await flow.options.onIngress({id,peer:"molty",thread,replyTo,provenance,text:"Hello",autonomy:"bounded"},()=>{});
+    expect(send).toHaveBeenCalledExactlyOnceWith("molty","Reply",{replyTo:id,...(root ? {thread:root} : {})});
+  });
 
   function pauseFriendLookup(active: ReturnType<typeof getActiveReef>) {
     const paused = createDeferred<void>();
