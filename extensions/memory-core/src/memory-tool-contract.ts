@@ -165,11 +165,31 @@ export function buildMemoryPromptSection({
   ];
 }
 
-export function buildProjectMemoryWriteInstruction(projectKey: string | undefined): string[] {
-  return projectKey && !/[\r\n<>]/u.test(projectKey)
-    ? [
-        `For every repository-specific memory entry you write, add <!-- project: ${projectKey} --> on the same line. Do not project-scope user-level preferences, standing intents, or facts that are not specific to this repository.`,
-        "",
-      ]
-    : [];
+export function buildMemoryFileInstructions({
+  availableTools,
+  projectKey,
+}: Parameters<MemoryPromptSectionBuilder>[0]): string[] {
+  const lines: string[] = [];
+  const canWrite = ["write", "edit", "apply_patch"].some((name) => availableTools.has(name));
+  const canRead = ["read", "memory_search", "memory_get"].some((name) => availableTools.has(name));
+  if (canRead || canWrite) {
+    lines.push(
+      "## Memory files",
+      "Use MEMORY.md only in direct chats with your human, never in group or shared chats.",
+    );
+    if (canWrite) {
+      lines.push(
+        "When asked to remember something, write it to a memory file before confirming the save. Read a memory file before you edit it, and write concrete updates, never placeholders.",
+        "Use memory/YYYY-MM-DD.md for daily notes and preference history, USER.md for current preferences, and MEMORY.md for durable facts and decisions. Periodically fold stable notes into those files and remove stale entries.",
+      );
+    }
+    lines.push("");
+  }
+  if (projectKey && !/[\r\n<>]/u.test(projectKey)) {
+    lines.push(
+      `For every repository-specific memory entry you write, add <!-- project: ${projectKey} --> on the same line. Do not project-scope user-level preferences, standing intents, or facts that are not specific to this repository.`,
+      "",
+    );
+  }
+  return lines;
 }

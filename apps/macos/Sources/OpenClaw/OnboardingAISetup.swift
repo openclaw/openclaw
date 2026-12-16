@@ -1570,6 +1570,10 @@ extension OnboardingAISetupModel {
             self.clearProviderAuth()
             return
         }
+        if status == "cancelled" {
+            self.clearProviderAuth()
+            return
+        }
         let validationError = !done && status == "running" && error?.isEmpty == false
         let preserveEnteredValue = validationError && self.authStep?.id == step?.id
         if status == "error" || (done && error != nil) {
@@ -1578,10 +1582,6 @@ extension OnboardingAISetupModel {
                 label: self.authDisplayName ?? option.label,
                 status: "unavailable",
                 error: error)
-            return
-        }
-        if status == "cancelled" {
-            self.clearProviderAuth()
             return
         }
         if done || status == "done" {

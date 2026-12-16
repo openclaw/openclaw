@@ -361,7 +361,7 @@ const catalog = {
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
       failureDeliveryFailed: "OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
-      failureFileTooLarge: "Too large to attach. Look for this file in Files.",
+      failureFileTooLarge: "This file is too large to attach.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",
