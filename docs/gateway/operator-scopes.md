@@ -201,24 +201,24 @@ on the Gateway host always turns enforcement off.
 
 ### Role configuration
 
-| Key                                       | Type                                                    | Default       | Description                                                                                      |
-| ----------------------------------------- | ------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------ |
-| `gateway.roles.default`                   | string                                                  | unset         | Role for profiles without an assignment. Setting it enables enforcement. Must name a definition. |
-| `gateway.roles.assignments.byGithubLogin` | map of login to role                                    | unset         | Pre-declared assignments by GitHub login. Requires `default`.                                    |
-| `gateway.roles.definitions.<role>`        | object                                                  | none          | Role definition (fields below).                                                                  |
-| `scopes`                                  | string[]                                                | required      | Maximum operator scopes. See [Scope ceiling](#scope-ceiling).                                    |
-| `agents`                                  | `"*"` or string[]                                       | required      | Agents allowed for session creation and runs. `[]` allows none.                                  |
-| `sessions.others`                         | `"none"`, `"invited"`, `"view"`, `"suggest"`, `"write"` | required      | Access to sessions created by other people.                                                      |
-| `sessions.maxInvitedAccess`               | `"read"`, `"suggest"`, `"send"`                         | unset         | Ceiling for invited participation.                                                               |
-| `sessions.invitedPermission`              | `"read-only"`, `"guarded"`, `"workspace"`, `"full"`     | `"workspace"` | Permission ceiling for participant inputs.                                                       |
-| `sessions.invitedTools`                   | string[]                                                | unset         | Replaces participant tool defaults. Requires `maxInvitedAccess`.                                 |
-| `sessions.invitedAlsoAllow`               | string[]                                                | unset         | Adds to participant tool defaults. Requires `maxInvitedAccess`.                                  |
-| `sandbox`                                 | `"inherit"`, `"required"`                               | `"inherit"`   | Require a per-person sandbox for exec and file tools in new sessions.                            |
-| `projects`                                | `"*"` or string[]                                       | unset         | Registry projects shared with roles that lack `operator.write`.                                  |
-| `modelPolicy`                             | object                                                  | unset         | Model ceiling (`sourceAgent`, `allow`, `deny`).                                                  |
-| `accessPrograms.cyber`                    | string[]                                                | unset         | Allowed Access programs (`daybreak_blue`, `daybreak_red`).                                       |
-| `accessPolicyPlugin`                      | string                                                  | unset         | Plugin ID that must confirm the person's current access.                                         |
-| `workerProfiles`                          | string[]                                                | unset         | Cloud worker profiles the role may dispatch its own sessions to. Unset denies cloud dispatch.    |
+| Key                                       | Type                                                    | Default       | Description                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
+| `gateway.roles.default`                   | string                                                  | unset         | Role for profiles without an assignment. Setting it enables enforcement. Must name a definition.     |
+| `gateway.roles.assignments.byGithubLogin` | map of login to role                                    | unset         | Pre-declared assignments by GitHub login. Requires `default`.                                        |
+| `gateway.roles.definitions.<role>`        | object                                                  | none          | Role definition (fields below).                                                                      |
+| `scopes`                                  | string[]                                                | required      | Maximum operator scopes. See [Scope ceiling](#scope-ceiling).                                        |
+| `agents`                                  | `"*"` or string[]                                       | required      | Agents allowed for session creation and runs, including runs on existing sessions. `[]` allows none. |
+| `sessions.others`                         | `"none"`, `"invited"`, `"view"`, `"suggest"`, `"write"` | required      | Access to sessions created by other people.                                                          |
+| `sessions.maxInvitedAccess`               | `"read"`, `"suggest"`, `"send"`                         | unset         | Ceiling for invited participation.                                                                   |
+| `sessions.invitedPermission`              | `"read-only"`, `"guarded"`, `"workspace"`, `"full"`     | `"workspace"` | Permission ceiling for participant inputs. Requires `others: "invited"` or `maxInvitedAccess`.       |
+| `sessions.invitedTools`                   | string[]                                                | unset         | Replaces participant tool defaults. Requires `maxInvitedAccess`.                                     |
+| `sessions.invitedAlsoAllow`               | string[]                                                | unset         | Adds to participant tool defaults. Requires `maxInvitedAccess`.                                      |
+| `sandbox`                                 | `"inherit"`, `"required"`                               | `"inherit"`   | Require a per-person sandbox for exec and file tools in new sessions.                                |
+| `projects`                                | `"*"` or string[]                                       | unset         | Registry projects shared with roles that lack `operator.write`.                                      |
+| `modelPolicy`                             | object                                                  | unset         | Model ceiling (`sourceAgent`, `allow`, `deny`).                                                      |
+| `accessPrograms.cyber`                    | string[]                                                | unset         | Allowed Access programs (`daybreak_blue`, `daybreak_red`).                                           |
+| `accessPolicyPlugin`                      | string                                                  | unset         | Plugin ID that must confirm the person's current access.                                             |
+| `workerProfiles`                          | string[]                                                | unset         | Cloud worker profiles the role may dispatch its own sessions to. Unset denies cloud dispatch.        |
 
 Administrators can manage roles in the Control UI under **Settings → Team →
 Roles**: create, duplicate, edit and delete definitions, choose the default
@@ -415,8 +415,9 @@ refused rather than held.
 These refusals have `participation.status: "requestable"`, a
 `participation.access` of `denied`, `no_response`, `no_reviewer`, `pending`,
 `granted`, `cancelled`, or `unavailable`, and `approvalId` when there is one.
-A second call while a request is pending returns `pending`. Stopping the run
-cancels the request.
+A second call while a request is pending returns `pending`. After **Allow for
+this session**, a further call in the same turn is refused with `granted`.
+Stopping the run cancels the request.
 
 Session grants appear in Session details under People as **Allowed for this
 session**. The creator and session administrators can **Revoke** a grant there
@@ -618,12 +619,22 @@ fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
 configured host targets do not bypass it. The chat bash command (`!`, `/bash`)
 runs in the sandbox.
 
+- Session-run admission rejects a target without the required sandbox stamp,
+  even when the requester is invited. A `wake` without `sessionKey` runs in the
+  agent's main session.
+- Voice Call keeps the requirement of the `voicecall.initiate` or
+  `voicecall.start` caller, or the session that used the `voice_call` tool. A
+  call routed to an existing session without the requirement, or to a non-agent
+  key such as `global`, does not start a turn.
+- Recovery and branching requested by another person use that person's role.
+  Automation scripts of a child of a required session do not run.
+
 By default, the agent's managed GitHub identity is not injected into sandboxed
 execution: `GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are
 blanked. Set `agents.entries.<id>.tools.github.allowInSandbox: true` to mount
 it read-only at `/openclaw/github` in that agent's Docker or Podman sandbox.
-Effective `"shared"` scope refuses this and logs a warning; `openclaw security
-audit` warns for each opted-in agent. See
+Effective `"shared"` scope refuses this and logs a warning;
+`openclaw security audit` warns for each opted-in agent. See
 [GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
 
 <a id="sandbox-exclusions" />
@@ -813,8 +824,8 @@ requests only within their own scopes.
 
 For paired-device token sessions without `operator.admin`, management is
 self-scoped on every transport, including HTTP plugin routes such as
-`/api/v1/admin/rpc`: the caller sees and manages only its own entry. `/pair
-pending` and `/pair approve` follow the same rules. A verified channel command
+`/api/v1/admin/rpc`: the caller sees and manages only its own entry.
+`/pair pending` and `/pair approve` follow the same rules. A verified channel command
 owner can approve a node with only the `operator.pairing` ceiling.
 
 ## Node pairing approvals
